@@ -1,18 +1,13 @@
 #pragma once
 #include "image.hpp"
 #include "ports.hpp"
-#include "kernel/darwin.h"
+#include "files.hpp"
 #include <array>
 #include <cstdio>
 #include <map>
 #include <string>
 
 namespace iuwp {
-struct Result {
-    uint64_t value;
-    bool error = false;
-};
-
 class Memory {
 public:
     virtual void map(uint64_t base, uint64_t length, unsigned prot, Bytes data) = 0;
@@ -27,6 +22,7 @@ public:
 class Process {
     friend class Ports;
     Ports ports;
+    Files files;
     struct Page { unsigned prot; bool anonymous; };
     Memory& memory;
     std::map<uint64_t, Page> pages;
@@ -63,20 +59,38 @@ class Process {
         return true;
     }
 
-    Result writeFd(uint64_t fd, uint64_t addr, uint64_t length) {
+    Result openFile(uint64_t addr, uint32_t flags) {
         using namespace idroid::darwin;
-        if (fd != 1 && fd != 2) return {EBADF_, true};
+        std::string path;
+        for (size_t i = 0; i < idroid::path::kMax; ++i) {
+            char ch;
+            if (!copyIn(addr + i, &ch, 1)) return {EFAULT_, true};
+            if (!ch) return files.open(path, flags);
+            path += ch;
+        }
+        return {ENAMETOOLONG_, true};
+    }
+
+    Result transfer(uint64_t fd, uint64_t addr, uint64_t length, bool writing) {
+        using namespace idroid::darwin;
+        bool console = writing && (fd == 1 || fd == 2);
+        if (!console && !files.allowed(fd, writing)) return {EBADF_, true};
         if (!length) return {0};
-        if (!accessible(addr, length, 1)) return {EFAULT_, true};
-        auto out = fd == 1 ? stdout : stderr;
+        if (!accessible(addr, length, writing ? 1 : 2)) return {EFAULT_, true};
         uint8_t chunk[4096];
         uint64_t done = 0;
         while (done < length) {
             size_t count = std::min<uint64_t>(sizeof chunk, length - done);
-            memory.read(addr + done, chunk, count);
-            size_t written = std::fwrite(chunk, 1, count, out);
-            done += written;
-            if (written < count) return done ? Result{done} : Result{EIO_, true};
+            if (writing) memory.read(addr + done, chunk, count);
+            Result result{};
+            if (console) {
+                result.value = std::fwrite(chunk, 1, count, fd == 1 ? stdout : stderr);
+                if (!result.value) result = {EIO_, true};
+            } else result = files.transfer(fd, writing, chunk, DWORD(count));
+            if (result.error) return done ? Result{done} : result;
+            if (!writing && result.value) memory.write(addr + done, chunk, result.value);
+            done += result.value;
+            if (result.value < count) break;
         }
         return {done};
     }
@@ -117,9 +131,10 @@ public:
     explicit Process(Memory& mem) : memory(mem) {}
     bool exited = false;
     int status = 0;
-    uint64_t sp = 0, argv = 0, envp = 0;
+    uint64_t sp = 0, argv = 0, envp = 0, apple = 0;
 
-    void load(const Image& image, Bytes file, std::span<const std::string> args) {
+    void load(const Image& image, Bytes file, std::span<const std::string> args, const Mounts& paths = {}) {
+        files.mount(paths);
         for (auto s : image.segments)
             reserve(s.base, round_up(s.size), s.protection, file.subspan(s.offset, s.bytes), false);
         const uint64_t bottom = guest_hi() - image.stack;
@@ -133,7 +148,12 @@ public:
         std::vector<uint64_t> pointers{image.header, args.size()};
         for (auto& arg : args) pointers.push_back(push(arg.c_str(), arg.size() + 1));
         pointers.push_back(0);
-        pointers.push_back(0); // empty envp
+        if (!paths.home.empty()) {
+            auto home = "HOME=" + std::string(Mounts::data.substr(0, Mounts::data.size() - 1));
+            pointers.push_back(push(home.c_str(), home.size() + 1));
+        }
+        pointers.push_back(0);
+        auto appleIndex = pointers.size();
         if (image.viaDyld && !args.empty()) {
             auto path = "executable_path=" + args.front();
             pointers.push_back(push(path.c_str(), path.size() + 1));
@@ -149,6 +169,7 @@ public:
         push(pointers.data(), pointers.size() * sizeof(uint64_t));
         argv = sp + 16;
         envp = argv + (args.size() + 1) * sizeof(uint64_t);
+        apple = sp + appleIndex * sizeof(uint64_t);
     }
 
     Result syscall(int32_t number, Args a) {
@@ -165,7 +186,11 @@ public:
             exited = true;
             status = int(a[0] & 255);
             return {0};
-        case B_write: case B_write_nocancel: return writeFd(a[0], a[1], a[2]);
+        case B_open: case B_open_nocancel: return openFile(a[0], uint32_t(a[1]));
+        case B_read: case B_read_nocancel: return transfer(a[0], a[1], a[2], false);
+        case B_write: case B_write_nocancel: return transfer(a[0], a[1], a[2], true);
+        case B_close: case B_close_nocancel: return files.close(a[0]);
+        case B_lseek: return files.seek(a[0], int64_t(a[1]), a[2]);
         case B_getpid: return {1}; // initial process in this guest namespace
         case B_munmap: return change(a[0], a[1], 0, true);
         case B_mprotect: return change(a[0], a[1], a[2], false);

@@ -26,6 +26,19 @@ $LASTEXITCODE
 
 `./build/iuwp.exe ./build/ports` 在同一个客体任务内分配端口，通过 `mach_msg` 和标量 `mach_msg2` 传递内联消息，成功后输出 `ipc ok`。目前只处理无回复端口、无描述符的简单消息。队列满或空时立即返回超时，尚无阻塞调度和跨任务传递。
 
+## 导入测试 IPA
+
+`-Test` 生成一个无需系统框架的 ARM64 计数器。下列命令用项目内的临时应用库安装并启动它。第二次启动时计数应加一。
+
+```powershell
+./.venv/Scripts/python.exe tools/ipa.py --library build/apps install build/counter.ipa
+./.venv/Scripts/python.exe tools/ipa.py --library build/apps run org.iuwp.counter
+```
+
+省略 `--library` 时，安装位置为 `%LOCALAPPDATA%\iUWP\Apps`。导入工具复用 iDroid 的 IPA 预检，解析 XML 或二进制 Info.plist，选择未加密的 ARM64 切片。更新时先准备完整的新目录，再切换当前版本记录。旧版本目录暂时保留。导入成功只说明包通过预检，依赖 Apple 框架的应用仍无法运行。
+
+客体通过 `/App/` 只读访问包内文件，通过 `/Data/` 或相对路径访问按包标识区分的可写目录。支持基本的 open、read、write、lseek 和 close。当前导入工具直接启动桌面 x64 宿主，仅用于可信开发包，不提供系统级安全隔离。
+
 ## 已明确的方向
 
 - **宿主平台**面向 Windows / UWP，支持 ARM64 和 x64 两种宿主架构。Windows 10 Mobile 的 ARM32 路线不在本轮范围内。

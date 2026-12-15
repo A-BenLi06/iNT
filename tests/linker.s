@@ -12,9 +12,10 @@ _start:
     add x2, x1, x0, lsl #3
     ldr x11, [x2], #8
     cbnz x11, Lbad
-    ldr x11, [x2]
-    cbnz x11, Lbad
-    add x3, x2, #8
+    mov x3, x2
+Lenv:
+    ldr x11, [x3], #8
+    cbnz x11, Lenv
     ldr x11, [x3]
     cbz x11, Lbad
     ldrb w11, [x11]

@@ -1,8 +1,9 @@
 # iDroid
 
-Files from [tiann/iDroid](https://github.com/tiann/iDroid/tree/a64df1cec9600a74c423cf9f0f61a056b09be953) at a64df1cec9600a74c423cf9f0f61a056b09be953. See [LICENSE](LICENSE). All files except ipc_types.h are unchanged.
+Files from [tiann/iDroid](https://github.com/tiann/iDroid/tree/a64df1cec9600a74c423cf9f0f61a056b09be953) at a64df1cec9600a74c423cf9f0f61a056b09be953. See [LICENSE](LICENSE). Changes are listed below.
 
 - kernel/macho.h and tests/host/machotest.cpp provide the Mach-O command reader and its upstream regression tests.
-- kernel/vm.h and kernel/darwin.h supply guest address ranges, page size, errno values and mmap flags. The Linux host implementations are not linked.
+- kernel/vm.h, kernel/path.h and kernel/darwin.h supply guest address ranges, page size, path limit, errno values and mmap flags. The Linux host implementations are not linked.
 - kernel/gen/trap_names.inc supplies the generated BSD and Mach syscall IDs.
 - kernel/ipc_types.h contains declarations extracted from kernel/ipc.h on 2026-12-15. It omits the Linux-specific trap context and unrelated declarations.
+- scripts/ipa_preflight.py is scripts/ipa-preflight.py with return values added on 2026-12-15 for the bundle metadata and verified ARM64 slices.

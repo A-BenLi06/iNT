@@ -13,9 +13,9 @@ struct Native {
     std::exception_ptr failure;
     static thread_local Native* current;
 
-    Native(const Image& image, Bytes file, std::span<const std::string> args)
+    Native(const Image& image, Bytes file, std::span<const std::string> args, const Mounts& paths)
         : memory(image), process(memory), entry(image.entry), argc(args.size()) {
-        process.load(image, file, args);
+        process.load(image, file, args, paths);
     }
 
     static LONG CALLBACK onException(EXCEPTION_POINTERS* info) noexcept {
@@ -50,7 +50,7 @@ struct Native {
         n.memory.stackHigh = reinterpret_cast<uint64_t>(__builtin_frame_address(0));
         using Main = int (*)(int, uint64_t, uint64_t, uint64_t);
         auto main = reinterpret_cast<Main>(n.entry);
-        int status = main(int(n.argc), n.process.argv, n.process.envp, n.process.envp + 8);
+        int status = main(int(n.argc), n.process.argv, n.process.envp, n.process.apple);
         current = nullptr;
         return DWORD(status & 255);
     }
@@ -58,9 +58,9 @@ struct Native {
 thread_local Native* Native::current = nullptr;
 } // namespace
 
-int run(const Image& image, Bytes file, std::span<const std::string> args) {
+int run(const Image& image, Bytes file, std::span<const std::string> args, const Mounts& paths) {
     if (image.viaDyld) throw std::runtime_error("dyld startup requires the translated backend");
-    Native native(image, file, args);
+    Native native(image, file, args, paths);
     auto handler = AddVectoredExceptionHandler(1, Native::onException);
     winCheck(handler != nullptr, "install Darwin trap handler");
     auto thread = CreateThread(nullptr, image.stack, Native::start, &native,

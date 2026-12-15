@@ -65,15 +65,15 @@ public:
         check(uc_mem_write(uc, base, data, length));
     }
 
-    int execute(const Image& image, Bytes file, std::span<const std::string> args) {
-        process.load(image, file, args);
+    int execute(const Image& image, Bytes file, std::span<const std::string> args, const Mounts& paths) {
+        process.load(image, file, args, paths);
         set(UC_ARM64_REG_SP, process.sp);
         if (!image.viaDyld) {
             set(UC_ARM64_REG_LR, returnPC);
             set(UC_ARM64_REG_X0, args.size());
             set(UC_ARM64_REG_X1, process.argv);
             set(UC_ARM64_REG_X2, process.envp);
-            set(UC_ARM64_REG_X3, process.envp + 8);
+            set(UC_ARM64_REG_X3, process.apple);
         }
         uc_hook hook;
         check(uc_hook_add(uc, &hook, UC_HOOK_INTR, reinterpret_cast<void*>(onInterrupt), this, 1, 0));
@@ -88,7 +88,7 @@ public:
 };
 } // namespace
 
-int run(const Image& image, Bytes file, std::span<const std::string> args) {
-    return Engine{}.execute(image, file, args);
+int run(const Image& image, Bytes file, std::span<const std::string> args, const Mounts& paths) {
+    return Engine{}.execute(image, file, args, paths);
 }
 } // namespace iuwp
