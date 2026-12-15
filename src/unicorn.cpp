@@ -2,12 +2,77 @@
 #include <unicorn/unicorn.h>
 #include <exception>
 #include <chrono>
+#include <random>
 
 namespace iuwp {
 namespace {
 void check(uc_err result) {
     if (result != UC_ERR_OK) throw std::runtime_error(uc_strerror(result));
 }
+
+// A second CPU executes PAC instructions for the loader. Never reenter the
+// running guest CPU from a page fault. Both CPUs use the same per-process keys.
+class UnicornAuth final : public PointerAuth {
+    uc_engine* signer = nullptr;
+    std::array<uint64_t, 10> keys;
+    static constexpr uint64_t code = 0x10000;
+
+    uint64_t invoke(uint64_t value, unsigned key, uint64_t modifier, bool verify) {
+        if (key > 3) throw std::runtime_error("invalid PAC key");
+        check(uc_reg_write(signer, UC_ARM64_REG_X0, &value));
+        check(uc_reg_write(signer, UC_ARM64_REG_X1, &modifier));
+        auto pc = code + key * 4 + (verify ? 16 : 0);
+        check(uc_emu_start(signer, pc, pc + 4, 0, 0));
+        check(uc_reg_read(signer, UC_ARM64_REG_X0, &value));
+        return value;
+    }
+
+public:
+    void configure(uc_engine* cpu) const {
+        check(uc_ctl_set_cpu_model(cpu, UC_CPU_ARM64_MAX));
+        auto system = [cpu](unsigned op1, unsigned n, unsigned m, unsigned op2, uint64_t value,
+                            bool preserve = false) {
+            uc_arm64_cp_reg reg{n, m, 3, op1, op2, 0};
+            if (preserve) check(uc_reg_read(cpu, UC_ARM64_REG_CP_REG, &reg));
+            reg.val |= value;
+            check(uc_reg_write(cpu, UC_ARM64_REG_CP_REG, &reg));
+        };
+        // Non-secure AArch64 EL0 with pointer authentication enabled in
+        // SCR_EL3, HCR_EL2 and SCTLR_EL1. TCR_EL1 selects 48-bit addresses.
+        system(6, 1, 1, 0, (3ull << 16) | (1 << 10) | 1, true);
+        system(4, 1, 1, 0, (3ull << 40) | (1ull << 31), true);
+        system(0, 1, 0, 0, (3ull << 30) | (1 << 13) | (1 << 27), true);
+        system(0, 2, 0, 2, 16 | (16 << 16));
+        system(0, 1, 0, 2, 3 << 20, true);
+        for (unsigned i = 0; i < keys.size(); ++i)
+            system(0, 2, 1 + i / 4, i % 4, keys[i]);
+        uint64_t el0 = 0;
+        check(uc_reg_write(cpu, UC_ARM64_REG_PSTATE, &el0));
+    }
+    UnicornAuth() {
+        std::random_device random;
+        for (auto& key : keys) key = (uint64_t(random()) << 32) | random();
+        check(uc_open(UC_ARCH_ARM64, UC_MODE_ARM, &signer));
+        try {
+            configure(signer);
+            // PAC{IA,IB,DA,DB} X0,X1, then their AUT counterparts.
+            constexpr uint32_t instructions[] = {0xdac10020, 0xdac10420, 0xdac10820, 0xdac10c20,
+                                                 0xdac11020, 0xdac11420, 0xdac11820, 0xdac11c20};
+            check(uc_mem_map(signer, code, kPage, UC_PROT_READ | UC_PROT_EXEC));
+            check(uc_mem_write(signer, code, instructions, sizeof instructions));
+        } catch (...) {
+            uc_close(signer);
+            throw;
+        }
+    }
+    ~UnicornAuth() override { uc_close(signer); }
+    uint64_t sign(uint64_t value, unsigned key, uint64_t modifier) override {
+        return invoke(value, key, modifier, false);
+    }
+    uint64_t authenticate(uint64_t value, unsigned key, uint64_t modifier) override {
+        return invoke(value, key, modifier, true);
+    }
+};
 
 class Engine final : public Memory {
     uc_engine* uc;
@@ -79,6 +144,7 @@ public:
     }
 
     int execute(const Image& image, Bytes file, std::span<const std::string> args, const Mounts& paths) {
+        if (image.auth) static_cast<UnicornAuth&>(*image.auth).configure(uc);
         process.load(image, file, args, paths);
         uc_hook hook;
         check(uc_hook_add(uc, &hook, UC_HOOK_INTR, reinterpret_cast<void*>(onInterrupt), this, 1, 0));
@@ -110,6 +176,8 @@ public:
     }
 };
 } // namespace
+
+std::shared_ptr<PointerAuth> makeAuth() { return std::make_shared<UnicornAuth>(); }
 
 int run(const Image& image, Bytes file, std::span<const std::string> args, const Mounts& paths) {
     return Engine{}.execute(image, file, args, paths);

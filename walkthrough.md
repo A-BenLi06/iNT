@@ -85,3 +85,9 @@
 参照 ioswine 的 dsc.c 解析映像索引、路径别名、跨文件 __LINKEDIT 与重导出，复用 iDroid 的 Mach-O 解析和已有构造函数调度。命令行和 IPA 启动器可显式传入缓存。按地址去重，同一动态库的多个别名共享初始化状态。
 
 ./build.ps1 -Test -Arm64 -AppContainer 全部通过，ARM64 只核对 PE。14 项缓存测试覆盖了真实编译的 ARM64 库在合成缓存内的绑定与调用，主程序和 IPA 两种入口均返回预期值 20。./uwp/build.ps1 -Version 0.1.0.2 打包成功，未替换已注册的 0.1.0.1。
+
+## 2026-12-15 21:54:30 UTC+08:00
+
+复用 ioswine 的 PAC 鉴别值组合和 ARM64e 链式修复逻辑。核对 Unicorn 2.1.4 的 ARM 指针认证实现，在 x64 上给客体和加载器配置相同的每进程密钥。缺页回调在另一颗模拟 CPU 上执行签名。缓存 slide v5 与三种 ARM64e 链式格式均用客体槽位地址计算鉴别值，保留认证语义。
+
+./build.ps1 -Test -Arm64 -AppContainer 通过了 7 项运行时、6 项 IPA、15 项缓存及 3 项 AppContainer 测试。缓存样本验证 IA、DA、地址多样化与错误鉴别值。LLD 尚不能直接生成目标链表，因此测试脚本转换两处重定位，保留 Clang 生成的 PACIBSP、BLRAAZ、RETAB 指令，三种格式均返回 56。UWP 0.1.0.2 构建通过，未部署。未测试 Apple 原始 ARM64e 应用和 ARM64 真机。

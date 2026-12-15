@@ -50,6 +50,8 @@ int wmain(int argc, wchar_t** argv) {
         auto image = iuwp::parse(bytes, mode);
         if (cache) image.cache = std::make_shared<iuwp::SharedCache>(cache);
         if (dyld) iuwp::loadInterpreter(image, bytes, iuwp::readImage(dyld));
+        if (image.arm64e || cache) image.auth = iuwp::makeAuth();
+        if (cache) image.cache->auth = image.auth;
         std::vector<std::string> args;
         for (auto i = first; i < argc; ++i) args.push_back(utf8(argv[i]));
         iuwp::Mounts paths;

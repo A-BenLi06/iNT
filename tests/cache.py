@@ -42,8 +42,10 @@ class Cache(unittest.TestCase):
         self.sub = header(3, [(BASE + PAGE, 1, 0, 0, 1), (BASE + 2 * PAGE, 2, 1, 0x800, 3)], SUB_ID)
         struct.pack_into("<IIIIQHH", self.sub, 0x800, 5, PAGE, 2, 0, BASE, 0, 0)
         struct.pack_into("<QQ", self.sub, PAGE, (1 << 52) | 128, 64)
-        # This page needs PAC support and must be untouched until faulted in.
-        struct.pack_into("<Q", self.sub, PAGE * 2, 1 << 63)
+        # IA with address diversity and DA with a constant discriminator.
+        struct.pack_into("<QQ", self.sub, PAGE * 2,
+                         (1 << 63) | (1 << 52) | (1 << 50) | (0x1357 << 34) | 128,
+                         (1 << 63) | (1 << 51) | (0x2468 << 34) | 64)
 
     def launch(self, *args):
         self.path.write_bytes(self.main)
@@ -64,8 +66,13 @@ class Cache(unittest.TestCase):
 
     def test_auth_page(self):
         p = self.launch("pac")
-        self.assertEqual(p.returncode, 125)
-        self.assertIn(b"ARM64e PAC", p.stderr)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(Path(str(self.path) + ".01.data").read_bytes(), self.sub)
+
+    def test_deferred_bad_page(self):
+        struct.pack_into("<H", self.sub, 0x81a, PAGE - 4)
+        self.assertEqual(self.launch().returncode, 0)
+        self.assertIn(b"slide chain", self.launch("pac").stderr)
 
     def test_uuid(self):
         self.sub[0x58] ^= 1

@@ -22,10 +22,19 @@ struct Segment {
 };
 
 class SharedCache;
+struct PointerAuth {
+    virtual ~PointerAuth() = default;
+    virtual uint64_t sign(uint64_t value, unsigned key, uint64_t modifier) = 0;
+    virtual uint64_t authenticate(uint64_t value, unsigned key, uint64_t modifier) = 0;
+};
+std::shared_ptr<PointerAuth> makeAuth();
+
 struct Image {
     std::shared_ptr<SharedCache> cache;
+    std::shared_ptr<PointerAuth> auth;
+    bool arm64e = false;
     struct Code { uint64_t base, size; };
-    struct InitSection { uint64_t offset, length; bool relative; };
+    struct InitSection { uint64_t offset, length; bool relative; uint64_t address; };
     std::vector<Code> instructions;
     std::vector<InitSection> initSections;
     std::vector<uint64_t> initializers;
@@ -60,19 +69,19 @@ inline Image parse(Bytes file, LoadMode mode = LoadMode::direct, uint64_t slide 
     const bool linker = mode == LoadMode::linker;
     const bool cached = mode == LoadMode::cached;
     const bool library = mode == LoadMode::library || cached;
-    const bool external = linker || mode == LoadMode::dynamic;
     const auto filetype = linker ? a64::MH_DYLINKER : library ? a64::MH_DYLIB : a64::MH_EXECUTE;
     constexpr uint32_t encryption64 = 0x2c, dyldInfo = 0x22, chainedFixups = 0x80000034;
     if (file.size() < kHeaderSize) throw std::runtime_error("truncated Mach-O");
     auto h = parse_header(file.data());
     if (h.magic != kMagic64 || h.cputype != kCpuTypeArm64 || h.filetype != filetype ||
-        (h.cpusubtype & ioswine::CPU_SUBTYPE_MASK) > (external || cached ? 2u : 1u))
+        (h.cpusubtype & ioswine::CPU_SUBTYPE_MASK) > ioswine::CPU_SUBTYPE_ARM64E)
         throw std::runtime_error(linker ? "expected ARM64 MH_DYLINKER" : library ?
                                  "expected ARM64 MH_DYLIB" : "expected a thin ARM64 MH_EXECUTE");
     if (!commands_in_file(h.sizeofcmds, file.size()))
         throw std::runtime_error("truncated command table");
 
     Image result;
+    result.arm64e = (h.cpusubtype & ioswine::CPU_SUBTYPE_MASK) == ioswine::CPU_SUBTYPE_ARM64E;
     const auto* commands = file.data() + kHeaderSize;
     uint32_t pos = 0;
     uint64_t entryOffset = 0, mapped = 0;
@@ -112,7 +121,8 @@ inline Image parse(Bytes file, LoadMode mode = LoadMode::direct, uint64_t slide 
                         section.size > s.bytes - (start - origin) ||
                         section.size % (kind == 9 ? 8 : 4))
                         throw std::runtime_error("invalid initializer section");
-                    result.initSections.push_back({start, section.size, kind == 0x16});
+                    result.initSections.push_back({start, section.size, kind == 0x16,
+                                                   s.base + (start - origin)});
                 }
                 if (!(section.flags & (a64::S_ATTR_PURE_INSTRUCTIONS | a64::S_ATTR_SOME_INSTRUCTIONS))) continue;
                 auto base = section.addr + slide;
@@ -210,6 +220,7 @@ inline void loadInterpreter(Image& exe, std::vector<uint8_t>& file, Bytes interp
     auto last = exe.segments.back();
     auto slide = last.base + round_up(last.size) + kPage;
     auto dyld = parse(interpreter, LoadMode::linker, slide);
+    exe.arm64e |= dyld.arm64e;
     uint64_t total = exe.stack;
     for (auto& s : exe.segments) total += round_up(s.size);
     for (auto s : dyld.segments) {

@@ -2,6 +2,7 @@
 // Adapted from loader/dsc.c on 2026-12-15. Work on private page copies
 // rather than dereferencing addresses in the Linux host.
 #pragma once
+#include "pac.hpp"
 #include <cstdint>
 #include <cstring>
 #include <span>
@@ -24,7 +25,8 @@ struct Slide5 { uint32_t version, pageSize, count, pad; uint64_t valueAdd; };
 static_assert(sizeof(MapSlide) == 56 && sizeof(Subcache) == 56 &&
               sizeof(ImageInfo) == 32 && sizeof(Slide5) == 24);
 
-inline void rebase(std::span<uint8_t> page, uint16_t start, uint64_t valueAdd) {
+template<class Sign>
+void rebase(std::span<uint8_t> page, uint16_t start, uint64_t valueAdd, uint64_t address, Sign sign) {
     if (start == 0xffff) return;
     size_t offset = start;
     for (;;) {
@@ -32,10 +34,15 @@ inline void rebase(std::span<uint8_t> page, uint16_t start, uint64_t valueAdd) {
             throw std::runtime_error("invalid dyld cache slide chain");
         uint64_t raw;
         std::memcpy(&raw, page.data() + offset, sizeof raw);
-        if (raw >> 63) throw std::runtime_error("authenticated dyld cache pointer requires ARM64e PAC");
         uint64_t target = raw & 0x3ffffffffull;
         if (target > UINT64_MAX - valueAdd) throw std::runtime_error("dyld cache target overflow");
-        uint64_t value = (valueAdd + target) | (((raw >> 34) & 0xff) << 56);
+        uint64_t value = valueAdd + target;
+        if (raw >> 63) {
+            auto disc = discriminator(address + offset, uint16_t(raw >> 34), (raw >> 50) & 1);
+            value = sign(value, (raw >> 51) & 1 ? 2 : 0, disc);
+        } else {
+            value |= ((raw >> 34) & 0xff) << 56;
+        }
         std::memcpy(page.data() + offset, &value, sizeof value);
         auto next = (raw >> 52) & 0x7ff;
         if (!next) return;

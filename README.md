@@ -41,13 +41,17 @@ $LASTEXITCODE
 
 在 x64 上可执行 `./build/iuwp.exe --dyld ./build/linker-probe ./build/hello iUWP` 测试动态加载器入口。`--dyld` 显式指定 ARM64 MH_DYLINKER 文件，宿主映射到主程序上方，按 LC_UNIXTHREAD 设置 PC 并在栈上提供 KernelArgs。随测试构建的探针只检查启动约定并转交主程序，不做符号绑定。
 
-x64 命令行可加 `--cache <主缓存路径>`，子缓存按主文件声明的后缀从同一目录读取。客体可用 shared_region_check_np 查询起始地址，按需访问 16 KiB 页。当前只用合成的 ARM64 dyld_v1 双文件样本验证了映射与 slide v5 普通指针，遇到需认证的指针会报告错误。Apple 固件、dyld 与 libSystem 尚未实测。
+x64 命令行可加 `--cache <主缓存路径>`，子缓存按主文件声明的后缀从同一目录读取。客体可用 shared_region_check_np 查询起始地址，按需访问 16 KiB 页。已用合成的 ARM64 dyld_v1 双文件样本验证映射、slide v5 普通指针与带认证的代码和数据指针。Apple 固件、dyld 与 libSystem 尚未实测。
 
 使用 `./build.ps1 -Test -Arm64` 可额外交叉编译实验性的 `build/iuwp-arm64.exe`。在 Windows ARM64 上可将该文件、`hello`、`memory` 和 `ports` 放在 `build` 目录，执行 `python tests/arm64.py` 验证。脚本在 x64 上只检查 PE 类型。原生后端参考 [Megler 的 ARM64 异常分派](https://github.com/Computershik73/megler-w10m/blob/ad2bdf224ae2675acd364f791052a5f4926804bd/core/src/arm64/mg_patch_arm64.c)，仅用于本项目以 `-mno-red-zone` 构建的可信测试客体，共用宿主地址空间，不具备隔离或指令限额。
 
 加载器和客体 ABI 复用 [iDroid 源码及测试](third_party/idroid/README.md)。x64 原型使用 [Unicorn](https://github.com/unicorn-engine/unicorn/tree/2.1.4) 的动态翻译引擎，构建时从 Python 包取用 DLL，仓库不提交二进制文件。
 
 `./build/iuwp.exe ./build/ports` 在同一个客体任务内分配端口，通过 `mach_msg` 和标量 `mach_msg2` 传递内联消息，成功后输出 `ipc ok`。目前只处理无回复端口、无描述符的简单消息。队列满或空时立即返回超时，尚无阻塞调度和跨任务传递。
+
+## ARM64e 指针认证
+
+x64 翻译后端在启用缓存或加载 ARM64e 程序时使用 Unicorn 的 ARM64 MAX CPU 和每次启动生成的密钥。加载器与客体各有独立 CPU 实例，共用密钥和 48 位虚拟地址配置。支持 ARM64E、ARM64E_USERLAND 和 ARM64E_USERLAND24 链式修复。测试使用 Clang 编译的认证调用与返回指令，链表由测试脚本从 LLD 输出的 PTR_64 样本转换。此验证仅覆盖这些 ABI 样本。Windows ARM64 原生后端尚未支持 PAC。
 
 ## 导入测试 IPA
 
@@ -62,7 +66,7 @@ x64 命令行可加 `--cache <主缓存路径>`，子缓存按主文件声明的
 
 客体通过 `/App/` 只读访问包内文件，通过 `/Data/` 或相对路径访问按包标识区分的可写目录。支持基本的 open、read、write、lseek 和 close。当前导入工具直接启动桌面 x64 宿主，仅用于可信开发包，不提供系统级安全隔离。
 
-应用模式下可以加载包内的 ARM64 动态库。支持 `@executable_path`、`@loader_path`、主程序及当前库的 `@rpath`，按依赖顺序执行初始化器。支持经典 LC_DYLD_INFO 指针重定位与绑定、普通导出符号、重导出，以及 PTR_64 和 PTR_64_OFFSET 链式修复。暂不支持弱符号合并或 ARM64e 认证指针。切片选择和指针修复逻辑来自 [ioswine](third_party/ioswine/README.md)，命令结构复用 [x86Sim](third_party/x86sim/README.md)。
+应用模式下可以加载包内的 ARM64 动态库。支持 `@executable_path`、`@loader_path`、主程序及当前库的 `@rpath`，按依赖顺序执行初始化器。支持经典 LC_DYLD_INFO 指针重定位与绑定、普通导出符号、重导出，以及 PTR_64 和 PTR_64_OFFSET 链式修复。暂不支持弱符号合并。切片选择和指针修复逻辑来自 [ioswine](third_party/ioswine/README.md)，命令结构复用 [x86Sim](third_party/x86sim/README.md)。
 
 `tools/ipa.py run --cache <主缓存路径> <包标识>` 启用缓存依赖解析。未指定 `--dyld` 时，内置链接器按绝对安装名和路径别名查找库，读取跨文件的导出表，按库地址去重并执行初始化器。指定 `--dyld` 时由客体加载器处理依赖。可用 `.venv/Scripts/python tests/cache.py` 在测试构建后复测合成缓存。
 

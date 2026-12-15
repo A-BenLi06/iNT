@@ -48,6 +48,8 @@ if __name__ == "__main__":
                     "build/libcached.dylib"], cwd=ROOT, check=True)
     subprocess.run([*link, "-o", "build/chain", "-e", "_main", "build/import.o",
                     "tests/framework/add.tbd"], cwd=ROOT, check=True)
+    subprocess.run([*link, "-o", "build/pac-template", "-e", "_main", "build/arm64e.o",
+                    "tests/framework/add.tbd"], cwd=ROOT, check=True)
     subprocess.run([*link, "-dylib", "-o", "build/libinit.dylib", "-install_name",
                     "@rpath/libadd.dylib", "build/init.o"], cwd=ROOT, check=True)
     subprocess.run([*link, "-o", "build/start", "-e", "_main", "-rpath",

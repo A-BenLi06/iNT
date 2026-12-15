@@ -2,6 +2,7 @@ LIBRARY unicorn.dll
 EXPORTS
 uc_open
 uc_close
+uc_ctl
 uc_strerror
 uc_mem_map
 uc_mem_read

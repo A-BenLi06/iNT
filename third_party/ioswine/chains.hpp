@@ -1,8 +1,9 @@
 // MIT, Copyright (c) 2026 ioswine contributors. See LICENSE.
 // Derived from loader/macho.c macho_chained_fixup and fixup_chain, 2026-12-15.
-// Decode ordinary ARM64 pointers in bounded buffers. No arm64e PAC handling.
+// Decode in bounded buffers and use guest virtual addresses for PAC.
 #pragma once
 #include "fixups.hpp"
+#include "pac.hpp"
 #include <vector>
 
 namespace ioswine {
@@ -59,35 +60,57 @@ std::vector<uint64_t> imports(Stream blob, Resolve resolve) {
     return result;
 }
 
-inline void chain(std::span<uint8_t> page, size_t pos, uint16_t format,
-                  uint64_t base, uint64_t slide, const std::vector<uint64_t>& symbols,
-                  size_t& budget) {
+template<class Sign>
+void chain(std::span<uint8_t> page, size_t pos, uint16_t format, uint64_t pageAddress,
+           uint64_t base, uint64_t slide, const std::vector<uint64_t>& symbols,
+           size_t& budget, Sign sign) {
     for (;;) {
         if (!budget || pos > page.size() || page.size() - pos < 8)
             throw std::runtime_error("chained fixup exceeds page or budget");
         --budget;
         auto raw = load<uint64_t>(page, pos);
         uint64_t value;
-        if (raw >> 63) {
+        size_t next;
+        if (format == 1 || format == 9 || format == 12) {
+            const bool auth = raw >> 63, bind = (raw >> 62) & 1;
+            next = ((raw >> 51) & 0x7ff) * 8;
+            if (bind) {
+                auto index = raw & (format == 12 ? 0xffffff : 0xffff);
+                if (index >= symbols.size()) throw std::runtime_error("bad chained import index");
+                value = symbols[index];
+                if (value && !auth) value += int64_t(raw << 13) >> 45;
+            } else if (auth) {
+                value = base + uint32_t(raw);
+            } else {
+                value = (raw & 0x7ffffffffffull) + (format == 1 ? slide : base);
+                value |= ((raw >> 43) & 0xff) << 56;
+            }
+            if (auth && value) {
+                auto slot = pageAddress + pos;
+                auto disc = discriminator(slot, uint16_t(raw >> 32), (raw >> 48) & 1);
+                value = sign(slot, value, unsigned((raw >> 49) & 3), disc);
+            }
+        } else if (raw >> 63) {
+            next = ((raw >> 51) & 0xfff) * 4;
             auto index = raw & 0xffffff;
             if (index >= symbols.size()) throw std::runtime_error("bad chained import index");
             value = symbols[index];
             if (value) value += (raw >> 24) & 0xff;
         } else {
+            next = ((raw >> 51) & 0xfff) * 4;
             value = (raw & 0xfffffffffull) + (format == 2 ? slide : base);
             value |= ((raw >> 36) & 0xff) << 56;
         }
         std::memcpy(page.data() + pos, &value, sizeof value);
-        size_t next = ((raw >> 51) & 0xfff) * 4;
         if (!next) return;
         if (next < 8) throw std::runtime_error("overlapping chained fixup");
         pos += next;
     }
 }
 
-template<class Segments, class Resolve>
+template<class Segments, class Resolve, class Sign>
 void chained(Stream blob, std::span<uint8_t> file, const Segments& segments, uint64_t base,
-             uint64_t slide, size_t& budget, Resolve resolve) {
+             uint64_t slide, size_t& budget, Resolve resolve, Sign sign) {
     if (load<uint32_t>(blob, 0) || load<uint32_t>(blob, 24))
         throw std::runtime_error("unsupported chained fixup version");
     auto symbols = imports(blob, resolve);
@@ -105,7 +128,8 @@ void chained(Stream blob, std::span<uint8_t> file, const Segments& segments, uin
         auto format = load<uint16_t>(header, 6);
         auto pages = load<uint16_t>(header, 20);
         if (!(seg.protection & 2) || seg.base < base || seg.base - base != load<uint64_t>(header, 8) ||
-            (pageSize != 4096 && pageSize != 16384) || (format != 2 && format != 6))
+            (pageSize != 4096 && pageSize != 16384) ||
+            (format != 2 && format != 6 && format != 1 && format != 9 && format != 12))
             throw std::runtime_error("unsupported chained pointer format or segment");
         for (size_t page = 0; page < pages; ++page) {
             auto start = load<uint16_t>(header, 22 + page * 2);
@@ -115,7 +139,7 @@ void chained(Stream blob, std::span<uint8_t> file, const Segments& segments, uin
                 throw std::runtime_error("invalid chain page start");
             auto size = std::min<size_t>(pageSize, seg.bytes - pg);
             auto data = file.subspan(seg.offset + pg, size);
-            chain(data, start, format, base, slide, symbols, budget);
+            chain(data, start, format, seg.base + pg, base, slide, symbols, budget, sign);
         }
     }
 }

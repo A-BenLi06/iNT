@@ -62,7 +62,12 @@ struct Native {
 thread_local Native* Native::current = nullptr;
 } // namespace
 
+std::shared_ptr<PointerAuth> makeAuth() {
+    throw std::runtime_error("ARM64e PAC requires the translated backend");
+}
+
 int run(const Image& image, Bytes file, std::span<const std::string> args, const Mounts& paths) {
+    if (image.arm64e || image.auth) throw std::runtime_error("native ARM64e unsupported");
     if (image.viaDyld || image.cache)
         throw std::runtime_error("dyld startup and shared caches require the translated backend");
     Native native(image, file, args, paths);

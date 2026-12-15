@@ -42,6 +42,8 @@ class BundleLinker {
     std::deque<Module> modules;
     std::map<fs::path, size_t> indices;
     std::map<uint64_t, size_t> cachedIndices;
+    struct Signature { unsigned key; uint64_t disc; };
+    std::map<uint64_t, Signature> signedInitializers;
     fs::path root;
     uint64_t next = 0, budget = maxMapped;
     size_t remainingFixups = 1000000;
@@ -154,9 +156,14 @@ class BundleLinker {
         for (auto index : m.children) initializers(modules[index], order);
         for (auto section : m.image.initSections) {
             auto data = range(m.bytes, section.offset, section.length);
+            auto slot = section.address;
             while (!data.empty()) {
                 auto addr = section.relative ? m.image.header + field<uint32_t>(data.data())
                                              : field<uint64_t>(data.data());
+                if (auto it = signedInitializers.find(slot); it != signedInitializers.end()) {
+                    auto [key, disc] = it->second;
+                    addr = modules.front().image.auth->authenticate(addr, key, disc);
+                }
                 auto code = [addr](auto s) { return addr >= s.base && addr + 4 <= s.base + s.size; };
                 auto& text = m.image.instructions;
                 if (addr > guest_hi() || addr % 4 || !std::any_of(text.begin(), text.end(), code))
@@ -164,6 +171,7 @@ class BundleLinker {
                 if (order.size() >= 16384) throw std::runtime_error("too many initializers");
                 order.push_back(addr);
                 data = data.subspan(section.relative ? 4 : 8);
+                slot += section.relative ? 4 : 8;
             }
         }
     }
@@ -171,6 +179,8 @@ class BundleLinker {
     void link(Module& m) {
         using ioswine::Action;
         auto info = m.image.info;
+        auto& auth = modules.front().image.auth;
+        if (m.image.arm64e && !auth) auth = makeAuth();
         if (info.weak_bind_size) throw std::runtime_error("weak coalescing requires dyld");
         auto resolve = [&](int ordinal, std::string_view name, bool weak) {
             auto& target = ordinal == 0 ? m : dependency(m, ordinal);
@@ -184,8 +194,15 @@ class BundleLinker {
             if (info.rebase_size || info.bind_size || info.lazy_bind_size)
                 throw std::runtime_error("mixed classic and chained fixups");
             auto blob = range(m.bytes, chains.dataoff, chains.datasize);
+            auto sign = [&](uint64_t slot, uint64_t value, unsigned key, uint64_t disc) {
+                if (!auth) auth = makeAuth();
+                for (auto s : m.image.initSections)
+                    if (!s.relative && slot >= s.address && slot - s.address < s.length)
+                        signedInitializers[slot] = {key, disc};
+                return auth->sign(value, key, disc);
+            };
             ioswine::chained(blob, m.bytes, m.image.byOrdinal, m.image.header, m.slide,
-                             remainingFixups, resolve);
+                             remainingFixups, resolve, sign);
             return;
         }
         auto apply = [&](uint32_t start, uint32_t size, Action action) {

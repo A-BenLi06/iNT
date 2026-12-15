@@ -104,7 +104,7 @@ class SharedCache {
             if (rebase && m.slideSize) {
                 std::array<uint8_t, kPage> page;
                 unsigned prot;
-                if (!readPage(round_down(address), 1, page, prot))
+                if (!readPage(round_down(address), 1, page, prot, true))
                     throw std::runtime_error("cannot load cached initializer");
                 count = std::min(count, page.size() - off % kPage);
                 std::memcpy(dest.data(), page.data() + off % kPage, count);
@@ -145,6 +145,7 @@ class SharedCache {
     }
 
 public:
+    std::shared_ptr<PointerAuth> auth;
     explicit SharedCache(const std::filesystem::path& path) {
         using namespace ioswine::dsc;
         auto& main = files.emplace_back(path);
@@ -217,7 +218,7 @@ public:
         return address < limit && address + length > first;
     }
     bool readPage(uint64_t address, unsigned access, std::span<uint8_t, kPage> page,
-                  unsigned& protection) {
+                  unsigned& protection, bool initializerCopy = false) {
         auto mapping = find(address);
         if (!mapping || address % kPage) return false;
         auto& m = mapping->table;
@@ -228,7 +229,12 @@ public:
         auto index = relative / kPage;
         if (index < mapping->slide.count) {
             auto start = mapping->file->get<uint16_t>(m.slideOffset + sizeof(mapping->slide) + index * 2);
-            ioswine::dsc::rebase(page, start, mapping->slide.valueAdd);
+            ioswine::dsc::rebase(page, start, mapping->slide.valueAdd, address,
+                [&](uint64_t target, unsigned key, uint64_t disc) {
+                    if (!auth) throw std::runtime_error("cache requires ARM64e PAC");
+                    auto signedValue = auth->sign(target, key, disc);
+                    return initializerCopy ? auth->authenticate(signedValue, key, disc) : signedValue;
+                });
         }
         return true;
     }
