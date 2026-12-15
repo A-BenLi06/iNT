@@ -16,7 +16,9 @@ $LASTEXITCODE
 
 可选的 `-AppContainer` 在 Windows 创建临时无附加能力的容器配置，复制测试程序并仅向该容器授予副本的读取和执行权限。它检查每个进程的 AppContainer 令牌、退出码和两个输出流，结束后清理配置和副本。该测试覆盖了 Win32 宿主在 AppContainer 下的行为，完整 UWP 包的部署和生命周期还需另行验证。
 
-当前入口直接调用 `LC_MAIN`，只适用于可信、无动态绑定依赖的 ARM64 测试程序。支持参数、标准输出和错误输出、退出、初始进程 ID，以及 16 KiB 匿名私有内存的映射、保护与释放。x64 宿主执行预算为 1,000 万条指令或 5 秒，宿主错误返回 125。未接入 Apple 固件、dyld、libSystem、图形框架或 IPA 安装，尚未验证 Windows ARM64 真机和完整 UWP 部署。
+默认直接调用 `LC_MAIN`，只适用于可信、无动态绑定依赖的 ARM64 测试程序。支持参数、标准输出和错误输出、退出、初始进程 ID，以及 16 KiB 匿名私有内存的映射、保护与释放。x64 宿主执行预算为 1,000 万条指令或 5 秒，宿主错误返回 125。未验证 Apple 固件、系统库、图形框架、Windows ARM64 真机和完整 UWP 部署。
+
+在 x64 上可执行 `./build/iuwp.exe --dyld ./build/linker-probe ./build/hello iUWP` 测试动态加载器入口。`--dyld` 显式指定 ARM64 MH_DYLINKER 文件，宿主映射到主程序上方，按 LC_UNIXTHREAD 设置 PC 并在栈上提供 KernelArgs。随测试构建的探针只检查启动约定并转交主程序，不做符号绑定。尚未加载 Apple 的共享缓存，不能据此认定 Apple dyld 或 libSystem 已经可用。
 
 使用 `./build.ps1 -Test -Arm64` 可额外交叉编译实验性的 `build/iuwp-arm64.exe`。在 Windows ARM64 上可将该文件、`hello`、`memory` 和 `ports` 放在 `build` 目录，执行 `python tests/arm64.py` 验证。脚本在 x64 上只检查 PE 类型。原生后端参考 [Megler 的 ARM64 异常分派](https://github.com/Computershik73/megler-w10m/blob/ad2bdf224ae2675acd364f791052a5f4926804bd/core/src/arm64/mg_patch_arm64.c)，仅用于本项目以 `-mno-red-zone` 构建的可信测试客体，共用宿主地址空间，不具备隔离或指令限额。
 

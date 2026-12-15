@@ -68,11 +68,13 @@ public:
     int execute(const Image& image, Bytes file, std::span<const std::string> args) {
         process.load(image, file, args);
         set(UC_ARM64_REG_SP, process.sp);
-        set(UC_ARM64_REG_LR, returnPC);
-        set(UC_ARM64_REG_X0, args.size());
-        set(UC_ARM64_REG_X1, process.argv);
-        set(UC_ARM64_REG_X2, process.envp);
-        set(UC_ARM64_REG_X3, process.envp + 8);
+        if (!image.viaDyld) {
+            set(UC_ARM64_REG_LR, returnPC);
+            set(UC_ARM64_REG_X0, args.size());
+            set(UC_ARM64_REG_X1, process.argv);
+            set(UC_ARM64_REG_X2, process.envp);
+            set(UC_ARM64_REG_X3, process.envp + 8);
+        }
         uc_hook hook;
         check(uc_hook_add(uc, &hook, UC_HOOK_INTR, reinterpret_cast<void*>(onInterrupt), this, 1, 0));
         auto result = uc_emu_start(uc, image.entry, returnPC, 5000000, 10000000);

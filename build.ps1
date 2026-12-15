@@ -31,6 +31,8 @@ try {
         Invoke-BuildTool $zig build-exe "build/$name.o" -target aarch64-ios "-L$packages/ziglang/lib/libc/darwin" -fentry=_main -fno-compiler-rt "-femit-bin=build/$name"
     }
     if ($Test) {
+        Invoke-BuildTool $zig cc -target aarch64-ios -c tests/linker.s -o build/linker.o
+        Invoke-BuildTool .venv/Scripts/python.exe tests/linker.py
         Invoke-BuildTool $zig c++ -std=c++20 -O2 third_party/idroid/tests/host/machotest.cpp -o build/machotest.exe
         Invoke-BuildTool ./build/machotest.exe
         Invoke-BuildTool $zig c++ -std=c++20 -O2 -Wall -Wextra -Isrc -Ithird_party/idroid tests/native_memory.cpp -o build/native-memory.exe

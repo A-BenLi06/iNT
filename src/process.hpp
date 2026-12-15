@@ -130,13 +130,25 @@ public:
             memory.write(sp -= n, data, n);
             return sp;
         };
-        std::vector<uint64_t> pointers;
+        std::vector<uint64_t> pointers{image.header, args.size()};
         for (auto& arg : args) pointers.push_back(push(arg.c_str(), arg.size() + 1));
-        pointers.resize(args.size() + 3); // argv terminator, empty envp and apple vectors
-        sp &= ~uint64_t(7);
-        argv = push(pointers.data(), pointers.size() * sizeof(uint64_t));
-        envp = argv + (args.size() + 1) * sizeof(uint64_t);
+        pointers.push_back(0);
+        pointers.push_back(0); // empty envp
+        if (image.viaDyld && !args.empty()) {
+            auto path = "executable_path=" + args.front();
+            pointers.push_back(push(path.c_str(), path.size() + 1));
+            char stack[128];
+            std::snprintf(stack, sizeof stack, "main_stack=0x%llx,0x%llx,0x%llx,0x0",
+                          (unsigned long long)guest_hi(), (unsigned long long)image.stack,
+                          (unsigned long long)bottom);
+            pointers.push_back(push(stack, std::strlen(stack) + 1));
+        }
+        pointers.push_back(0);
+        if (pointers.size() % 2) pointers.push_back(0);
         sp &= ~uint64_t(15);
+        push(pointers.data(), pointers.size() * sizeof(uint64_t));
+        argv = sp + 16;
+        envp = argv + (args.size() + 1) * sizeof(uint64_t);
     }
 
     Result syscall(int32_t number, Args a) {

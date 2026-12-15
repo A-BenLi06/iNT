@@ -27,6 +27,26 @@ class Runtime(unittest.TestCase):
         p = run("ports")
         self.assertEqual((p.returncode, p.stdout, p.stderr), (0, b"ipc ok\n", b""))
 
+    def test_dylinker_startup(self):
+        def launch(linker):
+            return subprocess.run([BUILD / "iuwp.exe", "--dyld", linker, BUILD / "hello", "via stack"],
+                                  capture_output=True, timeout=10)
+
+        p = launch(BUILD / "linker-probe")
+        self.assertEqual((p.returncode, p.stdout, p.stderr),
+                         (42, b"Hello from ARM64 iOS!\nvia stack\n", b""))
+        p = launch(BUILD / "hello")
+        self.assertEqual(p.returncode, 125)
+        self.assertIn(b"MH_DYLINKER", p.stderr)
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "bad-linker"
+            bad = bytearray((BUILD / "linker-probe").read_bytes())
+            struct.pack_into("<I", bad, 32 + 152 + 12, 0)
+            path.write_bytes(bad)
+            p = launch(path)
+            self.assertEqual(p.returncode, 125)
+            self.assertIn(b"ARM_THREAD_STATE64", p.stderr)
+
     def test_faults(self):
         for image, arg, error in [
             ("memory", "protect", b"UC_ERR_WRITE_PROT"),

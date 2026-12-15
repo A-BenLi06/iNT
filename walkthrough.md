@@ -35,3 +35,9 @@
 增加 Windows ARM64 原生测试后端。参考 Megler 的 ARM64 异常路径，校验 Mach-O 指令节，记录 Darwin SVC 位置并交给已有系统调用分派处理。原生测试使用专用 Windows 线程，客体编译关闭红区。该后端只面向自有可信程序。
 
 首次跨区映射测试发现多块独立预留区无法一次提交，改为按 Windows 分配粒度分别提交、保护和释放。执行 `./build.ps1 -Test -Arm64 -AppContainer` 通过，x64 上实际测试了原生地址映射、调用位置、权限及回收，并验证 Windows ARM64 PE 架构。当前无 ARM64 主机，原生执行测试明确跳过，保留 tests/arm64.py 用于真机验收。
+
+## 2026-12-15 21:11:07 UTC+08:00
+
+参考 iDroid kernel/loader.cpp 的启动流程，为 x64 增加显式指定 MH_DYLINKER、地址滑动、ARM_THREAD_STATE64 和 KernelArgs 栈。主程序和加载器分别解析并检查地址范围。使用独立的 ARM64 汇编探针解析启动栈和主程序的 LC_MAIN，避免用宿主直接调用 main 代替这一步。
+
+`./build.ps1 -Test -Arm64 -AppContainer` 通过 6 组端到端测试及原有映射和容器检查。加载器探针正确传递参数，主程序返回 42，错误文件类型和无效线程状态均被拒绝。尚无 Apple 固件实测结果，探针没有实现动态链接功能。

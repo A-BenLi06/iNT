@@ -5,6 +5,7 @@
 #include <cstring>
 #include <span>
 #include <stdexcept>
+#include <string>
 #include <vector>
 
 namespace iuwp {
@@ -21,6 +22,9 @@ struct Image {
     struct Code { uint64_t base, size; };
     std::vector<Code> instructions;
     std::vector<Segment> segments;
+    std::string interpreter;
+    uint64_t header = 0;
+    bool viaDyld = false;
     uint64_t entry = 0;
     uint64_t stack = 1 << 20;
 };
@@ -32,15 +36,19 @@ T field(const uint8_t* p) {
     return value;
 }
 
-inline Image parse(Bytes file) {
+enum class LoadMode { direct, dynamic, linker };
+
+inline Image parse(Bytes file, LoadMode mode = LoadMode::direct, uint64_t slide = 0) {
     using namespace idroid::macho;
-    constexpr uint32_t execute = 2, segment64 = 0x19, mainCommand = 0x80000028;
+    constexpr uint32_t execute = 2, dyLinker = 7, segment64 = 0x19, mainCommand = 0x80000028;
+    constexpr uint32_t unixThread = 5, loadDylinker = 0xe;
+    const bool linker = mode == LoadMode::linker;
     constexpr uint32_t encryption64 = 0x2c, dyldInfo = 0x22, chainedFixups = 0x80000034;
     if (file.size() < kHeaderSize) throw std::runtime_error("truncated Mach-O");
     auto h = parse_header(file.data());
-    if (h.magic != kMagic64 || h.cputype != kCpuTypeArm64 || h.filetype != execute ||
-        (h.cpusubtype & 0xffffff) > 1)
-        throw std::runtime_error("expected a thin ARM64 MH_EXECUTE");
+    if (h.magic != kMagic64 || h.cputype != kCpuTypeArm64 || h.filetype != (linker ? dyLinker : execute) ||
+        (h.cpusubtype & 0xffffff) > (mode == LoadMode::direct ? 1u : 2u))
+        throw std::runtime_error(linker ? "expected ARM64 MH_DYLINKER" : "expected a thin ARM64 MH_EXECUTE");
     if (!commands_in_file(h.sizeofcmds, file.size()))
         throw std::runtime_error("truncated command table");
 
@@ -60,7 +68,9 @@ inline Image parse(Bytes file) {
                 throw std::runtime_error("invalid segment command");
             Segment s{field<uint64_t>(p + 24), field<uint64_t>(p + 32),
                       field<uint64_t>(p + 40), field<uint64_t>(p + 48), field<uint32_t>(p + 60)};
-            if (!s.base && !s.bytes && !s.protection && s.size <= kGuestLo) continue;
+            if (!linker && !s.base && !s.bytes && !s.protection && s.size <= kGuestLo) continue;
+            if (s.base > UINT64_MAX - slide) throw std::runtime_error("segment slide overflow");
+            s.base += slide;
             if (s.base < kGuestLo || s.base % kPage || s.base >= guest_hi() ||
                 !s.size || s.size > guest_hi() - s.base || s.bytes > s.size ||
                 s.offset > file.size() || s.bytes > file.size() - s.offset ||
@@ -73,7 +83,7 @@ inline Image parse(Bytes file) {
                 const auto* section = p + off;
                 constexpr unsigned instructionFlags = 0x80000000u | 0x400;
                 if (!(field<uint32_t>(section + 64) & instructionFlags)) continue;
-                auto base = field<uint64_t>(section + 32);
+                auto base = field<uint64_t>(section + 32) + slide;
                 auto length = field<uint64_t>(section + 40);
                 if (!(s.protection & 4) || base % 4 || base < s.base ||
                     base - s.base > s.bytes || length > s.bytes - (base - s.base))
@@ -81,7 +91,21 @@ inline Image parse(Bytes file) {
                 result.instructions.push_back({base, length});
             }
             result.segments.push_back(s);
-        } else if (type == mainCommand) {
+        } else if (type == loadDylinker) {
+            if (linker || !result.interpreter.empty() || size < 16)
+                throw std::runtime_error("invalid LC_LOAD_DYLINKER");
+            auto start = field<uint32_t>(p + 8);
+            if (start < 12 || start >= size || !p[start] || !std::memchr(p + start, 0, size - start))
+                throw std::runtime_error("invalid interpreter name");
+            result.interpreter = reinterpret_cast<const char*>(p + start);
+        } else if (type == unixThread && linker) {
+            if (foundMain || size < 288 || field<uint32_t>(p + 8) != 6 ||
+                field<uint32_t>(p + 12) != 68) throw std::runtime_error("invalid ARM_THREAD_STATE64");
+            foundMain = true;
+            auto pc = field<uint64_t>(p + 16 + 32 * 8);
+            if (pc > UINT64_MAX - slide) throw std::runtime_error("entry slide overflow");
+            entryOffset = pc + slide;
+        } else if (type == mainCommand && !linker) {
             if (size != 24 || foundMain) throw std::runtime_error("invalid LC_MAIN");
             foundMain = true;
             entryOffset = field<uint64_t>(p + 8);
@@ -93,10 +117,13 @@ inline Image parse(Bytes file) {
             throw std::runtime_error("invalid or encrypted image");
         } else if ((type & 0x7fffffff) == dyldInfo) {
             if (size < 48) throw std::runtime_error("truncated dyld info");
-            for (int offset : {12, 20, 28, 36})
-                if (field<uint32_t>(p + offset)) throw std::runtime_error("dyld required");
-        } else if (type == chainedFixups && (size < 16 || field<uint32_t>(p + 12))) {
-            throw std::runtime_error("dyld chained fixups required");
+            if (mode == LoadMode::direct)
+                for (int offset : {12, 20, 28, 36})
+                    if (field<uint32_t>(p + offset)) throw std::runtime_error("dyld required");
+        } else if (type == chainedFixups) {
+            if (size < 16) throw std::runtime_error("truncated chained fixups");
+            if (mode == LoadMode::direct && field<uint32_t>(p + 12))
+                throw std::runtime_error("dyld chained fixups required");
         }
     }
     if (pos != h.sizeofcmds || !foundMain || entryOffset % 4 ||
@@ -108,13 +135,39 @@ inline Image parse(Bytes file) {
     for (auto s : result.segments) {
         if (s.base < end) throw std::runtime_error("overlapping segments");
         end = s.base + round_up(s.size);
-        if ((s.protection & 4) && entryOffset >= s.offset && s.bytes >= 4 &&
-            entryOffset - s.offset <= s.bytes - 4) {
+        if (!s.offset && s.bytes >= kHeaderSize + uint64_t(h.sizeofcmds) && (s.protection & 1)) {
+            if (result.header) throw std::runtime_error("ambiguous Mach-O header");
+            result.header = s.base;
+        }
+        auto origin = linker ? s.base : s.offset;
+        if ((s.protection & 4) && entryOffset >= origin && s.bytes >= 4 &&
+            entryOffset - origin <= s.bytes - 4) {
             if (result.entry) throw std::runtime_error("ambiguous entry");
-            result.entry = s.base + (entryOffset - s.offset);
+            result.entry = s.base + (entryOffset - origin);
         }
     }
     if (!result.entry) throw std::runtime_error("entry outside executable segment");
+    if (!result.header || (linker && result.entry < result.header + kHeaderSize + h.sizeofcmds))
+        throw std::runtime_error("missing Mach-O header or invalid linker entry");
     return result;
+}
+
+inline void loadInterpreter(Image& exe, std::vector<uint8_t>& file, Bytes interpreter) {
+    if (exe.interpreter.empty()) throw std::runtime_error("no LC_LOAD_DYLINKER");
+    auto last = exe.segments.back();
+    auto slide = last.base + round_up(last.size) + kPage;
+    auto dyld = parse(interpreter, LoadMode::linker, slide);
+    uint64_t total = exe.stack;
+    for (auto& s : exe.segments) total += round_up(s.size);
+    for (auto s : dyld.segments) {
+        total += round_up(s.size);
+        if (total > maxMapped || s.base + round_up(s.size) > guest_hi() - exe.stack)
+            throw std::runtime_error("interpreter exceeds address space");
+        s.offset += file.size();
+        exe.segments.push_back(s);
+    }
+    file.insert(file.end(), interpreter.begin(), interpreter.end());
+    exe.entry = dyld.entry;
+    exe.viaDyld = true;
 }
 } // namespace iuwp
