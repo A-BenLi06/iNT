@@ -18,6 +18,8 @@ struct Segment {
 };
 
 struct Image {
+    struct Code { uint64_t base, size; };
+    std::vector<Code> instructions;
     std::vector<Segment> segments;
     uint64_t entry = 0;
     uint64_t stack = 1 << 20;
@@ -67,6 +69,17 @@ inline Image parse(Bytes file) {
                 throw std::runtime_error("invalid segment range or protection");
             mapped += round_up(s.size);
             if (mapped > maxMapped) throw std::runtime_error("image exceeds memory budget");
+            for (uint32_t off = 72; off < size; off += 80) {
+                const auto* section = p + off;
+                constexpr unsigned instructionFlags = 0x80000000u | 0x400;
+                if (!(field<uint32_t>(section + 64) & instructionFlags)) continue;
+                auto base = field<uint64_t>(section + 32);
+                auto length = field<uint64_t>(section + 40);
+                if (!(s.protection & 4) || base % 4 || base < s.base ||
+                    base - s.base > s.bytes || length > s.bytes - (base - s.base))
+                    throw std::runtime_error("invalid instruction section");
+                result.instructions.push_back({base, length});
+            }
             result.segments.push_back(s);
         } else if (type == mainCommand) {
             if (size != 24 || foundMain) throw std::runtime_error("invalid LC_MAIN");

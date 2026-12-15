@@ -60,6 +60,7 @@ class Runtime(unittest.TestCase):
                 (36, "I", 0, b"load command"),
                 (text + 40, "Q", 2**64 - 1, b"segment range"),
                 (text + 60, "I", 7, b"protection"),
+                (text + 72 + 40, "Q", 2**64 - 1, b"instruction section"),
                 (data + 24, "Q", 0x100000000, b"overlapping"),
                 (commands[0x80000028] + 8, "Q", 0x4000, b"entry outside"),
                 (commands[0x80000022] + 20, "I", 1, b"dyld required"),

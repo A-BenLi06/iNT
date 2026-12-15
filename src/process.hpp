@@ -20,6 +20,7 @@ public:
     virtual void protect(uint64_t base, uint64_t length, unsigned prot) = 0;
     virtual void read(uint64_t base, void* data, size_t length) = 0;
     virtual void write(uint64_t base, const void* data, size_t length) = 0;
+    virtual bool onStack(uint64_t, uint64_t) const { return false; }
     virtual ~Memory() = default;
 };
 
@@ -40,6 +41,7 @@ class Process {
     }
 
     bool accessible(uint64_t addr, uint64_t length, unsigned prot, bool anonymous = false) const {
+        if (!anonymous && memory.onStack(addr, length)) return true;
         if (addr >= guest_hi() || length > guest_hi() - addr) return false;
         for (auto p = round_down(addr); p < addr + length; p += kPage) {
             auto it = pages.find(p);

@@ -1,6 +1,6 @@
 #requires -Version 7.0
 [CmdletBinding()]
-param([switch]$Test, [switch]$AppContainer)
+param([switch]$Test, [switch]$AppContainer, [switch]$Arm64)
 $ErrorActionPreference = 'Stop'
 Push-Location $PSScriptRoot
 try {
@@ -22,15 +22,23 @@ try {
     Copy-Item "$unicorn/lib/unicorn.dll" build/
     Invoke-BuildTool $zig dlltool -m i386:x86-64 -d src/unicorn.def -l build/unicorn.lib
     Invoke-BuildTool $zig c++ -std=c++20 -O2 -Wall -Wextra -Ithird_party/idroid "-I$unicorn/include" src/main.cpp src/unicorn.cpp build/unicorn.lib -o build/iuwp.exe
+    if ($Arm64) {
+        Invoke-BuildTool $zig c++ -target aarch64-windows-gnu -std=c++20 -O2 -Wall -Wextra -Ithird_party/idroid src/main.cpp src/native.cpp -o build/iuwp-arm64.exe
+    }
     foreach ($source in Get-ChildItem tests/guest/*.c) {
         $name = $source.BaseName
-        Invoke-BuildTool $zig cc -target aarch64-ios -c -O2 -ffreestanding -fno-stack-protector $source.FullName -o "build/$name.o"
+        Invoke-BuildTool $zig cc -target aarch64-ios -c -O2 -ffreestanding -mno-red-zone -fno-stack-protector $source.FullName -o "build/$name.o"
         Invoke-BuildTool $zig build-exe "build/$name.o" -target aarch64-ios "-L$packages/ziglang/lib/libc/darwin" -fentry=_main -fno-compiler-rt "-femit-bin=build/$name"
     }
     if ($Test) {
         Invoke-BuildTool $zig c++ -std=c++20 -O2 third_party/idroid/tests/host/machotest.cpp -o build/machotest.exe
         Invoke-BuildTool ./build/machotest.exe
+        Invoke-BuildTool $zig c++ -std=c++20 -O2 -Wall -Wextra -Isrc -Ithird_party/idroid tests/native_memory.cpp -o build/native-memory.exe
+        Invoke-BuildTool ./build/native-memory.exe
         Invoke-BuildTool .venv/Scripts/python.exe tests/runtime.py
+        if ($Arm64) {
+            Invoke-BuildTool .venv/Scripts/python.exe tests/arm64.py
+        }
     }
     if ($AppContainer) {
         Invoke-BuildTool .venv/Scripts/python.exe tests/appcontainer.py

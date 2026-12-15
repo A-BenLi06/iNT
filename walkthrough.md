@@ -29,3 +29,9 @@
 用 Windows AppContainer 复测 x64 动态翻译、内存和端口。测试创建独立临时配置，仅授权读取和执行临时文件副本，显式限制继承的句柄为三个标准流。通过 TokenIsAppContainer 核验运行环境，完成后删除测试配置。
 
 `./build.ps1 -Test -AppContainer` 通过。hello、memory、ports 在容器内分别返回 42、17、0，标准输出和错误流均符合预期。测试结束后没有遗留测试配置目录。尚未测试完整 UWP 包。
+
+## 2026-12-15 21:08:06 UTC+08:00
+
+增加 Windows ARM64 原生测试后端。参考 Megler 的 ARM64 异常路径，校验 Mach-O 指令节，记录 Darwin SVC 位置并交给已有系统调用分派处理。原生测试使用专用 Windows 线程，客体编译关闭红区。该后端只面向自有可信程序。
+
+首次跨区映射测试发现多块独立预留区无法一次提交，改为按 Windows 分配粒度分别提交、保护和释放。执行 `./build.ps1 -Test -Arm64 -AppContainer` 通过，x64 上实际测试了原生地址映射、调用位置、权限及回收，并验证 Windows ARM64 PE 架构。当前无 ARM64 主机，原生执行测试明确跳过，保留 tests/arm64.py 用于真机验收。
