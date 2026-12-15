@@ -1,0 +1,174 @@
+#pragma once
+#include "kernel/gen/trap_names.inc"
+#include "kernel/ipc_types.h"
+#include <array>
+#include <cstring>
+#include <deque>
+#include <map>
+#include <vector>
+
+namespace iuwp {
+using Args = std::array<uint64_t, 8>;
+
+class Ports {
+    struct Port {
+        uint32_t sends = 0;
+        std::deque<std::vector<uint8_t>> queue;
+    };
+    struct Header {
+        uint32_t bits, size, remote, local, voucher, id;
+    };
+    static_assert(sizeof(Header) == 24);
+    std::map<uint32_t, Port> ports;
+    uint32_t next = 0x503;
+    size_t queued = 0;
+    enum : uint32_t {
+        success = 0, invalidAddress = 1, invalidArgument = 4, shortage = 6,
+        invalidName = 15, invalidRight = 17, unsupported = 46,
+        moveSend = 17, copySend = 19, makeSend = 20
+    };
+
+    uint32_t create() {
+        if (ports.size() >= 4096 || next > UINT32_MAX - 256) return 0;
+        auto name = next;
+        next += 256;
+        ports.try_emplace(name);
+        return name;
+    }
+
+    template<class Guest>
+    uint32_t send(Guest& guest, const idroid::ipc::MsgArgs& m) {
+        using namespace idroid::ipc;
+        if (m.send_size < sizeof(Header) || m.send_size % 4 || m.send_size > 65536)
+            return MACH_SEND_INVALID_DATA;
+        if (m.local || m.voucher || m.bits > 255) return MACH_SEND_INVALID_HEADER;
+        auto it = ports.find(m.remote);
+        if (it == ports.end()) return MACH_SEND_INVALID_DEST;
+        auto& port = it->second;
+        if (m.bits != makeSend && ((m.bits != copySend && m.bits != moveSend) || !port.sends))
+            return MACH_SEND_INVALID_RIGHT;
+        if (port.queue.size() >= 5 || queued + m.send_size > (4u << 20))
+            return MACH_SEND_TIMED_OUT;
+        std::vector<uint8_t> bytes(m.send_size);
+        if (!guest.copyIn(m.buf, bytes.data(), bytes.size())) return MACH_SEND_INVALID_DATA;
+        // Delivery swaps destination and reply fields. These inline messages have no reply.
+        Header delivered{moveSend << 8, m.send_size, 0, m.remote, 0, m.id};
+        std::memcpy(bytes.data(), &delivered, sizeof delivered);
+        port.queue.push_back(std::move(bytes));
+        queued += m.send_size;
+        if (m.bits == moveSend) --port.sends;
+        return success;
+    }
+
+    template<class Guest>
+    uint32_t receive(Guest& guest, const idroid::ipc::MsgArgs& m) {
+        using namespace idroid::ipc;
+        auto it = ports.find(m.rcv_name);
+        if (it == ports.end()) return MACH_RCV_INVALID_NAME;
+        auto& q = it->second.queue;
+        if (q.empty()) return MACH_RCV_TIMED_OUT;
+        auto& bytes = q.front();
+        constexpr uint32_t trailer[] = {0, 8};
+        auto size = uint32_t(bytes.size());
+        bool small = size + sizeof trailer > m.rcv_size;
+        if (small && (m.options & 4)) { // MACH_RCV_LARGE keeps the message queued
+            if (m.rcv_size >= 8 && !guest.copyOut(m.buf + 4, &size, sizeof size))
+                return MACH_RCV_INVALID_DATA;
+            return MACH_RCV_TOO_LARGE;
+        }
+        if (!small) {
+            if (!guest.accessible(m.buf, size + sizeof trailer, 2)) return MACH_RCV_INVALID_DATA;
+            guest.copyOut(m.buf, bytes.data(), size);
+            guest.copyOut(m.buf + size, trailer, sizeof trailer);
+        }
+        queued -= size;
+        q.pop_front();
+        return small ? MACH_RCV_TOO_LARGE : MACH_MSG_SUCCESS;
+    }
+
+    template<class Guest>
+    uint32_t message(Guest& guest, const Args& a, bool packed) {
+        using namespace idroid::ipc;
+        MsgArgs m{};
+        m.buf = a[0];
+        m.options = a[1];
+        if (packed) {
+            if (m.options & 0x100000000ull) return unsupported; // vector form
+            m.bits = uint32_t(a[2]);
+            m.send_size = a[2] >> 32;
+            m.remote = uint32_t(a[3]);
+            m.local = a[3] >> 32;
+            m.voucher = uint32_t(a[4]);
+            m.id = a[4] >> 32;
+            m.rcv_name = a[5] >> 32;
+            m.rcv_size = uint32_t(a[6]);
+        } else {
+            if (m.options & 1) {
+                Header h;
+                if (!guest.copyIn(m.buf, &h, sizeof h)) return MACH_SEND_INVALID_DATA;
+                m.bits = h.bits;
+                m.remote = h.remote;
+                m.local = h.local;
+                m.voucher = h.voucher;
+                m.id = h.id;
+            }
+            m.send_size = uint32_t(a[2]);
+            m.rcv_size = uint32_t(a[3]);
+            m.rcv_name = uint32_t(a[4]);
+        }
+        if (m.options & 1)
+            if (auto code = send(guest, m)) return code;
+        if (m.options & 2) return receive(guest, m);
+        return success;
+    }
+
+public:
+    static constexpr uint32_t MACH_RCV_INVALID_DATA = 0x10004008;
+    template<class Guest>
+    uint32_t trap(Guest& guest, int64_t number, const Args& a) {
+        using namespace idroid::gen;
+        using namespace idroid::ipc;
+        switch (number) {
+        case M_task_self_trap: return kTaskName;
+        case M_host_self_trap: return kHostName;
+        case M_mach_reply_port: return create();
+        case M_mach_msg_trap: case M_mach_msg2_trap:
+            return message(guest, a, number == M_mach_msg2_trap);
+        case M__kernelrpc_mach_port_allocate_trap: {
+            if (a[0] != kTaskName || a[1] != 1) return invalidArgument;
+            if (!guest.accessible(a[2], sizeof(uint32_t), 2)) return invalidAddress;
+            auto name = create();
+            if (!name) return shortage;
+            guest.copyOut(a[2], &name, sizeof name);
+            return success;
+        }
+        case M__kernelrpc_mach_port_insert_right_trap:
+        case M__kernelrpc_mach_port_deallocate_trap:
+        case M__kernelrpc_mach_port_mod_refs_trap:
+        case M__kernelrpc_mach_port_type_trap: break;
+        default: return unsupported;
+        }
+        if (a[0] != kTaskName) return invalidArgument;
+        auto it = ports.find(uint32_t(a[1]));
+        if (it == ports.end()) return invalidName;
+        auto& p = it->second;
+        if (number == M__kernelrpc_mach_port_type_trap) {
+            uint32_t type = TYPE_RECEIVE | (p.sends ? TYPE_SEND : 0u);
+            return guest.copyOut(a[2], &type, sizeof type) ? success : invalidAddress;
+        }
+        if (number == M__kernelrpc_mach_port_insert_right_trap) {
+            if (a[1] != a[2] || a[3] != makeSend) return invalidArgument;
+            if (p.sends >= 65534) return shortage;
+            ++p.sends;
+        } else if (number == M__kernelrpc_mach_port_deallocate_trap) {
+            if (!p.sends) return invalidRight;
+            --p.sends;
+        } else {
+            if (a[2] != 1 || int32_t(a[3]) != -1 || p.sends) return unsupported;
+            for (const auto& bytes : p.queue) queued -= bytes.size();
+            ports.erase(it);
+        }
+        return success;
+    }
+};
+} // namespace iuwp

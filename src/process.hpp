@@ -1,5 +1,6 @@
 #pragma once
 #include "image.hpp"
+#include "ports.hpp"
 #include "kernel/darwin.h"
 #include <array>
 #include <cstdio>
@@ -7,7 +8,6 @@
 #include <string>
 
 namespace iuwp {
-using Args = std::array<uint64_t, 6>;
 struct Result {
     uint64_t value;
     bool error = false;
@@ -24,6 +24,8 @@ public:
 };
 
 class Process {
+    friend class Ports;
+    Ports ports;
     struct Page { unsigned prot; bool anonymous; };
     Memory& memory;
     std::map<uint64_t, Page> pages;
@@ -44,6 +46,18 @@ class Process {
             if (it == pages.end() || (it->second.prot & prot) != prot ||
                 (anonymous && !it->second.anonymous)) return false;
         }
+        return true;
+    }
+
+    bool copyIn(uint64_t addr, void* data, size_t length) {
+        if (!accessible(addr, length, 1)) return false;
+        memory.read(addr, data, length);
+        return true;
+    }
+
+    bool copyOut(uint64_t addr, const void* data, size_t length) {
+        if (!accessible(addr, length, 2)) return false;
+        memory.write(addr, data, length);
         return true;
     }
 
@@ -123,18 +137,25 @@ public:
         sp &= ~uint64_t(15);
     }
 
-    Result syscall(int32_t number, const Args& a) {
+    Result syscall(int32_t number, Args a) {
         using namespace idroid::darwin;
+        using namespace idroid::gen;
+        if (number < 0) return {ports.trap(*this, -int64_t(number), a)};
+        if (!number) {
+            number = int32_t(a.front());
+            std::shift_left(a.begin(), a.end(), 1);
+            a.back() = 0;
+        }
         switch (number) {
-        case 1: // exit
+        case B_exit:
             exited = true;
             status = int(a[0] & 255);
             return {0};
-        case 4: case 397: return writeFd(a[0], a[1], a[2]); // write, write_nocancel
-        case 20: return {1}; // initial process in this guest namespace
-        case 73: return change(a[0], a[1], 0, true); // munmap
-        case 74: return change(a[0], a[1], a[2], false); // mprotect
-        case 197: return allocate(a); // mmap
+        case B_write: case B_write_nocancel: return writeFd(a[0], a[1], a[2]);
+        case B_getpid: return {1}; // initial process in this guest namespace
+        case B_munmap: return change(a[0], a[1], 0, true);
+        case B_mprotect: return change(a[0], a[1], a[2], false);
+        case B_mmap: return allocate(a);
         default: return {ENOSYS_, true};
         }
     }

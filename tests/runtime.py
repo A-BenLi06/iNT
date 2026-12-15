@@ -23,6 +23,10 @@ class Runtime(unittest.TestCase):
         p = run("memory")
         self.assertEqual((p.returncode, p.stdout, p.stderr), (17, b"AB", b"ok\n"))
 
+    def test_mach_ports(self):
+        p = run("ports")
+        self.assertEqual((p.returncode, p.stdout, p.stderr), (0, b"ipc ok\n", b""))
+
     def test_faults(self):
         for image, arg, error in [
             ("memory", "protect", b"UC_ERR_WRITE_PROT"),

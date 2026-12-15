@@ -18,6 +18,8 @@ $LASTEXITCODE
 
 加载器和客体 ABI 复用 [iDroid 源码及测试](third_party/idroid/README.md)。x64 原型使用 [Unicorn](https://github.com/unicorn-engine/unicorn/tree/2.1.4) 的动态翻译引擎，构建时从 Python 包取用 DLL，仓库不提交二进制文件。
 
+`./build/iuwp.exe ./build/ports` 在同一个客体任务内分配端口，通过 `mach_msg` 和标量 `mach_msg2` 传递内联消息，成功后输出 `ipc ok`。目前只处理无回复端口、无描述符的简单消息。队列满或空时立即返回超时，尚无阻塞调度和跨任务传递。
+
 ## 已明确的方向
 
 - **宿主平台**面向 Windows / UWP，支持 ARM64 和 x64 两种宿主架构。Windows 10 Mobile 的 ARM32 路线不在本轮范围内。
