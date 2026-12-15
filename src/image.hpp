@@ -27,6 +27,7 @@ struct Image {
     std::vector<Segment> byOrdinal;
     std::vector<std::string> dependencies;
     ioswine::dyld_info_command info{};
+    a64::linkedit_data_command chains{};
     std::string interpreter;
     uint64_t header = 0;
     bool viaDyld = false;
@@ -142,7 +143,8 @@ inline Image parse(Bytes file, LoadMode mode = LoadMode::direct, uint64_t slide 
                     if (field<uint32_t>(p + offset)) throw std::runtime_error("dyld required");
         } else if (type == chainedFixups) {
             if (size < 16) throw std::runtime_error("truncated chained fixups");
-            if (!external && field<uint32_t>(p + 12))
+            result.chains = field<a64::linkedit_data_command>(p);
+            if (mode == LoadMode::direct && result.chains.datasize)
                 throw std::runtime_error("dyld chained fixups required");
         } else if (type == a64::LC_DYLD_EXPORTS_TRIE) {
             if (size < sizeof(a64::linkedit_data_command)) throw std::runtime_error("truncated exports");

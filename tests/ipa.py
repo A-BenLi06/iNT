@@ -35,11 +35,13 @@ class Installation(unittest.TestCase):
         self.library = Path(self.tmp.name) / "应用 数据"
         self.ipa = Path(self.tmp.name) / "demo.ipa"
 
-    def invoke(self, *args, code=0):
+    def invoke(self, *args, code=0, reason=None):
         result = subprocess.run([sys.executable, ROOT / "tools/ipa.py", "--library", self.library, *args],
                                 capture_output=True, timeout=20)
         self.assertEqual(result.returncode, code, (result.stdout, result.stderr))
         self.assertNotIn(b"Traceback", result.stderr)
+        if reason:
+            self.assertIn(reason, result.stderr)
         return result.stdout
 
     def test_update(self):
@@ -71,6 +73,28 @@ class Installation(unittest.TestCase):
         self.invoke("install", self.ipa, code=2)
         self.assertEqual(self.invoke("run", "org.iuwp.counter"), "启动次数 1\n".encode())
 
+    def test_chained_pointers(self):
+        image = bytearray((BUILD / "chain").read_bytes())
+        library = (BUILD / "libadd.dylib").read_bytes()
+        package(self.ipa, image=image, library=library)
+        self.invoke("install", self.ipa)
+        self.invoke("run", "org.iuwp.counter", "a", "b", code=58)
+        pos = 32
+        for _ in range(struct.unpack_from("<I", image, 16)[0]):
+            cmd, size = struct.unpack_from("<II", image, pos)
+            if cmd == 0x19 and image[pos + 8:pos + 15] == b"__DATA\0":
+                data, = struct.unpack_from("<Q", image, pos + 40)
+                break
+            pos += size
+        else:
+            self.fail("no data segment")
+        # Advance to the final four bytes of a 16 KiB page. An 8-byte fixup must fail.
+        raw, = struct.unpack_from("<Q", image, data)
+        struct.pack_into("<Q", image, data, raw | (0xfff << 51))
+        package(self.ipa, image=image, library=library)
+        self.invoke("install", self.ipa)
+        self.invoke("run", "org.iuwp.counter", code=125, reason=b"chained fixup exceeds page")
+
     def test_embedded_dylib(self):
         image = (BUILD / "import").read_bytes()
         library = (BUILD / "libadd.dylib").read_bytes()
@@ -100,10 +124,7 @@ class Installation(unittest.TestCase):
             with self.subTest(reason=reason):
                 package(self.ipa, image=source, library=lib)
                 self.invoke("install", self.ipa)
-                result = subprocess.run([sys.executable, ROOT / "tools/ipa.py", "--library", self.library,
-                                         "run", "org.iuwp.counter"], capture_output=True, timeout=10)
-                self.assertEqual(result.returncode, 125)
-                self.assertIn(reason, result.stderr)
+                self.invoke("run", "org.iuwp.counter", code=125, reason=reason)
 
 
 if __name__ == "__main__":

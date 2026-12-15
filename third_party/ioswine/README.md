@@ -2,3 +2,4 @@ Adapted from [dipa-studio/ioswine](https://github.com/dipa-studio/ioswine/tree/6
 
 - slice.hpp extracts the thin/fat slice selector and required declarations from macho.c and macho.h into a C++ namespace.
 - fixups.hpp adapts the classic bind and rebase opcode loops to bounded spans and a callback. It does not dereference guest addresses on the host.
+- chains.hpp adapts macho_chained_fixup and fixup_chain for file-backed PTR_64 and PTR_64_OFFSET pages. The runtime supplies the symbol resolver and fixup budget.

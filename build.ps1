@@ -36,6 +36,7 @@ try {
         }
         Invoke-BuildTool $zig build-lib -dynamic -target aarch64-ios "-L$packages/ziglang/lib/libc/darwin" -fno-compiler-rt --name add build/add.o '-femit-bin=build/libadd.dylib'
         Invoke-BuildTool $zig build-exe -target aarch64-ios "-L$packages/ziglang/lib/libc/darwin" -fno-compiler-rt -fentry=_main build/import.o tests/framework/add.tbd '-femit-bin=build/import'
+        Invoke-BuildTool .venv/Scripts/python.exe tests/ld64.py
         Invoke-BuildTool $zig cc -target aarch64-ios -c tests/linker.s -o build/linker.o
         Invoke-BuildTool .venv/Scripts/python.exe tests/linker.py
         Invoke-BuildTool $zig c++ -std=c++20 -O2 third_party/idroid/tests/host/machotest.cpp -o build/machotest.exe

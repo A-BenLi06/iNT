@@ -1,6 +1,7 @@
 #pragma once
 #include "image.hpp"
 #include "../third_party/ioswine/fixups.hpp"
+#include "../third_party/ioswine/chains.hpp"
 #include <deque>
 #include <filesystem>
 #include <fstream>
@@ -127,6 +128,21 @@ class BundleLinker {
         using ioswine::Action;
         auto info = m.image.info;
         if (info.weak_bind_size) throw std::runtime_error("weak coalescing requires dyld");
+        auto resolve = [&](int ordinal, std::string_view name, bool weak) {
+            auto& target = ordinal == 0 ? m : dependency(m, ordinal);
+            uint64_t value = lookup(target.image, target.bytes, name);
+            if (!value && !weak) throw std::runtime_error("missing export: " + std::string(name));
+            return value;
+        };
+        auto chains = m.image.chains;
+        if (chains.datasize) {
+            if (info.rebase_size || info.bind_size || info.lazy_bind_size)
+                throw std::runtime_error("mixed classic and chained fixups");
+            auto blob = range(m.bytes, chains.dataoff, chains.datasize);
+            ioswine::chained(blob, m.bytes, m.image.byOrdinal, m.image.header, m.slide,
+                             remainingFixups, resolve);
+            return;
+        }
         auto apply = [&](uint32_t start, uint32_t size, Action action) {
             if (!size) return;
             auto stream = range(m.bytes, start, size);
@@ -142,10 +158,7 @@ class BundleLinker {
                 if (action == Action::rebase) {
                     value = field<uint64_t>(slot) + m.slide;
                 } else {
-                    auto& target = ordinal == 0 ? m : dependency(m, ordinal);
-                    value = lookup(target.image, target.bytes, symbol);
-                    if (!value && !weak)
-                        throw std::runtime_error("missing export: " + std::string(symbol));
+                    value = resolve(ordinal, symbol, weak);
                     if (value) value += addend;
                 }
                 std::memcpy(slot, &value, sizeof value);

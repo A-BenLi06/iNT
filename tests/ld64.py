@@ -1,0 +1,44 @@
+"""Locate Darwin LLD or extract just rust-lld from a pinned Rust toolchain."""
+import hashlib
+from pathlib import Path
+import shutil
+import subprocess
+import tarfile
+import tempfile
+import urllib.request
+
+ROOT = Path(__file__).resolve().parents[1]
+CACHE = ROOT / ".cache"
+URL = "https://static.rust-lang.org/dist/rustc-1.87.0-x86_64-pc-windows-msvc.tar.xz"
+SHA256 = "4aa91aa69899eaf41c2643320ad1fc295a70dac60472cbab6ec4575c63c95f03"
+
+
+def linker():
+    if path := shutil.which("ld64.lld"):
+        return [path]
+    program = CACHE / "rust-lld.exe"
+    CACHE.mkdir(exist_ok=True)
+    if not program.exists():
+        with tempfile.TemporaryDirectory(dir=CACHE) as tmp:
+            archive = Path(tmp) / "rustc.tar.xz"
+            print("Fetching LLVM linker from Rust 1.87.0", flush=True)
+            with urllib.request.urlopen(URL, timeout=90) as response, archive.open("wb") as output:
+                shutil.copyfileobj(response, output)
+            with archive.open("rb") as source:
+                if hashlib.file_digest(source, "sha256").hexdigest() != SHA256:
+                    raise ValueError("Rust toolchain checksum mismatch")
+            extracted = Path(tmp) / program.name
+            with tarfile.open(archive, "r|xz") as tar:
+                for member in tar:
+                    if member.isfile() and member.name.endswith("/bin/rust-lld.exe"):
+                        with tar.extractfile(member) as source, extracted.open("wb") as dest:
+                            shutil.copyfileobj(source, dest)
+                        break
+            extracted.replace(program)
+    return [program, "-flavor", "darwin"]
+
+
+if __name__ == "__main__":
+    subprocess.run([*linker(), "-arch", "arm64", "-platform_version", "ios", "17.0", "17.0",
+                    "-fixup_chains", "-o", "build/chain", "-e", "_main", "build/import.o",
+                    "tests/framework/add.tbd"], cwd=ROOT, check=True)
