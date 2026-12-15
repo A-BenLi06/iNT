@@ -1,6 +1,7 @@
 #include "process.hpp"
 #include <unicorn/unicorn.h>
 #include <exception>
+#include <chrono>
 
 namespace iuwp {
 namespace {
@@ -67,22 +68,29 @@ public:
 
     int execute(const Image& image, Bytes file, std::span<const std::string> args, const Mounts& paths) {
         process.load(image, file, args, paths);
-        set(UC_ARM64_REG_SP, process.sp);
-        if (!image.viaDyld) {
-            set(UC_ARM64_REG_LR, returnPC);
-            set(UC_ARM64_REG_X0, args.size());
-            set(UC_ARM64_REG_X1, process.argv);
-            set(UC_ARM64_REG_X2, process.envp);
-            set(UC_ARM64_REG_X3, process.apple);
-        }
         uc_hook hook;
         check(uc_hook_add(uc, &hook, UC_HOOK_INTR, reinterpret_cast<void*>(onInterrupt), this, 1, 0));
-        auto result = uc_emu_start(uc, image.entry, returnPC, 5000000, 10000000);
-        if (failure) std::rethrow_exception(failure);
-        check(result);
-        if (process.exited) return process.status;
-        if (reg(UC_ARM64_REG_PC) != returnPC)
-            throw std::runtime_error("guest exceeded execution budget or stopped unexpectedly");
+        using namespace std::chrono;
+        auto deadline = steady_clock::now() + seconds(5);
+        for (size_t i = 0; i <= image.initializers.size(); ++i) {
+            set(UC_ARM64_REG_SP, process.sp);
+            if (!image.viaDyld) {
+                set(UC_ARM64_REG_LR, returnPC);
+                set(UC_ARM64_REG_X0, args.size());
+                set(UC_ARM64_REG_X1, process.argv);
+                set(UC_ARM64_REG_X2, process.envp);
+                set(UC_ARM64_REG_X3, process.apple);
+            }
+            auto pc = i == image.initializers.size() ? image.entry : image.initializers[i];
+            auto remaining = duration_cast<microseconds>(deadline - steady_clock::now()).count();
+            if (remaining <= 0) throw std::runtime_error("guest exceeded execution budget");
+            auto result = uc_emu_start(uc, pc, returnPC, remaining, 10000000);
+            if (failure) std::rethrow_exception(failure);
+            check(result);
+            if (process.exited) return process.status;
+            if (reg(UC_ARM64_REG_PC) != returnPC)
+                throw std::runtime_error("guest exceeded execution budget or stopped unexpectedly");
+        }
         return int(reg(UC_ARM64_REG_X0) & 255);
     }
 };

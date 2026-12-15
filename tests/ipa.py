@@ -73,6 +73,13 @@ class Installation(unittest.TestCase):
         self.invoke("install", self.ipa, code=2)
         self.assertEqual(self.invoke("run", "org.iuwp.counter"), "启动次数 1\n".encode())
 
+    def test_initializers(self):
+        package(self.ipa, image=(BUILD / "start").read_bytes(),
+                library=(BUILD / "libinit.dylib").read_bytes())
+        self.invoke("install", self.ipa)
+        # Library sets 7, executable computes 1+2+7, then main adds 3+7.
+        self.invoke("run", "org.iuwp.counter", code=20)
+
     def test_chained_pointers(self):
         image = bytearray((BUILD / "chain").read_bytes())
         library = (BUILD / "libadd.dylib").read_bytes()

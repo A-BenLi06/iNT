@@ -22,7 +22,11 @@ struct Segment {
 
 struct Image {
     struct Code { uint64_t base, size; };
+    struct InitSection { uint64_t offset, length; bool relative; };
     std::vector<Code> instructions;
+    std::vector<InitSection> initSections;
+    std::vector<uint64_t> initializers;
+    std::vector<std::string> rpaths;
     std::vector<Segment> segments;
     std::vector<Segment> byOrdinal;
     std::vector<std::string> dependencies;
@@ -92,6 +96,14 @@ inline Image parse(Bytes file, LoadMode mode = LoadMode::direct, uint64_t slide 
             if (mapped > maxMapped) throw std::runtime_error("image exceeds memory budget");
             for (uint32_t off = sizeof seg; off < size; off += sizeof(a64::section_64)) {
                 const auto section = field<a64::section_64>(p + off);
+                auto kind = section.flags & 255;
+                if (kind == 0x16 || kind == 9) {
+                    if (section.offset < s.offset || section.offset - s.offset > s.bytes ||
+                        section.size > s.bytes - (section.offset - s.offset) ||
+                        section.size % (kind == 9 ? 8 : 4))
+                        throw std::runtime_error("invalid initializer section");
+                    result.initSections.push_back({section.offset, section.size, kind == 0x16});
+                }
                 if (!(section.flags & (a64::S_ATTR_PURE_INSTRUCTIONS | a64::S_ATTR_SOME_INSTRUCTIONS))) continue;
                 auto base = section.addr + slide;
                 auto length = section.size;
@@ -110,13 +122,15 @@ inline Image parse(Bytes file, LoadMode mode = LoadMode::direct, uint64_t slide 
                 !std::memchr(p + start, 0, size - start))
                 throw std::runtime_error("invalid dependency name");
             result.dependencies.emplace_back(reinterpret_cast<const char*>(p + start));
-        } else if (type == loadDylinker) {
-            if (linker || !result.interpreter.empty() || size < 16)
-                throw std::runtime_error("invalid LC_LOAD_DYLINKER");
+        } else if (type == loadDylinker || type == 0x8000001c) {
+            if ((type == loadDylinker && (linker || !result.interpreter.empty())) || size < 16)
+                throw std::runtime_error("invalid interpreter or LC_RPATH");
             auto start = field<uint32_t>(p + 8);
             if (start < 12 || start >= size || !p[start] || !std::memchr(p + start, 0, size - start))
                 throw std::runtime_error("invalid interpreter name");
-            result.interpreter = reinterpret_cast<const char*>(p + start);
+            auto name = reinterpret_cast<const char*>(p + start);
+            if (type == loadDylinker) result.interpreter = name;
+            else result.rpaths.emplace_back(name);
         } else if (type == a64::LC_UNIXTHREAD && linker) {
             if (foundMain || size < 288 || field<uint32_t>(p + 8) != 6 ||
                 field<uint32_t>(p + 12) != 68) throw std::runtime_error("invalid ARM_THREAD_STATE64");

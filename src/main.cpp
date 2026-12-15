@@ -49,11 +49,12 @@ int wmain(int argc, wchar_t** argv) {
         std::vector<std::string> args;
         for (auto i = first; i < argc; ++i) args.push_back(utf8(argv[i]));
         iuwp::Mounts paths;
+        if (!dyld && (home || !image.initSections.empty()))
+            iuwp::BundleLinker{}.resolve(std::filesystem::canonical(argv[first]), image, bytes);
         if (home) {
             paths.home = std::filesystem::canonical(home);
             auto exe = std::filesystem::canonical(argv[first]);
             paths.bundle = exe.parent_path();
-            if (!dyld) iuwp::BundleLinker{}.resolve(exe, image, bytes);
             args[0] = std::string(iuwp::Mounts::app) + utf8(exe.filename().native());
         }
         return iuwp::run(image, bytes, args, paths);

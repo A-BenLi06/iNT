@@ -16,7 +16,7 @@ $LASTEXITCODE
 
 可选的 `-AppContainer` 在 Windows 创建临时无附加能力的容器配置，复制测试程序并仅向该容器授予副本的读取和执行权限。它检查每个进程的 AppContainer 令牌、退出码和两个输出流，结束后清理配置和副本。该测试覆盖了 Win32 宿主在 AppContainer 下的行为，完整 UWP 包的部署和生命周期还需另行验证。
 
-默认直接调用 `LC_MAIN`，只适用于可信、无动态绑定依赖的 ARM64 测试程序。支持参数、标准输出和错误输出、退出、初始进程 ID，以及 16 KiB 匿名私有内存的映射、保护与释放。x64 宿主执行预算为 1,000 万条指令或 5 秒，宿主错误返回 125。未验证 Apple 固件、系统库、图形框架、Windows ARM64 真机和完整 UWP 部署。
+默认直接调用 `LC_MAIN`，只适用于可信、无动态绑定依赖的 ARM64 测试程序。支持参数、标准输出和错误输出、退出、初始进程 ID，以及 16 KiB 匿名私有内存的映射、保护与释放。x64 宿主每次进入客体最多执行 1,000 万条指令，所有初始化器和主程序合计最多运行 5 秒，宿主错误返回 125。未验证 Apple 固件、系统库、图形框架、Windows ARM64 真机和完整 UWP 部署。
 
 在 x64 上可执行 `./build/iuwp.exe --dyld ./build/linker-probe ./build/hello iUWP` 测试动态加载器入口。`--dyld` 显式指定 ARM64 MH_DYLINKER 文件，宿主映射到主程序上方，按 LC_UNIXTHREAD 设置 PC 并在栈上提供 KernelArgs。随测试构建的探针只检查启动约定并转交主程序，不做符号绑定。尚未加载 Apple 的共享缓存，不能据此认定 Apple dyld 或 libSystem 已经可用。
 
@@ -39,7 +39,7 @@ $LASTEXITCODE
 
 客体通过 `/App/` 只读访问包内文件，通过 `/Data/` 或相对路径访问按包标识区分的可写目录。支持基本的 open、read、write、lseek 和 close。当前导入工具直接启动桌面 x64 宿主，仅用于可信开发包，不提供系统级安全隔离。
 
-应用模式下可以按符号引用加载包内的 ARM64 动态库。当前支持 `@executable_path` 和 `@loader_path`、经典 LC_DYLD_INFO 指针重定位与绑定、普通导出符号，以及 PTR_64 和 PTR_64_OFFSET 链式修复。尚未运行库初始化器，不支持共享缓存、重导出、弱符号合并或 ARM64e 认证指针。切片选择和指针修复逻辑来自 [ioswine](third_party/ioswine/README.md)，命令结构复用 [x86Sim](third_party/x86sim/README.md)。
+应用模式下可以加载包内的 ARM64 动态库。支持 `@executable_path`、`@loader_path`、主程序及当前库的 `@rpath`，按依赖顺序执行初始化器。支持经典 LC_DYLD_INFO 指针重定位与绑定、普通导出符号，以及 PTR_64 和 PTR_64_OFFSET 链式修复。暂不支持共享缓存、重导出、弱符号合并或 ARM64e 认证指针。切片选择和指针修复逻辑来自 [ioswine](third_party/ioswine/README.md)，命令结构复用 [x86Sim](third_party/x86sim/README.md)。
 
 ## 已明确的方向
 

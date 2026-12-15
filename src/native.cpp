@@ -9,12 +9,13 @@ struct Native {
     WindowsMemory memory;
     Process process;
     uint64_t entry;
+    std::span<const uint64_t> initializers;
     size_t argc;
     std::exception_ptr failure;
     static thread_local Native* current;
 
     Native(const Image& image, Bytes file, std::span<const std::string> args, const Mounts& paths)
-        : memory(image), process(memory), entry(image.entry), argc(args.size()) {
+        : memory(image), process(memory), entry(image.entry), initializers(image.initializers), argc(args.size()) {
         process.load(image, file, args, paths);
     }
 
@@ -48,6 +49,9 @@ struct Native {
         current = static_cast<Native*>(data);
         auto& n = *current;
         n.memory.stackHigh = reinterpret_cast<uint64_t>(__builtin_frame_address(0));
+        using Init = void (*)(int, uint64_t, uint64_t, uint64_t);
+        for (auto addr : n.initializers)
+            reinterpret_cast<Init>(addr)(int(n.argc), n.process.argv, n.process.envp, n.process.apple);
         using Main = int (*)(int, uint64_t, uint64_t, uint64_t);
         auto main = reinterpret_cast<Main>(n.entry);
         int status = main(int(n.argc), n.process.argv, n.process.envp, n.process.apple);

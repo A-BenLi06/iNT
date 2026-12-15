@@ -39,6 +39,11 @@ def linker():
 
 
 if __name__ == "__main__":
-    subprocess.run([*linker(), "-arch", "arm64", "-platform_version", "ios", "17.0", "17.0",
-                    "-fixup_chains", "-o", "build/chain", "-e", "_main", "build/import.o",
+    link = [*linker(), "-arch", "arm64", "-platform_version", "ios", "17.0", "17.0", "-fixup_chains"]
+    subprocess.run([*link, "-o", "build/chain", "-e", "_main", "build/import.o",
                     "tests/framework/add.tbd"], cwd=ROOT, check=True)
+    subprocess.run([*link, "-dylib", "-o", "build/libinit.dylib", "-install_name",
+                    "@rpath/libadd.dylib", "build/init.o"], cwd=ROOT, check=True)
+    subprocess.run([*link, "-o", "build/start", "-e", "_main", "-rpath",
+                    "@executable_path/Frameworks", "build/start.o", "tests/framework/rpath.tbd"],
+                   cwd=ROOT, check=True)

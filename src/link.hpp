@@ -78,6 +78,8 @@ class BundleLinker {
         Image image;
         std::vector<uint8_t> bytes;
         uint64_t slide;
+        std::vector<size_t> children;
+        bool visited = false;
     };
     std::deque<Module> modules;
     std::map<fs::path, size_t> indices;
@@ -96,32 +98,70 @@ class BundleLinker {
             throw std::runtime_error("bundle exceeds mapping budget");
         budget -= size;
         indices.emplace(path, modules.size());
-        modules.push_back({std::move(path), std::move(image), std::move(bytes), slide});
+        modules.push_back({std::move(path), std::move(image), std::move(bytes), slide, {}});
     }
 
-    Module& dependency(const Module& parent, int ordinal) {
-        if (ordinal == -1) return modules.front();
-        if (ordinal <= 0 || size_t(ordinal) > parent.image.dependencies.size())
-            throw std::runtime_error("invalid or unsupported library ordinal");
-        std::string_view name = parent.image.dependencies[ordinal - 1];
-        auto missing = [&] { return std::runtime_error("unavailable library: " + std::string(name)); };
+    fs::path locate(const Module& parent, std::string_view name) const {
         auto sep = name.find('/');
         auto token = name.substr(0, sep);
         if (sep == name.npos || (token != "@executable_path" && token != "@loader_path"))
-            throw missing();
+            return {};
         auto path = token == "@executable_path" ? root : parent.path.parent_path();
         auto relative = name.substr(sep + 1);
-        if (relative.find_first_of("\\:") != relative.npos || relative.starts_with('/')) throw missing();
+        if (relative.find_first_of("\\:") != relative.npos || relative.starts_with('/')) return {};
         path /= fs::path(std::u8string_view(reinterpret_cast<const char8_t*>(relative.data()), relative.size()));
         std::error_code ec;
         path = fs::canonical(path, ec);
         auto local = path.lexically_relative(root);
-        if (ec || local.empty() || *local.begin() == "..") throw missing();
-        if (auto found = indices.find(path); found != indices.end()) return modules[found->second];
-        auto bytes = readImage(path);
-        auto image = parse(bytes, LoadMode::library, next);
-        add(path, std::move(image), std::move(bytes), next);
-        return modules.back();
+        if (ec || local.empty() || *local.begin() == "..") return {};
+        return path;
+    }
+
+    Module& dependency(Module& parent, int ordinal) {
+        if (ordinal == -1) return modules.front();
+        if (ordinal <= 0 || size_t(ordinal) > parent.image.dependencies.size())
+            throw std::runtime_error("invalid or unsupported library ordinal");
+        auto& name = parent.image.dependencies[ordinal - 1];
+        auto path = locate(parent, name);
+        if (name.starts_with("@rpath/")) {
+            for (auto owner : {&parent, &modules.front()}) {
+                for (auto& dir : owner->image.rpaths) {
+                    path = locate(*owner, dir + name.substr(6));
+                    if (!path.empty()) break;
+                }
+                if (!path.empty() || &parent == &modules.front()) break;
+            }
+        }
+        if (path.empty()) throw std::runtime_error("unavailable library: " + name);
+        if (!indices.contains(path)) {
+            auto bytes = readImage(path);
+            auto image = parse(bytes, LoadMode::library, next);
+            add(path, std::move(image), std::move(bytes), next);
+        }
+        auto child = indices.at(path);
+        auto& deps = parent.children;
+        if (std::find(deps.begin(), deps.end(), child) == deps.end()) deps.push_back(child);
+        return modules[child];
+    }
+
+    void initializers(Module& m, std::vector<uint64_t>& order) {
+        if (m.visited) return;
+        m.visited = true;
+        for (auto index : m.children) initializers(modules[index], order);
+        for (auto section : m.image.initSections) {
+            auto data = range(m.bytes, section.offset, section.length);
+            while (!data.empty()) {
+                auto addr = section.relative ? m.image.header + field<uint32_t>(data.data())
+                                             : field<uint64_t>(data.data());
+                auto code = [addr](auto s) { return addr >= s.base && addr + 4 <= s.base + s.size; };
+                auto& text = m.image.instructions;
+                if (addr > guest_hi() || addr % 4 || !std::any_of(text.begin(), text.end(), code))
+                    throw std::runtime_error("initializer outside code section");
+                if (order.size() >= 16384) throw std::runtime_error("too many initializers");
+                order.push_back(addr);
+                data = data.subspan(section.relative ? 4 : 8);
+            }
+        }
     }
 
     void link(Module& m) {
@@ -174,7 +214,14 @@ public:
         root = executable.parent_path();
         budget -= image.stack;
         add(executable, std::move(image), std::move(bytes), 0);
-        for (size_t i = 0; i < modules.size(); ++i) link(modules[i]);
+        for (size_t i = 0; i < modules.size(); ++i) {
+            auto& module = modules[i];
+            auto& deps = module.image.dependencies;
+            for (size_t d = 0; d < deps.size(); ++d)
+                if (deps[d].starts_with('@')) dependency(module, int(d + 1));
+            link(module);
+        }
+        initializers(modules.front(), modules.front().image.initializers);
         image = std::move(modules.front().image);
         bytes = std::move(modules.front().bytes);
         for (size_t i = 1; i < modules.size(); ++i) {
