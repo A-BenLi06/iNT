@@ -1,0 +1,142 @@
+#pragma once
+#include "image.hpp"
+#include "kernel/darwin.h"
+#include <array>
+#include <cstdio>
+#include <map>
+#include <string>
+
+namespace iuwp {
+using Args = std::array<uint64_t, 6>;
+struct Result {
+    uint64_t value;
+    bool error = false;
+};
+
+class Memory {
+public:
+    virtual void map(uint64_t base, uint64_t length, unsigned prot, Bytes data) = 0;
+    virtual void unmap(uint64_t base, uint64_t length) = 0;
+    virtual void protect(uint64_t base, uint64_t length, unsigned prot) = 0;
+    virtual void read(uint64_t base, void* data, size_t length) = 0;
+    virtual void write(uint64_t base, const void* data, size_t length) = 0;
+    virtual ~Memory() = default;
+};
+
+class Process {
+    struct Page { unsigned prot; bool anonymous; };
+    Memory& memory;
+    std::map<uint64_t, Page> pages;
+
+    void reserve(uint64_t base, uint64_t size, unsigned prot, Bytes data, bool anonymous) {
+        auto next = pages.lower_bound(base);
+        if (next != pages.end() && next->first < base + size)
+            throw std::runtime_error("overlapping guest mapping");
+        memory.map(base, size, prot, data);
+        for (auto p = base; p < base + size; p += kPage)
+            pages.emplace(p, Page{prot, anonymous});
+    }
+
+    bool accessible(uint64_t addr, uint64_t length, unsigned prot, bool anonymous = false) const {
+        if (addr >= guest_hi() || length > guest_hi() - addr) return false;
+        for (auto p = round_down(addr); p < addr + length; p += kPage) {
+            auto it = pages.find(p);
+            if (it == pages.end() || (it->second.prot & prot) != prot ||
+                (anonymous && !it->second.anonymous)) return false;
+        }
+        return true;
+    }
+
+    Result writeFd(uint64_t fd, uint64_t addr, uint64_t length) {
+        using namespace idroid::darwin;
+        if (fd != 1 && fd != 2) return {EBADF_, true};
+        if (!length) return {0};
+        if (!accessible(addr, length, 1)) return {EFAULT_, true};
+        auto out = fd == 1 ? stdout : stderr;
+        uint8_t chunk[4096];
+        uint64_t done = 0;
+        while (done < length) {
+            size_t count = std::min<uint64_t>(sizeof chunk, length - done);
+            memory.read(addr + done, chunk, count);
+            size_t written = std::fwrite(chunk, 1, count, out);
+            done += written;
+            if (written < count) return done ? Result{done} : Result{EIO_, true};
+        }
+        return {done};
+    }
+
+    Result allocate(const Args& a) {
+        using namespace idroid::darwin;
+        if (!a[1] || a[1] > maxMapped || a[2] > 3 ||
+            a[3] != (MAP_PRIVATE_ | MAP_ANON_) || a[5]) return {EINVAL_, true};
+        auto size = round_up(a[1]);
+        if (size + pages.size() * kPage > maxMapped) return {ENOMEM_, true};
+        uint64_t base = kHeapRangeLo;
+        for (auto it = pages.lower_bound(base); it != pages.end(); ++it) {
+            if (base + size <= it->first) break;
+            base = it->first + kPage;
+        }
+        if (base + size > kHeapRangeHi) return {ENOMEM_, true};
+        reserve(base, size, unsigned(a[2]), {}, true);
+        return {base};
+    }
+
+    Result change(uint64_t base, uint64_t length, uint64_t prot, bool release) {
+        using namespace idroid::darwin;
+        if (base % kPage || !length || length > maxMapped || (!release && prot > 3))
+            return {EINVAL_, true};
+        auto size = round_up(length);
+        if (!accessible(base, size, 0, true)) return {ENOMEM_, true};
+        if (release) {
+            memory.unmap(base, size);
+            pages.erase(pages.lower_bound(base), pages.lower_bound(base + size));
+        } else {
+            memory.protect(base, size, unsigned(prot));
+            for (auto p = base; p < base + size; p += kPage) pages.at(p).prot = unsigned(prot);
+        }
+        return {0};
+    }
+
+public:
+    explicit Process(Memory& mem) : memory(mem) {}
+    bool exited = false;
+    int status = 0;
+    uint64_t sp = 0, argv = 0, envp = 0;
+
+    void load(const Image& image, Bytes file, std::span<const std::string> args) {
+        for (auto s : image.segments)
+            reserve(s.base, round_up(s.size), s.protection, file.subspan(s.offset, s.bytes), false);
+        const uint64_t bottom = guest_hi() - image.stack;
+        reserve(bottom, image.stack, 3, {}, false);
+        sp = guest_hi();
+        auto push = [&](const void* data, uint64_t n) {
+            if (n > sp - bottom) throw std::runtime_error("arguments exceed guest stack");
+            memory.write(sp -= n, data, n);
+            return sp;
+        };
+        std::vector<uint64_t> pointers;
+        for (auto& arg : args) pointers.push_back(push(arg.c_str(), arg.size() + 1));
+        pointers.resize(args.size() + 3); // argv terminator, empty envp and apple vectors
+        sp &= ~uint64_t(7);
+        argv = push(pointers.data(), pointers.size() * sizeof(uint64_t));
+        envp = argv + (args.size() + 1) * sizeof(uint64_t);
+        sp &= ~uint64_t(15);
+    }
+
+    Result syscall(int32_t number, const Args& a) {
+        using namespace idroid::darwin;
+        switch (number) {
+        case 1: // exit
+            exited = true;
+            status = int(a[0] & 255);
+            return {0};
+        case 4: case 397: return writeFd(a[0], a[1], a[2]); // write, write_nocancel
+        case 20: return {1}; // initial process in this guest namespace
+        case 73: return change(a[0], a[1], 0, true); // munmap
+        case 74: return change(a[0], a[1], a[2], false); // mprotect
+        case 197: return allocate(a); // mmap
+        default: return {ENOSYS_, true};
+        }
+    }
+};
+} // namespace iuwp

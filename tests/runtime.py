@@ -1,0 +1,73 @@
+"""Black-box tests use actual ARM64 executables built from tests/guest."""
+from pathlib import Path
+import struct
+import subprocess
+import tempfile
+import unittest
+
+BUILD = Path(__file__).resolve().parents[1] / "build"
+
+
+def run(image, *args):
+    return subprocess.run([BUILD / "iuwp.exe", BUILD / image, *args],
+                          capture_output=True, timeout=10)
+
+
+class Runtime(unittest.TestCase):
+    def test_main(self):
+        p = run("hello", "two words", "123")
+        self.assertEqual((p.returncode, p.stdout, p.stderr),
+                         (42, b"Hello from ARM64 iOS!\ntwo words\n123\n", b""))
+
+    def test_vm_and_bsd(self):
+        p = run("memory")
+        self.assertEqual((p.returncode, p.stdout, p.stderr), (17, b"AB", b"ok\n"))
+
+    def test_faults(self):
+        for image, arg, error in [
+            ("memory", "protect", b"UC_ERR_WRITE_PROT"),
+            ("memory", "unmap", b"UC_ERR_READ_UNMAPPED"),
+            ("traps", "svc", b"expected Darwin"),
+            ("traps", "loop", b"execution budget"),
+        ]:
+            with self.subTest(arg=arg):
+                p = run(image, arg)
+                self.assertEqual(p.returncode, 125)
+                self.assertIn(error, p.stderr)
+
+    def test_loader(self):
+        image = (BUILD / "hello").read_bytes()
+        pos = 32
+        segments = []
+        commands = {}
+        for _ in range(struct.unpack_from("<I", image, 16)[0]):
+            cmd, size = struct.unpack_from("<II", image, pos)
+            if cmd == 0x19:
+                segments.append(pos)
+            commands[cmd] = pos
+            pos += size
+        text, data = segments[1:3]
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "invalid"
+            for offset, fmt, value, reason in [
+                (0, "I", 0, b"thin ARM64"),
+                (4, "I", 7, b"thin ARM64"),
+                (20, "I", 0xffffffff, b"truncated command"),
+                (36, "I", 0, b"load command"),
+                (text + 40, "Q", 2**64 - 1, b"segment range"),
+                (text + 60, "I", 7, b"protection"),
+                (data + 24, "Q", 0x100000000, b"overlapping"),
+                (commands[0x80000028] + 8, "Q", 0x4000, b"entry outside"),
+                (commands[0x80000022] + 20, "I", 1, b"dyld required"),
+            ]:
+                with self.subTest(offset=offset):
+                    bad = bytearray(image)
+                    struct.pack_into("<" + fmt, bad, offset, value)
+                    path.write_bytes(bad)
+                    p = run(path)
+                    self.assertEqual(p.returncode, 125)
+                    self.assertIn(reason, p.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

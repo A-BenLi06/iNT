@@ -2,7 +2,21 @@
 
 让用户在 Windows 上直接启动现代 iOS 应用。理想情况下，用户导入一个 IPA 后，就能从开始菜单打开它，在独立窗口中操作，关闭后再次启动仍能读到自己的数据。整个过程无需手动进入 iOS 桌面。
 
-项目目前处于目标定义阶段。下文区分了讨论中已明确的方向、建议的实施顺序和仍需验证的设想。
+## 运行开发原型
+
+已在 Windows x64 通过 Unicorn 执行自编译的 ARM64 iOS Mach-O。需要 PowerShell 7 和 uv。首次构建自动在项目虚拟环境中安装 Zig 与 Unicorn。
+
+```powershell
+./build.ps1 -Test
+./build/iuwp.exe ./build/hello iUWP
+$LASTEXITCODE
+```
+
+预期依次显示 `Hello from ARM64 iOS!`、`iUWP` 和退出码 `42`。测试会交叉编译客体，运行 iDroid 的命令表测试，再验证客体的输出、错误返回、内存权限和无效文件处理。
+
+当前入口直接调用 `LC_MAIN`，只适用于可信、无动态绑定依赖的 ARM64 测试程序。支持参数、标准输出和错误输出、退出、初始进程 ID，以及 16 KiB 匿名私有内存的映射、保护与释放。宿主执行预算为 1,000 万条指令或 5 秒，宿主错误返回 125。未接入 Apple 固件、dyld、libSystem、图形框架或 IPA 安装，尚未验证 Windows ARM64 和 UWP。
+
+加载器和客体 ABI 复用 [iDroid 源码及测试](third_party/idroid/README.md)。x64 原型使用 [Unicorn](https://github.com/unicorn-engine/unicorn/tree/2.1.4) 的动态翻译引擎，构建时从 Python 包取用 DLL，仓库不提交二进制文件。
 
 ## 已明确的方向
 
