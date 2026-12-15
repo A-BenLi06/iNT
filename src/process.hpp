@@ -23,6 +23,7 @@ class Process {
     friend class Ports;
     Ports ports;
     Files files;
+    std::string* output = nullptr;
     struct Page { unsigned prot; bool anonymous; };
     Memory& memory;
     std::map<uint64_t, Page> pages;
@@ -83,7 +84,11 @@ class Process {
             size_t count = std::min<uint64_t>(sizeof chunk, length - done);
             if (writing) memory.read(addr + done, chunk, count);
             Result result{};
-            if (console) {
+            if (console && output) {
+                if (output->size() + count > 1024 * 1024) return done ? Result{done} : Result{EIO_, true};
+                output->append(reinterpret_cast<const char*>(chunk), count);
+                result.value = count;
+            } else if (console) {
                 result.value = std::fwrite(chunk, 1, count, fd == 1 ? stdout : stderr);
                 if (!result.value) result = {EIO_, true};
             } else result = files.transfer(fd, writing, chunk, DWORD(count));
@@ -135,6 +140,7 @@ public:
 
     void load(const Image& image, Bytes file, std::span<const std::string> args, const Mounts& paths = {}) {
         files.mount(paths);
+        output = paths.output;
         for (auto s : image.segments)
             reserve(s.base, round_up(s.size), s.protection, file.subspan(s.offset, s.bytes), false);
         const uint64_t bottom = guest_hi() - image.stack;

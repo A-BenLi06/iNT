@@ -17,6 +17,7 @@ struct Result {
 struct Mounts {
     std::filesystem::path home;
     std::filesystem::path bundle;
+    std::string* output = nullptr;
     static constexpr std::string_view app = "/App/";
     static constexpr std::string_view data = "/Data/";
 };

@@ -2,6 +2,27 @@
 
 让用户在 Windows 上直接启动现代 iOS 应用。理想情况下，用户导入一个 IPA 后，就能从开始菜单打开它，在独立窗口中操作，关闭后再次启动仍能读到自己的数据。整个过程无需手动进入 iOS 桌面。
 
+## 在 UWP 窗口中运行计数器
+
+Windows 10 x64 上已验证开发包注册、开始菜单入口、独立窗口、再次运行和更新时保留数据。示例中的计数逻辑和文件读写由 ARM64 Mach-O 执行，C++/WinRT XAML 窗口展示客体的标准输出与错误输出。它适用于短时命令行程序，尚不能呈现 UIKit 界面。
+
+需要 PowerShell 7、uv、MSVC x64 Build Tools 和带 C++/WinRT 的 Windows SDK。本机验证使用 SDK 10.0.26100.0。首次构建运行以下命令。
+
+```powershell
+./build.ps1 -Test
+./uwp/build.ps1 -Ipa ./build/counter.ipa
+```
+
+构建同时输出未签名的 AppX 与开发目录。启用开发者模式的机器可注册开发目录中的清单，注册后需保留该目录。在开始菜单查找「iUWP · 计数器」。注册命令如下。
+
+```powershell
+Import-Module Appx -UseWindowsPowerShell
+$stage = Get-Content ./build/uwp-obj/stage.txt -Raw
+Add-AppxPackage -Register (Join-Path $stage AppxManifest.xml)
+```
+
+包标识根据 CFBundleIdentifier 生成。更新同一应用时给 `uwp/build.ps1` 传入较高的四段版本号，例如 `-Version 0.1.0.2`。包内的 Guest 目录只读，客体数据保存在该包的 LocalState 下。这里只验证了本机开发部署，未进行商店认证。
+
 ## 运行开发原型
 
 已在 Windows x64 通过 Unicorn 执行自编译的 ARM64 iOS Mach-O。需要 PowerShell 7 和 uv。首次构建自动在项目虚拟环境中安装 Zig 与 Unicorn。测试优先使用 PATH 中的 ld64.lld。找不到时从 Rust 1.87.0 官方 Windows x64 归档获取 LLVM 链接器，验证 SHA-256 后仅提取 rust-lld.exe 到 .cache。
@@ -14,9 +35,9 @@ $LASTEXITCODE
 
 预期依次显示 `Hello from ARM64 iOS!`、`iUWP` 和退出码 `42`。测试会交叉编译客体，运行 iDroid 的命令表测试，再验证客体的输出、错误返回、内存权限和无效文件处理。
 
-可选的 `-AppContainer` 在 Windows 创建临时无附加能力的容器配置，复制测试程序并仅向该容器授予副本的读取和执行权限。它检查每个进程的 AppContainer 令牌、退出码和两个输出流，结束后清理配置和副本。该测试覆盖了 Win32 宿主在 AppContainer 下的行为，完整 UWP 包的部署和生命周期还需另行验证。
+可选的 `-AppContainer` 在 Windows 创建临时无附加能力的容器配置，复制测试程序并仅向该容器授予副本的读取和执行权限。它检查每个进程的 AppContainer 令牌、退出码和两个输出流，结束后清理配置和副本。该测试覆盖了 Win32 宿主在 AppContainer 下的行为。上面的独立 UWP 开发包使用另外的部署流程。
 
-默认直接调用 `LC_MAIN`，只适用于可信、无动态绑定依赖的 ARM64 测试程序。支持参数、标准输出和错误输出、退出、初始进程 ID，以及 16 KiB 匿名私有内存的映射、保护与释放。x64 宿主每次进入客体最多执行 1,000 万条指令，所有初始化器和主程序合计最多运行 5 秒，宿主错误返回 125。未验证 Apple 固件、系统库、图形框架、Windows ARM64 真机和完整 UWP 部署。
+默认直接调用 `LC_MAIN`，只适用于可信、无动态绑定依赖的 ARM64 测试程序。支持参数、标准输出和错误输出、退出、初始进程 ID，以及 16 KiB 匿名私有内存的映射、保护与释放。x64 宿主每次进入客体最多执行 1,000 万条指令，所有初始化器和主程序合计最多运行 5 秒，宿主错误返回 125。未验证 Apple 固件、系统库、图形框架和 Windows ARM64 真机。
 
 在 x64 上可执行 `./build/iuwp.exe --dyld ./build/linker-probe ./build/hello iUWP` 测试动态加载器入口。`--dyld` 显式指定 ARM64 MH_DYLINKER 文件，宿主映射到主程序上方，按 LC_UNIXTHREAD 设置 PC 并在栈上提供 KernelArgs。随测试构建的探针只检查启动约定并转交主程序，不做符号绑定。尚未加载 Apple 的共享缓存，不能据此认定 Apple dyld 或 libSystem 已经可用。
 
