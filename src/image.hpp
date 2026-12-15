@@ -33,6 +33,8 @@ struct Image {
     std::vector<Segment> segments;
     std::vector<Segment> byOrdinal;
     std::vector<std::string> dependencies;
+    std::vector<size_t> reexports;
+    Segment linkedit{};
     ioswine::dyld_info_command info{};
     a64::linkedit_data_command chains{};
     std::string interpreter;
@@ -49,20 +51,22 @@ T field(const uint8_t* p) {
     return value;
 }
 
-enum class LoadMode { direct, dynamic, linker, embedded, library };
+enum class LoadMode { direct, dynamic, linker, embedded, library, cached };
 
-inline Image parse(Bytes file, LoadMode mode = LoadMode::direct, uint64_t slide = 0) {
+inline Image parse(Bytes file, LoadMode mode = LoadMode::direct, uint64_t slide = 0,
+                   uint64_t cacheHeader = 0) {
     using namespace idroid::macho;
     constexpr uint32_t loadDylinker = 0xe;
     const bool linker = mode == LoadMode::linker;
-    const bool library = mode == LoadMode::library;
+    const bool cached = mode == LoadMode::cached;
+    const bool library = mode == LoadMode::library || cached;
     const bool external = linker || mode == LoadMode::dynamic;
     const auto filetype = linker ? a64::MH_DYLINKER : library ? a64::MH_DYLIB : a64::MH_EXECUTE;
     constexpr uint32_t encryption64 = 0x2c, dyldInfo = 0x22, chainedFixups = 0x80000034;
     if (file.size() < kHeaderSize) throw std::runtime_error("truncated Mach-O");
     auto h = parse_header(file.data());
     if (h.magic != kMagic64 || h.cputype != kCpuTypeArm64 || h.filetype != filetype ||
-        (h.cpusubtype & ioswine::CPU_SUBTYPE_MASK) > (external ? 2u : 1u))
+        (h.cpusubtype & ioswine::CPU_SUBTYPE_MASK) > (external || cached ? 2u : 1u))
         throw std::runtime_error(linker ? "expected ARM64 MH_DYLINKER" : library ?
                                  "expected ARM64 MH_DYLIB" : "expected a thin ARM64 MH_EXECUTE");
     if (!commands_in_file(h.sizeofcmds, file.size()))
@@ -89,23 +93,26 @@ inline Image parse(Bytes file, LoadMode mode = LoadMode::direct, uint64_t slide 
             if (!linker && !library && !s.base && !s.bytes && !s.protection && s.size <= kGuestLo) continue;
             if (s.base > UINT64_MAX - slide) throw std::runtime_error("segment slide overflow");
             s.base += slide;
-            if (s.base < kGuestLo || s.base % kPage || s.base >= guest_hi() ||
+            if (s.base < kGuestLo || (!cached && s.base % kPage) || s.base >= guest_hi() ||
                 !s.size || s.size > guest_hi() - s.base || s.bytes > s.size ||
-                s.offset > file.size() || s.bytes > file.size() - s.offset ||
+                (!cached && (s.offset > file.size() || s.bytes > file.size() - s.offset)) ||
                 s.protection > 7 || (s.protection & 6) == 6 ||
                 (s.protection & ~seg.maxprot))
                 throw std::runtime_error("invalid segment range or protection");
             mapped += round_up(s.size);
-            if (mapped > maxMapped) throw std::runtime_error("image exceeds memory budget");
+            if (!cached && mapped > maxMapped) throw std::runtime_error("image exceeds memory budget");
+            if (cached && !std::memcmp(seg.segname, "__LINKEDIT", 11)) result.linkedit = s;
             for (uint32_t off = sizeof seg; off < size; off += sizeof(a64::section_64)) {
                 const auto section = field<a64::section_64>(p + off);
                 auto kind = section.flags & 255;
                 if (kind == 0x16 || kind == 9) {
-                    if (section.offset < s.offset || section.offset - s.offset > s.bytes ||
-                        section.size > s.bytes - (section.offset - s.offset) ||
+                    const uint64_t start = cached ? section.addr : section.offset;
+                    const auto origin = cached ? s.base : s.offset;
+                    if (start < origin || start - origin > s.bytes ||
+                        section.size > s.bytes - (start - origin) ||
                         section.size % (kind == 9 ? 8 : 4))
                         throw std::runtime_error("invalid initializer section");
-                    result.initSections.push_back({section.offset, section.size, kind == 0x16});
+                    result.initSections.push_back({start, section.size, kind == 0x16});
                 }
                 if (!(section.flags & (a64::S_ATTR_PURE_INSTRUCTIONS | a64::S_ATTR_SOME_INSTRUCTIONS))) continue;
                 auto base = section.addr + slide;
@@ -125,6 +132,7 @@ inline Image parse(Bytes file, LoadMode mode = LoadMode::direct, uint64_t slide 
                 !std::memchr(p + start, 0, size - start))
                 throw std::runtime_error("invalid dependency name");
             result.dependencies.emplace_back(reinterpret_cast<const char*>(p + start));
+            if (type == 0x8000001f) result.reexports.push_back(result.dependencies.size());
         } else if (type == loadDylinker || type == 0x8000001c) {
             if ((type == loadDylinker && (linker || !result.interpreter.empty())) || size < 16)
                 throw std::runtime_error("invalid interpreter or LC_RPATH");
@@ -178,8 +186,9 @@ inline Image parse(Bytes file, LoadMode mode = LoadMode::direct, uint64_t slide 
     uint64_t end = 0;
     for (auto s : result.segments) {
         if (s.base < end) throw std::runtime_error("overlapping segments");
-        end = s.base + round_up(s.size);
-        if (!s.offset && s.bytes >= kHeaderSize + uint64_t(h.sizeofcmds) && (s.protection & 1)) {
+        end = s.base + (cached ? s.size : round_up(s.size));
+        if ((cached ? s.base == cacheHeader : !s.offset) &&
+            s.bytes >= kHeaderSize + uint64_t(h.sizeofcmds) && (s.protection & 1)) {
             if (result.header) throw std::runtime_error("ambiguous Mach-O header");
             result.header = s.base;
         }

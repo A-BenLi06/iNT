@@ -1,9 +1,11 @@
 """Exercise demand paging against a small dyld_v1 mapping fixture."""
 import struct
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
+from ipa import package
 
 BUILD = Path(__file__).resolve().parents[1] / "build"
 BASE = 0x180000000
@@ -80,6 +82,111 @@ class Cache(unittest.TestCase):
     def test_truncated_subcache(self):
         self.sub.pop()
         self.assertIn(b"range outside file", self.launch().stderr)
+
+
+class CachedLibrary(unittest.TestCase):
+    name = b"/usr/lib/libcached.dylib"
+    address = BASE + 2 * PAGE
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.folder = Path(tmp.name)
+        self.path = self.folder / "dyld_shared_cache_arm64"
+        source = (BUILD / "libcached.dylib").read_bytes()
+        self.main = header(2, [(BASE, 1, 0, 0, 1), (BASE + 5 * PAGE, 1, 1, 0, 1)], bytes(16))
+        subcache(self.main, PAGE, b".01.text")
+        self.sub = header(4, [(BASE + PAGE, 1, 0, 0, 1), (self.address, 2, 1, 0, 5),
+                              (self.address + 2 * PAGE, 1, 3, 0, 3)], SUB_ID)
+        self.index(0, self.name, self.address)
+        # Preserve the compiled ARM64 instructions and relative init offsets.
+        # Move __LINKEDIT into the main file, leave the zero-fill data page writable.
+        self.sub[PAGE:3 * PAGE] = source[:2 * PAGE]
+        self.main[PAGE:len(source) - PAGE] = source[2 * PAGE:]
+        pos = PAGE + 32
+        for _ in range(struct.unpack_from("<I", source, 16)[0]):
+            cmd, size = struct.unpack_from("<II", self.sub, pos)
+            if cmd == 0x19:
+                va = struct.unpack_from("<Q", self.sub, pos + 24)[0]
+                struct.pack_into("<Q", self.sub, pos + 24, va + self.address)
+                for section in range(pos + 72, pos + size, 80):
+                    addr = struct.unpack_from("<Q", self.sub, section + 32)[0]
+                    struct.pack_into("<Q", self.sub, section + 32, addr + self.address)
+                if self.sub[pos + 8:pos + 18] == b"__LINKEDIT":
+                    self.assertEqual(va, PAGE * 3)
+                    struct.pack_into("<Q", self.sub, pos + 40, PAGE)
+            elif cmd == 0x80000033:
+                self.export = pos + 8
+                offset = struct.unpack_from("<I", self.sub, self.export)[0]
+                struct.pack_into("<I", self.sub, self.export, offset - PAGE)
+            pos += size
+
+    def index(self, index, name, address):
+        struct.pack_into("<II", self.main, 0x1c0, 0x800, index + 1)
+        pos = 0x900 + index * 128
+        struct.pack_into("<3QII", self.main, 0x800 + index * 32, address, 0, 0, pos, 0)
+        struct.pack_into("128s", self.main, pos, name)
+
+    def save(self):
+        self.path.write_bytes(self.main)
+        Path(str(self.path) + ".01.text").write_bytes(self.sub)
+
+    def launch(self, code=20):
+        self.save()
+        p = subprocess.run([BUILD / "iuwp.exe", "--cache", self.path, BUILD / "cache-start"],
+                           capture_output=True, timeout=10)
+        self.assertEqual(p.returncode, code, p.stderr)
+        return p.stderr
+
+    def test_compiled_initializers(self):
+        self.assertEqual(self.launch(), b"")
+        self.assertEqual(self.launch(), b"")
+
+    def test_ipa(self):
+        self.save()
+        ipa = self.folder / "cached.ipa"
+        package(ipa, "org.iuwp.cached", image=(BUILD / "cache-start").read_bytes())
+        cli = [sys.executable, BUILD.parent / "tools/ipa.py", "--library", self.folder / "apps"]
+        subprocess.run([*cli, "install", ipa], capture_output=True, check=True)
+        p = subprocess.run([*cli, "run", "--cache", self.path, "org.iuwp.cached"],
+                           capture_output=True, timeout=10)
+        self.assertEqual(p.returncode, 20, p.stderr)
+
+    def test_alias(self):
+        self.index(0, b"/usr/lib/renamed.dylib", self.address)
+        trie = bytes([0, 1]) + self.name + bytes([0, len(self.name) + 4, 1, 0, 0])
+        struct.pack_into("<QQ", self.main, 0x108, BASE + PAGE + 0x800, len(trie))
+        self.sub[0x800:0x800 + len(trie)] = trie
+        self.assertEqual(self.launch(), b"")
+        self.sub[0x800 + len(trie) - 2] = 9
+        self.assertIn(b"path alias", self.launch(125))
+
+    def umbrella(self, target):
+        self.index(0, self.name, BASE + PAGE + 0x1000)
+        self.index(1, b"/usr/lib/child.dylib", self.address)
+        self.index(2, b"/usr/lib/alias.dylib", self.address)
+        commands = struct.pack("<II16s4Q4I", 0x19, 72, b"__TEXT", BASE + PAGE + 0x1000,
+                               0x1000, 0x1000, 0x1000, 1, 1, 0, 0)
+        for path in (target, b"/usr/lib/alias.dylib"):
+            commands += struct.pack("<6I40s", 0x8000001f, 64, 24, 0, 0, 0, path)
+        struct.pack_into("<8I", self.sub, 0x1000, 0xfeedfacf, 0x100000c, 0, 6, 3, len(commands), 0, 0)
+        self.sub[0x1020:0x1020 + len(commands)] = commands
+
+    def test_umbrella_and_single_initialization(self):
+        self.umbrella(b"/usr/lib/child.dylib")
+        self.assertEqual(self.launch(), b"")
+
+    def test_cycle(self):
+        self.umbrella(self.name)
+        self.assertIn(b"re-exports", self.launch(125))
+
+    def test_missing_library(self):
+        self.index(0, b"/usr/lib/renamed.dylib", self.address)
+        self.assertIn(b"unavailable cached library", self.launch(125))
+
+    def test_invalid_linkedit(self):
+        struct.pack_into("<I", self.sub, self.export, 0xffffffff)
+        self.assertIn(b"outside __LINKEDIT", self.launch(125))
 
 
 if __name__ == "__main__":

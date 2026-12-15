@@ -87,7 +87,7 @@ def install(library, path):
         print(bundle)
 
 
-def run(library, identifier, args, dyld):
+def run(library, identifier, args, dyld, cache=None):
     home = location(library, identifier)
     record = json.loads((home / "current.json").read_text(encoding="utf-8"))
     if record["identifier"] != identifier or not re.fullmatch("[0-9a-f]{32}", record["version"]):
@@ -96,6 +96,8 @@ def run(library, identifier, args, dyld):
     command = [ROOT / "build/iuwp.exe"]
     if dyld:
         command.extend(["--dyld", dyld])
+    if cache:
+        command.extend(["--cache", cache])
     command.extend(["--home", home / "data", folder / component(record["executable"])])
     return subprocess.run([*command, *args]).returncode
 
@@ -108,6 +110,7 @@ def main():
     add.add_argument("ipa", type=Path)
     launch = actions.add_parser("run")
     launch.add_argument("--dyld", type=Path)
+    launch.add_argument("--cache", type=Path)
     launch.add_argument("identifier")
     launch.add_argument("args", nargs=argparse.REMAINDER)
     cli = parser.parse_args()
@@ -115,7 +118,7 @@ def main():
         if cli.action == "install":
             install(cli.library, cli.ipa)
             return 0
-        return run(cli.library, cli.identifier, cli.args, cli.dyld)
+        return run(cli.library, cli.identifier, cli.args, cli.dyld, cli.cache)
     except (OSError, ValueError, EOFError, RuntimeError, KeyError, TypeError,
             zipfile.BadZipFile, xml.parsers.expat.ExpatError, struct.error, zlib.error, OverflowError) as error:
         print(f"iuwp: {error}", file=sys.stderr)

@@ -62,7 +62,9 @@ x64 命令行可加 `--cache <主缓存路径>`，子缓存按主文件声明的
 
 客体通过 `/App/` 只读访问包内文件，通过 `/Data/` 或相对路径访问按包标识区分的可写目录。支持基本的 open、read、write、lseek 和 close。当前导入工具直接启动桌面 x64 宿主，仅用于可信开发包，不提供系统级安全隔离。
 
-应用模式下可以加载包内的 ARM64 动态库。支持 `@executable_path`、`@loader_path`、主程序及当前库的 `@rpath`，按依赖顺序执行初始化器。支持经典 LC_DYLD_INFO 指针重定位与绑定、普通导出符号，以及 PTR_64 和 PTR_64_OFFSET 链式修复。暂不支持共享缓存、重导出、弱符号合并或 ARM64e 认证指针。切片选择和指针修复逻辑来自 [ioswine](third_party/ioswine/README.md)，命令结构复用 [x86Sim](third_party/x86sim/README.md)。
+应用模式下可以加载包内的 ARM64 动态库。支持 `@executable_path`、`@loader_path`、主程序及当前库的 `@rpath`，按依赖顺序执行初始化器。支持经典 LC_DYLD_INFO 指针重定位与绑定、普通导出符号、重导出，以及 PTR_64 和 PTR_64_OFFSET 链式修复。暂不支持弱符号合并或 ARM64e 认证指针。切片选择和指针修复逻辑来自 [ioswine](third_party/ioswine/README.md)，命令结构复用 [x86Sim](third_party/x86sim/README.md)。
+
+`tools/ipa.py run --cache <主缓存路径> <包标识>` 启用缓存依赖解析。未指定 `--dyld` 时，内置链接器按绝对安装名和路径别名查找库，读取跨文件的导出表，按库地址去重并执行初始化器。指定 `--dyld` 时由客体加载器处理依赖。可用 `.venv/Scripts/python tests/cache.py` 在测试构建后复测合成缓存。
 
 ## 已明确的方向
 

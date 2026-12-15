@@ -40,6 +40,12 @@ def linker():
 
 if __name__ == "__main__":
     link = [*linker(), "-arch", "arm64", "-platform_version", "ios", "17.0", "17.0", "-fixup_chains"]
+    subprocess.run([*link, "-o", "build/cache", "-e", "_main", "build/cache.o"],
+                   cwd=ROOT, check=True)
+    subprocess.run([*link, "-dylib", "-o", "build/libcached.dylib", "-install_name",
+                    "/usr/lib/libcached.dylib", "build/init.o"], cwd=ROOT, check=True)
+    subprocess.run([*link, "-o", "build/cache-start", "-e", "_main", "build/start.o",
+                    "build/libcached.dylib"], cwd=ROOT, check=True)
     subprocess.run([*link, "-o", "build/chain", "-e", "_main", "build/import.o",
                     "tests/framework/add.tbd"], cwd=ROOT, check=True)
     subprocess.run([*link, "-dylib", "-o", "build/libinit.dylib", "-install_name",

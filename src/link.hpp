@@ -1,5 +1,5 @@
 #pragma once
-#include "image.hpp"
+#include "cache.hpp"
 #include "../third_party/ioswine/fixups.hpp"
 #include "../third_party/ioswine/chains.hpp"
 #include <deque>
@@ -29,49 +29,6 @@ inline std::vector<uint8_t> readImage(const fs::path& path) {
     return bytes;
 }
 
-inline Bytes range(Bytes data, size_t offset, size_t size) {
-    if (offset > data.size() || size > data.size() - offset)
-        throw std::runtime_error("dyld data outside image");
-    return data.subspan(offset, size);
-}
-
-// Export trie edges store a string fragment followed by a root-relative node offset.
-inline uint64_t lookup(const Image& image, Bytes bytes, std::string_view name) {
-    auto info = image.info;
-    auto trie = range(bytes, info.export_off, info.export_size);
-    auto node = trie;
-    while (!node.empty()) {
-        auto length = ioswine::leb(node);
-        auto terminal = range(node, 0, length);
-        if (name.empty()) {
-            if (!length) return 0;
-            auto flags = ioswine::leb(terminal);
-            if (flags & ~uint64_t(4)) throw std::runtime_error("unsupported export kind");
-            auto address = ioswine::leb(terminal);
-            if (address > UINT64_MAX - image.header) throw std::runtime_error("export overflow");
-            address += image.header;
-            for (auto s : image.segments)
-                if (address >= s.base && address - s.base < s.size) return address;
-            throw std::runtime_error("export outside image");
-        }
-        node = node.subspan(length);
-        auto children = ioswine::byte(node);
-        Bytes match;
-        for (unsigned child = 0; child < children; ++child) {
-            auto edge = ioswine::symbol(node);
-            auto next = ioswine::leb(node);
-            if (next >= trie.size()) throw std::runtime_error("invalid export node");
-            if (name.starts_with(edge)) {
-                name.remove_prefix(edge.size());
-                match = trie.subspan(next);
-                break;
-            }
-        }
-        node = match;
-    }
-    return 0;
-}
-
 class BundleLinker {
     struct Module {
         fs::path path;
@@ -80,9 +37,11 @@ class BundleLinker {
         uint64_t slide;
         std::vector<size_t> children;
         bool visited = false;
+        bool cached = false;
     };
     std::deque<Module> modules;
     std::map<fs::path, size_t> indices;
+    std::map<uint64_t, size_t> cachedIndices;
     fs::path root;
     uint64_t next = 0, budget = maxMapped;
     size_t remainingFixups = 1000000;
@@ -117,11 +76,31 @@ class BundleLinker {
         return path;
     }
 
+    Module& child(Module& parent, size_t index) {
+        auto& deps = parent.children;
+        if (std::find(deps.begin(), deps.end(), index) == deps.end()) deps.push_back(index);
+        return modules[index];
+    }
+
     Module& dependency(Module& parent, int ordinal) {
         if (ordinal == -1) return modules.front();
         if (ordinal <= 0 || size_t(ordinal) > parent.image.dependencies.size())
             throw std::runtime_error("invalid or unsupported library ordinal");
         auto& name = parent.image.dependencies[ordinal - 1];
+        auto& cache = modules.front().image.cache;
+        if (name.starts_with('/') && cache) {
+            auto address = cache->addressOf(name);
+            if (!address) throw std::runtime_error("unavailable cached library: " + name);
+            if (!cachedIndices.contains(address)) {
+                if (modules.size() >= 1024) throw std::runtime_error("excessive cache dependencies");
+                std::vector<uint8_t> metadata;
+                auto image = cache->library(address, metadata, budget);
+                cachedIndices.emplace(address, modules.size());
+                modules.push_back({{}, std::move(image), std::move(metadata), 0, {}, false, true});
+            }
+            return child(parent, cachedIndices.at(address));
+        }
+        if (parent.cached) throw std::runtime_error("unsupported cache dependency: " + name);
         auto path = locate(parent, name);
         if (name.starts_with("@rpath/")) {
             for (auto owner : {&parent, &modules.front()}) {
@@ -138,10 +117,35 @@ class BundleLinker {
             auto image = parse(bytes, LoadMode::library, next);
             add(path, std::move(image), std::move(bytes), next);
         }
-        auto child = indices.at(path);
-        auto& deps = parent.children;
-        if (std::find(deps.begin(), deps.end(), child) == deps.end()) deps.push_back(child);
-        return modules[child];
+        return child(parent, indices.at(path));
+    }
+
+    uint64_t lookup(Module& module, std::string_view name, size_t& visits, unsigned depth = 0) {
+        if (!visits-- || depth >= 64) throw std::runtime_error("cyclic or excessive re-exports");
+        auto& image = module.image;
+        auto info = image.info;
+        auto terminal = trieEntry(range(module.bytes, info.export_off, info.export_size), name);
+        if (terminal.empty()) {
+            for (auto index : image.reexports)
+                if (auto found = lookup(dependency(module, int(index)), name, visits, depth + 1))
+                    return found;
+            return 0;
+        }
+        auto flags = ioswine::leb(terminal);
+        if (flags & 8) {
+            auto index = ioswine::leb(terminal);
+            if (!index || index > image.dependencies.size() || terminal.empty())
+                throw std::runtime_error("invalid export forwarding ordinal");
+            auto symbol = terminal.front() ? ioswine::symbol(terminal) : name;
+            return lookup(dependency(module, int(index)), symbol, visits, depth + 1);
+        }
+        if (flags & ~uint64_t(4)) throw std::runtime_error("unsupported export kind");
+        auto address = ioswine::leb(terminal);
+        if (address > UINT64_MAX - image.header) throw std::runtime_error("export overflow");
+        address += image.header;
+        for (auto s : image.segments)
+            if (address >= s.base && address - s.base < s.size) return address;
+        throw std::runtime_error("export outside image");
     }
 
     void initializers(Module& m, std::vector<uint64_t>& order) {
@@ -170,7 +174,8 @@ class BundleLinker {
         if (info.weak_bind_size) throw std::runtime_error("weak coalescing requires dyld");
         auto resolve = [&](int ordinal, std::string_view name, bool weak) {
             auto& target = ordinal == 0 ? m : dependency(m, ordinal);
-            uint64_t value = lookup(target.image, target.bytes, name);
+            size_t visits = 4096;
+            uint64_t value = lookup(target, name, visits);
             if (!value && !weak) throw std::runtime_error("missing export: " + std::string(name));
             return value;
         };
@@ -218,14 +223,16 @@ public:
             auto& module = modules[i];
             auto& deps = module.image.dependencies;
             for (size_t d = 0; d < deps.size(); ++d)
-                if (deps[d].starts_with('@')) dependency(module, int(d + 1));
-            link(module);
+                if (deps[d].starts_with('@') || modules.front().image.cache)
+                    dependency(module, int(d + 1));
+            if (!module.cached) link(module);
         }
         initializers(modules.front(), modules.front().image.initializers);
         image = std::move(modules.front().image);
         bytes = std::move(modules.front().bytes);
         for (size_t i = 1; i < modules.size(); ++i) {
             auto& module = modules[i];
+            if (module.cached) continue;
             for (auto segment : module.image.segments) {
                 segment.offset += bytes.size();
                 image.segments.push_back(segment);

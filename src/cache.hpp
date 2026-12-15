@@ -1,5 +1,6 @@
 #pragma once
 #include "image.hpp"
+#include "trie.hpp"
 #include "../third_party/ioswine/dsc.hpp"
 #include <array>
 #include <deque>
@@ -40,6 +41,10 @@ class SharedCache {
     };
     std::deque<File> files;
     std::map<uint64_t, Mapping> mappings;
+    std::map<std::string, uint64_t, std::less<>> names;
+    std::vector<uint64_t> headers;
+    std::vector<uint8_t> aliases;
+    bool indexed = false;
     uint64_t first = 0, limit = 0;
 
     const Mapping* find(uint64_t address) const {
@@ -88,6 +93,57 @@ class SharedCache {
         }
     }
 
+    void read(uint64_t address, std::span<uint8_t> dest, bool rebase = false) {
+        while (!dest.empty()) {
+            auto mapping = find(address);
+            if (!mapping || !(mapping->table.protection & 1))
+                throw std::runtime_error("unmapped shared cache metadata");
+            auto& m = mapping->table;
+            auto off = address - m.address;
+            size_t count = std::min<uint64_t>(dest.size(), m.size - off);
+            if (rebase && m.slideSize) {
+                std::array<uint8_t, kPage> page;
+                unsigned prot;
+                if (!readPage(round_down(address), 1, page, prot))
+                    throw std::runtime_error("cannot load cached initializer");
+                count = std::min(count, page.size() - off % kPage);
+                std::memcpy(dest.data(), page.data() + off % kPage, count);
+            } else {
+                mapping->file->read(m.fileOffset + off, dest.data(), count);
+            }
+            dest = dest.subspan(count);
+            address += count;
+        }
+    }
+
+    void indexNames() {
+        using namespace ioswine::dsc;
+        auto& main = files.front();
+        auto offset = main.get<uint32_t>(imagesOffset);
+        auto count = main.get<uint32_t>(imagesCount);
+        if (count > 65536) throw std::runtime_error("excessive cache image count");
+        main.bounds(offset, count * sizeof(ImageInfo));
+        for (size_t i = 0; i < count; ++i) {
+            auto entry = main.get<ImageInfo>(offset + i * sizeof(ImageInfo));
+            main.bounds(entry.pathOffset, 1);
+            std::array<char, 1024> buf;
+            size_t n = std::min<uint64_t>(buf.size(), main.length - entry.pathOffset);
+            main.read(entry.pathOffset, buf.data(), n);
+            auto end = std::find(buf.begin(), buf.begin() + n, char{});
+            if (end == buf.begin() + n || buf.front() != '/' || !find(entry.address))
+                throw std::runtime_error("invalid shared cache image entry");
+            auto [it, inserted] = names.emplace(std::string(buf.begin(), end), entry.address);
+            if (!inserted && it->second != entry.address)
+                throw std::runtime_error("ambiguous cache install name");
+            headers.push_back(entry.address);
+        }
+        auto size = main.get<uint64_t>(trieSize);
+        if (size > 16ull << 20) throw std::runtime_error("excessive cache path trie");
+        aliases.resize(size);
+        if (size) read(main.get<uint64_t>(trieAddress), aliases);
+        indexed = true;
+    }
+
 public:
     explicit SharedCache(const std::filesystem::path& path) {
         using namespace ioswine::dsc;
@@ -115,6 +171,48 @@ public:
     }
 
     uint64_t base() const { return first; }
+    uint64_t addressOf(std::string_view path) {
+        if (!indexed) indexNames();
+        if (auto it = names.find(path); it != names.end()) return it->second;
+        auto terminal = trieEntry(aliases, path);
+        if (terminal.empty()) return 0;
+        auto index = ioswine::leb(terminal);
+        if (index >= headers.size()) throw std::runtime_error("invalid shared cache path alias");
+        return headers[index];
+    }
+
+    // Cache segments refer to different files. Materialize only the command table,
+    // exports and initializer lists for the linker. Executable pages stay lazy.
+    Image library(uint64_t address, std::vector<uint8_t>& data, uint64_t& budget) {
+        using namespace idroid::macho;
+        std::array<uint8_t, kHeaderSize> header;
+        read(address, header);
+        auto size = kHeaderSize + uint64_t(parse_header(header.data()).sizeofcmds);
+        if (size > budget || size > (4ull << 20)) throw std::runtime_error("excessive cached commands");
+        budget -= size;
+        std::vector<uint8_t> commands(size);
+        read(address, commands);
+        auto image = parse(commands, LoadMode::cached, 0, address);
+        auto append = [&](uint64_t start, uint64_t length, bool slide) {
+            if (length > budget) throw std::runtime_error("cache metadata exceeds budget");
+            budget -= length;
+            auto offset = data.size();
+            data.resize(offset + length);
+            read(start, std::span(data).subspan(offset), slide);
+            return offset;
+        };
+        auto& info = image.info;
+        if (info.export_size) {
+            auto& seg = image.linkedit;
+            auto delta = info.export_off - seg.offset;
+            if (info.export_off < seg.offset || delta > seg.bytes || info.export_size > seg.bytes - delta)
+                throw std::runtime_error("cache exports outside __LINKEDIT");
+            info.export_off = uint32_t(append(seg.base + delta, info.export_size, false));
+        } else info.export_off = 0;
+        for (auto& init : image.initSections)
+            init.offset = append(init.offset, init.length, !init.relative);
+        return image;
+    }
     bool overlaps(uint64_t address, uint64_t length) const {
         return address < limit && address + length > first;
     }

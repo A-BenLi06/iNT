@@ -79,3 +79,9 @@
 移植 ioswine 的 dyld 共享缓存结构与 slide v5 普通指针解码。增加 --cache 和 shared_region_check_np，用 Unicorn 缺页回调和系统调用缓冲区检查按需装入客体页，避免把完整缓存一次性复制进进程。检查子文件名、UUID、地址范围、权限和重定位边界，仅修改私有副本。
 
 运行 `.venv/Scripts/python tests/cache.py`，7 项通过。合成双文件样本验证了重复读取、只读保护、截断、错误 UUID、越界链与延迟访问认证指针时的错误。真实 Apple 缓存与 ARM64e PAC 尚未验证。
+
+## 2026-12-15 21:48:54 UTC+08:00
+
+参照 ioswine 的 dsc.c 解析映像索引、路径别名、跨文件 __LINKEDIT 与重导出，复用 iDroid 的 Mach-O 解析和已有构造函数调度。命令行和 IPA 启动器可显式传入缓存。按地址去重，同一动态库的多个别名共享初始化状态。
+
+./build.ps1 -Test -Arm64 -AppContainer 全部通过，ARM64 只核对 PE。14 项缓存测试覆盖了真实编译的 ARM64 库在合成缓存内的绑定与调用，主程序和 IPA 两种入口均返回预期值 20。./uwp/build.ps1 -Version 0.1.0.2 打包成功，未替换已注册的 0.1.0.1。

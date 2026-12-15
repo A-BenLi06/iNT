@@ -46,14 +46,14 @@ int wmain(int argc, wchar_t** argv) {
 #endif
         auto bytes = iuwp::readImage(argv[first]);
         auto mode = dyld ? iuwp::LoadMode::dynamic :
-                    home ? iuwp::LoadMode::embedded : iuwp::LoadMode::direct;
+                    (home || cache) ? iuwp::LoadMode::embedded : iuwp::LoadMode::direct;
         auto image = iuwp::parse(bytes, mode);
         if (cache) image.cache = std::make_shared<iuwp::SharedCache>(cache);
         if (dyld) iuwp::loadInterpreter(image, bytes, iuwp::readImage(dyld));
         std::vector<std::string> args;
         for (auto i = first; i < argc; ++i) args.push_back(utf8(argv[i]));
         iuwp::Mounts paths;
-        if (!dyld && (home || !image.initSections.empty()))
+        if (!dyld && (home || cache || !image.initSections.empty()))
             iuwp::BundleLinker{}.resolve(std::filesystem::canonical(argv[first]), image, bytes);
         if (home) {
             paths.home = std::filesystem::canonical(home);

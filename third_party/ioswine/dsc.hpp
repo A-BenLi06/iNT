@@ -9,7 +9,8 @@
 
 namespace ioswine::dsc {
 constexpr unsigned mappingOffset = 0x10, uuid = 0x58, regionStart = 0xe0,
-                   regionSize = 0xe8, mapSlideOffset = 0x138, mapSlideCount = 0x13c,
+                   regionSize = 0xe8, trieAddress = 0x108, trieSize = 0x110,
+                   mapSlideOffset = 0x138, mapSlideCount = 0x13c,
                    subcacheOffset = 0x188, subcacheCount = 0x18c,
                    imagesOffset = 0x1c0, imagesCount = 0x1c4;
 
