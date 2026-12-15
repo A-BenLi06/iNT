@@ -1,6 +1,6 @@
 #requires -Version 7.0
 [CmdletBinding()]
-param([switch]$Test)
+param([switch]$Test, [switch]$AppContainer)
 $ErrorActionPreference = 'Stop'
 Push-Location $PSScriptRoot
 try {
@@ -31,6 +31,9 @@ try {
         Invoke-BuildTool $zig c++ -std=c++20 -O2 third_party/idroid/tests/host/machotest.cpp -o build/machotest.exe
         Invoke-BuildTool ./build/machotest.exe
         Invoke-BuildTool .venv/Scripts/python.exe tests/runtime.py
+    }
+    if ($AppContainer) {
+        Invoke-BuildTool .venv/Scripts/python.exe tests/appcontainer.py
     }
 } finally {
     Pop-Location
