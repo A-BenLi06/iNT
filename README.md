@@ -47,6 +47,8 @@ x64 命令行可加 `--cache <主缓存路径>`，子缓存按主文件声明的
 
 加载器和客体 ABI 复用 [iDroid 源码及测试](third_party/idroid/README.md)。x64 原型使用 [Unicorn](https://github.com/unicorn-engine/unicorn/tree/2.1.4) 的动态翻译引擎，构建时从 Python 包取用 DLL，仓库不提交二进制文件。
 
+`./build/iuwp.exe ./build/environment` 验证两张客体只读通信页、24 MHz Mach 时基、gettimeofday 和主线程本地存储。成功退出码为 0。当前模型只有一个客体线程，x64 后端可用 TPIDRRO_EL0 读取线程指针，原生 Windows ARM64 后端暂未提供这项能力。
+
 `./build/iuwp.exe ./build/ports` 在同一个客体任务内分配端口，通过 `mach_msg` 和标量 `mach_msg2` 传递内联消息，成功后输出 `ipc ok`。目前只处理无回复端口、无描述符的简单消息。队列满或空时立即返回超时，尚无阻塞调度和跨任务传递。
 
 ## ARM64e 指针认证

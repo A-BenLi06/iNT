@@ -128,6 +128,9 @@ public:
     Engine(const Engine&) = delete;
     Engine& operator=(const Engine&) = delete;
 
+    bool hasThreadPointer() const override { return true; }
+    void threadPointer(uint64_t value) override { set(UC_ARM64_REG_TPIDRRO_EL0, value); }
+
     void map(uint64_t base, uint64_t length, unsigned prot, Bytes data) override {
         check(uc_mem_map(uc, base, length, prot));
         if (!data.empty()) write(base, data.data(), data.size());

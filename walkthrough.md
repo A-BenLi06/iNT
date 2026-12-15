@@ -91,3 +91,9 @@
 复用 ioswine 的 PAC 鉴别值组合和 ARM64e 链式修复逻辑。核对 Unicorn 2.1.4 的 ARM 指针认证实现，在 x64 上给客体和加载器配置相同的每进程密钥。缺页回调在另一颗模拟 CPU 上执行签名。缓存 slide v5 与三种 ARM64e 链式格式均用客体槽位地址计算鉴别值，保留认证语义。
 
 ./build.ps1 -Test -Arm64 -AppContainer 通过了 7 项运行时、6 项 IPA、15 项缓存及 3 项 AppContainer 测试。缓存样本验证 IA、DA、地址多样化与错误鉴别值。LLD 尚不能直接生成目标链表，因此测试脚本转换两处重定位，保留 Clang 生成的 PACIBSP、BLRAAZ、RETAB 指令，三种格式均返回 56。UWP 0.1.0.2 构建通过，未部署。未测试 Apple 原始 ARM64e 应用和 ARM64 真机。
+
+## 2026-12-15 21:57:26 UTC+08:00
+
+移植 iDroid 的 ARM64 通信页布局和 24 MHz 时基。按单客体线程、16 KiB 页和 256 MiB 进程预算填写能力字段，两页只允许客体读取。接入 Mach 绝对时间、连续时间、时基查询、BSD gettimeofday 和 thread_selfid。在 Unicorn 上通过平台调用更新 TPIDRRO_EL0，Windows ARM64 原生路径暂不提供线程指针。
+
+./build.ps1 -Test -Arm64 -AppContainer 通过 8 项运行时、6 项 IPA、15 项缓存及 4 项 AppContainer 验证。新版 environment 客体核对时钟换算、无效输出缓冲、两张页面的写保护和两次线程指针读回。已交叉编译 ARM64 并通过 UWP 0.1.0.2 打包。尚未验证原生 ARM64 运行或多线程。

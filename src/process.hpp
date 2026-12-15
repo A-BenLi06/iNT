@@ -3,6 +3,7 @@
 #include "cache.hpp"
 #include "ports.hpp"
 #include "files.hpp"
+#include "kernel/commpage.h"
 #include <array>
 #include <cstdio>
 #include <map>
@@ -17,6 +18,8 @@ public:
     virtual void read(uint64_t base, void* data, size_t length) = 0;
     virtual void write(uint64_t base, const void* data, size_t length) = 0;
     virtual bool onStack(uint64_t, uint64_t) const { return false; }
+    virtual bool hasThreadPointer() const { return false; }
+    virtual void threadPointer(uint64_t) { throw std::runtime_error("guest TLS unavailable"); }
     virtual ~Memory() = default;
 };
 
@@ -27,10 +30,13 @@ class Process {
     std::string* output = nullptr;
     struct Page { unsigned prot; bool anonymous; };
     Memory& memory;
+    uint64_t tsd = 0;
     std::shared_ptr<SharedCache> cache;
     std::map<uint64_t, Page> pages;
 
     void reserve(uint64_t base, uint64_t size, unsigned prot, Bytes data, bool anonymous) {
+        if (size > maxMapped - pages.size() * kPage)
+            throw std::runtime_error("process exceeds memory budget");
         auto next = pages.lower_bound(base);
         if (next != pages.end() && next->first < base + size)
             throw std::runtime_error("overlapping guest mapping");
@@ -155,6 +161,13 @@ public:
         files.mount(paths);
         output = paths.output;
         cache = image.cache;
+        for (auto address : {kCommpage, kCommpageRo}) {
+            if (cache && cache->overlaps(address, kPage))
+                throw std::runtime_error("shared cache overlaps commpage");
+            auto data = idroid::commpage::page(address == kCommpage, maxMapped,
+                                                bool(image.auth), memory.hasThreadPointer());
+            reserve(address, kPage, 1, data, false);
+        }
         for (auto s : image.segments) {
             if (cache && cache->overlaps(s.base, round_up(s.size)))
                 throw std::runtime_error("image overlaps dyld shared region");
@@ -199,6 +212,23 @@ public:
     Result syscall(int32_t number, Args a) {
         using namespace idroid::darwin;
         using namespace idroid::gen;
+        using namespace idroid::commpage;
+        if (number == -3 || number == -4) return {absolute_time()};
+        if (number == -M_mach_timebase_info_trap) {
+            uint32_t ratio[] = {kTimebaseNumer, kTimebaseDenom};
+            return {copyOut(a[0], ratio, sizeof ratio) ? 0u : 1u};
+        }
+        if (number == INT32_MIN) {
+            if (!memory.hasThreadPointer()) return {ENOSYS_, true};
+            switch (uint32_t(a[3])) {
+            case 2:
+                memory.threadPointer(a[0]);
+                tsd = a[0];
+                return {tsd};
+            case 3: return {tsd};
+            default: return {ENOSYS_, true};
+            }
+        }
         if (number < 0) return {ports.trap(*this, -int64_t(number), a)};
         if (!number) {
             number = int32_t(a.front());
@@ -216,6 +246,15 @@ public:
         case B_close: case B_close_nocancel: return files.close(a[0]);
         case B_lseek: return files.seek(a[0], int64_t(a[1]), a[2]);
         case B_getpid: return {1}; // initial process in this guest namespace
+        case B_thread_selfid: return {1}; // sole guest thread
+        case B_gettimeofday: {
+            auto us = wallMicros();
+            auto ticks = absolute_time();
+            uint64_t tv[] = {us / 1000000, us % 1000000};
+            if ((a[0] && !copyOut(a[0], tv, sizeof tv)) ||
+                (a[2] && !copyOut(a[2], &ticks, sizeof ticks))) return {EFAULT_, true};
+            return {0};
+        }
         case B_shared_region_check_np: {
             if (a[0] == UINT64_MAX) return {0};
             if (!cache) return {ENOMEM_, true};

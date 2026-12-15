@@ -37,6 +37,14 @@ class Runtime(unittest.TestCase):
         p = run("ports")
         self.assertEqual((p.returncode, p.stdout, p.stderr), (0, b"ipc ok\n", b""))
 
+    def test_commpages_time_and_tls(self):
+        p = run("environment")
+        self.assertEqual((p.returncode, p.stderr), (0, b""))
+        for arg in ("dynamic", "readonly"):
+            p = run("environment", arg)
+            self.assertEqual(p.returncode, 125)
+            self.assertIn(b"UC_ERR_WRITE_PROT", p.stderr)
+
     def test_dylinker_startup(self):
         def launch(linker):
             return subprocess.run([BUILD / "iuwp.exe", "--dyld", linker, BUILD / "hello", "via stack"],
