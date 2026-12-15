@@ -1,4 +1,5 @@
 #include "link.hpp"
+#include "cache.hpp"
 #include "files.hpp"
 #include <cstdio>
 #include <fstream>
@@ -25,15 +26,17 @@ static std::string utf8(std::wstring_view arg) {
 
 int wmain(int argc, wchar_t** argv) {
     int first = 1;
-    const wchar_t *dyld = nullptr, *home = nullptr;
+    const wchar_t *dyld = nullptr, *home = nullptr, *cache = nullptr;
     while (first < argc) {
         auto arg = std::wstring_view(argv[first]);
-        if (arg != L"--dyld" && arg != L"--home") break;
+        if (arg != L"--dyld" && arg != L"--home" && arg != L"--cache") break;
         if (++first == argc) break;
-        (arg == L"--dyld" ? dyld : home) = argv[first++];
+        if (arg == L"--dyld") dyld = argv[first++];
+        else if (arg == L"--home") home = argv[first++];
+        else cache = argv[first++];
     }
     if (argc <= first) {
-        std::fprintf(stderr, "usage: iuwp [--dyld <MH_DYLINKER>] [--home <dir>] <ARM64 Mach-O> [args...]\n");
+        std::fprintf(stderr, "usage: iuwp [--dyld <MH_DYLINKER>] [--cache <dyld_shared_cache>] [--home <dir>] <ARM64 Mach-O> [args...]\n");
         return 125;
     }
     try {
@@ -45,6 +48,7 @@ int wmain(int argc, wchar_t** argv) {
         auto mode = dyld ? iuwp::LoadMode::dynamic :
                     home ? iuwp::LoadMode::embedded : iuwp::LoadMode::direct;
         auto image = iuwp::parse(bytes, mode);
+        if (cache) image.cache = std::make_shared<iuwp::SharedCache>(cache);
         if (dyld) iuwp::loadInterpreter(image, bytes, iuwp::readImage(dyld));
         std::vector<std::string> args;
         for (auto i = first; i < argc; ++i) args.push_back(utf8(argv[i]));

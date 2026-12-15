@@ -45,6 +45,7 @@ try {
         Invoke-BuildTool ./build/native-memory.exe
         Invoke-BuildTool .venv/Scripts/python.exe tests/runtime.py
         Invoke-BuildTool .venv/Scripts/python.exe tests/ipa.py
+        Invoke-BuildTool .venv/Scripts/python.exe tests/cache.py
         if ($Arm64) {
             Invoke-BuildTool .venv/Scripts/python.exe tests/arm64.py
         }

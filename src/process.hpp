@@ -1,5 +1,6 @@
 #pragma once
 #include "image.hpp"
+#include "cache.hpp"
 #include "ports.hpp"
 #include "files.hpp"
 #include <array>
@@ -26,6 +27,7 @@ class Process {
     std::string* output = nullptr;
     struct Page { unsigned prot; bool anonymous; };
     Memory& memory;
+    std::shared_ptr<SharedCache> cache;
     std::map<uint64_t, Page> pages;
 
     void reserve(uint64_t base, uint64_t size, unsigned prot, Bytes data, bool anonymous) {
@@ -37,10 +39,11 @@ class Process {
             pages.emplace(p, Page{prot, anonymous});
     }
 
-    bool accessible(uint64_t addr, uint64_t length, unsigned prot, bool anonymous = false) const {
+    bool accessible(uint64_t addr, uint64_t length, unsigned prot, bool anonymous = false) {
         if (!anonymous && memory.onStack(addr, length)) return true;
         if (addr >= guest_hi() || length > guest_hi() - addr) return false;
         for (auto p = round_down(addr); p < addr + length; p += kPage) {
+            if (cache && !anonymous && !pages.contains(p) && !pageIn(p, prot)) return false;
             auto it = pages.find(p);
             if (it == pages.end() || (it->second.prot & prot) != prot ||
                 (anonymous && !it->second.anonymous)) return false;
@@ -112,6 +115,7 @@ class Process {
             base = it->first + kPage;
         }
         if (base + size > kHeapRangeHi) return {ENOMEM_, true};
+        if (cache && cache->overlaps(base, size)) return {ENOMEM_, true};
         reserve(base, size, unsigned(a[2]), {}, true);
         return {base};
     }
@@ -134,6 +138,15 @@ class Process {
 
 public:
     explicit Process(Memory& mem) : memory(mem) {}
+    bool pageIn(uint64_t addr, unsigned access) {
+        auto base = round_down(addr);
+        if (!cache || pages.contains(base) || pages.size() >= maxMapped / kPage) return false;
+        std::array<uint8_t, kPage> page;
+        unsigned prot;
+        if (!cache->readPage(base, access, page, prot)) return false;
+        reserve(base, kPage, prot, page, false);
+        return true;
+    }
     bool exited = false;
     int status = 0;
     uint64_t sp = 0, argv = 0, envp = 0, apple = 0;
@@ -141,9 +154,14 @@ public:
     void load(const Image& image, Bytes file, std::span<const std::string> args, const Mounts& paths = {}) {
         files.mount(paths);
         output = paths.output;
-        for (auto s : image.segments)
+        cache = image.cache;
+        for (auto s : image.segments) {
+            if (cache && cache->overlaps(s.base, round_up(s.size)))
+                throw std::runtime_error("image overlaps dyld shared region");
             reserve(s.base, round_up(s.size), s.protection, file.subspan(s.offset, s.bytes), false);
+        }
         const uint64_t bottom = guest_hi() - image.stack;
+        if (cache && cache->overlaps(bottom, image.stack)) throw std::runtime_error("stack overlaps cache");
         reserve(bottom, image.stack, 3, {}, false);
         sp = guest_hi();
         auto push = [&](const void* data, uint64_t n) {
@@ -198,6 +216,12 @@ public:
         case B_close: case B_close_nocancel: return files.close(a[0]);
         case B_lseek: return files.seek(a[0], int64_t(a[1]), a[2]);
         case B_getpid: return {1}; // initial process in this guest namespace
+        case B_shared_region_check_np: {
+            if (a[0] == UINT64_MAX) return {0};
+            if (!cache) return {ENOMEM_, true};
+            uint64_t base = cache->base();
+            return copyOut(a[0], &base, sizeof base) ? Result{0} : Result{EFAULT_, true};
+        }
         case B_munmap: return change(a[0], a[1], 0, true);
         case B_mprotect: return change(a[0], a[1], a[2], false);
         case B_mmap: return allocate(a);

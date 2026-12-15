@@ -5,6 +5,7 @@
 #include "../third_party/x86sim/macho.h"
 #include <algorithm>
 #include <cstring>
+#include <memory>
 #include <span>
 #include <stdexcept>
 #include <string>
@@ -20,7 +21,9 @@ struct Segment {
     uint32_t protection;
 };
 
+class SharedCache;
 struct Image {
+    std::shared_ptr<SharedCache> cache;
     struct Code { uint64_t base, size; };
     struct InitSection { uint64_t offset, length; bool relative; };
     std::vector<Code> instructions;

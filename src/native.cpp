@@ -63,7 +63,8 @@ thread_local Native* Native::current = nullptr;
 } // namespace
 
 int run(const Image& image, Bytes file, std::span<const std::string> args, const Mounts& paths) {
-    if (image.viaDyld) throw std::runtime_error("dyld startup requires the translated backend");
+    if (image.viaDyld || image.cache)
+        throw std::runtime_error("dyld startup and shared caches require the translated backend");
     Native native(image, file, args, paths);
     auto handler = AddVectoredExceptionHandler(1, Native::onException);
     winCheck(handler != nullptr, "install Darwin trap handler");

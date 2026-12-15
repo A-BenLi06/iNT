@@ -73,3 +73,9 @@
 参考 Megler 的 C++/WinRT 启动方式，为每个 IPA 生成独立的 x64 UWP 开发包。复用已有 IPA 预检、动态库加载器和 Unicorn 后端。将 iDroid 头文件的编译器内建复制改为标准 memcpy，供 MSVC 与 Zig 共用。客体在后台线程运行，宿主将最多 1 MiB 标准流输出显示在 XAML 窗口，支持重新运行。应用标题来自包元数据，数据目录使用 UWP LocalState。
 
 完成 `./build.ps1 -Test -Arm64 -AppContainer`、`./uwp/build.ps1`、MakeAppx 验证和本机开发清单注册。首版启动计数为 1，点击刷新为 2，关闭并从包入口重启为 3。将窗口调整为紧凑尺寸后，原地更新到 0.1.0.1，首次打开为 4，点击刷新为 5，与磁盘计数文件一致。保留本机「iUWP · 计数器」供体验。打包产物未签名，未安装证书或修改系统配置。窗口只展示程序输出，尚未接入 Apple UIKit。
+
+## 2026-12-15 21:43:41 UTC+08:00
+
+移植 ioswine 的 dyld 共享缓存结构与 slide v5 普通指针解码。增加 --cache 和 shared_region_check_np，用 Unicorn 缺页回调和系统调用缓冲区检查按需装入客体页，避免把完整缓存一次性复制进进程。检查子文件名、UUID、地址范围、权限和重定位边界，仅修改私有副本。
+
+运行 `.venv/Scripts/python tests/cache.py`，7 项通过。合成双文件样本验证了重复读取、只读保护、截断、错误 UUID、越界链与延迟访问认证指针时的错误。真实 Apple 缓存与 ARM64e PAC 尚未验证。

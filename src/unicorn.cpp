@@ -44,6 +44,18 @@ class Engine final : public Memory {
             uc_emu_stop(uc);
         }
     }
+    static bool onFault(uc_engine* uc, uc_mem_type type, uint64_t address, int, int64_t, void* data) noexcept {
+        auto self = static_cast<Engine*>(data);
+        try {
+            unsigned prot = type == UC_MEM_WRITE_UNMAPPED ? UC_PROT_WRITE :
+                            type == UC_MEM_FETCH_UNMAPPED ? UC_PROT_EXEC : UC_PROT_READ;
+            return self->process.pageIn(address, prot);
+        } catch (...) {
+            self->failure = std::current_exception();
+            uc_emu_stop(uc);
+            return false;
+        }
+    }
 
 public:
     Engine() { check(uc_open(UC_ARCH_ARM64, UC_MODE_ARM, &uc)); }
@@ -70,6 +82,9 @@ public:
         process.load(image, file, args, paths);
         uc_hook hook;
         check(uc_hook_add(uc, &hook, UC_HOOK_INTR, reinterpret_cast<void*>(onInterrupt), this, 1, 0));
+        uc_hook fault;
+        if (image.cache)
+            check(uc_hook_add(uc, &fault, UC_HOOK_MEM_UNMAPPED, reinterpret_cast<void*>(onFault), this, 1, 0));
         using namespace std::chrono;
         auto deadline = steady_clock::now() + seconds(5);
         for (size_t i = 0; i <= image.initializers.size(); ++i) {
