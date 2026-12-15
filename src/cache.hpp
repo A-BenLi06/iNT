@@ -167,6 +167,8 @@ public:
                 throw std::runtime_error("invalid dyld subcache suffix");
             auto subpath = path;
             subpath += suffix;
+            if (std::filesystem::is_symlink(std::filesystem::symlink_status(subpath)))
+                throw std::runtime_error("unexpected dyld subcache symlink");
             mapFile(files.emplace_back(subpath), &sub);
         }
     }

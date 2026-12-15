@@ -97,3 +97,9 @@
 移植 iDroid 的 ARM64 通信页布局和 24 MHz 时基。按单客体线程、16 KiB 页和 256 MiB 进程预算填写能力字段，两页只允许客体读取。接入 Mach 绝对时间、连续时间、时基查询、BSD gettimeofday 和 thread_selfid。在 Unicorn 上通过平台调用更新 TPIDRRO_EL0，Windows ARM64 原生路径暂不提供线程指针。
 
 ./build.ps1 -Test -Arm64 -AppContainer 通过 8 项运行时、6 项 IPA、15 项缓存及 4 项 AppContainer 验证。新版 environment 客体核对时钟换算、无效输出缓冲、两张页面的写保护和两次线程指针读回。已交叉编译 ARM64 并通过 UWP 0.1.0.2 打包。尚未验证原生 ARM64 运行或多线程。
+
+## 2026-12-15 22:00:09 UTC+08:00
+
+接入 --sysroot，让桌面运行器和 IPA 入口都能使用自行解包的只读系统目录。按 LC_LOAD_DYLINKER 解析加载器，借用 iDroid 的 Cryptex、Preboot 与 System/Library 目录顺序发现原始缓存，允许显式覆盖文件位置。系统路径与应用路径共用 Windows 文件名和重解析点检查，保留独立的应用数据目录。
+
+./build.ps1 -Test -Arm64 -AppContainer 通过 8 项运行时、6 项 IPA、19 项缓存及系统目录测试和 4 项 AppContainer 检查。中文路径、只读文件、缺失文件、越界加载器路径均已验证。UWP 0.1.0.2 打包成功，未替换本机已注册版本。测试使用自编译 MH_DYLINKER 探针和合成缓存，未运行真实 Apple 固件。

@@ -87,13 +87,15 @@ def install(library, path):
         print(bundle)
 
 
-def run(library, identifier, args, dyld, cache=None):
+def run(library, identifier, args, dyld, cache=None, sysroot=None):
     home = location(library, identifier)
     record = json.loads((home / "current.json").read_text(encoding="utf-8"))
     if record["identifier"] != identifier or not re.fullmatch("[0-9a-f]{32}", record["version"]):
         raise ValueError("invalid installation record")
     folder = home / record["version"]
     command = [ROOT / "build/iuwp.exe"]
+    if sysroot:
+        command.extend(["--sysroot", sysroot])
     if dyld:
         command.extend(["--dyld", dyld])
     if cache:
@@ -111,6 +113,7 @@ def main():
     launch = actions.add_parser("run")
     launch.add_argument("--dyld", type=Path)
     launch.add_argument("--cache", type=Path)
+    launch.add_argument("--sysroot", type=Path)
     launch.add_argument("identifier")
     launch.add_argument("args", nargs=argparse.REMAINDER)
     cli = parser.parse_args()
@@ -118,7 +121,7 @@ def main():
         if cli.action == "install":
             install(cli.library, cli.ipa)
             return 0
-        return run(cli.library, cli.identifier, cli.args, cli.dyld, cli.cache)
+        return run(cli.library, cli.identifier, cli.args, cli.dyld, cli.cache, cli.sysroot)
     except (OSError, ValueError, EOFError, RuntimeError, KeyError, TypeError,
             zipfile.BadZipFile, xml.parsers.expat.ExpatError, struct.error, zlib.error, OverflowError) as error:
         print(f"iuwp: {error}", file=sys.stderr)

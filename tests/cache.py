@@ -91,6 +91,49 @@ class Cache(unittest.TestCase):
         self.assertIn(b"range outside file", self.launch().stderr)
 
 
+class SystemRoot(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name) / "系统"
+        self.dyld = self.root / "usr/lib/dyld"
+        self.dyld.parent.mkdir(parents=True)
+        self.dyld.write_bytes((BUILD / "linker-probe").read_bytes())
+        self.cache = self.root / "System/Cryptexes/OS/System/Library/Caches/com.apple.dyld/dyld_shared_cache_arm64"
+        self.cache.parent.mkdir(parents=True)
+        self.cache.write_bytes(header(1, [(BASE, 1, 0, 0, 1)], bytes(16)))
+
+    def run_image(self, exe="sysroot"):
+        return subprocess.run([BUILD / "iuwp.exe", "--sysroot", self.root, BUILD / exe],
+                              capture_output=True, timeout=10)
+
+    def test_readonly_system(self):
+        p = self.run_image()
+        self.assertEqual((p.returncode, p.stdout, p.stderr), (0, b"dyld_v1", b""))
+        self.assertEqual(self.dyld.read_bytes(), (BUILD / "linker-probe").read_bytes())
+
+    def test_installed_app(self):
+        ipa = self.root.parent / "system.ipa"
+        package(ipa, "org.iuwp.system", image=(BUILD / "sysroot").read_bytes())
+        cmd = [sys.executable, BUILD.parent / "tools/ipa.py", "--library", self.root.parent / "apps"]
+        subprocess.run([*cmd, "install", ipa], capture_output=True, check=True)
+        p = subprocess.run([*cmd, "run", "--sysroot", self.root, "org.iuwp.system"],
+                           capture_output=True, timeout=10)
+        self.assertEqual((p.returncode, p.stdout, p.stderr), (0, b"dyld_v1", b""))
+
+    def test_missing_files(self):
+        self.cache.unlink()
+        self.assertIn(b"no ARM64 dyld shared cache", self.run_image().stderr)
+        self.dyld.unlink()
+        self.assertIn(b"missing system interpreter", self.run_image().stderr)
+
+    def test_interpreter_escape(self):
+        exe = self.root.parent / "bad"
+        image = (BUILD / "sysroot").read_bytes()
+        exe.write_bytes(image.replace(b"/usr/lib/dyld", b"/../file/dyld"))
+        self.assertIn(b"invalid interpreter path", self.run_image(exe).stderr)
+
+
 class CachedLibrary(unittest.TestCase):
     name = b"/usr/lib/libcached.dylib"
     address = BASE + 2 * PAGE

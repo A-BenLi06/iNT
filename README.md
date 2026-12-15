@@ -43,6 +43,10 @@ $LASTEXITCODE
 
 x64 命令行可加 `--cache <主缓存路径>`，子缓存按主文件声明的后缀从同一目录读取。客体可用 shared_region_check_np 查询起始地址，按需访问 16 KiB 页。已用合成的 ARM64 dyld_v1 双文件样本验证映射、slide v5 普通指针与带认证的代码和数据指针。Apple 固件、dyld 与 libSystem 尚未实测。
 
+如已有自行解包的系统目录，可运行 `./build/iuwp.exe --sysroot <目录> <Mach-O>` 或 `.venv/Scripts/python tools/ipa.py run --sysroot <目录> <包标识>`。目录应含程序 LC_LOAD_DYLINKER 指向的加载器（通常为 `usr/lib/dyld`），以及原始 dyld 共享缓存和对应子文件。按 iDroid 的目录顺序查找 Cryptex、Preboot 和 System/Library 中的 ARM64e 或 ARM64 缓存，可以用 `--dyld` 和 `--cache` 分别指定文件。这里需要保留重定位数据和原始指令的文件。不要使用已为其他宿主重写过的缓存。
+
+`--sysroot` 把所选目录以只读方式提供给客体的绝对路径访问，应用包和数据目录仍单独挂载。路径中的 Windows 重解析点会被拒绝。只应选择可信的系统目录和开发应用。该入口目前通过了自编译加载器探针测试，尚未验证真实 iOS 启动。
+
 使用 `./build.ps1 -Test -Arm64` 可额外交叉编译实验性的 `build/iuwp-arm64.exe`。在 Windows ARM64 上可将该文件、`hello`、`memory` 和 `ports` 放在 `build` 目录，执行 `python tests/arm64.py` 验证。脚本在 x64 上只检查 PE 类型。原生后端参考 [Megler 的 ARM64 异常分派](https://github.com/Computershik73/megler-w10m/blob/ad2bdf224ae2675acd364f791052a5f4926804bd/core/src/arm64/mg_patch_arm64.c)，仅用于本项目以 `-mno-red-zone` 构建的可信测试客体，共用宿主地址空间，不具备隔离或指令限额。
 
 加载器和客体 ABI 复用 [iDroid 源码及测试](third_party/idroid/README.md)。x64 原型使用 [Unicorn](https://github.com/unicorn-engine/unicorn/tree/2.1.4) 的动态翻译引擎，构建时从 Python 包取用 DLL，仓库不提交二进制文件。

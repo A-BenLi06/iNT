@@ -18,6 +18,31 @@ struct Mounts {
     std::filesystem::path home;
     std::filesystem::path bundle;
     std::string* output = nullptr;
+    std::filesystem::path sysroot;
+
+    static uint32_t resolve(const std::filesystem::path& base, std::string_view path, std::wstring& host) {
+        using namespace idroid::darwin;
+        if (base.empty() || path.empty()) return ENOENT_;
+        host = L"\\\\?\\" + base.native();
+        while (true) {
+            auto sep = path.find('/');
+            auto part = path.substr(0, sep);
+            if (part.empty() || part.back() == '.' || part.back() == ' ' ||
+                part.find_first_of("\\:*?\"<>|") != std::string_view::npos) return EACCES_;
+            wchar_t component[256];
+            int n = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, part.data(), int(part.size()),
+                                        component, 255);
+            if (!n) return EINVAL_;
+            host += L'\\';
+            host.append(component, n);
+            auto attrs = GetFileAttributesW(host.c_str());
+            if (attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_REPARSE_POINT))
+                return ELOOP_;
+            if (sep == path.npos) break;
+            path.remove_prefix(sep + 1);
+        }
+        return 0;
+    }
     static constexpr std::string_view app = "/App/";
     static constexpr std::string_view data = "/Data/";
 };
@@ -47,41 +72,28 @@ public:
 
     Result open(std::string_view path, uint32_t flags) {
         using namespace idroid::darwin;
-        if (mounts.home.empty() || path.empty()) return {ENOENT_, true};
+        if (path.empty()) return {ENOENT_, true};
         if (files.size() >= 256) return {EMFILE_, true};
         auto mode = flags & O_ACCMODE_;
         if (mode == O_ACCMODE_ || (flags & ~(O_ACCMODE_ | O_CREAT_ | O_EXCL_ | O_TRUNC_ |
             O_APPEND_ | O_CLOEXEC_ | O_NOFOLLOW_))) return {EINVAL_, true};
         bool writable = mode != O_RDONLY_, readable = mode != O_WRONLY_;
         if (!writable && (flags & O_TRUNC_)) return {EINVAL_, true};
-        bool app = path.starts_with(Mounts::app);
-        if (app) {
+        auto base = mounts.home;
+        if (path.starts_with(Mounts::app)) {
             if (writable || (flags & O_CREAT_)) return {EROFS_, true};
+            base = mounts.bundle;
             path.remove_prefix(Mounts::app.size());
         } else if (path.starts_with(Mounts::data)) {
             path.remove_prefix(Mounts::data.size());
-        } else if (path.starts_with('/')) return {EACCES_, true};
-
-        auto base = app ? mounts.bundle : mounts.home;
-        if (base.empty() || path.empty()) return {ENOENT_, true};
-        std::wstring host = L"\\\\?\\" + base.native();
-        while (true) {
-            auto sep = path.find('/');
-            auto part = path.substr(0, sep);
-            if (part.empty() || part.back() == '.' || part.back() == ' ' ||
-                part.find_first_of("\\:*?\"<>|") != std::string_view::npos) return {EACCES_, true};
-            wchar_t component[256];
-            int n = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, part.data(), int(part.size()),
-                                        component, 255);
-            if (!n) return {EINVAL_, true};
-            host += L'\\';
-            host.append(component, n);
-            auto attrs = GetFileAttributesW(host.c_str());
-            if (attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_REPARSE_POINT))
-                return {ELOOP_, true};
-            if (sep == path.npos) break;
-            path.remove_prefix(sep + 1);
+        } else if (path.starts_with('/')) {
+            if (mounts.sysroot.empty()) return {EACCES_, true};
+            if (writable || (flags & O_CREAT_)) return {EROFS_, true};
+            base = mounts.sysroot;
+            path.remove_prefix(1);
         }
+        std::wstring host;
+        if (auto error = Mounts::resolve(base, path, host)) return {error, true};
         DWORD access = readable ? GENERIC_READ : 0;
         if (writable) access |= flags & O_APPEND_ ? FILE_APPEND_DATA : GENERIC_WRITE;
         DWORD disposition = flags & O_TRUNC_ ? TRUNCATE_EXISTING : OPEN_EXISTING;

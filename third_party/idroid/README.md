@@ -6,5 +6,6 @@ Files from [tiann/iDroid](https://github.com/tiann/iDroid/tree/a64df1cec9600a74c
 - kernel/vm.h, kernel/path.h and kernel/darwin.h supply guest address ranges, page size, path limit, errno values and mmap flags. The Linux host implementations are not linked.
 - kernel/gen/trap_names.inc supplies the generated BSD and Mach syscall IDs.
 - kernel/commpage.h adapts kernel/commpage.cpp and kernel/commpage.h on 2026-12-15. It uses the Windows host clocks and the guest's CPU count, memory budget, TLS and PAC support. The ARM time and platform traps in src/process.hpp follow kernel/trap.cpp.
+- src/sysroot.hpp adapts the shared_cache_dir search from kernel/loader.cpp and the macOS directory search from tools/fwprep/cache.go. iUWP reads original cache files without applying the Linux host patches.
 - kernel/ipc_types.h contains declarations extracted from kernel/ipc.h on 2026-12-15. It omits the Linux-specific trap context and unrelated declarations.
 - scripts/ipa_preflight.py is scripts/ipa-preflight.py with return values added on 2026-12-15 for the bundle metadata and verified ARM64 slices.
