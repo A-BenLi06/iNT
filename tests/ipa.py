@@ -12,7 +12,7 @@ ROOT = Path(__file__).resolve().parents[1]
 BUILD = ROOT / "build"
 
 
-def package(path, identifier="org.iuwp.counter", title="启动次数 ", image=None, extra=None, xml=False):
+def package(path, identifier="org.iuwp.counter", title="启动次数 ", image=None, extra=None, xml=False, library=None):
     if image is None:
         image = (BUILD / "storage").read_bytes()
     info = dict(CFBundleExecutable="计数器", CFBundleIdentifier=identifier, CFBundleVersion="1")
@@ -22,6 +22,8 @@ def package(path, identifier="org.iuwp.counter", title="启动次数 ", image=No
             info, fmt=plistlib.FMT_XML if xml else plistlib.FMT_BINARY))
         archive.writestr(prefix + "计数器", image)
         archive.writestr(prefix + "title.txt", title.encode())
+        if library is not None:
+            archive.writestr(prefix + "Frameworks/libadd.dylib", library)
         if extra:
             archive.writestr(prefix + extra, b"extra")
 
@@ -68,6 +70,40 @@ class Installation(unittest.TestCase):
         package(self.ipa, image=encrypted)
         self.invoke("install", self.ipa, code=2)
         self.assertEqual(self.invoke("run", "org.iuwp.counter"), "启动次数 1\n".encode())
+
+    def test_embedded_dylib(self):
+        image = (BUILD / "import").read_bytes()
+        library = (BUILD / "libadd.dylib").read_bytes()
+        # FAT64 wrapper around the library exercises the ioswine slice selector.
+        fat = struct.pack(">IIIIQQII", 0xcafebabf, 1, 0x100000c, 0, 40, len(library), 3, 0) + library
+        package(self.ipa, image=image, library=fat)
+        self.invoke("install", self.ipa)
+        self.invoke("run", "org.iuwp.counter", code=56)
+        self.invoke("run", "org.iuwp.counter", "a", "b", code=58)
+        broken = bytearray(image)
+        pos = 32
+        for _ in range(struct.unpack_from("<I", image, 16)[0]):
+            cmd, size = struct.unpack_from("<II", image, pos)
+            if cmd == 0x80000022:
+                start, length = struct.unpack_from("<II", image, pos + 16)
+                broken[start:start + length] = b"\x72" + b"\x80" * (length - 1)
+                break
+            pos += size
+        else:
+            self.fail("guest has no classic bind stream")
+        for source, lib, reason in [
+            (image, None, b"unavailable library"),
+            (image.replace(b"_add\0", b"_sub\0"), library, b"missing export"),
+            (image, fat[:40], b"invalid universal binary"),
+            (broken, library, b"dyld LEB overflow"),
+        ]:
+            with self.subTest(reason=reason):
+                package(self.ipa, image=source, library=lib)
+                self.invoke("install", self.ipa)
+                result = subprocess.run([sys.executable, ROOT / "tools/ipa.py", "--library", self.library,
+                                         "run", "org.iuwp.counter"], capture_output=True, timeout=10)
+                self.assertEqual(result.returncode, 125)
+                self.assertIn(reason, result.stderr)
 
 
 if __name__ == "__main__":

@@ -19,6 +19,16 @@ class Runtime(unittest.TestCase):
         self.assertEqual((p.returncode, p.stdout, p.stderr),
                          (42, b"Hello from ARM64 iOS!\ntwo words\n123\n", b""))
 
+    def test_fat_binary(self):
+        binary = (BUILD / "hello").read_bytes()
+        fat = struct.pack(">7I", 0xcafebabe, 1, 0x100000c, 0, 32, len(binary), 3) + bytes(4)
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "fat"
+            path.write_bytes(fat + binary)
+            p = run(path, "中文")
+            self.assertEqual((p.returncode, p.stdout, p.stderr),
+                             (42, "Hello from ARM64 iOS!\n中文\n".encode(), b""))
+
     def test_vm_and_bsd(self):
         p = run("memory")
         self.assertEqual((p.returncode, p.stdout, p.stderr), (17, b"AB", b"ok\n"))

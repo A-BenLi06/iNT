@@ -39,6 +39,8 @@ $LASTEXITCODE
 
 客体通过 `/App/` 只读访问包内文件，通过 `/Data/` 或相对路径访问按包标识区分的可写目录。支持基本的 open、read、write、lseek 和 close。当前导入工具直接启动桌面 x64 宿主，仅用于可信开发包，不提供系统级安全隔离。
 
+应用模式下可以按符号引用加载包内的 ARM64 动态库。当前支持 `@executable_path` 和 `@loader_path`、经典 LC_DYLD_INFO 指针重定位与绑定以及普通导出符号，按需加载实际引用的库。尚未运行库初始化器，不支持共享缓存、重导出、弱符号合并及链式修复。切片选择和经典绑定逻辑来自 [ioswine](third_party/ioswine/README.md)，命令结构复用 [x86Sim](third_party/x86sim/README.md)。
+
 ## 已明确的方向
 
 - **宿主平台**面向 Windows / UWP，支持 ARM64 和 x64 两种宿主架构。Windows 10 Mobile 的 ARM32 路线不在本轮范围内。

@@ -1,4 +1,4 @@
-#include "image.hpp"
+#include "link.hpp"
 #include "files.hpp"
 #include <cstdio>
 #include <fstream>
@@ -10,17 +10,6 @@
 
 namespace iuwp {
 int run(const Image&, Bytes, std::span<const std::string>, const Mounts&);
-}
-
-static std::vector<uint8_t> readImage(const std::filesystem::path& path) {
-    std::ifstream input(path, std::ios::binary | std::ios::ate);
-    auto size = input.tellg();
-    if (size < 0 || size > std::streamoff(iuwp::maxMapped))
-        throw std::runtime_error("cannot open image or file exceeds memory budget");
-    std::vector<uint8_t> bytes(static_cast<size_t>(size));
-    if (!input.seekg(0).read(reinterpret_cast<char*>(bytes.data()), size))
-        throw std::runtime_error("cannot read image");
-    return bytes;
 }
 
 static std::string utf8(std::wstring_view arg) {
@@ -52,9 +41,11 @@ int wmain(int argc, wchar_t** argv) {
         _setmode(_fileno(stdout), _O_BINARY);
         _setmode(_fileno(stderr), _O_BINARY);
 #endif
-        auto bytes = readImage(argv[first]);
-        auto image = iuwp::parse(bytes, dyld ? iuwp::LoadMode::dynamic : iuwp::LoadMode::direct);
-        if (dyld) iuwp::loadInterpreter(image, bytes, readImage(dyld));
+        auto bytes = iuwp::readImage(argv[first]);
+        auto mode = dyld ? iuwp::LoadMode::dynamic :
+                    home ? iuwp::LoadMode::embedded : iuwp::LoadMode::direct;
+        auto image = iuwp::parse(bytes, mode);
+        if (dyld) iuwp::loadInterpreter(image, bytes, iuwp::readImage(dyld));
         std::vector<std::string> args;
         for (auto i = first; i < argc; ++i) args.push_back(utf8(argv[i]));
         iuwp::Mounts paths;
@@ -62,6 +53,7 @@ int wmain(int argc, wchar_t** argv) {
             paths.home = std::filesystem::canonical(home);
             auto exe = std::filesystem::canonical(argv[first]);
             paths.bundle = exe.parent_path();
+            if (!dyld) iuwp::BundleLinker{}.resolve(exe, image, bytes);
             args[0] = std::string(iuwp::Mounts::app) + utf8(exe.filename().native());
         }
         return iuwp::run(image, bytes, args, paths);
