@@ -1,3 +1,7 @@
+[workspace]
+members = [".", "crates/wsm-fwprep"]
+resolver = "3"
+
 [package]
 name = "wsm"
 version = "0.1.0"

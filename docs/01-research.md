@@ -1,6 +1,6 @@
 # WSM 技术调研 · 在 x86_64 Windows 上运行 macOS 用户空间
 
-2026-12-15 · [项目设计与验证计划](02-design.md) · [翻译器设计](03-translator.md)
+2026-12-15 · [项目设计与验证计划](02-design.md) · [翻译器设计](03-translator.md) · [开发路线图](07-roadmap.md)
 
 **WSM 采用用户态兼容层，把 Apple Silicon 版 macOS 的用户程序和系统服务放在 Windows 上运行。** 项目借鉴 iDroid 的内核服务分工，独立实现 AArch64 用户态执行、Darwin 接口和显示通路。不启动 XNU，不创建虚拟 Mac，也不依赖 reims-vGPU 的驱动、协议或构建系统。
 
@@ -47,4 +47,4 @@ WSM 只翻译用户态代码，减少了翻译范围，但会付出兼容层调�
 
 [iDroid 主体许可](https://github.com/tiann/iDroid/blob/834398f123d02d449437b4c7cfeef511346d1b64/README.md#L181-L198) 为 GPL-3.0-or-later，部分第三方代码另有条款。WSM 参考架构和可观察行为，独立编写实现，记录所依据的接口、版本与测试结果。后续若引入代码或二进制依赖，须逐项核对许可与分发义务。
 
-Apple 系统文件不随 WSM 分发。自备 IPSW 只能说明文件来源。适用硬件、用途及再分发权限须按相应版本和地区的 [Apple 软件许可协议](https://www.apple.com/legal/sla/) 核实。本次未审阅对应协议正文。
+Apple 系统文件不随 WSM 分发，但**官方 macOS Apple Silicon IPSW 固件是 WSM 正式运行的必需前置输入资产**。参考 iDroid `tools/fwprep` 流程，WSM 通过离线本地预处理（AEA 解密 + APFS 只读镜像提取 + `dyld_shared_cache` rebase 与指令适配 + IOKit 注册表编译 + 可写 `Data` 卷初始化）从用户自备 IPSW 构建运行时根目录。自备 IPSW 仅说明文件来源，适用硬件、用途及再分发权限须按相应版本和地区的 [Apple 软件许可协议](https://www.apple.com/legal/sla/) 核实。本次未审阅对应协议正文。

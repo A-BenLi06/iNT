@@ -1,0 +1,265 @@
+use std::collections::BTreeMap;
+use std::fs::{self, File};
+use std::io::Write;
+
+use plist::{Dictionary, Value};
+use zip::ZipWriter;
+use zip::write::SimpleFileOptions;
+
+use wsm_fwprep::aea::{AEA_COMP_LZFSE, encrypt_aea_profile1};
+use wsm_fwprep::apfs::{
+    APFS_MAGIC, APFS_TYPE_DIR_REC, APFS_TYPE_FILE_EXTENT, APFS_TYPE_INODE, BTNODE_FIXED_KV_SIZE,
+    BTNODE_LEAF, BTNODE_ROOT, NX_MAGIC, ROOT_DIR_INO_NUM, S_IFDIR, S_IFREG, stamp_fletcher64,
+};
+use wsm_fwprep::codec::lzfse::encode_lzfse_lzvn;
+use wsm_fwprep::data::init_data_volume;
+use wsm_fwprep::dmg::build_synthetic_dmg;
+use wsm_fwprep::manifest::verify_prepared_dir;
+use wsm_fwprep::registry::{
+    DeviceTreeNode, build_im4p_der, build_registry_from_im4p, deserialize_registry_bin,
+    serialize_apple_devicetree,
+};
+use wsm_fwprep::{InstallOptions, run_install};
+
+#[test]
+fn im4p_devicetree_registry_and_data_init() {
+    let tmp = tempfile::tempdir().unwrap();
+
+    // Build synthetic Apple DeviceTree -> LZFSE compress -> wrap in DER IM4P
+    let mut root = DeviceTreeNode::new("device-tree");
+    root.set_prop_str("model", "MacBookAir10,1");
+    let mut arm_io = DeviceTreeNode::new("arm-io");
+    arm_io.set_prop_str("compatible", "arm-io,t8103");
+    root.children.push(arm_io);
+
+    let raw_dt = serialize_apple_devicetree(&root);
+    let comp_dt = encode_lzfse_lzvn(&raw_dt);
+    let im4p = build_im4p_der("dtre", "DeviceTree.j313ap", &comp_dt);
+
+    let reg_bin = tmp.path().join("registry.bin");
+    let reg_json = tmp.path().join("registry.json");
+    build_registry_from_im4p(&im4p, &reg_bin, Some(&reg_json)).expect("build registry.bin");
+
+    let decoded = deserialize_registry_bin(&fs::read(&reg_bin).unwrap()).unwrap();
+    let disp = decoded.find_by_name("display0").expect("display0 injected");
+    assert_eq!(disp.properties.get("width").unwrap().as_slice(), &1920u32.to_le_bytes());
+    assert_eq!(disp.properties.get("height").unwrap().as_slice(), &1080u32.to_le_bytes());
+    assert_eq!(disp.properties.get("pixel-format").unwrap().as_slice(), b"BGRA\0");
+
+    let hid = decoded.find_by_name("wsm-hid").expect("wsm-hid injected");
+    assert_eq!(hid.properties.get("IONameMatch").unwrap().as_slice(), b"IOHIDDevice\0");
+    assert!(reg_json.exists());
+
+    // Data volume initialization
+    let data_dir = tmp.path().join("Data");
+    let rep = init_data_volume(&data_dir, "j313ap").unwrap();
+    assert!(rep.disabled_services >= 5);
+    let overrides_val = Value::from_file(
+        data_dir.join("private/var/db/launchd.db/com.apple.launchd/overrides.plist"),
+    )
+    .expect("valid overrides.plist");
+    assert!(
+        overrides_val
+            .as_dictionary()
+            .unwrap()
+            .contains_key("com.apple.biometrickitd")
+    );
+}
+
+#[test]
+fn end_to_end_synthetic_ipsw_install_and_verify() {
+    let tmp = tempfile::tempdir().unwrap();
+    let ipsw_path = tmp.path().join("SyntheticMac.ipsw");
+    let out_dir = tmp.path().join("runtime-out");
+
+    // 1. Minimal raw APFS System DMG with /bin/echo
+    let sys_apfs = make_single_file_apfs("bin_echo", b"\xCF\xFA\xED\xFEhello-wsm");
+    let sys_dmg = build_synthetic_dmg(&sys_apfs).unwrap();
+
+    // 2. Minimal Cryptex AEA-encrypted DMG
+    let sym_key = [0x77u8; 32];
+    let cry_apfs = make_single_file_apfs("cryptex_marker", b"cryptex-ok");
+    let cry_dmg = build_synthetic_dmg(&cry_apfs).unwrap();
+    let cry_aea =
+        encrypt_aea_profile1(&cry_dmg, &sym_key, &BTreeMap::new(), AEA_COMP_LZFSE, 4096, 4)
+            .unwrap();
+
+    // 3. Synthetic DeviceTree IM4P
+    let mut dt = DeviceTreeNode::new("device-tree");
+    dt.children.push(DeviceTreeNode::new("arm-io"));
+    let im4p = build_im4p_der("dtre", "j313ap", &encode_lzfse_lzvn(&serialize_apple_devicetree(&dt)));
+
+    // 4. BuildManifest.plist
+    let manifest_plist = build_synthetic_manifest_plist();
+
+    // 5. Pack into .ipsw ZIP
+    {
+        let f = File::create(&ipsw_path).unwrap();
+        let mut zip = ZipWriter::new(f);
+        let opts = SimpleFileOptions::default();
+        zip.start_file("BuildManifest.plist", opts).unwrap();
+        zip.write_all(&manifest_plist).unwrap();
+        zip.start_file("000-00001.dmg", opts).unwrap();
+        zip.write_all(&sys_dmg).unwrap();
+        zip.start_file("000-00002.dmg.aea", opts).unwrap();
+        zip.write_all(&cry_aea).unwrap();
+        zip.start_file("Firmware/all_flash/DeviceTree.j313ap.im4p", opts).unwrap();
+        zip.write_all(&im4p).unwrap();
+        zip.finish().unwrap();
+    }
+
+    // 6. Run full install pipeline
+    let manifest = run_install(&InstallOptions {
+        ipsw_path,
+        out_dir: out_dir.clone(),
+        board: "j313ap".to_string(),
+        aea_key: Some(sym_key),
+        cryptex_dmg_override: None,
+    })
+    .expect("run_install on synthetic IPSW");
+
+    assert_eq!(manifest.product_version, "15.3");
+    assert_eq!(manifest.product_build_version, "24D60");
+    assert_eq!(manifest.device_class, "j313ap");
+    assert!(manifest.data_initialized);
+    assert!(manifest.fs.is_some());
+    assert!(manifest.registry.is_some());
+
+    // 7. Run offline verify
+    let vrep = verify_prepared_dir(&out_dir).expect("verify_prepared_dir");
+    assert!(vrep.verified_fsmeta_entries >= 3);
+    assert!(vrep.verified_registry_nodes >= 4);
+}
+
+fn build_synthetic_manifest_plist() -> Vec<u8> {
+    let make_entry = |path: &str| {
+        let mut info = Dictionary::new();
+        info.insert("Path".into(), Value::String(path.into()));
+        let mut d = Dictionary::new();
+        d.insert("Info".into(), Value::Dictionary(info));
+        Value::Dictionary(d)
+    };
+    let mut manifest = Dictionary::new();
+    manifest.insert("OS".into(), make_entry("000-00001.dmg"));
+    manifest.insert("Cryptex1,SystemOS".into(), make_entry("000-00002.dmg.aea"));
+    manifest.insert(
+        "DeviceTree".into(),
+        make_entry("Firmware/all_flash/DeviceTree.j313ap.im4p"),
+    );
+
+    let mut id_info = Dictionary::new();
+    id_info.insert("DeviceClass".into(), Value::String("j313ap".into()));
+
+    let mut id = Dictionary::new();
+    id.insert("Info".into(), Value::Dictionary(id_info));
+    id.insert("Manifest".into(), Value::Dictionary(manifest));
+
+    let mut root = Dictionary::new();
+    root.insert("ProductVersion".into(), Value::String("15.3".into()));
+    root.insert("ProductBuildVersion".into(), Value::String("24D60".into()));
+    root.insert(
+        "BuildIdentities".into(),
+        Value::Array(vec![Value::Dictionary(id)]),
+    );
+
+    let mut out = Vec::new();
+    plist::to_writer_xml(&mut out, &Value::Dictionary(root)).unwrap();
+    out
+}
+
+fn make_single_file_apfs(filename: &str, data: &[u8]) -> Vec<u8> {
+    const BLK: usize = 4096;
+    let mut img = vec![0u8; BLK * 8];
+    // Block 0: NXSB
+    img[32..36].copy_from_slice(NX_MAGIC);
+    img[36..40].copy_from_slice(&(BLK as u32).to_le_bytes());
+    img[160..168].copy_from_slice(&1u64.to_le_bytes());
+    img[180..184].copy_from_slice(&1u32.to_le_bytes());
+    img[184..192].copy_from_slice(&100u64.to_le_bytes());
+    stamp_fletcher64(&mut img[0..BLK]);
+    // Block 1: Container OMAP
+    img[BLK + 48..BLK + 56].copy_from_slice(&2u64.to_le_bytes());
+    stamp_fletcher64(&mut img[BLK..BLK * 2]);
+    // Block 2: Container OMAP leaf (100 -> 3)
+    write_single_omap(&mut img[BLK * 2..BLK * 3], 100, 3);
+    // Block 3: APSB
+    img[BLK * 3 + 32..BLK * 3 + 36].copy_from_slice(APFS_MAGIC);
+    img[BLK * 3 + 128..BLK * 3 + 136].copy_from_slice(&4u64.to_le_bytes());
+    img[BLK * 3 + 136..BLK * 3 + 144].copy_from_slice(&6u64.to_le_bytes());
+    stamp_fletcher64(&mut img[BLK * 3..BLK * 4]);
+    // Block 4: Vol OMAP
+    img[BLK * 4 + 48..BLK * 4 + 56].copy_from_slice(&5u64.to_le_bytes());
+    stamp_fletcher64(&mut img[BLK * 4..BLK * 5]);
+    // Block 5: Vol OMAP leaf (6 -> 6)
+    write_single_omap(&mut img[BLK * 5..BLK * 6], 6, 6);
+    // Block 7: file data
+    img[BLK * 7..BLK * 7 + data.len()].copy_from_slice(data);
+
+    // Block 6: FS B-Tree
+    let mut recs: Vec<(Vec<u8>, Vec<u8>)> = Vec::new();
+    let mut root_in = vec![0u8; 92];
+    root_in[8..16].copy_from_slice(&ROOT_DIR_INO_NUM.to_le_bytes());
+    root_in[72..74].copy_from_slice(&(S_IFDIR | 0o755).to_le_bytes());
+    recs.push((
+        (((APFS_TYPE_INODE as u64) << 60) | ROOT_DIR_INO_NUM).to_le_bytes().to_vec(),
+        root_in,
+    ));
+
+    let mut f_in = vec![0u8; 92];
+    f_in[8..16].copy_from_slice(&10u64.to_le_bytes());
+    f_in[72..74].copy_from_slice(&(S_IFREG | 0o755).to_le_bytes());
+    f_in[84..92].copy_from_slice(&(data.len() as u64).to_le_bytes());
+    recs.push(((((APFS_TYPE_INODE as u64) << 60) | 10).to_le_bytes().to_vec(), f_in));
+
+    let mut drec_k = Vec::new();
+    drec_k.extend_from_slice(&(((APFS_TYPE_DIR_REC as u64) << 60) | ROOT_DIR_INO_NUM).to_le_bytes());
+    drec_k.extend_from_slice(&((filename.len() + 1) as u32).to_le_bytes());
+    drec_k.extend_from_slice(filename.as_bytes());
+    drec_k.push(0);
+    recs.push((drec_k, 10u64.to_le_bytes().to_vec()));
+
+    let mut ext_k = Vec::new();
+    ext_k.extend_from_slice(&(((APFS_TYPE_FILE_EXTENT as u64) << 60) | 10).to_le_bytes());
+    ext_k.extend_from_slice(&0u64.to_le_bytes());
+    let mut ext_v = Vec::new();
+    ext_v.extend_from_slice(&(BLK as u64).to_le_bytes());
+    ext_v.extend_from_slice(&7u64.to_le_bytes());
+    recs.push((ext_k, ext_v));
+
+    let blk = &mut img[BLK * 6..BLK * 7];
+    let flags: u16 = BTNODE_ROOT | BTNODE_LEAF;
+    blk[32..34].copy_from_slice(&flags.to_le_bytes());
+    blk[36..40].copy_from_slice(&(recs.len() as u32).to_le_bytes());
+    let toc_len = (recs.len() * 8) as u16;
+    blk[42..44].copy_from_slice(&toc_len.to_le_bytes());
+    let key_area = 56 + toc_len as usize;
+    let val_end = BLK - 40;
+    let mut kc = 0usize;
+    let mut vc = 0usize;
+    for (i, (k, v)) in recs.iter().enumerate() {
+        vc += v.len();
+        let tp = 56 + i * 8;
+        blk[tp..tp + 2].copy_from_slice(&(kc as u16).to_le_bytes());
+        blk[tp + 2..tp + 4].copy_from_slice(&(k.len() as u16).to_le_bytes());
+        blk[tp + 4..tp + 6].copy_from_slice(&(vc as u16).to_le_bytes());
+        blk[tp + 6..tp + 8].copy_from_slice(&(v.len() as u16).to_le_bytes());
+        blk[key_area + kc..key_area + kc + k.len()].copy_from_slice(k);
+        blk[val_end - vc..val_end - vc + v.len()].copy_from_slice(v);
+        kc += k.len();
+    }
+    stamp_fletcher64(blk);
+    img
+}
+
+fn write_single_omap(blk: &mut [u8], oid: u64, paddr: u64) {
+    let flags: u16 = BTNODE_ROOT | BTNODE_LEAF | BTNODE_FIXED_KV_SIZE;
+    blk[32..34].copy_from_slice(&flags.to_le_bytes());
+    blk[36..40].copy_from_slice(&1u32.to_le_bytes());
+    blk[42..44].copy_from_slice(&4u16.to_le_bytes());
+    blk[56..58].copy_from_slice(&0u16.to_le_bytes());
+    blk[58..60].copy_from_slice(&16u16.to_le_bytes());
+    blk[60..68].copy_from_slice(&oid.to_le_bytes());
+    let vp = 4096 - 40 - 16;
+    blk[vp + 8..vp + 16].copy_from_slice(&paddr.to_le_bytes());
+    stamp_fletcher64(blk);
+}

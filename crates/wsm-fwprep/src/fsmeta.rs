@@ -1,0 +1,470 @@
+use std::collections::{BTreeMap, HashMap};
+use std::fs::{self, File};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+
+use sha2::{Digest, Sha256};
+
+use crate::apfs::{ApfsNode, S_IFDIR, S_IFLNK, S_IFMT, S_IFREG};
+use crate::error::{FwprepError, Result};
+
+pub const FSMETA_MAGIC: &[u8; 8] = b"WSMFS001";
+pub const FSMETA_VERSION: u32 = 1;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FsMetaEntry {
+    /// Canonical POSIX guest path (e.g. `/usr/lib/dyld`, `/Foo.txt`).
+    pub guest_path: String,
+    /// Relative host path under `rootfs/` (empty for symlinks or virtual-only nodes).
+    pub host_rel_path: String,
+    /// Symlink target if `(mode & S_IFMT) == S_IFLNK`.
+    pub symlink_target: String,
+    pub mode: u16,
+    pub uid: u32,
+    pub gid: u32,
+    pub bsd_flags: u64,
+    pub size: u64,
+    pub xattrs: BTreeMap<String, Vec<u8>>,
+}
+
+impl FsMetaEntry {
+    pub fn is_dir(&self) -> bool {
+        (self.mode & S_IFMT) == S_IFDIR
+    }
+
+    pub fn is_symlink(&self) -> bool {
+        (self.mode & S_IFMT) == S_IFLNK
+    }
+
+    pub fn is_file(&self) -> bool {
+        (self.mode & S_IFMT) == S_IFREG
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct MaterializeStats {
+    pub total_entries: usize,
+    pub files: usize,
+    pub dirs: usize,
+    pub symlinks: usize,
+    pub remapped_host_names: usize,
+}
+
+/// Compact binary index (`fsmeta.bin`) sorted lexicographically by `guest_path` for O(log N) lookup.
+#[derive(Debug, Clone)]
+pub struct FsMetaIndex {
+    pub entries: Vec<FsMetaEntry>,
+}
+
+impl FsMetaIndex {
+    pub fn lookup(&self, guest_path: &str) -> Option<&FsMetaEntry> {
+        let norm = normalize_guest_path(guest_path);
+        self.entries
+            .binary_search_by(|e| e.guest_path.as_str().cmp(norm.as_str()))
+            .ok()
+            .map(|idx| &self.entries[idx])
+    }
+
+    /// Serialize to compact binary format `WSMFS001`.
+    pub fn to_bytes(&self) -> Vec<u8> {
+        let mut sorted = self.entries.clone();
+        sorted.sort_by(|a, b| a.guest_path.cmp(&b.guest_path));
+
+        let mut out = Vec::new();
+        out.extend_from_slice(FSMETA_MAGIC);
+        out.extend_from_slice(&FSMETA_VERSION.to_le_bytes());
+        out.extend_from_slice(&(sorted.len() as u32).to_le_bytes());
+
+        for e in &sorted {
+            write_str(&mut out, &e.guest_path);
+            write_str(&mut out, &e.host_rel_path);
+            write_str(&mut out, &e.symlink_target);
+            out.extend_from_slice(&e.mode.to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes()); // padding
+            out.extend_from_slice(&e.uid.to_le_bytes());
+            out.extend_from_slice(&e.gid.to_le_bytes());
+            out.extend_from_slice(&e.bsd_flags.to_le_bytes());
+            out.extend_from_slice(&e.size.to_le_bytes());
+            out.extend_from_slice(&(e.xattrs.len() as u32).to_le_bytes());
+            for (k, v) in &e.xattrs {
+                write_str(&mut out, k);
+                out.extend_from_slice(&(v.len() as u32).to_le_bytes());
+                out.extend_from_slice(v);
+            }
+        }
+        out
+    }
+
+    /// Deserialize from `fsmeta.bin` bytes.
+    pub fn from_bytes(data: &[u8]) -> Result<Self> {
+        if data.len() < 16 || &data[0..8] != FSMETA_MAGIC {
+            return Err(FwprepError::invalid("fsmeta", "missing WSMFS001 magic"));
+        }
+        let version = u32::from_le_bytes(data[8..12].try_into().unwrap());
+        if version != FSMETA_VERSION {
+            return Err(FwprepError::unsupported(
+                "fsmeta",
+                format!("unsupported fsmeta version {version}"),
+            ));
+        }
+        let count = u32::from_le_bytes(data[12..16].try_into().unwrap()) as usize;
+        let mut pos = 16usize;
+        let mut entries = Vec::with_capacity(count);
+
+        for _ in 0..count {
+            let guest_path = read_str(data, &mut pos)?;
+            let host_rel_path = read_str(data, &mut pos)?;
+            let symlink_target = read_str(data, &mut pos)?;
+            if pos + 28 > data.len() {
+                return Err(FwprepError::invalid("fsmeta", "truncated entry metadata"));
+            }
+            let mode = u16::from_le_bytes(data[pos..pos + 2].try_into().unwrap());
+            pos += 4; // mode + padding
+            let uid = u32::from_le_bytes(data[pos..pos + 4].try_into().unwrap());
+            let gid = u32::from_le_bytes(data[pos + 4..pos + 8].try_into().unwrap());
+            let bsd_flags = u64::from_le_bytes(data[pos + 8..pos + 16].try_into().unwrap());
+            let size = u64::from_le_bytes(data[pos + 16..pos + 24].try_into().unwrap());
+            let nxattr = u32::from_le_bytes(data[pos + 24..pos + 28].try_into().unwrap()) as usize;
+            pos += 28;
+
+            let mut xattrs = BTreeMap::new();
+            for _ in 0..nxattr {
+                let k = read_str(data, &mut pos)?;
+                if pos + 4 > data.len() {
+                    return Err(FwprepError::invalid("fsmeta", "truncated xattr length"));
+                }
+                let vlen = u32::from_le_bytes(data[pos..pos + 4].try_into().unwrap()) as usize;
+                pos += 4;
+                if pos + vlen > data.len() {
+                    return Err(FwprepError::invalid("fsmeta", "truncated xattr value"));
+                }
+                xattrs.insert(k, data[pos..pos + vlen].to_vec());
+                pos += vlen;
+            }
+
+            entries.push(FsMetaEntry {
+                guest_path,
+                host_rel_path,
+                symlink_target,
+                mode,
+                uid,
+                gid,
+                bsd_flags,
+                size,
+                xattrs,
+            });
+        }
+
+        Ok(Self { entries })
+    }
+
+    pub fn write_to_file(&self, path: impl AsRef<Path>) -> Result<()> {
+        let bytes = self.to_bytes();
+        if let Some(parent) = path.as_ref().parent() {
+            fs::create_dir_all(parent)?;
+        }
+        let mut f = File::create(path)?;
+        f.write_all(&bytes)?;
+        f.flush()?;
+        Ok(())
+    }
+
+    pub fn read_from_file(path: impl AsRef<Path>) -> Result<Self> {
+        let bytes = fs::read(path)?;
+        Self::from_bytes(&bytes)
+    }
+}
+
+fn write_str(out: &mut Vec<u8>, s: &str) {
+    let b = s.as_bytes();
+    out.extend_from_slice(&(b.len() as u32).to_le_bytes());
+    out.extend_from_slice(b);
+}
+
+fn read_str(data: &[u8], pos: &mut usize) -> Result<String> {
+    if *pos + 4 > data.len() {
+        return Err(FwprepError::invalid("fsmeta", "truncated string length"));
+    }
+    let len = u32::from_le_bytes(data[*pos..*pos + 4].try_into().unwrap()) as usize;
+    *pos += 4;
+    if *pos + len > data.len() {
+        return Err(FwprepError::invalid("fsmeta", "truncated string payload"));
+    }
+    let s = String::from_utf8(data[*pos..*pos + len].to_vec())
+        .map_err(|_| FwprepError::invalid("fsmeta", "invalid UTF-8 in fsmeta string"))?;
+    *pos += len;
+    Ok(s)
+}
+
+pub fn normalize_guest_path(path: &str) -> String {
+    let trimmed = path.trim();
+    if trimmed.is_empty() || trimmed == "/" {
+        return "/".to_string();
+    }
+    let mut parts = Vec::new();
+    for seg in trimmed.split('/') {
+        if seg.is_empty() || seg == "." {
+            continue;
+        }
+        parts.push(seg);
+    }
+    if parts.is_empty() {
+        "/".to_string()
+    } else {
+        format!("/{}", parts.join("/"))
+    }
+}
+
+fn is_windows_reserved_name(name: &str) -> bool {
+    let stem = name.split('.').next().unwrap_or(name).to_ascii_uppercase();
+    matches!(
+        stem.as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    )
+}
+
+fn needs_windows_sanitization(seg: &str) -> bool {
+    if seg.is_empty() || is_windows_reserved_name(seg) || seg.ends_with('.') || seg.ends_with(' ') {
+        return true;
+    }
+    seg.chars()
+        .any(|c| matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*') || (c as u32) < 32)
+}
+
+fn sanitize_segment(seg: &str, collision_tag: Option<&str>) -> String {
+    let mut clean = String::with_capacity(seg.len() + 16);
+    for c in seg.chars() {
+        if matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*') || (c as u32) < 32 {
+            clean.push('_');
+        } else {
+            clean.push(c);
+        }
+    }
+    while clean.ends_with('.') || clean.ends_with(' ') {
+        clean.pop();
+        clean.push('_');
+    }
+    if clean.is_empty() || is_windows_reserved_name(&clean) {
+        clean = format!("_{clean}");
+    }
+    if let Some(tag) = collision_tag {
+        let digest = Sha256::digest(tag.as_bytes());
+        let suffix = format!(
+            "__wsm_{:02x}{:02x}{:02x}{:02x}",
+            digest[0], digest[1], digest[2], digest[3]
+        );
+        clean.push_str(&suffix);
+    }
+    clean
+}
+
+/// Materialize merged APFS nodes (System + Cryptex1,SystemOS) onto Windows `rootfs/`
+/// without requiring administrator privileges or Windows Developer Mode, and return the
+/// lossless `FsMetaIndex` (`fsmeta.bin`).
+pub fn materialize_rootfs(
+    system_nodes: &[ApfsNode],
+    cryptex_nodes: &[ApfsNode],
+    rootfs_dir: impl AsRef<Path>,
+) -> Result<(FsMetaIndex, MaterializeStats)> {
+    let rootfs_dir = rootfs_dir.as_ref();
+    fs::create_dir_all(rootfs_dir)?;
+
+    // Merge System + Cryptex nodes by canonical guest path.
+    // Cryptex nodes are mounted both under `/System/Cryptexes/OS/...` and overlaid onto `/System/...`
+    // if not already present (matching macOS dyld / SystemOS layout).
+    let mut merged: BTreeMap<String, ApfsNode> = BTreeMap::new();
+    for node in system_nodes {
+        let norm = normalize_guest_path(&node.path);
+        let mut n = node.clone();
+        n.path = norm.clone();
+        merged.insert(norm, n);
+    }
+    for node in cryptex_nodes {
+        let norm = normalize_guest_path(&node.path);
+        if norm == "/" {
+            continue;
+        }
+        let cryptex_path = format!("/System/Cryptexes/OS{norm}");
+        let mut cn = node.clone();
+        cn.path = cryptex_path.clone();
+        merged.insert(cryptex_path, cn);
+
+        // Also overlay Cryptex `/System/Library/dyld/...` or top-level `/System/...` when absent
+        if norm.starts_with("/System/") && !merged.contains_key(&norm) {
+            let mut overlay = node.clone();
+            overlay.path = norm.clone();
+            merged.insert(norm, overlay);
+        }
+    }
+
+    // Track case-insensitive host paths per parent directory to avoid NTFS collisions.
+    // Key: (parent_host_rel_lower, segment_lower) -> original guest segment
+    let mut used_host_names: HashMap<(String, String), String> = HashMap::new();
+    // Map canonical guest directory path -> allocated host relative path
+    let mut dir_host_map: HashMap<String, String> = HashMap::new();
+    dir_host_map.insert("/".to_string(), String::new());
+
+    let mut entries = Vec::with_capacity(merged.len());
+    let mut stats = MaterializeStats::default();
+
+    // Ensure directories are processed in depth order so parent host paths are resolved first.
+    let mut ordered: Vec<ApfsNode> = merged.into_values().collect();
+    ordered.sort_by(|a, b| {
+        let da = a.path.matches('/').count();
+        let db = b.path.matches('/').count();
+        da.cmp(&db).then_with(|| a.path.cmp(&b.path))
+    });
+
+    for node in ordered {
+        stats.total_entries += 1;
+
+        if node.path == "/" {
+            stats.dirs += 1;
+            entries.push(FsMetaEntry {
+                guest_path: "/".to_string(),
+                host_rel_path: String::new(),
+                symlink_target: String::new(),
+                mode: node.mode,
+                uid: node.uid,
+                gid: node.gid,
+                bsd_flags: node.bsd_flags,
+                size: 0,
+                xattrs: node.xattrs,
+            });
+            continue;
+        }
+
+        if node.is_symlink() {
+            stats.symlinks += 1;
+            entries.push(FsMetaEntry {
+                guest_path: node.path.clone(),
+                host_rel_path: String::new(),
+                symlink_target: node.symlink_target.unwrap_or_default(),
+                mode: node.mode,
+                uid: node.uid,
+                gid: node.gid,
+                bsd_flags: node.bsd_flags,
+                size: node.size,
+                xattrs: node.xattrs,
+            });
+            continue;
+        }
+
+        let (parent_guest, seg) = split_parent(&node.path);
+        let parent_host_rel = resolve_or_create_parent_host_rel(
+            parent_guest,
+            &mut dir_host_map,
+            &mut used_host_names,
+            rootfs_dir,
+        )?;
+
+        let parent_key = parent_host_rel.to_ascii_lowercase();
+        let seg_lower = seg.to_ascii_lowercase();
+        let collision = used_host_names
+            .get(&(parent_key.clone(), seg_lower.clone()))
+            .is_some_and(|existing| existing != seg);
+
+        let host_seg = if collision || needs_windows_sanitization(seg) {
+            stats.remapped_host_names += 1;
+            sanitize_segment(seg, Some(&node.path))
+        } else {
+            seg.to_string()
+        };
+
+        used_host_names.insert((parent_key, host_seg.to_ascii_lowercase()), seg.to_string());
+
+        let host_rel_path = if parent_host_rel.is_empty() {
+            host_seg
+        } else {
+            format!("{parent_host_rel}/{host_seg}")
+        };
+        let host_abs: PathBuf = rootfs_dir.join(&host_rel_path);
+
+        if node.is_dir() {
+            stats.dirs += 1;
+            fs::create_dir_all(&host_abs)?;
+            dir_host_map.insert(node.path.clone(), host_rel_path.clone());
+        } else if node.is_file() {
+            stats.files += 1;
+            if let Some(p) = host_abs.parent() {
+                fs::create_dir_all(p)?;
+            }
+            let mut f = File::create(&host_abs)?;
+            f.write_all(&node.data)?;
+        }
+
+        entries.push(FsMetaEntry {
+            guest_path: node.path,
+            host_rel_path,
+            symlink_target: String::new(),
+            mode: node.mode,
+            uid: node.uid,
+            gid: node.gid,
+            bsd_flags: node.bsd_flags,
+            size: node.size,
+            xattrs: node.xattrs,
+        });
+    }
+
+    entries.sort_by(|a, b| a.guest_path.cmp(&b.guest_path));
+    Ok((FsMetaIndex { entries }, stats))
+}
+
+fn split_parent(guest_path: &str) -> (&str, &str) {
+    match guest_path.rfind('/') {
+        Some(0) => ("/", &guest_path[1..]),
+        Some(idx) => (&guest_path[..idx], &guest_path[idx + 1..]),
+        None => ("/", guest_path),
+    }
+}
+
+fn resolve_or_create_parent_host_rel(
+    parent_guest: &str,
+    dir_host_map: &mut HashMap<String, String>,
+    used_host_names: &mut HashMap<(String, String), String>,
+    rootfs_dir: &Path,
+) -> Result<String> {
+    if let Some(existing) = dir_host_map.get(parent_guest) {
+        return Ok(existing.clone());
+    }
+    let (gp, seg) = split_parent(parent_guest);
+    let gp_host = resolve_or_create_parent_host_rel(gp, dir_host_map, used_host_names, rootfs_dir)?;
+    let host_seg = if needs_windows_sanitization(seg) {
+        sanitize_segment(seg, Some(parent_guest))
+    } else {
+        seg.to_string()
+    };
+    used_host_names.insert(
+        (gp_host.to_ascii_lowercase(), host_seg.to_ascii_lowercase()),
+        seg.to_string(),
+    );
+    let host_rel = if gp_host.is_empty() {
+        host_seg
+    } else {
+        format!("{gp_host}/{host_seg}")
+    };
+    fs::create_dir_all(rootfs_dir.join(&host_rel))?;
+    dir_host_map.insert(parent_guest.to_string(), host_rel.clone());
+    Ok(host_rel)
+}

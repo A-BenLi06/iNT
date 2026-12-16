@@ -1,0 +1,140 @@
+# WSM 开发路线图与阶段规划（Phase 0 – Phase 6）
+
+[总体设计](02-design.md) · [技术调研](01-research.md) · [架构取舍](05-tradeoffs.md) · [iDroid 参考范围](06-idroid.md)
+
+**项目目标**：在 Windows x64 上通过用户态兼容层与 AArch64→x86_64 动态翻译，运行用户自备的 Apple Silicon 版 macOS 官方固件（IPSW），完整启动 `launchd`、系统守护进程与 `WindowServer`，在原生 Windows 窗口中呈现可交互的 macOS 桌面（Finder、Dock、Terminal）。
+
+**核心约束**：
+- **固件依赖**：正式运行依赖用户提供的官方 macOS ARM64 IPSW 固件（提取 `dyld`、`dyld_shared_cache`、系统二进制与框架）；WSM 仓库本身不包含任何 Apple 专有代码或二进制文件。
+- **独立实现**：借鉴 iDroid（`fwprep` + `ikernel`）与 Apfelkern 的架构经验，使用 Rust 独立实现 Windows 运行时、Darwin 兼容层与转译器适配。
+
+---
+
+## 1. 用户态 XNU 实现路径对照
+
+| 维度 | iDroid `ikernel` 路线（独立重写 XNU 接口） | Darling `darlingserver` 路线（复用移植版 XNU 源码） | WSM（Windows x64 + AArch64 转译）的决策 |
+|---|---|---|---|
+| **IPC 与内核对象** | 独立 C++ 实现，共享内存区存放端口表、消息队列与进程表，用 `tests/abi/` 594 条真机探针校准边界行为 | 将真实 XNU 的 Mach IPC 与调度器编译为 Linux 用户态微线程，客户端通过 `SCM_RIGHTS` 发起 RPC | **采用独立实现（Rust 会话服务）+ 真机 ABI 探针校准**。Windows 无 `SCM_RIGHTS` 与 `ptrace` 语义，集中式会话服务管理跨任务端口权更契合 Win32 句柄模型 |
+| **系统调用拦截** | 改写 `libsystem_kernel` 与 `dyld` 中的 `svc #0x80` 为快速调用，其余通过 Linux `seccomp` `SIGSYS` 捕获 | 替换 `libsystem` 直接走 `dserver_rpc_*`（或经由 Dynarmic 拦截 `svc`） | **CPU 翻译器内联拦截**：AArch64→x86_64 转译器遇到 `svc #0x80` 时直接退出执行块并保存完整 EL0 寄存器上下文，零信号开销 |
+| **进程模型与地址空间** | `fork()` 派生子进程，单一 `mmap` 共享区，来宾 16 KiB 页 | Linux 进程 + `process_vm_readv/writev` 跨进程读写内存 | **每个 Darwin 任务对应独立 Windows 进程**，由 WSM 会话服务协调跨进程对象；针对 Windows 64 KiB 分配粒度与 4 KiB 硬件页实现 16 KiB 虚拟页管理 |
+| **时间基准与 Commpage** | 在特定高地址映射 `commpage`，提供 `mach_absolute_time` 乘除因子与 CPU 特性位 | 内核模块或用户态映射模拟 commpage | 必须在客体地址空间准确映射 macOS ARM64 `commpage`，将宿主 `QueryPerformanceCounter` / `RDTSC` 换算为单调时钟 |
+| **图形与窗口合成** | 无 GPU 时走 `IOMobileFramebuffer` + CoreAnimation CPU 渲染；GPU 模式走 `reims-vgpu` / `metal2vulkan` | AppKit 兼容层或 `x86Sim` 集成 `reims-vgpu` | **先验证纯软件合成出帧，再按需接入独立图形后端**（D3D12 / Vulkan），不绑定外部 `reims-vgpu` 构建体系 |
+
+---
+
+## 2. 里程碑总览
+
+| 阶段 | 名称 | 核心目标 | 关键验收产物 |
+|---|---|---|---|
+| **Phase 0** | 执行器原型（已完成） | 验证 A64 解码、解释器与基础 x86-64 JIT 块缓存一致性 | `src/arm.rs`、`src/jit.rs`、`tests/execution.rs` 双执行器差分通过 |
+| **Phase 1** | 固件准备工具链（`wsm-fwprep`） | 解析官方 macOS IPSW，提取并预处理只读系统根与共享缓存 | 可独立运行的 `wsm-fwprep` CLI，输出 slide-0 共享缓存、`registry.bin` 与 `Data` 目录 |
+| **Phase 2** | 统一虚拟内存与真实 Mach-O / `dyld` 装载 | 合并取指/数据空间，实现 16 KiB 页与 `commpage`，运行真实 `/usr/lib/dyld` | 静态及动态链接的官方 macOS CLI 工具（如 `/bin/echo`、`/bin/ls`）在 Windows 上退出码为 0 |
+| **Phase 3** | 多进程架构与跨任务 Mach IPC | 拆分 WSM 会话服务与任务工作进程，实现完整 Mach 端口权与跨进程消息 | 双进程 Mach 客户端/服务端通过端口传递消息与共享内存，通过 iDroid 端口集 ABI 测试集 |
+| **Phase 4** | POSIX/BSD 完备化与 `launchd` 系统启动 | 补齐 `kqueue`、pthread 工作队列、`posix_spawn`、文件描述符与 XPC 引导 | 客体 PID 1（真实 `launchd`）启动核心系统服务，完成一次端到端 XPC Bootstrap 查询 |
+| **Phase 5** | 显示输出、HID 输入与 `WindowServer` 首帧 | 实现 `IOMobileFramebuffer` / `IOSurface` 共享帧缓冲与 Windows 窗口呈现 | `WindowServer` 存活并向 Windows 窗口提交首帧画面，键鼠事件可驱动界面响应 |
+| **Phase 6** | 完整桌面交互与性能优化 | 跑通 Finder、Dock、Terminal 闭环，引入热点 JIT 优化与可选 GPU 加速后端 | 在 Terminal 写入持久化文件并重启验证；完成与 QEMU TCG 的同负载基准对比 |
+
+---
+
+## 3. 各阶段详细拆解
+
+### Phase 0：执行器原型（当前状态：已完成）
+- **已完成工作**：
+  - 实现基础 A64 指令解码器与单步解释器（`src/arm.rs`）。
+  - 实现基于 `iced-x86` 的基本块 JIT 编译器与 Win64 ABI 边界切换（`src/jit.rs`）。
+  - 实现单任务 `svc #0x80` 分派器，覆盖基础 `write`/`exit`/`getpid` 与同任务内联 `mach_msg`（`src/darwin.rs`）。
+- **遗留局限**：代码区与数据区分离、不支持真实 Mach-O 格式、仅单任务单线程。
+
+---
+
+### Phase 1：固件准备工具链（`wsm-fwprep`）
+参照 iDroid `tools/fwprep`（`macos.go`、`cache.go`、`registry.go`、`data.go`）设计离线预处理管线，将官方 IPSW 转换为 Windows 可直接映射的根文件系统：
+1. **IPSW 与 AEA/APFS 解包（`fwprep install`）**：
+   - 解析 `BuildManifest.plist`，定位 `System` 卷与 `Cryptex1,SystemOS`（`.dmg.aea`）。
+   - 实现 AEA 镜像解密与只读 APFS 卷提取，还原 macOS 目录树与符号链接（在 Windows NTFS 上妥善处理大小写敏感与符号链接权限）。
+2. **dyld 共享缓存预处理（`fwprep cache`）**：
+   - 读取 `dyld_shared_cache_arm64e` 及子缓存（subcaches），将其预先 rebase 至固定基址（`slide 0`）。
+   - 扫描并重写线程局部存储（TLS）寄存器读取指令（适配宿主维护的 `TPIDRRO_EL0` / `TPIDR_EL0` 模拟槽位）。
+   - 剥离或重写指针认证（PAC）签名/验证指令（`PAC*` / `AUT*` / `BLRAA` / `RETAA`），使 arm64e 二进制可在无硬件 PAuth 密钥下按普通指针语义执行。
+3. **IOKit 设备注册表与 Data 卷生成（`fwprep registry` & `fwprep data`）**：
+   - 从 IPSW 提取目标 Mac 机型（如 `MacBookAir10,1`）的 DeviceTree，编译生成二进制 `registry.bin`，注入虚拟显示帧缓冲与 HID 设备节点。
+   - 初始化可写的 `Data` 目录（`/private/var`），写入预置系统配置及 `disabled.plist`（屏蔽宿主机不具备的硬件服务，如生物识别、无线网卡固件服务等）。
+- **Phase 1 验收标准**：
+  - 给定官方 macOS IPSW 文件，执行 `wsm-fwprep install` 能在无人工干预下生成完整的 `rootfs/`、`Data/` 与 `registry.bin`，并输出各子缓存的 UUID 与哈希校验报告。
+
+---
+
+### Phase 2：统一虚拟内存与真实 Mach-O / `dyld` 装载
+打通单进程执行真实 Apple 二进制文件的全链路：
+1. **统一客体地址空间（16 KiB 页管理）**：
+   - 废弃分离的取指/数据缓冲区，建立以 16 KiB 为粒度、支持 `R/W/X` 权限位、共享别名与写时复制（COW）的虚拟内存管理器，适配 Windows 64 KiB `VirtualAlloc` 分配粒度。
+   - 实现执行器接入层（首期集成 Unicorn 2.1.x AArch64 后端，保留自研解释器做差分回归），确保访存缺页能精确回溯到引发异常的客体 PC。
+2. **Commpage 与线程状态初始化**：
+   - 在 macOS 规定的高地址映射 ARM64 `commpage`，填充硬件参数、时间基准因子（对接 Win32 `QueryPerformanceCounter`）及用户态快速时间计算所需字段。
+   - 维护完整的 EL0 线程上下文（`X0–X30`、`SP`、`PC`、`NZCV`、`V0–V31`、`FPCR/FPSR`、`TPIDR_EL0`、`TPIDRRO_EL0`）。
+3. **Mach-O 与 `dyld` 装载器**：
+   - 解析主程序 Mach-O 头（`LC_SEGMENT_64`、`LC_LOAD_DYLINKER`、`LC_MAIN`、`LC_UUID`），映射预处理后的 `dyld_shared_cache` 与 `/usr/lib/dyld`。
+   - 按 macOS ABI 构造初始用户栈（`argc`、`argv`、`envp`、`apple[]` 向量含 `executable_path`、缓存 UUID 等），跳转至 `dyld` 入口执行。
+- **Phase 2 验收标准**：
+  - 使用苹果官方固件中的 `/usr/lib/dyld` 与 `libSystem.B.dylib`，成功装载并执行固件自带的动态链接命令行程序（如 `/bin/echo hello`、`/bin/pwd`），输出正确且退出码为 0。
+
+---
+
+### Phase 3：多进程架构与跨任务 Mach IPC
+将内核状态从单进程剥离，建立支撑 macOS 微内核通信的多进程基础设施：
+1. **WSM 会话服务（`wsm-sessiond`）与工作进程模型**：
+   - 每个 Darwin 任务对应一个独立的 Windows 工作进程（`CreateProcessW`），局部 CPU 执行与私有内存访问留在工作进程内。
+   - `wsm-sessiond` 作为中央协调者，持有全局任务表、全局端口对象（`ipc_port`）、消息队列、共享内存对象（Win32 File Mapping）及事件通知状态。
+2. **完整 Mach IPC 与 MIG 协议栈**：
+   - 实现任务局部端口名称空间（`mach_port_name_t`）与全局端口权利（`SEND`、`RECEIVE`、`SEND_ONCE`、`PORT_SET`、`DEAD_NAME`）的引用计数与权限校验。
+   - 支持 `mach_msg` 复杂消息（Out-of-Line 内存描述符、端口权利传递、一次性回复权）、端口死亡通知（`MACH_NOTIFY_DEAD_NAME`）及进程异常退出时的孤儿端口清理。
+   - 实现核心 MIG（Mach Interface Generator）内核对象例程（`host_info`、`task_info`、`vm_allocate`、`vm_map`、`mach_vm_remap`、`semaphore_*`、`clock_get_time`）。
+- **Phase 3 验收标准**：
+  - 运行双进程 IPC 测试套件：进程 A 向进程 B 传递端口发送权与 16 MiB OOL 共享内存块；强杀进程 B 后，进程 A 准确收到 `DEAD_NAME` 通知且无内存/句柄泄漏。
+  - 复现并 100% 通过 iDroid `tests/abi/` 中的端口集（portsets）与信号量（semaphore）边界测试用例。
+
+---
+
+### Phase 4：POSIX/BSD 完备化与 `launchd` 系统启动
+补齐 Darwin 系统服务所需的 BSD 语义与事件驱动机制，启动真实用户态初始化进程：
+1. **异步事件与并发原语**：
+   - 实现 `kqueue` / `kevent` / `kevent_qos`（支持 `EVFILT_READ`、`EVFILT_WRITE`、`EVFILT_MACHPORT`、`EVFILT_PROC`、`EVFILT_TIMER`、`EVFILT_USER`），桥接 Win32 IOCP / Waitable Objects。
+   - 实现 `bsdthread_create`、`bsdthread_register` 及 `workq_kernreturn`（libdispatch / GCD 线程池依赖）。
+2. **文件系统、沙盒与进程派生**：
+   - 实现 Darwin 虚拟文件系统视图：将 `/System` 映射至只读解压目录，`/private/var`、`/tmp`、`/Users` 映射至可写 `Data` 目录；提供 `getattrlist`、`fsgetpath`、`fcntl`（`F_GETPATH` 等）及 `fileport`（通过 Mach 端口传递文件描述符）。
+   - 实现 `posix_spawn` 与 `execve`（支持 `POSIX_SPAWN_SETEXEC` 与文件动作继承），满足 `launchd` 按需拉起子进程的需求。
+3. **`launchd` 与 XPC 引导**：
+   - 映射 `launchd` 为客体 PID 1，提供特权引导端口（Bootstrap Port）与 `sysctl` 硬件/内核查询表。
+- **Phase 4 验收标准**：
+  - 真实 `launchd` 启动并保持存活，成功拉起 `xpcproxy`、`notifyd`、`configd`、`opendirectoryd` 等基础后台服务，完成一次跨进程 XPC 服务查找与消息往返。
+
+---
+
+### Phase 5：显示输出、HID 输入与 `WindowServer` 首帧
+打通图形显示与人机交互通路，验证 macOS 桌面合成器运行状态：
+1. **IOSurface 与虚拟显示服务（`IOMobileFramebuffer`）**：
+   - 在 `wsm-sessiond` 中实现 `IOSurfaceRoot` IOKit 用户客户端，基于 Win32 共享内存分配多平面/单平面像素表面（支持 `BGRA8` 及记录 `b3a8` 等 10 位格式），维护表面 ID（`IOSurfaceID`）的跨进程查找与引用计数。
+   - 实现帧缓冲交换（Swap）通知与同步原语，确保呈现端读取完成前生产者不覆盖缓冲区。
+2. **Windows 原生窗口宿主与 IOHID 输入**：
+   - 创建原生 Win32 窗口（D3D12 / DXGI SwapChain 呈现），将 `IOSurface` 像素数据上传并显示到窗口客户区，独立处理硬件光标层。
+   - 捕获 Windows 鼠标移动、点击、滚轮及键盘扫描码，转换为 macOS `IOHIDEvent` 结构体并投递至 IOKit HID 事件队列。
+3. **`WindowServer` 合成验证与图形分支决策**：
+   - 启动真实 `WindowServer` 与 `loginwindow`，记录其 IOKit 加速器查询与帧提交日志。
+   - **分支策略**：若软件渲染路径可正常输出桌面帧，优先完成桌面功能闭环；若确认 `WindowServer` 强依赖 Metal 加速器才能出帧，则启动独立图形后端开发（实现 WSM IOKit 加速器用户客户端与 D3D12 命令回放）。
+- **Phase 5 验收标准**：
+  - Windows 窗口内稳定显示 macOS 登录界面或基础桌面背景（首帧达标），移动鼠标时客体光标位置实时同步。
+
+---
+
+### Phase 6：完整桌面交互与性能优化
+实现可用的 macOS 桌面应用环境，并完成性能基准评估与编译器优化：
+1. **桌面核心组件与网络/音频桥接**：
+   - 跑通 `Dock`、`Finder`、`SystemUIServer` 与 `Terminal.app`；处理应用启动所需的 `LaunchServices` 与 `cfprefsd` 持久化配置。
+   - 桥接 BSD Socket / `NECP` 至 Winsock2，使客体程序可访问网络；按需实现用户态音频输出桥接（WASAPI）。
+2. **分层 JIT 编译器与缓存优化**：
+   - 基于真实桌面负载的指令热点分析，推进自研分层编译或优化执行器后端（跨基本块寄存器分配、惰性 NZCV 计算、间接调用点内联缓存）。
+   - 探索基于 `dyld_shared_cache` UUID 的跨进程只读翻译缓存共享，降低多进程启动冷开销。
+3. **同宿主基准测试与文档沉淀**：
+   - 在同一硬件上对比 WSM 与 QEMU TCG 用户态的执行吞吐、系统调用往返延迟、进程启动时间与桌面帧率。
+- **Phase 6 验收标准**：
+  - 在 Windows 窗口内通过 Dock 点击打开 Finder，拖动窗口无撕裂；打开 Terminal 执行命令并向桌面写入带时间戳的验证文件；完整关闭 WSM 会话并重新启动后，验证文件与哈希值完好保留。

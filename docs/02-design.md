@@ -1,6 +1,6 @@
 # WSM 总体设计与验收
 
-[技术调研](01-research.md) · [AArch64 转译器](03-translator.md) · [Darwin 兼容层](04-darwin.md) · [架构取舍](05-tradeoffs.md)
+[技术调研](01-research.md) · [AArch64 转译器](03-translator.md) · [Darwin 兼容层](04-darwin.md) · [架构取舍](05-tradeoffs.md) · [开发路线图](07-roadmap.md)
 
 ## 1. 启动到哪一层
 
@@ -34,7 +34,7 @@ Windows x64
     └─ 显示与输入   IOSurface → Windows 窗口，键鼠 → IOHID
 ```
 
-系统准备阶段固定构建号、Mach-O 切片、共享缓存 UUID 与适配规则。系统文件由有权使用的用户在本地提供。保留只读系统目录，用户写入保存在独立数据目录。每次启动由 WSM 建立初始任务和端口，映射 `dyld` 与 `launchd`，将后者设为客体 PID 1，从 `dyld` 入口开始执行。随后由 `launchd` 按服务依赖请求创建任务。
+系统准备阶段（`wsm-fwprep`）作为启动前的前置管线，固定目标构建号、Mach-O 切片、共享缓存 UUID 与适配规则。用户需在本地提供官方 Apple Silicon macOS IPSW 固件（或由本地工具从官方 CDN 拉取），经离线解包提取只读 `System` 卷与 `Cryptex1,SystemOS`（将 `dyld_shared_cache_arm64e` 预处理至 slide 0 并适配 TLS/PAC），编译 `DeviceTree` 为 IOKit `registry.bin`，并将用户写入保存在独立可写 `Data` 目录。每次启动由 WSM 建立初始任务和端口，映射 `dyld` 与 `launchd`，将后者设为客体 PID 1，从 `dyld` 入口开始执行。随后由 `launchd` 按服务依赖请求创建任务。
 
 每个工作进程维护独立客体地址空间，每个线程有自己的 ARM 寄存器。发送 Mach 消息时，会话服务按发送任务解释端口名、校验权利，在接收任务中分配名字。进程退出后回收权利并唤醒等待者。传递大块图像时共享底层内存，消息只携带引用和同步信息。
 

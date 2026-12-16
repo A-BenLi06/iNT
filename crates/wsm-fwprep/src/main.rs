@@ -1,0 +1,257 @@
+use std::fs;
+use std::path::PathBuf;
+use std::process::ExitCode;
+
+use clap::{Parser, Subcommand};
+
+use wsm_fwprep::aea::parse_aea_key_str;
+use wsm_fwprep::cache::dsc::prepare_shared_cache;
+use wsm_fwprep::data::init_data_volume;
+use wsm_fwprep::fsmeta::materialize_rootfs;
+use wsm_fwprep::manifest::verify_prepared_dir;
+use wsm_fwprep::registry::build_registry_from_im4p;
+use wsm_fwprep::{InstallOptions, extract_nodes_from_dmg, run_install};
+
+#[derive(Parser, Debug)]
+#[command(
+    name = "wsm-fwprep",
+    version,
+    about = "Pure Rust offline Apple Silicon macOS IPSW firmware preparation toolchain for WSM"
+)]
+struct Cli {
+    #[command(subcommand)]
+    command: Commands,
+}
+
+#[derive(Subcommand, Debug)]
+enum Commands {
+    /// End-to-end IPSW preparation: unpack rootfs, prepare shared cache, compile registry.bin & Data/
+    Install {
+        /// Path to official Apple Silicon macOS .ipsw file
+        #[arg(long)]
+        ipsw: PathBuf,
+        /// Output directory (e.g. ./runtime-out)
+        #[arg(long)]
+        out: PathBuf,
+        /// Target Apple Silicon board or device class (default: j313ap / MacBookAir10,1)
+        #[arg(long, default_value = "j313ap")]
+        board: String,
+        /// Optional 32-byte AEA symmetric key (64-char hex or base64) for Cryptex1,SystemOS
+        #[arg(long)]
+        aea_key: Option<String>,
+        /// Optional pre-decrypted Cryptex1,SystemOS .dmg override for offline workflows
+        #[arg(long)]
+        cryptex_dmg: Option<PathBuf>,
+    },
+
+    /// Extract APFS rootfs/ and fsmeta.bin from an IPSW or standalone DMG files
+    Extract {
+        /// Path to .ipsw file (optional if --system-dmg is given)
+        #[arg(long)]
+        ipsw: Option<PathBuf>,
+        /// Standalone System OS .dmg path
+        #[arg(long)]
+        system_dmg: Option<PathBuf>,
+        /// Optional standalone Cryptex1,SystemOS .dmg path
+        #[arg(long)]
+        cryptex_dmg: Option<PathBuf>,
+        /// Target board when extracting from --ipsw
+        #[arg(long, default_value = "j313ap")]
+        board: String,
+        /// Output directory where rootfs/ and fsmeta.bin will be written
+        #[arg(long)]
+        out: PathBuf,
+    },
+
+    /// Rebase dyld_shared_cache_arm64e (+ subcaches) to slide 0 and rewrite arm64e PAC/TLS instructions
+    Cache {
+        /// Path to main dyld_shared_cache_arm64e file
+        #[arg(long)]
+        cache: PathBuf,
+        /// Output directory for prepared cache files and cache_patches.bin
+        #[arg(long)]
+        out: PathBuf,
+    },
+
+    /// Compile DeviceTree.*.im4p into binary registry.bin with WSM virtual display & HID nodes
+    Registry {
+        /// Path to DeviceTree.*.im4p file
+        #[arg(long)]
+        im4p: PathBuf,
+        /// Output path for registry.bin
+        #[arg(long)]
+        out: PathBuf,
+        /// Optional JSON dump path for human inspection
+        #[arg(long)]
+        dump_json: Option<PathBuf>,
+    },
+
+    /// Initialize writable macOS Data/ directory and launchd service overrides
+    Data {
+        /// Output Data directory path
+        #[arg(long)]
+        out: PathBuf,
+        /// Target board identifier
+        #[arg(long, default_value = "j313ap")]
+        board: String,
+    },
+
+    /// Verify manifest.json, fsmeta.bin, registry.bin, shared caches, and Data/ integrity
+    Verify {
+        /// Prepared runtime output directory containing manifest.json
+        #[arg(long)]
+        dir: PathBuf,
+    },
+}
+
+fn main() -> ExitCode {
+    let cli = Cli::parse();
+    match run(cli) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(err) => {
+            eprintln!("error: {err}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn run(cli: Cli) -> wsm_fwprep::error::Result<()> {
+    match cli.command {
+        Commands::Install {
+            ipsw,
+            out,
+            board,
+            aea_key,
+            cryptex_dmg,
+        } => {
+            let parsed_key = match aea_key {
+                Some(s) => Some(parse_aea_key_str(&s)?),
+                None => None,
+            };
+            let manifest = run_install(&InstallOptions {
+                ipsw_path: ipsw,
+                out_dir: out.clone(),
+                board,
+                aea_key: parsed_key,
+                cryptex_dmg_override: cryptex_dmg,
+            })?;
+            println!(
+                "Prepared macOS {} ({}) for {} -> {}",
+                manifest.product_version,
+                manifest.product_build_version,
+                manifest.device_class,
+                out.display()
+            );
+            if let Some(fs_sum) = &manifest.fs {
+                println!(
+                    "  rootfs: {} entries ({} files, {} dirs, {} symlinks, {} remapped)",
+                    fs_sum.total_entries,
+                    fs_sum.files,
+                    fs_sum.dirs,
+                    fs_sum.symlinks,
+                    fs_sum.remapped_host_names
+                );
+            }
+            if let Some(c) = &manifest.cache {
+                println!(
+                    "  cache: {} ({} subcaches), {} pointers rebased, {} PAC + {} TLS instructions rewritten",
+                    c.main_uuid,
+                    c.subcaches.len(),
+                    c.total_rebased_pointers,
+                    c.pac_rewritten,
+                    c.tls_rewritten
+                );
+            }
+            if let Some(r) = &manifest.registry {
+                println!("  registry.bin: {} DeviceTree nodes", r.node_count);
+            }
+        }
+        Commands::Extract {
+            ipsw,
+            system_dmg,
+            cryptex_dmg,
+            board,
+            out,
+        } => {
+            let sys_nodes = if let Some(dmg_path) = system_dmg {
+                extract_nodes_from_dmg(&dmg_path)?
+            } else if let Some(ipsw_path) = ipsw {
+                let mut arch = wsm_fwprep::ipsw::IpswArchive::open(&ipsw_path)?;
+                let m = arch.parse_manifest(&board)?;
+                let tmp = out.join(".work/system_os.dmg");
+                let p = arch.extract_entry_to_file(&m.system_os_path, tmp)?;
+                let nodes = extract_nodes_from_dmg(&p)?;
+                let _ = fs::remove_dir_all(out.join(".work"));
+                nodes
+            } else {
+                return Err(wsm_fwprep::error::FwprepError::invalid(
+                    "cli",
+                    "extract requires either --ipsw or --system-dmg",
+                ));
+            };
+
+            let cry_nodes = if let Some(cdmg) = cryptex_dmg {
+                extract_nodes_from_dmg(&cdmg)?
+            } else {
+                Vec::new()
+            };
+
+            let (idx, stats) = materialize_rootfs(&sys_nodes, &cry_nodes, out.join("rootfs"))?;
+            idx.write_to_file(out.join("fsmeta.bin"))?;
+            println!(
+                "Extracted {} entries ({} files, {} symlinks, {} remapped) -> {}",
+                stats.total_entries,
+                stats.files,
+                stats.symlinks,
+                stats.remapped_host_names,
+                out.display()
+            );
+        }
+        Commands::Cache { cache, out } => {
+            let rep = prepare_shared_cache(&cache, &out)?;
+            println!(
+                "Prepared shared cache {} ({} files): {} pointers rebased, {} PAC + {} TLS instructions rewritten ({} fallback SVCs)",
+                rep.main_uuid,
+                rep.subcaches.len(),
+                rep.total_rebased_pointers,
+                rep.rewrite_stats.pac_rewritten,
+                rep.rewrite_stats.tls_rewritten,
+                rep.rewrite_stats.ldraa_fallback_svcs
+            );
+        }
+        Commands::Registry {
+            im4p,
+            out,
+            dump_json,
+        } => {
+            let raw = fs::read(&im4p)?;
+            let tree = build_registry_from_im4p(&raw, &out, dump_json.as_deref())?;
+            println!(
+                "Compiled registry.bin ({} nodes) -> {}",
+                tree.node_count(),
+                out.display()
+            );
+        }
+        Commands::Data { out, board } => {
+            let rep = init_data_volume(&out, &board)?;
+            println!(
+                "Initialized Data volume ({} dirs, {} disabled services) -> {}",
+                rep.created_dirs,
+                rep.disabled_services,
+                out.display()
+            );
+        }
+        Commands::Verify { dir } => {
+            let rep = verify_prepared_dir(&dir)?;
+            println!(
+                "Verified {}: {} subcaches, {} fsmeta entries, {} registry nodes, {} instruction patches OK",
+                dir.display(),
+                rep.verified_subcaches,
+                rep.verified_fsmeta_entries,
+                rep.verified_registry_nodes,
+                rep.verified_patches
+            );
+        }
+    }
+    Ok(())
+}
