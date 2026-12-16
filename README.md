@@ -38,3 +38,7 @@ cargo run -p wsm-fwprep --release -- verify --dir .\runtime-out
 - [架构取舍与本机数据](docs/05-tradeoffs.md)说明已作出的决定、候选方案和改选条件。
 - [源码调研](docs/01-research.md)与[总体设计](docs/02-design.md)说明项目范围和桌面验收标准。
 - [AArch64 转译器](docs/03-translator.md)与[Darwin 兼容层](docs/04-darwin.md)分别记录执行器设计和当前支持的调用。
+
+## 许可证
+
+本项目采用 [GNU General Public License v3.0 (GPL-3.0)](LICENSE) 开源协议。
