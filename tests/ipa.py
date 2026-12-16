@@ -149,6 +149,12 @@ class Installation(unittest.TestCase):
                 self.invoke("install", self.ipa)
                 self.invoke("run", "org.iuwp.counter", code=56)
 
+    def test_apple_file_identity(self):
+        package(self.ipa, image=(BUILD / "bootstrap").read_bytes())
+        self.invoke("install", self.ipa)
+        data = self.invoke("run", "--dyld", BUILD / "linker-probe", "org.iuwp.counter")
+        self.assertEqual(len(data), 256)
+
     def test_guest_file_mapping(self):
         package(self.ipa, image=(BUILD / "filemap").read_bytes(),
                 library=(BUILD / "libadd.dylib").read_bytes())

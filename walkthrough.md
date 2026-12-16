@@ -115,3 +115,9 @@
 按 Apple dyld 的 Loader.cpp 与 DyldDelegates.cpp 所用路径，为客体提供 stat64、lstat64、fstat64、pread 和私有文件映射。复用 iDroid 的 stat64 布局，从 Windows 句柄取标识、大小及时间。先完成文件读取再替换客体预留区，失败时保留旧页。仅 x64 翻译后端允许从只读挂载映射可执行代码。
 
 测试 IPA 解析包内编译库的符号表，验证私有写、偏移保持、失败回滚和代码页权限，关闭文件后调用 _add 得到 42。直接入口与加载器探针入口均通过。./build.ps1 -Test -Arm64 -AppContainer 通过 9 项运行时、7 项 IPA、19 项缓存和系统目录、5 项容器检查。UWP 0.1.0.2 重新打包成功。尚未实现 MAP_SHARED 写回或真实 dyld 完整装载。
+
+## 2026-12-16 11:40:04 UTC+08:00
+
+参照 iDroid loader.cpp、mach.cpp 和 Apple XNU 的启动参数，填入 Windows 文件标识、主线程端口、栈保护与堆随机值。任务、宿主和线程端口分别计数发送权。统一用 Windows BCryptGenRandom 生成启动随机值、客体 getentropy 和 PAC 密钥。核对 XNU 后把 dyld 分配器测试标签修正为 VM_MEMORY_DYLD 的值 60。
+
+./build.ps1 -Test -Arm64 -AppContainer 通过 10 项运行时、8 项 IPA、19 项缓存与系统目录、5 项容器测试。加载器探针核对端口引用、长度限制和两次运行返回的随机数据，安装的 IPA 还核对了 stat64 与 executable_file。Windows ARM64 仍只验证交叉编译和 PE。

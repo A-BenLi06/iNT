@@ -5,7 +5,7 @@ int main(int argc, char **argv) {
     word task = call(-28, 0, 0, 0, 0, 0, 0);
     word base = 1ul << 32;
     // Same starting hint, size alignment and VM tag as dyld's allocator.
-    if (call(-15, task, (word)&base, page * 2 + 1, page - 1, (33ul << 24) | 1, 3)) return 1;
+    if (call(-15, task, (word)&base, page * 2 + 1, page - 1, (60ul << 24) | 1, 3)) return 1;
     if (base <= (1ul << 32) || base % page) return 2;
     volatile char *p = (volatile char *)base;
     if (p[0] || p[3 * page - 1]) return 3;

@@ -20,6 +20,8 @@ class Ports {
     };
     static_assert(sizeof(Header) == 24);
     std::map<uint32_t, Port> ports;
+    std::map<uint32_t, uint32_t> kernelSends;
+    uint32_t threadName = 0;
     uint32_t next = 0x503;
     size_t queued = 0;
     enum : uint32_t {
@@ -28,11 +30,24 @@ class Ports {
         moveSend = 17, copySend = 19, makeSend = 20
     };
 
-    uint32_t create() {
-        if (ports.size() >= 4096 || next > UINT32_MAX - 256) return 0;
+    uint32_t newName() {
+        if (ports.size() + kernelSends.size() >= 4096 || next > UINT32_MAX - 256) return 0;
         auto name = next;
         next += 256;
+        return name;
+    }
+
+    uint32_t create() {
+        auto name = newName();
+        if (!name) return 0;
         ports.try_emplace(name);
+        return name;
+    }
+
+    uint32_t copySendRight(uint32_t name) {
+        if (!name) return 0;
+        auto& refs = kernelSends[name];
+        if (refs < 65535) ++refs;
         return name;
     }
 
@@ -123,14 +138,20 @@ class Ports {
     }
 
 public:
+    uint32_t threadSelf() {
+        if (!threadName) threadName = newName();
+        return copySendRight(threadName);
+    }
     static constexpr uint32_t MACH_RCV_INVALID_DATA = 0x10004008;
     template<class Guest>
     uint32_t trap(Guest& guest, int64_t number, const Args& a) {
         using namespace idroid::gen;
         using namespace idroid::ipc;
         switch (number) {
-        case M_task_self_trap: return kTaskName;
-        case M_host_self_trap: return kHostName;
+        case M_task_self_trap: return copySendRight(kTaskName);
+        case M_host_self_trap: return copySendRight(kHostName);
+        case M_thread_self_trap: return threadSelf();
+        case M_thread_get_special_reply_port:
         case M_mach_reply_port: return create();
         case M_mach_msg_trap: case M_mach_msg2_trap:
             return message(guest, a, number == M_mach_msg2_trap);
@@ -149,6 +170,18 @@ public:
         default: return unsupported;
         }
         if (a[0] != kTaskName) return invalidArgument;
+        if (auto send = kernelSends.find(uint32_t(a[1])); send != kernelSends.end()) {
+            if (number == M__kernelrpc_mach_port_type_trap) {
+                uint32_t type = TYPE_SEND;
+                return guest.copyOut(a[2], &type, sizeof type) ? success : invalidAddress;
+            }
+            if (number != M__kernelrpc_mach_port_deallocate_trap) return invalidRight;
+            if (!--send->second) {
+                if (send->first == threadName) threadName = 0;
+                kernelSends.erase(send);
+            }
+            return success;
+        }
         auto it = ports.find(uint32_t(a[1]));
         if (it == ports.end()) return invalidName;
         auto& p = it->second;

@@ -52,6 +52,15 @@ class Runtime(unittest.TestCase):
             self.assertEqual(p.returncode, 125)
             self.assertIn(b"UC_ERR_WRITE_PROT", p.stderr)
 
+    def test_dyld_kernel_arguments(self):
+        def sample():
+            p = subprocess.run([BUILD / "iuwp.exe", "--dyld", BUILD / "linker-probe", BUILD / "bootstrap"],
+                               capture_output=True, timeout=10)
+            self.assertEqual((p.returncode, p.stderr), (0, b""))
+            self.assertEqual(len(p.stdout), 256)
+            return p.stdout
+        self.assertNotEqual(sample(), sample())
+
     def test_dylinker_startup(self):
         def launch(linker):
             return subprocess.run([BUILD / "iuwp.exe", "--dyld", linker, BUILD / "hello", "via stack"],

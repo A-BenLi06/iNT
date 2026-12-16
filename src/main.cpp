@@ -62,7 +62,11 @@ int wmain(int argc, wchar_t** argv) {
             if (!cache) cachePath = iuwp::systemCache(paths.sysroot);
         }
         if (!cachePath.empty()) image.cache = std::make_shared<iuwp::SharedCache>(cachePath);
-        if (!interpreter.empty()) iuwp::loadInterpreter(image, bytes, iuwp::readImage(interpreter));
+        if (!interpreter.empty()) {
+            paths.interpreter = interpreter;
+            paths.executable = argv[first];
+            iuwp::loadInterpreter(image, bytes, iuwp::readImage(interpreter));
+        }
         if (image.arm64e || image.cache) image.auth = iuwp::makeAuth();
         if (image.cache) image.cache->auth = image.auth;
         std::vector<std::string> args;

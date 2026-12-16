@@ -4,12 +4,18 @@
 #include "ports.hpp"
 #include "files.hpp"
 #include "kernel/commpage.h"
+#include <bcrypt.h>
 #include <array>
 #include <cstdio>
 #include <map>
 #include <string>
 
 namespace iuwp {
+inline bool randomBytes(void* buffer, ULONG count) {
+    return BCryptGenRandom(nullptr, static_cast<PUCHAR>(buffer), count,
+                           BCRYPT_USE_SYSTEM_PREFERRED_RNG) >= 0;
+}
+
 class Memory {
 public:
     virtual void map(uint64_t base, uint64_t length, unsigned prot, Bytes data) = 0;
@@ -329,11 +335,31 @@ public:
         if (image.viaDyld && !args.empty()) {
             auto path = "executable_path=" + args.front();
             pointers.push_back(push(path.c_str(), path.size() + 1));
-            char stack[128];
-            std::snprintf(stack, sizeof stack, "main_stack=0x%llx,0x%llx,0x%llx,0x0",
-                          (unsigned long long)guest_hi(), (unsigned long long)image.stack,
-                          (unsigned long long)bottom);
-            pointers.push_back(push(stack, std::strlen(stack) + 1));
+            auto add = [&](const char* key, std::initializer_list<uint64_t> values) {
+                std::string item(key);
+                char separator = '=';
+                for (auto value : values) {
+                    char hex[24];
+                    std::snprintf(hex, sizeof hex, "%c0x%llx", separator, (unsigned long long)value);
+                    item += hex;
+                    separator = ',';
+                }
+                pointers.push_back(push(item.c_str(), item.size() + 1));
+            };
+            auto addFile = [&](const char* key, const std::filesystem::path& filePath) {
+                if (filePath.empty()) return;
+                auto info = Files::identity(filePath);
+                add(key, {uint32_t(info.VolumeSerialNumber), field<uint64_t>(info.FileId.Identifier)});
+            };
+            uint64_t entropy[4];
+            if (!randomBytes(entropy, sizeof entropy)) throw std::runtime_error("cannot initialize guest entropy");
+            add("main_stack", {guest_hi(), image.stack, bottom, 0});
+            add("ptr_munge", {entropy[0]});
+            add("stack_guard", {entropy[1] & ~uint64_t(255)});
+            add("malloc_entropy", {entropy[2], entropy[3]});
+            add("th_port", {ports.threadSelf()});
+            addFile("executable_file", paths.executable);
+            addFile("dyld_file", paths.interpreter);
         }
         pointers.push_back(0);
         if (pointers.size() % 2) pointers.push_back(0);
@@ -388,6 +414,13 @@ public:
         case B_close: case B_close_nocancel: return files.close(a[0]);
         case B_lseek: return files.seek(a[0], int64_t(a[1]), a[2]);
         case B_getpid: return {1}; // initial process in this guest namespace
+        case B_getentropy: {
+            std::array<uint8_t, 256> bytes;
+            if (a[1] > bytes.size()) return {EINVAL_, true};
+            if (!a[1]) return {0};
+            if (!randomBytes(bytes.data(), ULONG(a[1]))) return {EIO_, true};
+            return copyOut(a[0], bytes.data(), a[1]) ? Result{0} : Result{EFAULT_, true};
+        }
         case B_thread_selfid: return {1}; // sole guest thread
         case B_gettimeofday: {
             auto us = wallMicros();

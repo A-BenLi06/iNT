@@ -21,9 +21,9 @@ try {
     # The wheel ships an MSVC static archive. Generate a MinGW import library for its DLL.
     Copy-Item "$unicorn/lib/unicorn.dll" build/
     Invoke-BuildTool $zig dlltool -m i386:x86-64 -d src/unicorn.def -l build/unicorn.lib
-    Invoke-BuildTool $zig c++ -std=c++20 -O2 -Wall -Wextra -municode -Ithird_party/idroid "-I$unicorn/include" src/main.cpp src/unicorn.cpp build/unicorn.lib -o build/iuwp.exe
+    Invoke-BuildTool $zig c++ -std=c++20 -O2 -Wall -Wextra -municode -Ithird_party/idroid "-I$unicorn/include" src/main.cpp src/unicorn.cpp build/unicorn.lib -lbcrypt -o build/iuwp.exe
     if ($Arm64) {
-        Invoke-BuildTool $zig c++ -target aarch64-windows-gnu -std=c++20 -O2 -Wall -Wextra -municode -Ithird_party/idroid src/main.cpp src/native.cpp -o build/iuwp-arm64.exe
+        Invoke-BuildTool $zig c++ -target aarch64-windows-gnu -std=c++20 -O2 -Wall -Wextra -municode -Ithird_party/idroid src/main.cpp src/native.cpp -lbcrypt -o build/iuwp-arm64.exe
     }
     foreach ($source in Get-ChildItem tests/guest/*.c) {
         $name = $source.BaseName
@@ -42,7 +42,7 @@ try {
         Invoke-BuildTool .venv/Scripts/python.exe tests/linker.py
         Invoke-BuildTool $zig c++ -std=c++20 -O2 third_party/idroid/tests/host/machotest.cpp -o build/machotest.exe
         Invoke-BuildTool ./build/machotest.exe
-        Invoke-BuildTool $zig c++ -std=c++20 -O2 -Wall -Wextra -Isrc -Ithird_party/idroid tests/native_memory.cpp -o build/native-memory.exe
+        Invoke-BuildTool $zig c++ -std=c++20 -O2 -Wall -Wextra -Isrc -Ithird_party/idroid tests/native_memory.cpp -lbcrypt -o build/native-memory.exe
         Invoke-BuildTool ./build/native-memory.exe
         Invoke-BuildTool .venv/Scripts/python.exe tests/runtime.py
         Invoke-BuildTool .venv/Scripts/python.exe tests/ipa.py

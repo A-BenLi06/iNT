@@ -15,7 +15,7 @@ try {
     if ($LASTEXITCODE) { throw 'Unicorn import library failed' }
     $flags = @('/nologo','/std:c++20','/bigobj','/utf-8','/EHsc','/permissive-','/MT','/O2','/MP',
                '/DUNICODE','/D_UNICODE','/Isrc','/Ithird_party/idroid','/I.venv/Lib/site-packages/unicorn/include')
-    & cl.exe @flags "/Fo$obj/" "/Fe$obj/iUWP.exe" uwp/app.cpp uwp/guest.cpp src/unicorn.cpp /link /SUBSYSTEM:WINDOWS /APPCONTAINER windowsapp.lib "$obj/unicorn.lib"
+    & cl.exe @flags "/Fo$obj/" "/Fe$obj/iUWP.exe" uwp/app.cpp uwp/guest.cpp src/unicorn.cpp /link /SUBSYSTEM:WINDOWS /APPCONTAINER windowsapp.lib bcrypt.lib "$obj/unicorn.lib"
     if ($LASTEXITCODE) { throw 'UWP build failed' }
     & .venv/Scripts/python.exe tools/package_uwp.py $Ipa $Publisher $Version.ToString(4) (Get-UICulture).Name
     if ($LASTEXITCODE) { throw 'UWP staging failed' }

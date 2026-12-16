@@ -21,6 +21,7 @@ struct Mounts {
     std::filesystem::path bundle;
     std::string* output = nullptr;
     std::filesystem::path sysroot;
+    std::filesystem::path executable, interpreter;
 
     static uint32_t resolve(const std::filesystem::path& base, std::string_view path, std::wstring& host) {
         using namespace idroid::darwin;
@@ -66,6 +67,16 @@ class Files {
     }
 
 public:
+    static FILE_ID_INFO identity(const std::filesystem::path& path) {
+        auto handle = CreateFileW(path.c_str(), FILE_READ_ATTRIBUTES,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, 0, nullptr);
+        if (handle == INVALID_HANDLE_VALUE) throw std::runtime_error("cannot open loader file for metadata");
+        FILE_ID_INFO info{};
+        auto ok = GetFileInformationByHandleEx(handle, FileIdInfo, &info, sizeof info);
+        CloseHandle(handle);
+        if (!ok) throw std::runtime_error("cannot determine loader file identity");
+        return info;
+    }
     Files() = default;
     Files(const Files&) = delete;
     Files& operator=(const Files&) = delete;

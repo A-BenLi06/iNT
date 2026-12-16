@@ -2,7 +2,6 @@
 #include <unicorn/unicorn.h>
 #include <exception>
 #include <chrono>
-#include <random>
 
 namespace iuwp {
 namespace {
@@ -50,8 +49,7 @@ public:
         check(uc_reg_write(cpu, UC_ARM64_REG_PSTATE, &el0));
     }
     UnicornAuth() {
-        std::random_device random;
-        for (auto& key : keys) key = (uint64_t(random()) << 32) | random();
+        if (!randomBytes(keys.data(), sizeof keys)) throw std::runtime_error("cannot initialize guest PAC keys");
         check(uc_open(UC_ARCH_ARM64, UC_MODE_ARM, &signer));
         try {
             configure(signer);
