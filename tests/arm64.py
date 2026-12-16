@@ -21,6 +21,7 @@ def main():
     for guest, args, expected in [
         ("hello", ["two words", "123"], (42, b"Hello from ARM64 iOS!\ntwo words\n123\n", b"")),
         ("memory", [], (17, b"AB", b"ok\n")),
+        ("machvm", [], (0, b"MVM", b"")),
         ("ports", [], (0, b"ipc ok\n", b"")),
     ]:
         proc = subprocess.run([EXE, BUILD / guest, *args], capture_output=True, timeout=15)

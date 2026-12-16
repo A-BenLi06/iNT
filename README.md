@@ -53,6 +53,8 @@ x64 命令行可加 `--cache <主缓存路径>`，子缓存按主文件声明的
 
 `./build/iuwp.exe ./build/environment` 验证两张客体只读通信页、24 MHz Mach 时基、gettimeofday 和主线程本地存储。成功退出码为 0。当前模型只有一个客体线程，x64 后端可用 TPIDRRO_EL0 读取线程指针，原生 Windows ARM64 后端暂未提供这项能力。
 
+`./build/iuwp.exe ./build/machvm` 验证 Mach 与 BSD 接口共用页表。支持当前任务的 mach_vm_allocate、匿名 mach_vm_map、mach_vm_protect 和 mach_vm_deallocate，涵盖地址提示、对齐掩码、固定空闲地址、按标签选择分配区、降低最大权限和跨空洞释放。分配限于非可执行内存，暂不支持跨任务映射或内存对象。
+
 `./build/iuwp.exe ./build/ports` 在同一个客体任务内分配端口，通过 `mach_msg` 和标量 `mach_msg2` 传递内联消息，成功后输出 `ipc ok`。目前只处理无回复端口、无描述符的简单消息。队列满或空时立即返回超时，尚无阻塞调度和跨任务传递。
 
 ## ARM64e 指针认证

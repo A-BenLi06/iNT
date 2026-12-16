@@ -103,3 +103,9 @@
 接入 --sysroot，让桌面运行器和 IPA 入口都能使用自行解包的只读系统目录。按 LC_LOAD_DYLINKER 解析加载器，借用 iDroid 的 Cryptex、Preboot 与 System/Library 目录顺序发现原始缓存，允许显式覆盖文件位置。系统路径与应用路径共用 Windows 文件名和重解析点检查，保留独立的应用数据目录。
 
 ./build.ps1 -Test -Arm64 -AppContainer 通过 8 项运行时、6 项 IPA、19 项缓存及系统目录测试和 4 项 AppContainer 检查。中文路径、只读文件、缺失文件、越界加载器路径均已验证。UWP 0.1.0.2 打包成功，未替换本机已注册版本。测试使用自编译 MH_DYLINKER 探针和合成缓存，未运行真实 Apple 固件。
+
+## 2026-12-16 11:32:42 UTC+08:00
+
+对照 Apple 开源 dyld fd8d0c4d 的 lsl/Allocator.cpp，复用 iDroid 的堆标签和 Mach VM 快速调用约定。为当前任务加入匿名分配、映射、保护和释放。BSD 与 Mach 共用页表和上限，避开尚未读入的缓存范围。先验证整段权限再变更，释放时跳过空洞。
+
+./build.ps1 -Test -Arm64 -AppContainer 通过 9 项运行时、6 项 IPA、19 项缓存与系统目录测试、5 项容器测试，以及 iDroid 和 Windows 内存检查。新 ARM64 客体在桌面和 AppContainer 都输出 MVM，Windows 原生页映射也通过对齐与最大权限检查。尚未验证 ARM64 真机、跨任务映射或真实 Apple dyld。

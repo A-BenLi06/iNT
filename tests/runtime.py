@@ -33,6 +33,13 @@ class Runtime(unittest.TestCase):
         p = run("memory")
         self.assertEqual((p.returncode, p.stdout, p.stderr), (17, b"AB", b"ok\n"))
 
+    def test_mach_vm(self):
+        p = run("machvm")
+        self.assertEqual((p.returncode, p.stdout, p.stderr), (0, b"MVM", b""))
+        p = run("machvm", "write")
+        self.assertEqual(p.returncode, 125)
+        self.assertIn(b"UC_ERR_WRITE_PROT", p.stderr)
+
     def test_mach_ports(self):
         p = run("ports")
         self.assertEqual((p.returncode, p.stdout, p.stderr), (0, b"ipc ok\n", b""))

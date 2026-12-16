@@ -174,6 +174,7 @@ public:
     }
 
     uint64_t base() const { return first; }
+    uint64_t end() const { return limit; }
     uint64_t addressOf(std::string_view path) {
         if (!indexed) indexNames();
         if (auto it = names.find(path); it != names.end()) return it->second;

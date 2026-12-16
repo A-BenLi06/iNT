@@ -28,13 +28,14 @@ class Process {
     Ports ports;
     Files files;
     std::string* output = nullptr;
-    struct Page { unsigned prot; bool anonymous; };
+    struct Page { unsigned prot, maximum; bool anonymous; };
     Memory& memory;
     uint64_t tsd = 0;
     std::shared_ptr<SharedCache> cache;
     std::map<uint64_t, Page> pages;
 
-    void reserve(uint64_t base, uint64_t size, unsigned prot, Bytes data, bool anonymous) {
+    void reserve(uint64_t base, uint64_t size, unsigned prot, Bytes data, bool anonymous,
+                 unsigned maximum = 0) {
         if (size > maxMapped - pages.size() * kPage)
             throw std::runtime_error("process exceeds memory budget");
         auto next = pages.lower_bound(base);
@@ -42,7 +43,7 @@ class Process {
             throw std::runtime_error("overlapping guest mapping");
         memory.map(base, size, prot, data);
         for (auto p = base; p < base + size; p += kPage)
-            pages.emplace(p, Page{prot, anonymous});
+            pages.emplace(p, Page{prot, maximum ? maximum : prot, anonymous});
     }
 
     bool accessible(uint64_t addr, uint64_t length, unsigned prot, bool anonymous = false) {
@@ -109,20 +110,112 @@ class Process {
         return {done};
     }
 
+    // Adapted from iDroid vm.cpp map_anon. Search the guest address space,
+    // including cache ranges whose pages have not been faulted in yet.
+    uint64_t freeRange(uint64_t size, uint64_t hint, uint64_t alignment, bool heap) const {
+        auto lo = heap ? kHeapRangeLo : kGuestLo;
+        auto hi = heap ? kHeapRangeHi : kDefaultRangeEnd;
+        if (hint < lo || hint >= hi) hint = heap ? lo : kAllocHint;
+        auto align = [alignment](uint64_t v) { return (v + alignment - 1) & ~(alignment - 1); };
+        auto search = [&](uint64_t start) -> uint64_t {
+            auto base = align(start);
+            while (base <= hi - size) {
+                if (cache && cache->overlaps(base, size)) {
+                    base = align(cache->end());
+                    continue;
+                }
+                auto it = pages.lower_bound(base);
+                if (it == pages.end() || it->first >= base + size) return base;
+                base = align(it->first + kPage);
+            }
+            return 0;
+        };
+        if (auto found = search(hint)) return found;
+        return hint == lo ? 0 : search(lo);
+    }
+
+    enum : uint32_t { krSuccess = 0, krAddress = 1, krProtection = 2, krSpace = 3,
+                      krArgument = 4, krUnsupported = 46 };
+
+    uint32_t machAllocate(const Args& a, bool map) {
+        if (a[0] != idroid::ipc::kTaskName) return krArgument;
+        uint64_t address;
+        if (!accessible(a[1], sizeof address, 3) || !copyIn(a[1], &address, sizeof address))
+            return krAddress;
+        auto flags = uint32_t(a[map ? 4 : 3]);
+        auto prot = map ? uint32_t(a[5]) : 3u;
+        if (flags & ~0xff000001u) return krUnsupported;
+        if (prot > 3) return krProtection;
+        if (!a[2] || a[2] > UINT64_MAX - (kPage - 1)) return krArgument;
+        auto size = round_up(a[2]);
+        if (size > maxMapped - pages.size() * kPage) return krSpace;
+        auto mask = map ? a[3] : 0;
+        if (mask >= guest_hi()) return krSpace;
+        auto alignment = std::max(kPage, std::bit_ceil(mask + 1));
+        if (flags & 1) {
+            address = freeRange(size, address, alignment, is_heap_tag(flags >> 24));
+            if (!address) return krSpace;
+        } else {
+            if (address < kGuestLo || address % alignment) return krAddress;
+            if (!range_in_guest(address, size) || (cache && cache->overlaps(address, size))) return krSpace;
+            auto it = pages.lower_bound(address);
+            if (it != pages.end() && it->first < address + size) return krSpace;
+        }
+        reserve(address, size, prot, {}, true, 3);
+        memory.write(a[1], &address, sizeof address);
+        return krSuccess;
+    }
+
+    uint32_t protectPages(uint64_t base, uint64_t size, unsigned prot, bool maximum) {
+        // Validate all pages before changing any, including maximum permissions.
+        for (auto p = base; p < base + size; p += kPage) {
+            if (!pages.contains(p) && !pageIn(p, 0)) return krAddress;
+            if (prot & ~pages.at(p).maximum) return krProtection;
+        }
+        if (!maximum) memory.protect(base, size, prot);
+        for (auto p = base; p < base + size; p += kPage) {
+            auto& page = pages.at(p);
+            if (maximum) {
+                page.maximum = prot;
+                if (page.prot & ~prot) memory.protect(p, kPage, page.prot & prot);
+                page.prot &= prot;
+            } else page.prot = prot;
+        }
+        return krSuccess;
+    }
+
+    uint32_t machChange(const Args& a, bool release) {
+        if (a[0] != idroid::ipc::kTaskName) return krArgument;
+        if (!a[2]) return krSuccess;
+        if (!range_in_guest(a[1], a[2])) return krAddress;
+        auto base = round_down(a[1]), end = round_up(a[1] + a[2]);
+        if (!release) {
+            if (a[4] > 7 || (a[4] & 6) == 6) return krProtection;
+            return protectPages(base, end - base, unsigned(a[4]), a[3] != 0);
+        }
+        if (cache && cache->overlaps(base, end - base)) return krProtection;
+        auto first = pages.lower_bound(base), last = pages.lower_bound(end);
+        for (auto it = first; it != last; ++it)
+            if (!it->second.anonymous) return krProtection;
+        // mach_vm_deallocate ignores holes. Unmap only occupied runs.
+        while (first != last) {
+            auto start = first->first, stop = start;
+            do { stop += kPage; ++first; } while (first != last && first->first == stop);
+            memory.unmap(start, stop - start);
+        }
+        pages.erase(pages.lower_bound(base), last);
+        return krSuccess;
+    }
+
     Result allocate(const Args& a) {
         using namespace idroid::darwin;
         if (!a[1] || a[1] > maxMapped || a[2] > 3 ||
             a[3] != (MAP_PRIVATE_ | MAP_ANON_) || a[5]) return {EINVAL_, true};
         auto size = round_up(a[1]);
         if (size + pages.size() * kPage > maxMapped) return {ENOMEM_, true};
-        uint64_t base = kHeapRangeLo;
-        for (auto it = pages.lower_bound(base); it != pages.end(); ++it) {
-            if (base + size <= it->first) break;
-            base = it->first + kPage;
-        }
-        if (base + size > kHeapRangeHi) return {ENOMEM_, true};
-        if (cache && cache->overlaps(base, size)) return {ENOMEM_, true};
-        reserve(base, size, unsigned(a[2]), {}, true);
+        auto base = freeRange(size, a[0], kPage, true);
+        if (!base) return {ENOMEM_, true};
+        reserve(base, size, unsigned(a[2]), {}, true, 3);
         return {base};
     }
 
@@ -135,10 +228,8 @@ class Process {
         if (release) {
             memory.unmap(base, size);
             pages.erase(pages.lower_bound(base), pages.lower_bound(base + size));
-        } else {
-            memory.protect(base, size, unsigned(prot));
-            for (auto p = base; p < base + size; p += kPage) pages.at(p).prot = unsigned(prot);
-        }
+        } else if (protectPages(base, size, unsigned(prot), false) != krSuccess)
+            return {EACCES_, true};
         return {0};
     }
 
@@ -171,7 +262,8 @@ public:
         for (auto s : image.segments) {
             if (cache && cache->overlaps(s.base, round_up(s.size)))
                 throw std::runtime_error("image overlaps dyld shared region");
-            reserve(s.base, round_up(s.size), s.protection, file.subspan(s.offset, s.bytes), false);
+            auto maximum = (s.protection & 4) ? s.protection : (s.maximum & 3);
+            reserve(s.base, round_up(s.size), s.protection, file.subspan(s.offset, s.bytes), false, maximum);
         }
         const uint64_t bottom = guest_hi() - image.stack;
         if (cache && cache->overlaps(bottom, image.stack)) throw std::runtime_error("stack overlaps cache");
@@ -214,6 +306,10 @@ public:
         using namespace idroid::gen;
         using namespace idroid::commpage;
         if (number == -3 || number == -4) return {absolute_time()};
+        if (number == -M__kernelrpc_mach_vm_allocate_trap) return {machAllocate(a, false)};
+        if (number == -M__kernelrpc_mach_vm_map_trap) return {machAllocate(a, true)};
+        if (number == -M__kernelrpc_mach_vm_deallocate_trap) return {machChange(a, true)};
+        if (number == -M__kernelrpc_mach_vm_protect_trap) return {machChange(a, false)};
         if (number == -M_mach_timebase_info_trap) {
             uint32_t ratio[] = {kTimebaseNumer, kTimebaseDenom};
             return {copyOut(a[0], ratio, sizeof ratio) ? 0u : 1u};

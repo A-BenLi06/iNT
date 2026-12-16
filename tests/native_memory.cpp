@@ -31,6 +31,16 @@ int main() {
         require(!process.syscall(74, {base, size, 1}).error);
         require(!process.syscall(73, {base, size}).error);
         require(process.syscall(4, {1, base, 1}).error);
+        auto task = process.syscall(-28, {}).value;
+        auto out = process.sp - sizeof(uint64_t);
+        uint64_t hint = kGuestLo;
+        memory.write(out, &hint, sizeof hint);
+        require(!process.syscall(-15, {task, out, size, 65535, 1, 3}).value);
+        memory.read(out, &base, sizeof base);
+        require(base && !(base % 65536));
+        require(!process.syscall(-14, {task, base, size, 1, 1}).value);
+        require(process.syscall(-14, {task, base, size, 0, 3}).value == 2);
+        require(!process.syscall(-12, {task, base, size}).value);
     }
     std::puts("Windows native mappings, trap sites and cleanup: ok");
 }

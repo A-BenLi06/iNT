@@ -30,7 +30,16 @@ inline constexpr uint64_t kDefaultRangeEnd = 0x400000000ull;  // ~ARM64_MAX_OFFS
 inline constexpr uint64_t kHeapRangeLo = 0x500000000ull;   // 10 GiB data range, as XNU carves it
 inline constexpr uint64_t kHeapRangeHi = 0x780000000ull;
 inline constexpr uint64_t kAllocHint = 0x310000000ull;     // default range, above the cache
-bool is_heap_tag(uint32_t tag);
+// iUWP 2026-12-16: inline iDroid kernel/vm.cpp's heap tag classification.
+inline bool is_heap_tag(uint32_t tag) {
+  switch (tag) {
+    case 2: case 3: case 4: case 7: case 9: case 12: case 13: case 42: case 43: case 45:
+    case 51: case 53: case 70: case 88: case 89: case 100:
+      return true;
+    default:
+      return false;
+  }
+}
 
 inline uint64_t round_up(uint64_t v) { return (v + kPage - 1) & ~(kPage - 1); }
 inline uint64_t round_down(uint64_t v) { return v & ~(kPage - 1); }

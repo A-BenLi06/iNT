@@ -4,6 +4,7 @@ Files from [tiann/iDroid](https://github.com/tiann/iDroid/tree/a64df1cec9600a74c
 
 - kernel/macho.h and tests/host/machotest.cpp provide the Mach-O command reader and its upstream regression tests. Replaced the compiler-specific memcpy builtin with standard C++ memcpy on 2026-12-15 for MSVC.
 - kernel/vm.h, kernel/path.h and kernel/darwin.h supply guest address ranges, page size, path limit, errno values and mmap flags. The Linux host implementations are not linked.
+- On 2026-12-16, inlined is_heap_tag from kernel/vm.cpp in kernel/vm.h. The Mach VM fast paths in src/process.hpp adapt kernel/mach.cpp and kernel/vm.cpp to the common Windows and Unicorn page table.
 - kernel/gen/trap_names.inc supplies the generated BSD and Mach syscall IDs.
 - kernel/commpage.h adapts kernel/commpage.cpp and kernel/commpage.h on 2026-12-15. It uses the Windows host clocks and the guest's CPU count, memory budget, TLS and PAC support. The ARM time and platform traps in src/process.hpp follow kernel/trap.cpp.
 - src/sysroot.hpp adapts the shared_cache_dir search from kernel/loader.cpp and the macOS directory search from tools/fwprep/cache.go. iUWP reads original cache files without applying the Linux host patches.

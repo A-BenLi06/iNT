@@ -155,6 +155,7 @@ def main():
     cases = {"hello": (42, b"Hello from ARM64 iOS!\n", b""),
              "memory": (17, b"AB", b"ok\n"),
              "environment": (0, b"", b""),
+             "machvm": (0, b"MVM", b""),
              "ports": (0, b"ipc ok\n", b"")}
     with profile() as (sid, name), tempfile.TemporaryDirectory() as tmp:
         folder = Path(tmp)

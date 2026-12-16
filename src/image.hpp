@@ -18,7 +18,7 @@ constexpr uint64_t maxMapped = 256ull << 20;
 
 struct Segment {
     uint64_t base, size, offset, bytes;
-    uint32_t protection;
+    uint32_t protection, maximum;
 };
 
 class SharedCache;
@@ -97,7 +97,8 @@ inline Image parse(Bytes file, LoadMode mode = LoadMode::direct, uint64_t slide 
             auto seg = field<a64::segment_command_64>(p);
             if (size != sizeof seg + uint64_t(seg.nsects) * sizeof(a64::section_64))
                 throw std::runtime_error("invalid segment command");
-            Segment s{seg.vmaddr, seg.vmsize, seg.fileoff, seg.filesize, uint32_t(seg.initprot)};
+            Segment s{seg.vmaddr, seg.vmsize, seg.fileoff, seg.filesize,
+                      uint32_t(seg.initprot), uint32_t(seg.maxprot)};
             result.byOrdinal.emplace_back();
             if (!linker && !library && !s.base && !s.bytes && !s.protection && s.size <= kGuestLo) continue;
             if (s.base > UINT64_MAX - slide) throw std::runtime_error("segment slide overflow");
