@@ -127,3 +127,9 @@
 复用 iDroid 的 MIG 消息编号、回复结构和 taskdyld.txt 基准。支持通过内核端口查询宿主页大小、基本信息和 dyld 映像信息。加入单消息向量和独立接收缓冲，按段范围校验并重定位 __all_image_info。当前任务的受限名称端口可以反查进程号，不能读取 dyld 映像信息。
 
 新增客体按 tests/abi/taskdyld.c 的用例发送原始 Mach 消息，验证结果与上游完整基准一致，另外核对重定位数据、异常请求和释放后的权限。./build.ps1 -Test -Arm64 -AppContainer 通过 11 项运行时、8 项 IPA、19 项缓存与系统目录及 5 项容器测试。./uwp/build.ps1 -Version 0.1.0.2 成功打包，未替换已安装版本。仍未验证 Apple 固件与 ARM64 真机。
+
+## 2026-12-16 11:47:25 UTC+08:00
+
+复用 iDroid sysctl_reply.h 和上游 sysctltest.cpp，加入 sysctl、sysctlbyname 和 name2oid。将通信页作为 CPU 数量、内存、启动时间及缓存行大小的来源。按 XNU 的 80 位 ARM 能力布局填入已支持特性。处理长度探测、短缓冲区、无效指针和 64 位数值向 32 位兼容读取，未配置的系统字段保持未知。
+
+./build.ps1 -Test -Arm64 -AppContainer 通过 12 项运行时、8 项 IPA、20 项缓存与系统路径以及 6 项 AppContainer 检查。上游 sysctltest、machotest 和 Windows 内存测试均通过。相同客体在普通环境与开启 PAC 的模拟系统中核对了通信页。UWP 0.1.0.2 打包通过，未部署。

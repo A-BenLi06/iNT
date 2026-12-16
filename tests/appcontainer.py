@@ -156,6 +156,7 @@ def main():
              "memory": (17, b"AB", b"ok\n"),
              "environment": (0, b"", b""),
              "machvm": (0, b"MVM", b""),
+             "sysctl": (0, b"", b""),
              "ports": (0, b"ipc ok\n", b"")}
     with profile() as (sid, name), tempfile.TemporaryDirectory() as tmp:
         folder = Path(tmp)

@@ -112,6 +112,10 @@ class SystemRoot(unittest.TestCase):
         self.assertEqual((p.returncode, p.stdout, p.stderr), (0, b"dyld_v1", b""))
         self.assertEqual(self.dyld.read_bytes(), (BUILD / "linker-probe").read_bytes())
 
+    def test_sysctl_with_pac(self):
+        p = self.run_image("sysctl")
+        self.assertEqual((p.returncode, p.stderr), (0, b""))
+
     def test_installed_app(self):
         ipa = self.root.parent / "system.ipa"
         package(ipa, "org.iuwp.system", image=(BUILD / "sysroot").read_bytes())

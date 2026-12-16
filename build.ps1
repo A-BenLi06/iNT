@@ -42,6 +42,8 @@ try {
         Invoke-BuildTool .venv/Scripts/python.exe tests/linker.py
         Invoke-BuildTool $zig c++ -std=c++20 -O2 third_party/idroid/tests/host/machotest.cpp -o build/machotest.exe
         Invoke-BuildTool ./build/machotest.exe
+        Invoke-BuildTool $zig c++ -std=c++20 -O2 third_party/idroid/tests/host/sysctltest.cpp -o build/sysctltest.exe
+        Invoke-BuildTool ./build/sysctltest.exe
         Invoke-BuildTool $zig c++ -std=c++20 -O2 -Wall -Wextra -Isrc -Ithird_party/idroid tests/native_memory.cpp -lbcrypt -o build/native-memory.exe
         Invoke-BuildTool ./build/native-memory.exe
         Invoke-BuildTool .venv/Scripts/python.exe tests/runtime.py

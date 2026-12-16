@@ -1,0 +1,110 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Based on iDroid kernel/bsd_sysctl.cpp. Return data from the guest model,
+// not the Windows host CPU or a fixed iPhone firmware identity.
+#pragma once
+#include "kernel/sysctl_reply.h"
+#include "kernel/commpage.h"
+#include "ports.hpp"
+#include "files.hpp"
+
+namespace iuwp {
+class Sysctls {
+    struct Entry {
+        std::string_view name;
+        std::array<uint32_t, 2> oid;
+        std::vector<uint8_t> data;
+        bool numeric;
+    };
+    std::vector<Entry> entries;
+
+    template<class T>
+    void add(std::string_view name, const T& value, uint32_t group = 0, uint32_t leaf = 0) {
+        auto bytes = reinterpret_cast<const uint8_t*>(&value);
+        std::array<uint32_t, 2> oid{group, leaf};
+        if (!group) oid[0] = 0x1000 + uint32_t(entries.size());
+        entries.push_back({name, oid, {bytes, bytes + sizeof value}, std::is_integral_v<T>});
+    }
+
+public:
+    void configure(Bytes page, bool auth) {
+        entries.clear();
+        auto ncpu = uint32_t(page[0x034]);
+        auto memory = field<uint64_t>(page.data() + 0x038);
+        auto boot = field<uint64_t>(page.data() + 0x0a0);
+        add("kern.ostype", "Darwin", 1, 1);
+        add("kern.boottime", std::array<uint64_t, 2>{boot / 1000000, boot % 1000000}, 1, 21);
+        add("kern.usrstack64", guest_hi(), 1, 59);
+        add("hw.ncpu", ncpu, 6, 3);
+        add("hw.byteorder", uint32_t(1234), 6, 4);
+        add("hw.pagesize", kPage, 6, 7);
+        add("hw.memsize", memory, 6, 24);
+        for (auto name : {"hw.physicalcpu", "hw.physicalcpu_max", "hw.logicalcpu", "hw.logicalcpu_max"})
+            add(name, ncpu);
+        add("hw.cputype", idroid::macho::kCpuTypeArm64);
+        add("hw.cpusubtype", auth ? ioswine::CPU_SUBTYPE_ARM64E : ioswine::CPU_SUBTYPE_ARM64_ALL);
+        add("hw.cpu64bit_capable", 1u);
+        add("hw.cachelinesize", uint64_t(field<uint16_t>(page.data() + 0x026)));
+        add("hw.tbfrequency", idroid::commpage::kFrequency);
+        add("hw.pagesize32", kPage);
+        add("hw.optional.arm64", 1u);
+        add("hw.optional.arm.FEAT_PAuth", uint32_t(auth));
+        // ARM capability bits are a separate ABI from the commpage bitmap.
+        // XNU arm/cpu_capabilities_public.h: PAuth=19, AdvSIMD=49, 80 bits in all.
+        std::array<uint8_t, 10> caps{};
+        auto feature = [&](unsigned bit) { caps[bit / 8] |= uint8_t(1u << (bit % 8)); };
+        if (auth) feature(19);
+        feature(49);
+        add("hw.optional.arm.caps", caps);
+    }
+
+    template<class Guest>
+    Result query(Guest& guest, const Args& a, bool byName) const {
+        using namespace idroid::darwin;
+        std::array<uint32_t, 12> oid{};
+        auto count = a[1];
+        if (!byName) {
+            if (!count || count > oid.size()) return {EINVAL_, true};
+            if (!guest.copyIn(a[0], oid.data(), count * 4)) return {EFAULT_, true};
+        }
+        const bool nameToOid = !byName && count == 2 && oid[0] == 0 && oid[1] == 3;
+        std::array<char, 256> buffer;
+        std::string_view name;
+        if (byName || nameToOid) {
+            uint64_t length = nameToOid ? a[5] : count;
+            if (!length || length > buffer.size()) return {EINVAL_, true};
+            if (!guest.copyIn(nameToOid ? a[4] : a[0], buffer.data(), length)) return {EFAULT_, true};
+            name = {buffer.data(), size_t(length)};
+            while (!name.empty() && !name.back()) name.remove_suffix(1);
+        }
+        for (auto& entry : entries) {
+            uint64_t words = entry.oid[1] ? 2 : 1;
+            if (byName || nameToOid) {
+                if (name != entry.name) continue;
+            } else if (count != words || !std::equal(entry.oid.begin(), entry.oid.end(), oid.begin())) continue;
+            if (nameToOid) {
+                auto err = idroid::trap::sysctl_detail::write_oid_reply(a[2], a[3], entry.oid.data(), 4 * words,
+                    [&](void* dst, uint64_t src, size_t size) { return guest.copyIn(src, dst, size); },
+                    [&](uint64_t dst, const void* src, size_t size) { return guest.copyOut(dst, src, size); });
+                return {uint64_t(err), err != 0};
+            }
+            if (a[4] || a[5]) return {EPERM_, true};
+            if (!a[3]) return a[2] ? Result{EFAULT_, true} : Result{0};
+            uint64_t capacity = 0, length = entry.data.size();
+            bool truncated = false;
+            if (a[2]) {
+                if (!guest.copyIn(a[3], &capacity, sizeof capacity)) return {EFAULT_, true};
+                // Darwin allows a 32-bit reader for a representable 64-bit number.
+                if (entry.numeric && length == 8 && capacity == 4 &&
+                    field<uint64_t>(entry.data.data()) <= INT32_MAX) length = 4;
+                if (capacity < length && entry.numeric) return {ENOMEM_, true};
+                truncated = capacity < length;
+                length = std::min(capacity, length);
+                if (length && !guest.copyOut(a[2], entry.data.data(), length)) return {EFAULT_, true};
+            }
+            if (!guest.copyOut(a[3], &length, sizeof length)) return {EFAULT_, true};
+            return truncated ? Result{ENOMEM_, true} : Result{0};
+        }
+        return {ENOENT_, true};
+    }
+};
+} // namespace iuwp

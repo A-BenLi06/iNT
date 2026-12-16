@@ -2,6 +2,7 @@
 #include "image.hpp"
 #include "cache.hpp"
 #include "ports.hpp"
+#include "sysctl.hpp"
 #include "files.hpp"
 #include "kernel/commpage.h"
 #include <bcrypt.h>
@@ -32,6 +33,8 @@ public:
 
 class Process {
     friend class Ports;
+    friend class Sysctls;
+    Sysctls sysctls;
     Ports ports;
     Files files;
     std::string* output = nullptr;
@@ -307,6 +310,7 @@ public:
                 throw std::runtime_error("shared cache overlaps commpage");
             auto data = idroid::commpage::page(address == kCommpage, maxMapped,
                                                 bool(image.auth), memory.hasThreadPointer());
+            if (address == kCommpage) sysctls.configure(data, bool(image.auth));
             reserve(address, kPage, 1, data, false);
         }
         for (auto s : image.segments) {
@@ -415,6 +419,7 @@ public:
         case B_close: case B_close_nocancel: return files.close(a[0]);
         case B_lseek: return files.seek(a[0], int64_t(a[1]), a[2]);
         case B_getpid: return {Ports::selfPid};
+        case B_sysctl: case B_sysctlbyname: return sysctls.query(*this, a, number == B_sysctlbyname);
         case B_getentropy: {
             std::array<uint8_t, 256> bytes;
             if (a[1] > bytes.size()) return {EINVAL_, true};
