@@ -1,6 +1,7 @@
 #pragma once
 #include "kernel/gen/trap_names.inc"
 #include "kernel/ipc_types.h"
+#include "mig.hpp"
 #include <array>
 #include <cstring>
 #include <deque>
@@ -21,7 +22,7 @@ class Ports {
     static_assert(sizeof(Header) == 24);
     std::map<uint32_t, Port> ports;
     std::map<uint32_t, uint32_t> kernelSends;
-    uint32_t threadName = 0;
+    uint32_t threadName = 0, restrictedName = 0;
     uint32_t next = 0x503;
     size_t queued = 0;
     enum : uint32_t {
@@ -56,6 +57,20 @@ class Ports {
         using namespace idroid::ipc;
         if (m.send_size < sizeof(Header) || m.send_size % 4 || m.send_size > 65536)
             return MACH_SEND_INVALID_DATA;
+        if (kernelSends.contains(m.remote)) {
+            constexpr uint32_t makeSendOnce = 21;
+            if (m.voucher || m.bits != (copySend | (makeSendOnce << 8))) return MACH_SEND_INVALID_HEADER;
+            auto reply = ports.find(m.local);
+            if (reply == ports.end()) return MACH_SEND_INVALID_RIGHT;
+            if (reply->second.queue.size() >= 5) return MACH_SEND_TIMED_OUT;
+            std::vector<uint8_t> request(m.send_size);
+            if (!guest.copyIn(m.buf, request.data(), request.size())) return MACH_SEND_INVALID_DATA;
+            auto bytes = kernel.reply(m, request);
+            if (queued + bytes.size() > (4u << 20)) return MACH_SEND_TIMED_OUT;
+            queued += bytes.size();
+            reply->second.queue.push_back(std::move(bytes));
+            return success;
+        }
         if (m.local || m.voucher || m.bits > 255) return MACH_SEND_INVALID_HEADER;
         auto it = ports.find(m.remote);
         if (it == ports.end()) return MACH_SEND_INVALID_DEST;
@@ -107,8 +122,8 @@ class Ports {
         MsgArgs m{};
         m.buf = a[0];
         m.options = a[1];
+        uint64_t receiveBuffer = 0;
         if (packed) {
-            if (m.options & 0x100000000ull) return unsupported; // vector form
             m.bits = uint32_t(a[2]);
             m.send_size = a[2] >> 32;
             m.remote = uint32_t(a[3]);
@@ -117,6 +132,18 @@ class Ports {
             m.id = a[4] >> 32;
             m.rcv_name = a[5] >> 32;
             m.rcv_size = uint32_t(a[6]);
+            if (m.options & 0x100000000ull) {
+                // mach_msg_vector_t. One inline message, optionally using a
+                // different receive buffer. Auxiliary vectors are unsupported.
+                if (((m.options & 1) && m.send_size != 1) ||
+                    ((m.options & 2) && m.rcv_size != 1)) return unsupported;
+                struct Vector { uint64_t data, receive; uint32_t sendSize, receiveSize; } v;
+                if (!guest.copyIn(m.buf, &v, sizeof v)) return MACH_SEND_INVALID_DATA;
+                m.buf = v.data;
+                receiveBuffer = v.receive;
+                m.send_size = v.sendSize;
+                m.rcv_size = v.receiveSize;
+            }
         } else {
             if (m.options & 1) {
                 Header h;
@@ -133,11 +160,14 @@ class Ports {
         }
         if (m.options & 1)
             if (auto code = send(guest, m)) return code;
+        if (receiveBuffer) m.buf = receiveBuffer;
         if (m.options & 2) return receive(guest, m);
         return success;
     }
 
 public:
+    static constexpr uint32_t selfPid = 1;
+    KernelMessages kernel;
     uint32_t threadSelf() {
         if (!threadName) threadName = newName();
         return copySendRight(threadName);
@@ -151,6 +181,28 @@ public:
         case M_task_self_trap: return copySendRight(kTaskName);
         case M_host_self_trap: return copySendRight(kHostName);
         case M_thread_self_trap: return threadSelf();
+        case M_task_name_for_pid: {
+            if (!guest.accessible(a[2], sizeof(uint32_t), 2)) return invalidAddress;
+            if (a[0] != kTaskName || !kernelSends.contains(kTaskName) || uint32_t(a[1]) != selfPid) {
+                uint32_t empty = 0;
+                guest.copyOut(a[2], &empty, sizeof empty);
+                return 5; // KERN_FAILURE
+            }
+            if (!restrictedName) restrictedName = newName();
+            auto name = copySendRight(restrictedName);
+            if (!name) return shortage;
+            guest.copyOut(a[2], &name, sizeof name);
+            return success;
+        }
+        case M_pid_for_task:
+            if ((a[0] != kTaskName && a[0] != restrictedName) || !kernelSends.contains(uint32_t(a[0])))
+                return invalidArgument;
+            return guest.copyOut(a[1], &selfPid, sizeof selfPid) ? success : invalidAddress;
+        case M_task_dyld_process_info_notify_get_trap: {
+            // This task has no external process observers.
+            uint32_t count = 0;
+            return guest.copyOut(a[1], &count, sizeof count) ? success : invalidAddress;
+        }
         case M_thread_get_special_reply_port:
         case M_mach_reply_port: return create();
         case M_mach_msg_trap: case M_mach_msg2_trap:
@@ -178,6 +230,7 @@ public:
             if (number != M__kernelrpc_mach_port_deallocate_trap) return invalidRight;
             if (!--send->second) {
                 if (send->first == threadName) threadName = 0;
+                if (send->first == restrictedName) restrictedName = 0;
                 kernelSends.erase(send);
             }
             return success;

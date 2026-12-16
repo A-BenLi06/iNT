@@ -49,7 +49,7 @@ x64 命令行可加 `--cache <主缓存路径>`，子缓存按主文件声明的
 
 `--sysroot` 把所选目录以只读方式提供给客体的绝对路径访问，应用包和数据目录仍单独挂载。路径中的 Windows 重解析点会被拒绝。只应选择可信的系统目录和开发应用。该入口目前通过了自编译加载器探针测试，尚未验证真实 iOS 启动。
 
-使用 `./build.ps1 -Test -Arm64` 可额外交叉编译实验性的 `build/iuwp-arm64.exe`。在 Windows ARM64 上可将该文件、`hello`、`memory` 和 `ports` 放在 `build` 目录，执行 `python tests/arm64.py` 验证。脚本在 x64 上只检查 PE 类型。原生后端参考 [Megler 的 ARM64 异常分派](https://github.com/Computershik73/megler-w10m/blob/ad2bdf224ae2675acd364f791052a5f4926804bd/core/src/arm64/mg_patch_arm64.c)，仅用于本项目以 `-mno-red-zone` 构建的可信测试客体，共用宿主地址空间，不具备隔离或指令限额。
+使用 `./build.ps1 -Test -Arm64` 可额外交叉编译实验性的 `build/iuwp-arm64.exe`。在 Windows ARM64 上可将该文件、`hello`、`memory`、`machvm` 和 `ports` 放在 `build` 目录，执行 `python tests/arm64.py` 验证。脚本在 x64 上只检查 PE 类型。原生后端参考 [Megler 的 ARM64 异常分派](https://github.com/Computershik73/megler-w10m/blob/ad2bdf224ae2675acd364f791052a5f4926804bd/core/src/arm64/mg_patch_arm64.c)，仅用于本项目以 `-mno-red-zone` 构建的可信测试客体，共用宿主地址空间，不具备隔离或指令限额。
 
 加载器和客体 ABI 复用 [iDroid 源码及测试](third_party/idroid/README.md)。x64 原型使用 [Unicorn](https://github.com/unicorn-engine/unicorn/tree/2.1.4) 的动态翻译引擎，构建时从 Python 包取用 DLL，仓库不提交二进制文件。
 
@@ -57,7 +57,9 @@ x64 命令行可加 `--cache <主缓存路径>`，子缓存按主文件声明的
 
 `./build/iuwp.exe ./build/machvm` 验证 Mach 与 BSD 接口共用页表。支持当前任务的 mach_vm_allocate、匿名 mach_vm_map、mach_vm_protect 和 mach_vm_deallocate，涵盖地址提示、对齐掩码、固定空闲地址、按标签选择分配区、降低最大权限和跨空洞释放。分配限于非可执行内存，暂不支持跨任务映射或内存对象。
 
-`./build/iuwp.exe ./build/ports` 在同一个客体任务内分配端口，通过 `mach_msg` 和标量 `mach_msg2` 传递内联消息，成功后输出 `ipc ok`。目前只处理无回复端口、无描述符的简单消息。队列满或空时立即返回超时，尚无阻塞调度和跨任务传递。
+`./build/iuwp.exe ./build/ports` 在同一个客体任务内分配端口，通过 `mach_msg` 和 `mach_msg2` 传递内联消息，成功后输出 `ipc ok`。支持单个消息向量和独立接收缓冲区。队列满或空时立即返回超时，尚无阻塞调度、复杂描述符或跨任务传递。
+
+内核消息支持宿主页大小、基本信息和 TASK_DYLD_INFO。运行 `.venv/Scripts/python tests/runtime.py Runtime.test_task_dyld_info` 会在客体里查询加载器的 __all_image_info 节，按 iDroid 的 ABI 记录核对旧版与新版回复，以及受限任务名称端口的权限。测试依赖 `./build.ps1 -Test` 生成的加载器探针。
 
 ## ARM64e 指针认证
 

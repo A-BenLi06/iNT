@@ -34,6 +34,7 @@ struct Image {
     std::shared_ptr<PointerAuth> auth;
     bool arm64e = false;
     struct Code { uint64_t base, size; };
+    Code allImages{};
     struct InitSection { uint64_t offset, length; bool relative; uint64_t address; };
     std::vector<Code> instructions;
     std::vector<InitSection> initSections;
@@ -114,6 +115,14 @@ inline Image parse(Bytes file, LoadMode mode = LoadMode::direct, uint64_t slide 
             if (cached && !std::memcmp(seg.segname, "__LINKEDIT", 11)) result.linkedit = s;
             for (uint32_t off = sizeof seg; off < size; off += sizeof(a64::section_64)) {
                 const auto section = field<a64::section_64>(p + off);
+                if (linker && !std::memcmp(section.sectname, "__all_image_info", 16) &&
+                    !std::memcmp(section.segname, seg.segname, 16) &&
+                    (!std::memcmp(seg.segname, "__DATA", 7) || !std::memcmp(seg.segname, "__DATA_DIRTY", 13))) {
+                    if (!section.size || section.addr < seg.vmaddr || section.size > s.size ||
+                        section.addr - seg.vmaddr > s.size - section.size || result.allImages.size)
+                        throw std::runtime_error("invalid dyld image info section");
+                    result.allImages = {s.base + (section.addr - seg.vmaddr), section.size};
+                }
                 auto kind = section.flags & 255;
                 if (kind == 0x16 || kind == 9) {
                     const uint64_t start = cached ? section.addr : section.offset;
@@ -222,6 +231,7 @@ inline void loadInterpreter(Image& exe, std::vector<uint8_t>& file, Bytes interp
     auto slide = last.base + round_up(last.size) + kPage;
     auto dyld = parse(interpreter, LoadMode::linker, slide);
     exe.arm64e |= dyld.arm64e;
+    exe.allImages = dyld.allImages;
     uint64_t total = exe.stack;
     for (auto& s : exe.segments) total += round_up(s.size);
     for (auto s : dyld.segments) {

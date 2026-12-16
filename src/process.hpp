@@ -301,6 +301,7 @@ public:
         files.mount(paths);
         output = paths.output;
         cache = image.cache;
+        ports.kernel = {image.allImages, bool(image.auth)};
         for (auto address : {kCommpage, kCommpageRo}) {
             if (cache && cache->overlaps(address, kPage))
                 throw std::runtime_error("shared cache overlaps commpage");
@@ -413,7 +414,7 @@ public:
         case B_write: case B_write_nocancel: return transfer(a[0], a[1], a[2], true);
         case B_close: case B_close_nocancel: return files.close(a[0]);
         case B_lseek: return files.seek(a[0], int64_t(a[1]), a[2]);
-        case B_getpid: return {1}; // initial process in this guest namespace
+        case B_getpid: return {Ports::selfPid};
         case B_getentropy: {
             std::array<uint8_t, 256> bytes;
             if (a[1] > bytes.size()) return {EINVAL_, true};

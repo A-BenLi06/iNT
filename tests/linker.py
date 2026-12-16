@@ -23,19 +23,24 @@ def code(obj):
 
 def main():
     text = code((BUILD / "linker.o").read_bytes())
-    image = bytearray(16384)
-    entry = 512
+    image = bytearray(32768)
+    entry = 1024
     if not text or entry + len(text) > len(image):
         raise ValueError("invalid probe length")
-    text_segment = pack("<II16sQQQQIIII", 0x19, 152, b"__TEXT", 0, len(image),
-                        0, len(image), 5, 5, 1, 0)
+    text_segment = pack("<II16sQQQQIIII", 0x19, 152, b"__TEXT", 0, 16384,
+                        0, 16384, 5, 5, 1, 0)
     section = pack("<16s16sQQ8I", b"__text", b"__TEXT", entry, len(text),
                    entry, 2, 0, 0, 0x80000400, 0, 0, 0)
     thread = bytearray(288)
     pack_into("<4I", thread, 0, 5, len(thread), 6, 68)
     pack_into("<Q", thread, 16 + 32 * 8, entry)
-    commands = text_segment + section + thread
-    pack_into("<8I", image, 0, 0xfeedfacf, 0x0100000c, 0, 7, 2, len(commands), 1, 0)
+    data_segment = pack("<II16sQQQQIIII", 0x19, 152, b"__DATA", 16384, 16384,
+                        16384, 16384, 3, 3, 1, 0)
+    info = pack("<16s16sQQ8I", b"__all_image_info", b"__DATA", 16416, 256,
+                16416, 3, 0, 0, 0, 0, 0, 0)
+    pack_into("<I", image, 16416, 17)
+    commands = text_segment + section + thread + data_segment + info
+    pack_into("<8I", image, 0, 0xfeedfacf, 0x0100000c, 0, 7, 3, len(commands), 1, 0)
     image[32:32 + len(commands)] = commands
     image[entry:entry + len(text)] = text
     (BUILD / "linker-probe").write_bytes(image)

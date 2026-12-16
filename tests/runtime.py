@@ -61,6 +61,24 @@ class Runtime(unittest.TestCase):
             return p.stdout
         self.assertNotEqual(sample(), sample())
 
+    def test_task_dyld_info(self):
+        p = subprocess.run([BUILD / "iuwp.exe", "--dyld", BUILD / "linker-probe", BUILD / "taskinfo"],
+                           capture_output=True, timeout=10)
+        self.assertEqual((p.returncode, p.stderr), (0, b""))
+        expected = BUILD.parent / "third_party/idroid/tests/abi/expected/taskdyld.txt"
+        rows = []
+        for capacity, (kr, count, fmt) in enumerate(struct.iter_unpack("<III", p.stdout[:48]), start=3):
+            row = f"capacity {capacity}: kr={kr}"
+            if not kr:
+                row += f" count={count}"
+                if count >= 5:
+                    row += f" format={fmt}"
+            rows.append(row)
+        status, restricted = struct.unpack_from("<II", p.stdout, 48)
+        rows.extend([f"task_name_for_pid: kr={status}", f"name port: kr={restricted}"])
+        rows.extend(p.stdout[56:].decode("ascii").splitlines())
+        self.assertEqual(rows, expected.read_text().splitlines())
+
     def test_dylinker_startup(self):
         def launch(linker):
             return subprocess.run([BUILD / "iuwp.exe", "--dyld", linker, BUILD / "hello", "via stack"],

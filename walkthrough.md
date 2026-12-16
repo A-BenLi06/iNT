@@ -121,3 +121,9 @@
 参照 iDroid loader.cpp、mach.cpp 和 Apple XNU 的启动参数，填入 Windows 文件标识、主线程端口、栈保护与堆随机值。任务、宿主和线程端口分别计数发送权。统一用 Windows BCryptGenRandom 生成启动随机值、客体 getentropy 和 PAC 密钥。核对 XNU 后把 dyld 分配器测试标签修正为 VM_MEMORY_DYLD 的值 60。
 
 ./build.ps1 -Test -Arm64 -AppContainer 通过 10 项运行时、8 项 IPA、19 项缓存与系统目录、5 项容器测试。加载器探针核对端口引用、长度限制和两次运行返回的随机数据，安装的 IPA 还核对了 stat64 与 executable_file。Windows ARM64 仍只验证交叉编译和 PE。
+
+## 2026-12-16 11:44:07 UTC+08:00
+
+复用 iDroid 的 MIG 消息编号、回复结构和 taskdyld.txt 基准。支持通过内核端口查询宿主页大小、基本信息和 dyld 映像信息。加入单消息向量和独立接收缓冲，按段范围校验并重定位 __all_image_info。当前任务的受限名称端口可以反查进程号，不能读取 dyld 映像信息。
+
+新增客体按 tests/abi/taskdyld.c 的用例发送原始 Mach 消息，验证结果与上游完整基准一致，另外核对重定位数据、异常请求和释放后的权限。./build.ps1 -Test -Arm64 -AppContainer 通过 11 项运行时、8 项 IPA、19 项缓存与系统目录及 5 项容器测试。./uwp/build.ps1 -Version 0.1.0.2 成功打包，未替换已安装版本。仍未验证 Apple 固件与 ARM64 真机。
