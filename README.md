@@ -72,7 +72,9 @@ x64 翻译后端在启用缓存或加载 ARM64e 程序时使用 Unicorn 的 ARM6
 
 省略 `--library` 时，安装位置为 `%LOCALAPPDATA%\iUWP\Apps`。导入工具复用 iDroid 的 IPA 预检，解析 XML 或二进制 Info.plist，选择未加密的 ARM64 切片。更新时先准备完整的新目录，再切换当前版本记录。旧版本目录暂时保留。导入成功只说明包通过预检，依赖 Apple 框架的应用仍无法运行。
 
-客体通过 `/App/` 只读访问包内文件，通过 `/Data/` 或相对路径访问按包标识区分的可写目录。支持基本的 open、read、write、lseek 和 close。当前导入工具直接启动桌面 x64 宿主，仅用于可信开发包，不提供系统级安全隔离。
+客体通过 `/App/` 只读访问包内文件，通过 `/Data/` 或相对路径访问按包标识区分的可写目录。支持基本的 open、read、write、lseek、close、pread、stat64、lstat64 和 fstat64。文件标识、大小和时间取自 Windows，权限按挂载方式与只读标志折算。当前导入工具直接启动桌面 x64 宿主，仅用于可信开发包，不提供系统级安全隔离。
+
+客体可用 MAP_PRIVATE 读取按页对齐的文件区间，以 MAP_FIXED 替换自己预留的动态映射。文件内容在映射时复制，只有最后一页允许不足一页，写入私有页不改原文件。x64 翻译后端允许从只读应用包和系统目录映射可执行代码。暂不支持共享写回和原生后端动态加载代码。
 
 应用模式下可以加载包内的 ARM64 动态库。支持 `@executable_path`、`@loader_path`、主程序及当前库的 `@rpath`，按依赖顺序执行初始化器。支持经典 LC_DYLD_INFO 指针重定位与绑定、普通导出符号、重导出，以及 PTR_64 和 PTR_64_OFFSET 链式修复。暂不支持弱符号合并。切片选择和指针修复逻辑来自 [ioswine](third_party/ioswine/README.md)，命令结构复用 [x86Sim](third_party/x86sim/README.md)。
 

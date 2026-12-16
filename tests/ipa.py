@@ -149,6 +149,13 @@ class Installation(unittest.TestCase):
                 self.invoke("install", self.ipa)
                 self.invoke("run", "org.iuwp.counter", code=56)
 
+    def test_guest_file_mapping(self):
+        package(self.ipa, image=(BUILD / "filemap").read_bytes(),
+                library=(BUILD / "libadd.dylib").read_bytes())
+        self.invoke("install", self.ipa)
+        self.invoke("run", "org.iuwp.counter", code=42)
+        self.invoke("run", "--dyld", BUILD / "linker-probe", "org.iuwp.counter", code=42)
+
     def test_embedded_dylib(self):
         image = (BUILD / "import").read_bytes()
         library = (BUILD / "libadd.dylib").read_bytes()

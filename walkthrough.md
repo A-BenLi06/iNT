@@ -109,3 +109,9 @@
 对照 Apple 开源 dyld fd8d0c4d 的 lsl/Allocator.cpp，复用 iDroid 的堆标签和 Mach VM 快速调用约定。为当前任务加入匿名分配、映射、保护和释放。BSD 与 Mach 共用页表和上限，避开尚未读入的缓存范围。先验证整段权限再变更，释放时跳过空洞。
 
 ./build.ps1 -Test -Arm64 -AppContainer 通过 9 项运行时、6 项 IPA、19 项缓存与系统目录测试、5 项容器测试，以及 iDroid 和 Windows 内存检查。新 ARM64 客体在桌面和 AppContainer 都输出 MVM，Windows 原生页映射也通过对齐与最大权限检查。尚未验证 ARM64 真机、跨任务映射或真实 Apple dyld。
+
+## 2026-12-16 11:35:59 UTC+08:00
+
+按 Apple dyld 的 Loader.cpp 与 DyldDelegates.cpp 所用路径，为客体提供 stat64、lstat64、fstat64、pread 和私有文件映射。复用 iDroid 的 stat64 布局，从 Windows 句柄取标识、大小及时间。先完成文件读取再替换客体预留区，失败时保留旧页。仅 x64 翻译后端允许从只读挂载映射可执行代码。
+
+测试 IPA 解析包内编译库的符号表，验证私有写、偏移保持、失败回滚和代码页权限，关闭文件后调用 _add 得到 42。直接入口与加载器探针入口均通过。./build.ps1 -Test -Arm64 -AppContainer 通过 9 项运行时、7 项 IPA、19 项缓存和系统目录、5 项容器检查。UWP 0.1.0.2 重新打包成功。尚未实现 MAP_SHARED 写回或真实 dyld 完整装载。
