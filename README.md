@@ -2,6 +2,20 @@
 
 让用户在 Windows 上直接启动现代 iOS 应用。理想情况下，用户导入一个 IPA 后，就能从开始菜单打开它，在独立窗口中操作，关闭后再次启动仍能读到自己的数据。整个过程无需手动进入 iOS 桌面。
 
+## 从开始菜单启动 UIKit 应用
+
+Windows 10 x64 已实测「iUWP · UIKit」。自有 ARM64 IPA 进入 iOS 27.3 的 `UIApplicationMain`，与 FrontBoard 建立前台场景，收到启动回调后创建 `UIWindow` 和根控制器。窗口调用 `makeKeyAndVisible`，应用收到 `applicationDidBecomeActive:` 后提交画面。UWP 按启动时的客户区尺寸显示这张图。首次运行可能需要约两分钟。
+
+按下文准备本地系统目录，再用 PowerShell 7 执行以下命令。
+
+```powershell
+./build.ps1 -Test -Sysroot .cache/sysroot
+./uwp/build.ps1 -Ipa build/uikit.ipa -GuestArguments '--snapshot'
+./uwp/deploy.ps1 -Sysroot .cache/sysroot
+```
+
+`--snapshot` 是样例自己的参数。收到首帧后客体退出，窗口保留画面。此版本没有触摸交互。完整启动测试的位图位于 `build/window.bmp`，与下面的独立视图测试分别生成。
+
 ## 在 UWP 中显示 UIKit 视图
 
 Windows 10 x64 已实测「iUWP · UIKit Views」。自有 ARM64 应用使用原版 UIKit 创建七个圆角子视图，按窗口尺寸布局，再由 QuartzCore 和 CoreGraphics 离屏绘制。客体通过本地 Mach 接口传递预乘 BGRA 像素，UWP 在 UI 线程更新 `WriteableBitmap`。程序绘制一次后退出，宿主保留最后一帧。这个样例没有输入事件，也不需要 `UIApplicationMain`。
@@ -65,7 +79,7 @@ $LASTEXITCODE
 
 可选的 `-AppContainer` 在 Windows 创建临时无附加能力的容器配置，复制测试程序并仅向该容器授予副本的读取和执行权限。它检查每个进程的 AppContainer 令牌、退出码和两个输出流，结束后清理配置和副本。该测试覆盖了 Win32 宿主在 AppContainer 下的行为。上面的独立 UWP 开发包使用另外的部署流程。
 
-默认直接调用 `LC_MAIN`，只适用于可信、无动态绑定依赖的 ARM64 测试程序。支持参数、标准输出和错误输出、退出、进程 ID，以及 16 KiB 匿名私有内存的映射、保护与释放。x64 宿主默认每次进入客体最多执行 1,000 万条指令，所有初始化器和主程序合计最多运行 5 秒。通过 dyld 和共享缓存启动时，整个进程按基本块预扣最多 1 亿条指令，限时 15 秒。宿主错误返回 125。UIKit 窗口和 Windows ARM64 真机仍待验证。
+默认直接调用 `LC_MAIN`，只适用于可信、无动态绑定依赖的 ARM64 测试程序。支持参数、标准输出和错误输出、退出、进程 ID，以及 16 KiB 匿名私有内存的映射、保护与释放。x64 宿主默认每次进入客体最多执行 1,000 万条指令，所有初始化器和主程序合计最多运行 5 秒。通过 dyld 和共享缓存启动时，整个进程按基本块预扣最多 1 亿条指令，限时 15 秒。宿主错误返回 125。Windows ARM64 真机仍待验证。
 
 在 x64 上可执行 `./build/iuwp.exe --dyld ./build/linker-probe ./build/hello iUWP` 测试动态加载器入口。`--dyld` 显式指定 ARM64 MH_DYLINKER 文件，宿主映射到主程序上方，按 LC_UNIXTHREAD 设置 PC 并在栈上提供 KernelArgs。随测试构建的探针只检查启动约定并转交主程序，不做符号绑定。
 
@@ -129,11 +143,13 @@ UWP 启动客体时，使用当前窗口的逻辑尺寸和像素比例提供主�
 
 已安装的 IPA 会从安装记录传入原包的 `CFBundleIdentifier`。有应用标识和屏幕时，宿主提供进程内的 FrontBoard 连接，处理应用初始化、工作区握手和单个前台场景的创建消息。场景使用窗口可绘制区域和实际缩放比例，不预留手机状态栏空间。直接启动 Mach-O 时可用 `--bundle-id` 指定场景标识。`build/frontboard` 通过原版 libSystem 验证两个独立的 XPC 通道、回调端口、场景身份和几何信息。
 
-另有独立的 `UIApplicationMain` 开发探针。请安装测试构建生成的 IPA，以便 Foundation 能从应用包的 `Info.plist` 读取实际标识。原版 UIKit 已能完成工作区握手并进入 `UIApplicationDelegate` 的启动回调。关联 `UIWindowScene` 后屏幕拥有正确尺寸。探针的应用子类选择本地绘制，完整窗口还依赖 BackBoard 输入服务，暂不计入自动回归的通过项目。
+BackBoard 的 HID 服务使用独立的连接，能接受事件投递管理器和观察器的连接请求，记录延迟投递状态的订阅与取消。测试让两条连接复用相同的逻辑通道编号，验证注销和重连互不影响。这里只处理观察器的握手。
+
+测试构建生成的 `uikit.ipa` 带有 `Info.plist`，Foundation 能从应用包读取标识。应用子类选择本地绘制，在激活回调中枚举场景的可见窗口，通过 QuartzCore 的 `renderInContext:` 绘制。固件测试检查启动回调顺序、画面大小和七个子视图的颜色、位置及高度。可单独运行以下命令。
 
 ```powershell
 .venv/Scripts/python tools/ipa.py --library .cache/probes install build/uikit.ipa
-.venv/Scripts/python tools/ipa.py --library .cache/probes run --trace --sysroot .cache/sysroot --display 390x844@3 --frame build/window.bmp --timeout-ms 180000 --instruction-limit 400000000 org.iuwp.uikit --snapshot
+.venv/Scripts/python tools/ipa.py --library .cache/probes run --sysroot .cache/sysroot --display 320x480@1 --frame build/window.bmp --timeout-ms 180000 --instruction-limit 400000000 org.iuwp.uikit --snapshot
 ```
 
 x64 命令行可通过 `--timeout-ms` 和 `--instruction-limit` 分别指定总时限和指令数。示例给 UIKit 留出 180 秒和 4 亿条指令。UWP 加载系统库时也使用这一上限。打包时可用 `-GuestArguments` 传入测试程序自己的参数，例如 `-GuestArguments '--snapshot'`。

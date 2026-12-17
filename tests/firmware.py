@@ -16,28 +16,42 @@ from ipa import BUILD, ROOT, package
 
 class Firmware(unittest.TestCase):
     def test_installed_view_frame(self):
+        self.check_frame("views", "360x540@1.25", (450, 675), "preview.bmp", b"")
+
+    def test_installed_window_frame(self):
+        self.check_frame("uikit", "320x480@1", (320, 480), "window.bmp",
+                         b"UIKit main\nentering UIApplicationMain\n"
+                         b"UIApplicationDelegate didFinishLaunching\n"
+                         b"UIWindow makeKeyAndVisible returned\n"
+                         b"UIApplicationDelegate didBecomeActive\n"
+                         b"UIWindow frame submitted\n", "--snapshot")
+
+    def check_frame(self, sample, display, size, output, expected_output, *args):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "frame.bmp"
             cli = [sys.executable, ROOT / "tools/ipa.py", "--library", Path(tmp) / "apps"]
-            subprocess.run([*cli, "install", BUILD / "views.ipa"], capture_output=True, check=True)
-            p = subprocess.run([*cli, "run", "--sysroot", SYSROOT, "--timeout-ms", "120000",
-                                "--display", "360x540@1.25", "--frame", path, "org.iuwp.views"],
-                               capture_output=True, timeout=130)
-            self.assertEqual((p.returncode, p.stdout, p.stderr), (0, b"", b""))
+            subprocess.run([*cli, "install", BUILD / f"{sample}.ipa"], capture_output=True, check=True)
+            p = subprocess.run([*cli, "run", "--sysroot", SYSROOT, "--timeout-ms", "180000",
+                                "--instruction-limit", "400000000", "--display", display,
+                                "--frame", path, f"org.iuwp.{sample}", *args],
+                               capture_output=True, timeout=190)
+            self.assertEqual((p.returncode, p.stdout, p.stderr), (0, expected_output, b""))
             with Image.open(path, formats=["BMP"]) as image:
-                self.assertEqual(image.size, (450, 675))
+                self.assertEqual(image.size, size)
+                side = min(size)
+                center_y = image.height // 2
                 background = image.getpixel((0, 0))
                 self.assertEqual(background, (15, 26, 51))
                 for i, fraction in enumerate((.18, .34, .52, .26, .42, .32, .14)):
-                    x = 90 + i * 45
-                    color = image.getpixel((x, 337))
+                    x = round(image.width / 2 + (i - 3) * .1 * side)
+                    color = image.getpixel((x, center_y))
                     expected = (.23 + .09*i, .86 - .07*i, 1)
                     for value, unit in zip(color, expected):
                         self.assertAlmostEqual(value, unit * 255, delta=1)
                     height = sum(image.getpixel((x, y)) != background for y in range(image.height))
-                    self.assertAlmostEqual(height, 450 * fraction, delta=2)
-                    self.assertEqual(image.getpixel((x + 18, 337)), background)
-            (BUILD / "preview.bmp").write_bytes(path.read_bytes())
+                    self.assertAlmostEqual(height, side * fraction, delta=2)
+                    self.assertEqual(image.getpixel((x + round(.04 * side), center_y)), background)
+            (BUILD / output).write_bytes(path.read_bytes())
 
     def test_frame_transport(self):
         runner = [BUILD / "iuwp.exe", "--sysroot", SYSROOT, "--display", "320x480"]

@@ -9,6 +9,9 @@ namespace iuwp {
 // connection. Each logical service is addressed by its own child channel.
 struct FrontBoard {
     uint32_t callback;
+    bool hid = false;
+    uint64_t observer = 0, manager = 0;
+    bool observesChanges = false;
     enum class Scene { none, creating, foreground };
     Scene scene = Scene::none;
     bool active = false;
@@ -30,6 +33,28 @@ struct FrontBoard {
         }
         if (!active || !msg.cid || !*msg.cid) return {};
         auto cid = *msg.cid;
+        if (hid) {
+            // BackBoardServices multiplexes the observer and delivery
+            // manager on a separate physical connection (ioswine bkshid.c).
+            if (msg.command == "connect" && !reply && cid != observer && cid != manager) {
+                if (msg.service == "BKHIDEventDeliveryObserver" && !observer) observer = cid;
+                else if (msg.service == "BKHIDEventDeliveryManager" && !manager) manager = cid;
+                else if (!msg.service.empty()) return Delivery{callback, ioswine::scene::invalidate(cid)};
+                else return {};
+                return Delivery{};
+            }
+            if (msg.command == "invalidate" && !reply) {
+                if (cid == observer) { observer = 0; observesChanges = false; }
+                if (cid == manager) manager = 0;
+                return Delivery{};
+            }
+            if (cid == observer && msg.selector == "setObservesDeferringChanges:" && msg.firstBoolean) {
+                observesChanges = *msg.firstBoolean;
+                return reply ? Delivery{reply, ioswine::xpc::channelReply(cid, std::nullopt)} : Delivery{};
+            }
+            if (reply) return Delivery{reply, ioswine::xpc::channelReply(cid, idroid::darwin::ENOTSUP_)};
+            return msg.selector.empty() ? std::optional<Delivery>{} : Delivery{};
+        }
         if (msg.command == "connect" && !reply && cid != support && cid != workspace) {
             if (msg.service == "com.apple.uis.applicationSupportService" && !support) support = cid;
             else if (msg.service == "com.apple.frontboard.workspace-service" && !workspace) workspace = cid;

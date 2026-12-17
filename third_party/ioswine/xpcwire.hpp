@@ -14,6 +14,7 @@ namespace ioswine::xpc {
 struct Message {
     std::optional<uint64_t> cid;
     std::optional<bool> reverse;
+    std::optional<bool> firstBoolean;
     std::string_view command, selector, service, sceneID;
 };
 
@@ -90,7 +91,11 @@ struct Reader {
         case Field::command: return type == string && text(out.message.command);
         case Field::selector: return type == string && text(out.message.selector);
         case Field::service: return type == string && text(out.message.service);
-        case Field::firstArgument: break; // May be any type for unrelated methods.
+        case Field::firstArgument:
+            if (type != boolean) break; // Other selectors take an object.
+            if (!word(low) || low > 1) return false;
+            out.message.firstBoolean = low != 0;
+            return true;
         case Field::sceneID:
             if (type == string) return text(out.message.sceneID);
             break;
@@ -153,7 +158,7 @@ inline std::optional<Message> decode(std::span<const uint8_t> body, uint32_t mag
 }
 
 namespace detail {
-inline std::vector<uint8_t> writeReply(int64_t error, bool port, std::optional<uint64_t> pid,
+inline std::vector<uint8_t> writeReply(std::optional<int64_t> error, bool port, std::optional<uint64_t> pid,
                                        std::optional<uint64_t> execCount, std::optional<uint64_t> cid) {
     std::vector<uint8_t> body;
     auto word = [&](uint32_t value) {
@@ -173,8 +178,8 @@ inline std::vector<uint8_t> writeReply(int64_t error, bool port, std::optional<u
     word(detail::dictionary);
     auto sizeOffset = body.size();
     word(0);
-    word(1u + port + pid.has_value() + execCount.has_value() + (cid ? 2u : 0u));
-    field("error", detail::signedInt, uint64_t(error));
+    word(unsigned(error.has_value()) + port + pid.has_value() + execCount.has_value() + (cid ? 2u : 0u));
+    if (error) field("error", detail::signedInt, uint64_t(*error));
     if (cid) {
         field("bsxpc_CID", detail::unsignedInt, *cid);
         field("bsxpc_CIDr", detail::boolean, 1);
@@ -196,7 +201,7 @@ inline std::vector<uint8_t> reply(int64_t error, bool port = false,
     return detail::writeReply(error, port, pid, execCount, {});
 }
 
-inline std::vector<uint8_t> channelReply(uint64_t cid, int64_t error = 0) {
+inline std::vector<uint8_t> channelReply(uint64_t cid, std::optional<int64_t> error = 0) {
     return detail::writeReply(error, false, {}, {}, cid);
 }
 } // namespace ioswine::xpc

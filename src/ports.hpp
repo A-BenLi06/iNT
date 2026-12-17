@@ -328,7 +328,7 @@ class Ports {
             case moveReceive:
                 if (port.transit || delta.receive || !port.movable) return MACH_SEND_INVALID_RIGHT;
                 // No cycles in chains of rights held inside other messages.
-                for (auto target = remote; target && target != kernel.frontBoardPort; target = ports.at(target).transit)
+                for (auto target = remote; target && !kernel.boardEndpoint(target); target = ports.at(target).transit)
                     if (target == name) return MACH_SEND_INVALID_RIGHT;
                 delta.receive = true;
                 break;
@@ -462,8 +462,9 @@ class Ports {
         if (name == callback || !canReceive(name) || !canReceive(callback) ||
             !ports.at(name).sends || !ports.at(name).queue.empty()) return MACH_SEND_INVALID_RIGHT;
         if (auto error = transfer(request, m.remote, false, count)) return error;
-        connections.emplace(name, FrontBoard{callback});
-        if (trace) std::fprintf(stderr, " frontboard=%x callback=%x", name, callback);
+        bool hid = m.remote == kernel.hidPort;
+        connections.emplace(name, FrontBoard{callback, hid});
+        if (trace) std::fprintf(stderr, " %s=%x callback=%x", hid ? "hid" : "frontboard", name, callback);
         return success;
     }
 
@@ -517,7 +518,7 @@ class Ports {
                 ((m.bits >> 16) & 0xff) != copySend) return 0x10000005; // MACH_SEND_INVALID_VOUCHER
             m.bits &= ~0xff0000u;
         }
-        if (kernel.frontBoardPort && m.remote == kernel.frontBoardPort && kernelSends.contains(m.remote)) {
+        if (kernel.boardEndpoint(m.remote) && kernelSends.contains(m.remote)) {
             std::vector<uint8_t> request(m.send_size);
             if (!guest.copyIn(m.buf, request.data(), request.size())) return MACH_SEND_INVALID_DATA;
             return openConnection(m, request, count);
@@ -918,6 +919,7 @@ public:
             if (!bundle.empty()) {
                 bundleIdentifier = bundle;
                 kernel.frontBoardPort = newName();
+                kernel.hidPort = newName();
             }
         }
     }

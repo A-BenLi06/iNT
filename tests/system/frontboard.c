@@ -1,4 +1,4 @@
-// Drive the two BoardServices channels used by UIKit through Apple's libSystem.
+// Exercise UIKit's FrontBoard and BackBoard HID connections through Apple's libSystem.
 typedef unsigned u32;
 typedef unsigned long u64;
 extern u32 bootstrap_port, mach_task_self_;
@@ -14,6 +14,7 @@ extern long write(int, const void *, u64);
 
 typedef struct { u32 bits, size, remote, local, voucher, id; } Header;
 typedef struct { Header h; u32 words[16384]; } Packet;
+typedef struct { u32 server, port, callback, reply_port; } Connection;
 _Static_assert(sizeof(Header) == 24 && sizeof(u64) == 8, "unexpected Mach ABI");
 
 enum {
@@ -92,16 +93,34 @@ static int receive(u32 port, u32 id) {
            incoming.words[2] == dictionary && incoming.words[3] == h.size - sizeof(Header) - 16;
 }
 
-static int open_connection(u32 server, u32 connection, u32 callback) {
-    begin(server, wint, 0);
+static int open_connection(Connection *c, const char *service, const char *label, _Bool multiplex) {
+    u32 task = mach_task_self_;
+    if (bootstrap_look_up(bootstrap_port, service, &c->server) || !c->server) return 1;
+    if (mach_port_allocate(task, receive_right, &c->port) ||
+        mach_port_insert_right(task, c->port, c->port, make_send)) return 2;
+    if (mach_port_allocate(task, receive_right, &c->callback)) return 3;
+    c->reply_port = mach_reply_port();
+    if (!c->reply_port) return 4;
+    begin(c->server, wint, 0);
     outgoing.h.bits |= complex;
     *next++ = 2;
-    descriptor(connection, move_receive);
-    descriptor(callback, make_send);
+    descriptor(c->port, move_receive);
+    descriptor(c->callback, make_send);
     u32 *root = body(2);
-    field("lp", "[C:1]");
-    number("mx", boolean, 1);
-    return send(root);
+    field("lp", label);
+    number("mx", boolean, multiplex);
+    if (send(root)) return 4;
+    begin(c->port, oneway, 0);
+    root = body(1);
+    field("bsxpc", "activate");
+    return send(root) ? 5 : 0;
+}
+
+static int close_connection(const Connection *c) {
+    u32 task = mach_task_self_;
+    return mach_port_mod_refs(task, c->reply_port, receive_right, -1) ||
+           mach_port_mod_refs(task, c->callback, receive_right, -1) ||
+           mach_port_deallocate(task, c->port) || mach_port_deallocate(task, c->server);
 }
 
 static int channel(u32 port, u64 cid, const char *service, const char *label) {
@@ -150,6 +169,23 @@ static int initialized(u32 port, u64 cid) {
     return matches(root);
 }
 
+static int observe(const Connection *hid, u64 cid, _Bool enabled) {
+    begin(hid->port, request, hid->reply_port);
+    u32 *root = body(4);
+    number("bsxpc_CIDr", boolean, 0);
+    number("bsxpc_CID", unsigned_int, cid);
+    number("1", boolean, enabled);
+    field("bsxpc_SEL", "setObservesDeferringChanges:");
+    if (send(root) || !receive(hid->reply_port, reply)) return 0;
+
+    // The HID observer acknowledges the selector with just the reversed CID.
+    begin(0, reply, 0);
+    root = body(2);
+    number("bsxpc_CID", unsigned_int, cid);
+    number("bsxpc_CIDr", boolean, 1);
+    return matches(root);
+}
+
 static int invalidated(u32 port, u64 cid) {
     if (!receive(port, oneway)) return 0;
     begin(0, oneway, 0);
@@ -160,38 +196,45 @@ static int invalidated(u32 port, u64 cid) {
     return matches(root);
 }
 
+static int empty(u32 port) {
+    return mach_msg(&incoming, receive_msg | receive_timeout, 0, sizeof incoming, port, 0, 0)
+        == 0x10004003; // MACH_RCV_TIMED_OUT
+}
+
 int main(void) {
     const u64 support = 0x1234567800000001ul, workspace = 0x8765432100000002ul;
-    u32 task = mach_task_self_, server = 0, connection = 0, callback = 0;
-    if (bootstrap_look_up(bootstrap_port, "com.apple.frontboard.systemappservices", &server) || !server) return 1;
-    if (mach_port_allocate(task, receive_right, &connection) ||
-        mach_port_insert_right(task, connection, connection, make_send)) return 2;
-    if (mach_port_allocate(task, receive_right, &callback)) return 3;
-    u32 once = mach_reply_port();
-    if (!once || open_connection(server, connection, callback)) return 4;
+    Connection board = {0}, hid = {0};
+    int error = open_connection(&board, "com.apple.frontboard.systemappservices", "[C:1]", 1);
+    if (error) return error;
+    if (channel(board.port, support, "com.apple.uis.applicationSupportService", "[C:1-1]")) return 6;
 
-    begin(connection, oneway, 0);
-    u32 *root = body(1);
-    field("bsxpc", "activate");
-    if (send(root)) return 5;
-    if (channel(connection, support, "com.apple.uis.applicationSupportService", "[C:1-1]")) return 6;
-    if (command(connection, support, "bsxpc_SEL", "initializeClientWithParameters:completion:", once)) return 7;
-    if (!initialized(once, support)) return 8;
-    if (command(connection, support, "bsxpc", "invalidate", 0)) return 9;
-    if (channel(connection, workspace, "com.apple.frontboard.workspace-service", "[C:1-2]")) return 10;
+    // Both live connections use the same child ID. Closing the FrontBoard
+    // channel must leave the HID subscription addressable on its own port.
+    error = open_connection(&hid, "com.apple.backboard.hid-services.xpc", "[C:2]", 0);
+    if (error) return 17 + error;
+    if (channel(hid.port, support, "BKHIDEventDeliveryObserver", "[C:2-1]")) return 23;
+    if (!observe(&hid, support, 1)) return 24;
+    if (command(board.port, support, "bsxpc_SEL", "initializeClientWithParameters:completion:", board.reply_port)) return 7;
+    if (!initialized(board.reply_port, support)) return 8;
+    if (command(board.port, support, "bsxpc", "invalidate", 0)) return 9;
+    if (channel(hid.port, workspace, "BKHIDEventDeliveryManager", "[C:2-2]") || !empty(hid.callback)) return 27;
+    if (!observe(&hid, support, 0)) return 25;
+    if (command(hid.port, support, "bsxpc", "invalidate", 0)) return 28;
+    if (channel(hid.port, 3, "BKHIDEventDeliveryObserver", "[C:2-3]") ||
+        !observe(&hid, 3, 1) || !empty(hid.callback)) return 29;
+    if (close_connection(&hid)) return 26;
+
+    if (channel(board.port, workspace, "com.apple.frontboard.workspace-service", "[C:1-2]")) return 10;
     // Failing a different service must not invalidate the workspace.
-    if (channel(connection, 3, "org.iuwp.unavailable", "[C:1-3]") || !invalidated(callback, 3)) return 15;
-    if (command(connection, workspace, "bsxpc_SEL", "handshakeWithRemnants:", 0)) return 11;
-    if (!receive(callback, oneway)) return 12;
+    if (channel(board.port, 3, "org.iuwp.unavailable", "[C:1-3]") || !invalidated(board.callback, 3)) return 15;
+    if (command(board.port, workspace, "bsxpc_SEL", "handshakeWithRemnants:", 0)) return 11;
+    if (!receive(board.callback, oneway)) return 12;
 
     // Send just the inline scene dictionary to the host test for independent decoding.
     u32 size = incoming.h.size - sizeof(Header);
     if (write(1, incoming.words, size) != size) return 13;
-    if (command(connection, workspace, "bsxpc_SEL", "handshakeWithRemnants:", 0)) return 16;
-    if (mach_msg(&incoming, receive_msg | receive_timeout, 0, sizeof incoming, callback, 0, 0)
-        != 0x10004003) return 17; // MACH_RCV_TIMED_OUT, no duplicate create
-    if (mach_port_mod_refs(task, once, receive_right, -1) ||
-        mach_port_mod_refs(task, callback, receive_right, -1) ||
-        mach_port_deallocate(task, connection) || mach_port_deallocate(task, server)) return 14;
+    if (command(board.port, workspace, "bsxpc_SEL", "handshakeWithRemnants:", 0)) return 16;
+    if (!empty(board.callback)) return 17; // no duplicate create
+    if (close_connection(&board)) return 14;
     return 0;
 }

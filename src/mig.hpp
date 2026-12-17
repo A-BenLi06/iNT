@@ -26,6 +26,7 @@ class KernelMessages {
         if (name && *name == "com.apple.backboard.display.services") port = displayPort;
         if (name && *name == "com.apple.CARenderServer") port = renderPort;
         if (name && *name == "com.apple.frontboard.systemappservices") port = frontBoardPort;
+        if (name && *name == "com.apple.backboard.hid-services.xpc") port = hidPort;
         if (name && *name == IUWP_DISPLAY_SERVICE) port = presentPort;
         auto body = port ? ioswine::xpc::reply(0, true, pid, 1) : ioswine::xpc::reply(name ? 124 : 22);
         uint32_t size = uint32_t(body.size()) + (port ? 40u : 24u);
@@ -87,7 +88,8 @@ public:
     static constexpr uint32_t systemClock = 0x403, calendarClock = 0x303;
     static constexpr uint32_t bootstrap = 0x503;
     static constexpr uint32_t taskVoucher = 0x603;
-    uint32_t displayPort = 0, renderPort = 0, frontBoardPort = 0, presentPort = 0;
+    uint32_t displayPort = 0, renderPort = 0, frontBoardPort = 0, hidPort = 0, presentPort = 0;
+    bool boardEndpoint(uint32_t name) const { return name && (name == frontBoardPort || name == hidPort); }
     Present present;
     // The display bridge is local to this task. Never expose a guest
     // pointer to the UI thread, or copy the unused end of a padded row.

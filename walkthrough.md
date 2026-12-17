@@ -257,3 +257,11 @@ UIKit 创建 IOHID 队列端口时已正确设置容量，queuePort 断言消失
 复用 ioswine snapshot.c 的 CPU 路径，由 ARM64 客体在主线程布局并绘制 UIView 层树。新增 org.iuwp.display 私有 Mach 显示服务，逐行检查并复制 BGRA 图像，拒绝越界或过大的请求。CLI 可保存最后一帧，UWP 通过限为一帧的队列将最新像素交给 UI 线程的 WriteableBitmap。首版启动时读取到启动屏宽高比，改为在 XAML Loaded 后读取实际可用区域。已将独立 views.ipa 打包并更新注册到 0.1.0.2，窗口现场核验七个圆角子视图铺满客户区且无两侧白边。命令行 360×540@1.25 输出 450×675；另测两帧、行尾填充、溢出和错误地址。
 
 另修正 NSObject 测试声明缺失 isa 的问题，允许异步 XPC 带回复权，按 XNU 一次性发送权的队列规则分派场景设置确认。UIApplicationMain 原型可触发应用启动与激活回调。正式窗口测试改为关联真实 UIWindowScene，由测试应用子类选择本地渲染。尚缺输入焦点服务，当前实机验证仅覆盖自有视图示例。
+
+## 2026-12-17 20:10:23 UTC+08:00
+
+让 UIKit 应用完成前台激活并提交第一帧。参考 ioswine 的 bkshid.c，在 BackBoard 的独立连接里处理事件投递管理器和观察器，按连接隔离逻辑通道，解析布尔参数，按真实协议只回复反向通道编号。覆盖通道同号、取消、重连和管理器共存。该握手本身没有投递触摸。
+
+在 Windows 10 x64 注册独立开发包「iUWP · UIKit」0.1.0.1，使用本地 iOS 27.3 系统目录。实测 UIApplicationMain、didFinishLaunching、makeKeyAndVisible、didBecomeActive 和实际窗口绘制。样例的 --snapshot 在提交窗口后主动退出，UWP 保留画面。截图保存在 build/uwp-window.jpg。命令行回归独立检查启动日志和 320 × 480 位图的七组像素。
+
+并行运行多份固件诊断时，首次回归在激活后达到 180 秒时限。保持时限与指令数不变，减少并行负载后执行 ./build.ps1 -Test -Arm64 -AppContainer -Sysroot .cache/sysroot，17 项运行时、9 项 IPA、23 项缓存、17 项真实固件和 18 项 AppContainer 测试通过。另用临时客体确认提交帧后真实主循环可继续接收三次定时器回调。ARM64 仅检查 PE。
