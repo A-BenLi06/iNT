@@ -198,8 +198,12 @@ inline int periods(const xw_value *v, struct trust_periods *out) {
         uint32_t fields;
         if (xw_array_at_v(v, i, &pair) || xw_array_len_v(&pair, &fields) || fields != 2 ||
             xw_array_at_v(&pair, 0, &date) || date.type != wire::date ||
-            xw_array_at_v(&pair, 1, &duration) || duration.type != wire::real ||
-            !std::isfinite(duration.dbl) || duration.dbl <= 0) return TRUST_BAD_FIELD;
+            xw_array_at_v(&pair, 1, &duration)) return TRUST_BAD_FIELD;
+        // 24C69 also serializes integral durations as signed CFNumbers.
+        if (duration.type == wire::signedInt && duration.i64 > 0 && duration.i64 <= (int64_t{1} << 53))
+            duration.dbl = double(duration.i64);
+        else if (duration.type != wire::real || !std::isfinite(duration.dbl) || duration.dbl <= 0)
+            return TRUST_BAD_FIELD;
         out->entry[i] = {date.i64, duration.dbl};
     }
     out->count = count;

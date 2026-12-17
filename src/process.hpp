@@ -38,6 +38,7 @@ public:
         throw std::runtime_error("shared file mapping unavailable");
     }
     virtual bool supportsPthreads() const { return false; }
+    virtual bool interrupted() const { return false; }
     virtual void threadPointer(uint64_t) { throw std::runtime_error("guest TLS unavailable"); }
     virtual ~Memory() = default;
 };
@@ -1343,7 +1344,7 @@ public:
         // its own arenas. Keep the per-image and per-request limits separate.
         if (image.viaDyld && cache) {
             ports.kernel.memorySize = 1ull << 30;
-            ports.enableTrust();
+            ports.enableTrust(paths.systemTrust, paths.trustServer, [this] { return memory.interrupted(); });
         }
         ports.setDisplay(paths.display, paths.bundleIdentifier, paths.present, paths.pollPointer, paths.pollInput,
                          paths.pickDocument, paths.visibility);

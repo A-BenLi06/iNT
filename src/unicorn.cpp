@@ -101,6 +101,7 @@ class Engine final : public Memory {
     uint32_t blocksUntilClockCheck = 0;
     std::function<bool()> cancelled;
     bool closing() const { return cancelled && cancelled(); }
+    bool interrupted() const override { return closing() || std::chrono::steady_clock::now() >= deadline; }
     // A single emulated CPU shares the address space and the process budget.
     // Save and restore contexts only outside Unicorn's execution callbacks.
     struct Context {

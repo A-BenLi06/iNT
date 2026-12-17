@@ -4,6 +4,8 @@
 #include "mig.hpp"
 #include "frontboard.hpp"
 #include "trust.hpp"
+#include "trust_bootstrap.hpp"
+#include "trust_service.hpp"
 #include "deadline.hpp"
 #include <array>
 #include <chrono>
@@ -19,12 +21,15 @@ namespace iuwp {
 using Args = std::array<uint64_t, 8>;
 
 class Ports {
+    enum class Sender { normal, trustd, client };
+    static constexpr uint32_t trustPid = 2, trustUid = 282;
     struct Envelope {
         std::vector<uint8_t> bytes, aux;
         uint32_t voucher = 0;
         bool local = false;
         bool bootstrap = false;
         std::vector<uint8_t> outOfLine{};
+        Sender sender = Sender::normal;
     };
     struct Vector { uint64_t data, receive; uint32_t sendSize, receiveSize; };
     static_assert(sizeof(Vector) == 24);
@@ -61,6 +66,10 @@ class Ports {
         std::optional<FrontBoard> board;
     };
     std::map<uint32_t, Connection> connections;
+    trust::Client systemTrust;
+    trust::Interrupted interrupted;
+    trust::Channel* trustServer = nullptr;
+    uint32_t listener = 0, peer = 0, answer = 0;
     std::string bundleIdentifier;
     // A receive right can belong to several run loop modes. The queues stay
     // on the member ports, and a set names the ones eligible for a receive.
@@ -391,6 +400,7 @@ class Ports {
             auto it = ports.find(pending.back());
             pending.pop_back();
             if (it == ports.end()) continue;
+            if (trustServer && (it->first == peer || it->first == answer)) trustServer->close();
             leaveSets(it->first);
             auto& port = it->second;
             auto backup = std::exchange(port.backup, 0u);
@@ -499,7 +509,19 @@ class Ports {
         if (!ports.at(m.remote).sends || (m.local && !canReceive(m.local))) return MACH_SEND_INVALID_RIGHT;
         if (!service.board) {
             if (!m.local) return MACH_SEND_INVALID_HEADER;
-            auto body = trust::evaluate(request.subspan(sizeof(Header)), trace);
+            auto payload = request.subspan(sizeof(Header));
+            std::vector<uint8_t> body;
+            if (systemTrust) {
+                auto q = std::make_unique<trust::Request>();
+                auto decoded = ioswine::trust::trust_decode_request(payload.data(), uint32_t(payload.size()), q.get());
+                if (trace) std::fprintf(stderr, " trustd op8 decode=%d certs=%u\n", int(decoded), q->presented.count);
+                ioswine::trust::detail::xw_value root;
+                if (decoded == ioswine::trust::TRUST_APPLE_SSL_DECODED &&
+                    trust::bootstrap::dictionary(payload, root) && trust::bootstrap::inlineValue(root))
+                    body = systemTrust(payload, selfPid, interrupted);
+                if (!body.empty()) return deliverService(m.local, body, true, Sender::trustd);
+                body = trust::reply(trust::Verdict::unsupported, {});
+            } else body = trust::evaluate(payload, trace);
             return deliverService(m.local, body, true);
         }
         auto& connection = *service.board;
@@ -520,7 +542,7 @@ class Ports {
         return success;
     }
 
-    uint32_t deliverService(uint32_t target, Bytes body, bool reply) {
+    uint32_t deliverService(uint32_t target, Bytes body, bool reply, Sender sender = Sender::normal) {
         using namespace idroid::ipc;
         if (!canReceive(target)) return MACH_SEND_INVALID_DEST;
         auto& port = ports.at(target);
@@ -532,9 +554,74 @@ class Ports {
         std::vector<uint8_t> data(size);
         std::memcpy(data.data(), &header, sizeof header);
         std::memcpy(data.data() + sizeof header, body.data(), body.size());
-        port.queue.push_back({std::move(data), {}, 0, false, true});
+        port.queue.push_back({std::move(data), {}, 0, false, sender == Sender::normal, {}, sender});
         queued += size;
         if (trace) std::fprintf(stderr, " deliver=%x bytes=%u", target, size);
+        return success;
+    }
+
+    // Adapted from ioswine 6abc931e trust_bridge_ipc.h (MIT, see
+    // third_party/ioswine/LICENSE). Recreate the exchange in the private
+    // port namespace. Neither guest receives a name from the other task.
+    uint32_t checkInService(const idroid::ipc::MsgArgs& m, Bytes body) {
+        using namespace idroid::ipc;
+        if (m.id == 0x40000388) return deliverService(m.local, trust::domainInfo(), true);
+        if (!trust::checkIn(body)) return deliverService(m.local, ioswine::xpc::reply(124), true);
+        if (listener) return deliverService(m.local, ioswine::xpc::reply(16), true);
+        if (queued + trustServer->request.size() + 256 > (4u << 20)) {
+            trustServer->close();
+            return MACH_SEND_TIMED_OUT;
+        }
+        listener = create();
+        peer = create();
+        auto callback = create();
+        answer = create();
+        if (!listener || !peer || !callback || !answer) {
+            trustServer->close();
+            return MACH_SEND_TIMED_OUT;
+        }
+        auto enqueue = [&](uint32_t dest, auto& words, Bytes payload, bool bootstrap) {
+            auto size = uint32_t(sizeof words + payload.size());
+            words[1] = size;
+            Envelope e{std::vector<uint8_t>(size), {}, 0, true, bootstrap};
+            if (!bootstrap) e.sender = Sender::client;
+            std::memcpy(e.bytes.data(), words, sizeof words);
+            if (!payload.empty()) std::memcpy(e.bytes.data() + sizeof words, payload.data(), payload.size());
+            ports.at(dest).queue.push_back(std::move(e));
+            queued += size;
+        };
+        ports.at(listener).transit = m.local;
+        ports.at(listener).limit = 16;
+        ports.at(peer).transit = listener;
+        ports.at(peer).limit = 6;
+        // The other task holds a send right until the entire channel closes.
+        // Do not generate MACH_NOTIFY_NO_SENDERS after the first request.
+        ports.at(peer).inFlight = 1;
+        ports.at(callback).inFlight = 1;
+        uint32_t checkin[]{complexMessage | (18u << 8), 0, 0, m.local, 0, 0x20000000,
+                           1, listener, 0, moveReceive << 16};
+        enqueue(m.local, checkin, trust::checkInReply(), true);
+        uint32_t connect[]{complexMessage | (moveSend << 8), 0, 0, listener, 0, 0x77303074,
+                           2, peer, 0, moveReceive << 16, callback, 0, moveSend << 16};
+        enqueue(listener, connect, {}, false);
+        if (trace) std::fprintf(stderr, " trustd listener=%x peer=%x reply=%x", listener, peer, answer);
+        return sendTrustRequest();
+    }
+
+    uint32_t sendTrustRequest() {
+        const auto& body = trustServer->request;
+        auto size = uint32_t(sizeof(Header) + body.size());
+        if (!ports.contains(peer) || !ports.contains(answer) || queued + size > (4u << 20)) {
+            trustServer->close();
+            return idroid::ipc::MACH_SEND_TIMED_OUT;
+        }
+        Header header{(moveSend << 8) | 18u, size, answer, peer, 0, 0x40000000};
+        Envelope message{std::vector<uint8_t>(size), {}, 0, true};
+        message.sender = Sender::client;
+        std::memcpy(message.bytes.data(), &header, sizeof header);
+        std::memcpy(message.bytes.data() + sizeof header, body.data(), body.size());
+        ports.at(peer).queue.push_back(std::move(message));
+        queued += size;
         return success;
     }
 
@@ -587,6 +674,8 @@ class Ports {
             if (reply->second.queue.size() >= maxQueueLimit) return MACH_SEND_TIMED_OUT;
             std::vector<uint8_t> request(m.send_size);
             if (!guest.copyIn(m.buf, request.data(), request.size())) return MACH_SEND_INVALID_DATA;
+            if (trustServer && m.remote == kernel.bootstrap && (m.id == 0x40000325 || m.id == 0x40000388))
+                return checkInService(m, Bytes(request).subspan(sizeof(Header)));
             const auto maxReply = m.remote == kernel.presentPort ? 36 + sizeof(IuwpInput) : 108;
             if (queued + maxReply > (4u << 20)) return MACH_SEND_TIMED_OUT;
             std::vector<uint8_t> outOfLine;
@@ -609,6 +698,9 @@ class Ports {
                 return attributes(args...);
             }, [&](auto&&... args) {
                 return portContext(args...);
+            }, [&](uint32_t connection, uint32_t service) {
+                return trustServer && connection == peer && service == listener &&
+                       canReceive(connection) && canReceive(service);
             });
             if (trace && m.remote == KernelMessages::bootstrap && request.size() >= 24) {
                 auto name = ioswine::xpc::lookupName(Bytes(request).subspan(24));
@@ -639,6 +731,23 @@ class Ports {
         auto once = sendOnce.find(m.remote);
         if (destination == moveOnce && once == sendOnce.end()) return MACH_SEND_INVALID_RIGHT;
         auto remote = destination == moveOnce ? once->second : m.remote;
+        if (trustServer && answer && destination == moveOnce && remote == answer) {
+            if (m.bits != moveOnce || m.id != 0x20000000u || m.send_size < 44) {
+                trustServer->close();
+                return MACH_SEND_INVALID_HEADER;
+            }
+            std::vector<uint8_t> payload(m.send_size - sizeof(Header));
+            int64_t result = 0;
+            if (!guest.copyIn(m.buf + sizeof(Header), payload.data(), payload.size()) ||
+                !trust::validateReply(payload, &result)) {
+                trustServer->close();
+                return MACH_SEND_INVALID_DATA;
+            }
+            if (trace) std::fprintf(stderr, " trustd reply id=%x bits=%x size=%u verdict=%lld\n",
+                                    m.id, m.bits, m.send_size, (long long)result);
+            sendOnce.erase(once);
+            return trustServer->receive(std::move(payload)) ? sendTrustRequest() : success;
+        }
         auto it = ports.find(remote);
         if (it == ports.end()) return MACH_SEND_INVALID_DEST;
         auto& port = it->second;
@@ -708,9 +817,16 @@ class Ports {
             // fields supplied in the guest's request. The bootstrap namespace
             // is owned by guest PID 1. Kernel MIG replies have PID 0.
             uint32_t pid = local ? selfPid : envelope.bootstrap ? 1u : 0u;
+            if (envelope.bootstrap) { uid = gid = 0; pid = 1; }
+            if (envelope.sender == Sender::trustd) { uid = gid = trustUid; pid = trustPid; }
+            if (envelope.sender == Sender::client) {
+                uid = gid = 501;
+                pid = trustServer->client;
+            }
+            auto asid = local && !envelope.bootstrap && envelope.sender == Sender::normal ? selfPid : 0u;
             auto context = it->second.context;
             uint32_t trailer[] = {0, trailerBytes, it->second.sequence, uid, pid ? gid : 1u,
-                                  uid, uid, gid, uid, gid, pid, local ? selfPid : 0u, pid ? 1u : 0u,
+                                  uid, uid, gid, uid, gid, pid, asid, pid ? 1u : 0u,
                                   uint32_t(context), uint32_t(context >> 32), 0, 0};
             // Install transferred rights only when the message leaves the queue.
             copyout(envelope, false);
@@ -970,11 +1086,21 @@ public:
         e.ext[2] = 0;
         e.ext[3] = aux;
     }
-    const uint32_t selfPid;
+    uint32_t selfPid;
     bool trace = false;
     explicit Ports(uint32_t pid) : selfPid(pid) {}
     KernelMessages kernel;
-    void enableTrust() { kernel.trustPort = newName(); }
+    void enableTrust(const trust::Client& client, trust::Channel* server, trust::Interrupted stop) {
+        trustServer = server;
+        if (server) {
+            kernel.uid = kernel.gid = trustUid;
+            selfPid = kernel.pid = trustPid;
+        } else {
+            systemTrust = client;
+            interrupted = std::move(stop);
+            kernel.trustPort = newName();
+        }
+    }
     void setDisplay(Display display, std::string_view bundle = {}, Present present = {},
                     PollPointer poll = {}, PollInput input = {}, PickDocument pick = {},
                     SceneVisibility* visibility = nullptr) {

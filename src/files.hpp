@@ -1,5 +1,6 @@
 #pragma once
 #include "display.hpp"
+#include "trust_service.hpp"
 #include "kernel/darwin.h"
 #include "kernel/path.h"
 #include "kernel/vm.h"
@@ -31,6 +32,8 @@ struct Result {
 };
 
 struct Mounts {
+    trust::Client systemTrust;
+    trust::Channel* trustServer = nullptr;
     std::filesystem::path home;
     std::filesystem::path bundle;
     std::filesystem::path sysroot;
@@ -378,6 +381,23 @@ public:
             flags |= O_DIRECTORY_;
             host = base.native();
         } else if (readOnlyMount) {
+            // Preserve the daemon's guest paths for fcntl and openat. The
+            // firmware snapshot is read-only, including its SQLite directory.
+            std::string snapshot;
+            if (mounts.trustServer) {
+                constexpr std::string_view db = "private/var/protected/trustd";
+                constexpr std::string_view source = "System/Library/Security/Certificates.bundle/ValidProduction";
+                if (path == db) path = source;
+                else if (path.starts_with(db)) {
+                    auto suffix = path.substr(db.size());
+                    if (suffix == "/valid.sqlite3") suffix = "/valid.sqlite";
+                    else if (suffix != "/ValidCacheFiles" && !suffix.starts_with("/ValidCacheFiles/")) suffix = {};
+                    if (!suffix.empty()) {
+                        snapshot = std::string(source) + std::string(suffix);
+                        path = snapshot;
+                    }
+                }
+            }
             if (auto error = Mounts::resolve(base, path, host)) return {error, true};
         }
         DWORD access = readable ? GENERIC_READ : 0;

@@ -248,6 +248,14 @@ $dir = 'System/Library/Caches/com.apple.dyld'
 ./build/iuwp-firmware.exe -volume 'Cryptex1,SystemOS' -cache-set -out ".cache/sysroot/System/Cryptexes/OS/$dir" $ipsw $dir
 ```
 
+若要使用系统信任根，再从同一份 IPSW 加入 [trustd 和证书资源](tools/firmware/trust.paths)。下例使用 iPhone14,7 的 iOS 27.3 24C69。最后一步仅适用于这一构建，校验可执行文件、服务配置和证书包的本地摘要，并交叉核对 152 个系统根的索引。不会修改 Windows 证书库，也不验证整套系统的 Apple 签名。请使用可信系统目录，并将它和可写的应用数据目录分开，两者不能互相包含。
+
+```powershell
+$assets = Get-Content ./tools/firmware/trust.paths
+./build/iuwp-firmware.exe -device d27ap -paths -out .cache/sysroot $ipsw @assets
+.venv/Scripts/python.exe -B tests/trust_assets.py .cache/sysroot
+```
+
 工具复用 iDroid 的 fwprep 和 blacktop 的 go-apfs，按 BuildManifest 选择卷。多机型镜像可用 `-device` 指定 DeviceClass。省略 `-out` 和 `-cache-set` 可列出目录。支持 ZIP 内直接存储的可寻址卷。处理 AEA 时会联网访问 Apple 公开恢复服务，包括使用本地 IPSW 时。远程读取检查 HTTP 范围并缓存到 `.cache/ipsw`，不会验证完整 IPSW 或 APFS 系统卷签名。重复提取会逐文件比对 SHA-256，遇到内容不同的文件会报错。不同版本应使用不同输出目录。
 
 实测 iPhone14,7 的 iOS 27.3（24C69）提取 dyld 和 87 个共享缓存文件，共约 6 GiB，网络读取约 2 GiB，另需预留分段缓存空间。这些文件仅供本地测试，仓库不含 Apple 固件。
@@ -353,7 +361,30 @@ BackBoard 的 HID 服务使用独立的连接，能接受事件投递管理器�
 
 `Network.test_urlsession_redirect` 检查同一个任务从数字地址收到 HTTP 302 后，能否自行解析 `localhost`、连接第二个端口并读完分块编码的 JSON。`Firmware.test_installed_urlsession` 将测试程序封装成 IPA，验证安装后通过 `localhost` 请求 JSON。`Firmware.test_installed_stream` 验证默认启动时禁用网络，指定 `--network loopback` 的一次启动可以读取 JSON，下次普通启动恢复禁用。
 
-目前已验证本机 HTTP、通过 Windows 解析计算机名和部分 Network.framework 接口。尚未支持 UDP 和监听服务。公网访问和联网书源仍待验证。实验性原生宿主不能启用网络。
+目前已验证本机 HTTP、通过 Windows 解析计算机名、部分 Network.framework 接口和一次公网 HTTPS 请求。尚未支持 UDP 和监听服务。Aidoku 联网书源仍待验证。实验性原生宿主不能启用网络。
+
+### 公网 HTTPS 与系统信任根
+
+Windows x64 上，未修改的 [ioswine NetProbe](https://github.com/dipa-studio/ioswine/tree/6abc931e37d9c687ef03eb7d73f2ecf081ef236a/tests/apps/NetProbe) 通过 iOS 27.3 的 URLSession 访问 `https://jsonplaceholder.typicode.com/todos/1`，收到 HTTP 200，全部 83 字节符合预期。该次连接由同一个原版 `trustd` 完成三次服务端证书评估。
+
+系统目录含 `usr/libexec/trustd` 时，翻译宿主在应用首次提交受支持的请求时启动该程序。它运行在同一 Windows 进程中的独立 Unicorn 实例，拥有自己的来宾内存、端口和认证密钥，只读访问系统目录，无法使用应用的网络和数据目录。已验证能打开系统锚点清单及固件随附的有效性数据库。没有在线更新和实时吊销查询，尚未验证证书透明度或吊销策略的完整行为。
+
+当前桥接只接受内联的 SSL 服务端评估请求。各次评估串行执行，等待期间应用的其他来宾线程也会暂停。服务异常、超时或遇到不支持的消息时返回错误，不会切换到宿主验证路径。系统目录不含 `trustd` 时可使用下述私有 CA 模式。
+
+先运行 `./build.ps1 -Test`。以下两条 Git 命令用于第一次准备上游源码。测试只读取固定提交，默认离线校验资源、构建 NetProbe 并将 IPA 安装到临时应用库。加上 `--live` 才通过 `tools/ipa.py run` 启动应用并发起公网请求。响应内容由外部服务提供，可能变化。
+
+```powershell
+git init .cache/ioswine
+git -C .cache/ioswine fetch --depth=1 https://github.com/dipa-studio/ioswine.git 6abc931e37d9c687ef03eb7d73f2ecf081ef236a
+.venv/Scripts/python.exe -B tests/public_https.py .cache/sysroot --live -v
+```
+
+另可用 Python 3.13 以上版本通过已验证的 HTTPS 连接采集同一站点提供的证书。第一次运行指定 `--fetch`，只保存公开证书链和验证时间，不覆盖已有文件。后续可离线回放。四个用例分别新建应用和服务，关闭来宾网络。正常证书链由系统根验证，错误主机名返回 `-67602`，缺少中间证书返回 `-25318`，过期返回 `-67818`。
+
+```powershell
+.venv/Scripts/python.exe -B tests/public_trust.py .cache/sysroot --fetch --chain .cache/public-chain.plist -v
+.venv/Scripts/python.exe -B tests/public_trust.py .cache/sysroot --chain .cache/public-chain.plist -v
+```
 
 ### HTTPS 与应用指定的信任根
 
@@ -363,9 +394,11 @@ Windows x64 上，iOS 27.3 的 [URLSession 测试](tests/system/urlsession.m)对
 
 同一份测试 IPA 安装后启动两次。首次显式指定 CA，验证成功。再次启动时，CA 文件仍在应用的 Documents 目录中，使用默认策略的 URLSession 拒绝同一证书并返回 `-1202`。
 
+测试还会创建临时系统目录，先验证私有 CA 能通过宿主检查，再在同一个临时目录加入损坏的 `trustd`。第二次必须拒绝并返回 `-4`。另检查应用数据和系统目录相同或彼此嵌套时拒绝启动。
+
 [SecTrust 测试](tests/system/trust.m)在网络关闭时验证同一张证书。正确的根和名称通过，缺少签发者返回 `-25318`，错误名称返回 `-67602`，验证时间超过有效期返回 `-67818`。另检查同名异钥、仅限客户端用途、缺少 SAN 和自签叶证书。
 
-宿主为 `com.apple.trustd` 提供有限的进程内服务，复用 ioswine 的请求解析和回包格式。当前只接受内联的 SSL 服务端评估请求，使用 Windows 离线验证证书链、服务端用途和名称，并逐张核对证书来源。仅支持显式指定的独立根、RSA 或 EC 密钥和精确匹配的 DNS 或 IP 备用名称。未装载 Apple 公共根、证书透明度和吊销数据，不使用 Windows 用户根替代。普通公网 HTTPS 和联网书源仍待实现和验证。
+精简系统目录未提供 `trustd` 时，宿主复用 ioswine 的请求解析和回包格式，通过 Windows 离线验证证书链、服务端用途和名称，并逐张核对证书来源。这条路径仅支持显式指定的独立根、RSA 或 EC 密钥和精确匹配的 DNS 或 IP 备用名称。不会将 Windows 用户根当作 Apple 公共根。
 
 ### Windows ARM64
 
@@ -470,7 +503,7 @@ Unicorn 后端直接映射 Windows 文件视图，用于 SQLite WAL 的共享索
 | --- | --- | --- |
 | 双架构执行 | 两个桌面架构运行相同的 ARM64 程序，核对输出和退出码 | [离线验证](#双架构离线验证)已在 x64 运行。ARM64 待真机复测。 |
 | Darwin 兼容 | 启动原版 dyld，测试系统调用、线程、虚拟内存和 Mach IPC | x64 上已运行 iOS 27.3 的 libSystem 和 Foundation 样例。跨进程 Mach IPC 尚未完成。 |
-| 网络 | 由应用发起请求并验证响应与证书错误 | 已验证本机 HTTP、重定向、名称解析和[指定信任根的 HTTPS](#https-与应用指定的信任根)。默认关闭网络。 |
+| 网络 | 由应用发起请求并验证响应与证书错误 | 已验证本机 HTTP、重定向、名称解析、[指定信任根的 HTTPS](#https-与应用指定的信任根)及 [NetProbe 公网请求](#公网-https-与系统信任根)。默认关闭网络。 |
 | 图形和交互 | 应用在独立窗口启动，输入后能看到画面变化和应用回调 | 已用 ioswine 的 TapLamp、ControlProbe、EditProbe 验证点击、控件和文本编辑。已验证 Win32 鼠标连续翻页。[Aidoku](#用真实-ipa-验证书库设置和阅读) 可保留设置、打开本地 CBZ、滑动翻页、重启续读和点按完成章节。通用远程合成待实现。 |
 | Windows 集成 | 导入一次即可从桌面打开，更新后保留各应用的数据 | 已有应用库、快捷方式和独立数据目录。已验证[文档副本导入](#从-windows-选择文档)。文本剪贴板已接入，系统剪贴板读写仍待隔离环境验证。 |
 

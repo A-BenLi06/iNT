@@ -219,12 +219,19 @@ public:
     // XNU mach_types.defs: mach_port_info_t is a variable length array of
     // at most 17 natural_t values, including mach_port_info_ext_t's padding.
     using PortInfo = std::array<uint32_t, 17>;
-    template<class Create, class Destroy, class Map, class Remap, class Attributes, class Context>
+    template<class Create, class Destroy, class Map, class Remap, class Attributes, class Context, class Connection>
     std::vector<uint8_t> reply(const idroid::ipc::MsgArgs& m, Bytes request, std::vector<uint8_t>& outOfLine,
                                Create createSemaphore, Destroy destroySemaphore, Map map, Remap remap,
-                               Attributes attributes, Context context) {
+                               Attributes attributes, Context context, Connection connection) {
         using namespace idroid::ipc;
         using namespace idroid::gen;
+        if (m.remote == kTaskName && m.id == MIG_mach_port_is_connection_for_service) {
+            if (request.size() != 40 || request[28] != 1) return response(m, badArguments);
+            if (!connection(field<uint32_t>(request.data() + 32), field<uint32_t>(request.data() + 36)))
+                return response(m, invalidArgument);
+            uint32_t filterPolicy[] = {0, 0};
+            return response(m, 0, filterPolicy);
+        }
         if (m.remote == kTaskName && (m.id == MIG_mach_port_get_context_from_user ||
                                      m.id == MIG_mach_port_set_context)) {
             bool set = m.id == MIG_mach_port_set_context;

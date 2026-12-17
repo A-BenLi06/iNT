@@ -11,6 +11,7 @@
 #include <fstream>
 #include <memory>
 #include <optional>
+#include <thread>
 #include <string>
 #include <vector>
 #include <utility>
@@ -23,6 +24,52 @@
 
 namespace iuwp {
 int run(const Image&, Bytes, std::span<const std::string>, const Mounts&);
+
+#ifndef IUWP_NATIVE_BACKEND
+static void configureTrust(Mounts& paths, bool trace) {
+    std::wstring program;
+    if (paths.sysroot.empty()) return;
+    if (Mounts::resolve(paths.sysroot, "usr/libexec/trustd", program))
+        throw std::runtime_error("invalid trustd path in system directory");
+    if (!std::filesystem::exists(program)) return;
+    if (!std::filesystem::is_regular_file(program))
+        throw std::runtime_error("expected a regular trustd executable");
+    struct Helper {
+        trust::Channel channel;
+        std::thread worker;
+        ~Helper() {
+            channel.close();
+            if (worker.joinable()) worker.join();
+        }
+    };
+    paths.systemTrust = [root=paths.sysroot, program, trace, helper=std::make_shared<Helper>()]
+                        (Bytes body, uint32_t pid, const trust::Interrupted& interrupted) {
+        // A second Unicorn instance runs only the sysroot's daemon. Do not
+        // share the application's files, environment, ports, keys or network.
+        if (!helper->worker.joinable()) helper->worker = std::thread([root, program, trace, &txn=helper->channel] {
+            if (!txn.receive()) return;
+            try {
+                Mounts daemon;
+                daemon.trustServer = &txn;
+                daemon.sysroot = root;
+                daemon.executable = program;
+                daemon.executableName = "/usr/libexec/trustd";
+                daemon.interactive = true;
+                daemon.cancelled = [&] {return txn.closed();};
+                auto file = readImage(program);
+                auto image = parse(file, LoadMode::dynamic);
+                image.trace = trace;
+                prepareSystem(image, file, daemon);
+                run(image, file, {&daemon.executableName, 1}, daemon);
+            } catch (const std::exception& error) {
+                if (trace) std::fprintf(stderr, "trustd stopped: %s\n", error.what());
+            }
+            txn.close();
+        });
+        return helper->channel.send(body, pid, interrupted);
+    };
+}
+#endif
 }
 
 static std::string utf8(std::wstring_view arg) {
@@ -403,6 +450,20 @@ int wmain(int argc, wchar_t** argv) {
             paths.executableName = std::string(iuwp::Mounts::app) + utf8(exe.filename().native());
             args[0] = paths.executableName;
         }
+        if (!paths.home.empty() && !paths.sysroot.empty()) {
+            auto contains = [](const std::filesystem::path& root, std::filesystem::path item) {
+                for (;;) {
+                    if (std::filesystem::equivalent(root, item)) return true;
+                    if (item == item.root_path()) return false;
+                    item = item.parent_path();
+                }
+            };
+            if (contains(paths.home, paths.sysroot) || contains(paths.sysroot, paths.home))
+                throw std::runtime_error("application home and system directory must not overlap");
+        }
+#ifndef IUWP_NATIVE_BACKEND
+        if (image.viaDyld && image.cache) iuwp::configureTrust(paths, trace);
+#endif
         if (framePath && runtime) {
             // A script may supply one file. Subsequent requests cancel.
             auto source = pickedFile ? std::filesystem::absolute(pickedFile) : std::filesystem::path{};

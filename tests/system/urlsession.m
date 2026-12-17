@@ -180,7 +180,9 @@ int main(int argc, char **argv) {
         finished = dispatch_semaphore_create(0);
         if (!url || !config || !finished) return 2;
         [config setConnectionProxyDictionary:[NSDictionary dictionary]];
-        [config setTimeoutIntervalForResource:8];
+        // A TLS handshake may cold-start the sysroot's trustd under translation.
+        int64_t timeout = host[0] == 't' ? 35 : 8;
+        [config setTimeoutIntervalForResource:timeout];
         LocalTrustDelegate *delegate = tlsCA ? [LocalTrustDelegate new] : NULL;
         if (tlsCA && !delegate) return 2;
         if (delegate) {
@@ -201,7 +203,7 @@ int main(int argc, char **argv) {
             return 3;
         }
         [task resume];
-        long timedOut = dispatch_semaphore_wait(finished, dispatch_time(0, 8000000000LL));
+        long timedOut = dispatch_semaphore_wait(finished, dispatch_time(0, timeout * 1000000000LL));
         [session invalidateAndCancel];
         if (!timedOut && !result && delegate && !delegate->accepted) result = 11;
         [delegate release];

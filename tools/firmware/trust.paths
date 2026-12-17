@@ -1,0 +1,7 @@
+usr/libexec/trustd
+System/Library/LaunchDaemons/com.apple.trustd.plist
+System/Library/Security/Certificates.bundle
+System/Library/Security/Certificates.bundle/Anchors
+System/Library/Security/Certificates.bundle/ValidProduction
+System/Library/Security/Certificates.bundle/ValidProduction/ValidCacheFiles
+System/Library/Security/Certificates.bundle/_CodeSignature
