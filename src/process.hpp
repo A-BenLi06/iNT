@@ -49,6 +49,7 @@ class Process {
     friend class Sysctls;
     friend class Network;
     friend class Necp;
+    friend class LegacyQueue;
     Sysctls sysctls;
     Ports ports;
     Files files;
@@ -1480,6 +1481,7 @@ public:
             exited = true;
             status = int(a[0] & 255);
             return {0};
+        case B_kqueue: case B_kevent: case B_kevent64:
         case B_necp_open: case B_necp_client_action:
         case B_socket: case B_connect: case B_connect_nocancel: case B_connectx:
         case B_socketpair: case B_select: case B_select_nocancel: case B_ioctl:

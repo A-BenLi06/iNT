@@ -448,7 +448,7 @@ def main(argv=None):
     launch.add_argument("--host", type=Path, help="override the native Windows runtime executable")
     launch.add_argument("--window", action="store_true", help="open an interactive desktop window")
     launch.add_argument("--network", choices=NETWORK_MODES,
-                        help="guest TCP connections to loopback or any numeric IP (client), default off")
+                        help="guest TCP access, loopback only or Windows name resolution and general TCP (client), default off")
     presenter = launch.add_mutually_exclusive_group()
     presenter.add_argument("--uikit", action="store_true", help="load the local UIKit display and input runtime")
     presenter.add_argument("--auto-uikit", action="store_true", help="use UIKit unless the app provides a presenter")

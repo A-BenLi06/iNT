@@ -1,6 +1,7 @@
 #pragma once
 #include "files.hpp"
 #include "necp.hpp"
+#include "legacy_queue.hpp"
 #include "kernel/gen/trap_names.inc"
 #include <winsock2.h>
 #include <ws2tcpip.h>
@@ -15,11 +16,6 @@ namespace iuwp {
 // kernel/bsd_net.cpp. Only GuestSocket owns a Winsock handle. Darwin fds and
 // LP64 user structures never alias host descriptors or guest pointers.
 class GuestSocket {
-    struct Startup {
-        WSADATA data{};
-        int error = WSAStartup(MAKEWORD(2, 2), &data);
-        ~Startup() { if (!error) WSACleanup(); }
-    };
     std::weak_ptr<GuestSocket> peer;
     std::deque<std::vector<char>> packets;
     std::deque<char> stream;
@@ -77,6 +73,7 @@ public:
                 target->stream.insert(target->stream.end(), bytes.begin(), bytes.begin() + count);
                 return {count};
             }
+            if (dns) dns->poll(stream);
             if (stream.empty()) return !dns && peer.expired() ? Result{0} : Result{EAGAIN_, true};
             auto count = std::min(bytes.size(), stream.size());
             std::copy_n(stream.begin(), count, bytes.begin());
@@ -115,8 +112,7 @@ public:
         return e ? EIO_ : 0;
     }
     Result open() {
-        static Startup startup;
-        if (startup.error) return {translate(startup.error), true};
+        if (int e = startWinsock()) return {translate(e), true};
         handle = WSASocketW(family == 2 ? AF_INET : AF_INET6, SOCK_STREAM, IPPROTO_TCP,
                             nullptr, 0, WSA_FLAG_NO_HANDLE_INHERIT);
         u_long on = 1;
@@ -192,6 +188,7 @@ public:
         constexpr short input = 1 | 0x40, output = 4, failed = 8, hangup = 16;
         if (family == 1) {
             auto target = peer.lock();
+            if (dns) dns->poll(stream);
             short result = packets.empty() && stream.empty() ? 0 : events & input;
             if (dns) return result | (events & output);
             if (localStream && !connected) return 0;
@@ -394,6 +391,8 @@ class Network {
                     e.returned = observed.at(socket.get()) & (e.events | 8 | 16);
                 else if (auto session = p.files.necp(e.fd))
                     e.returned = session->unread() ? e.events & (1 | 0x40) : 0;
+                else if (auto queue = p.files.queue(e.fd))
+                    e.returned = queue->readable(p) ? e.events & (1 | 0x40) : 0;
                 else e.returned = e.events & (1 | 4 | 0x40); // regular files
                 if (e.returned) ++ready;
             }
@@ -401,6 +400,37 @@ class Network {
             if (!entries.empty() && !p.copyOut(address, entries.data(), entries.size() * sizeof(PollFd)))
                 return Result{EFAULT_, true};
             return Result{ready};
+        }, deadline);
+    }
+
+    // libinfo uses classic kevent to sleep on a shared DNS stream and a
+    // user wakeup. Apply the changes only once, then yield to other threads.
+    template<class P>
+    Result kevent(P& p, std::array<uint64_t, 8> a, bool wide) {
+        using namespace idroid::darwin;
+        auto queue = p.files.queue(a[0]);
+        if (!queue) return {EBADF_, true};
+        auto count = int32_t(a[4]);
+        if (count < 0 || (wide && (a[5] & ~1ull))) return {EINVAL_, true};
+        auto timeout = a[wide ? 6 : 5];
+        auto deadline = Clock::time_point::max();
+        if (wide && (a[5] & 1)) deadline = Clock::now();
+        else if (timeout) {
+            struct { int64_t seconds, nanos; } ts;
+            if (!p.copyIn(timeout, &ts, sizeof ts)) return {EFAULT_, true};
+            if (ts.seconds < 0 || ts.nanos < 0 || ts.nanos >= 1000000000) return {EINVAL_, true};
+            deadline = Clock::now() + std::chrono::seconds(std::min<int64_t>(ts.seconds, INT32_MAX))
+                                   + std::chrono::nanoseconds(ts.nanos);
+        }
+        auto result = queue->submit(p, a[1], int32_t(a[2]), wide);
+        if (result.error || !count) return result;
+        return defer(p.current, [&p, a, wide, count, deadline, generation = p.files.generation(a[0])]()
+            -> std::optional<Result> {
+            auto q = p.files.queue(a[0]);
+            if (!q || p.files.generation(a[0]) != generation) return Result{EBADF_, true};
+            auto ready = q->collect(p, a[3], count, wide);
+            if (ready.error || ready.value || Clock::now() >= deadline) return ready;
+            return {};
         }, deadline);
     }
 
@@ -440,7 +470,9 @@ class Network {
                 if (!p.files.contains(fd) || p.files.generation(fd) != generation) return Result{EBADF_, true};
                 auto socket = p.files.socket(fd);
                 auto session = p.files.necp(fd);
-                auto observed = socket ? socket->ready(events) : session ? int(session->unread()) : 5;
+                auto queue = p.files.queue(fd);
+                auto observed = socket ? socket->ready(events) : session ? int(session->unread()) :
+                                queue ? int(queue->readable(p)) : 5;
                 if (observed & (8 | 16)) observed |= 5;
                 for (size_t i = 0; i < 3; ++i) {
                     if (!(observed & events & bits[i])) continue;
@@ -571,6 +603,8 @@ public:
         using namespace idroid::gen;
         using namespace idroid::darwin;
         if (mode == NetworkMode::off) return {ENOSYS_, true};
+        if (number == B_kqueue) return p.files.addSocket({}, {}, std::make_shared<LegacyQueue>());
+        if (number == B_kevent || number == B_kevent64) return kevent(p, a, number == B_kevent64);
         if (number == B_necp_open) return p.files.addSocket({}, std::make_shared<Necp>());
         if (number == B_necp_client_action) {
             auto session = p.files.necp(a[0]);
@@ -620,7 +654,7 @@ public:
                 std::string_view path(local.path, a[2] - 2);
                 if (path.substr(0, path.find('\0')) != "/var/run/mDNSResponder") return {ENOENT_, true};
                 if (p.ports.trace) std::fprintf(stderr, " /var/run/mDNSResponder");
-                s->dns = std::make_unique<DnsSd>();
+                s->dns = std::make_unique<DnsSd>(mode, p.ports.trace);
                 s->connected = true;
                 return {0};
             }

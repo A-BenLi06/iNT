@@ -22,6 +22,7 @@
 namespace iuwp {
 class GuestSocket;
 class Necp;
+class LegacyQueue;
 enum class NetworkMode { off, loopback, client };
 
 struct Result {
@@ -98,6 +99,7 @@ class Files {
         Directory directory{};
         std::shared_ptr<GuestSocket> socket;
         std::shared_ptr<Necp> necp;
+        std::shared_ptr<LegacyQueue> queue;
         bool nonblocking = false;
     };
     struct File {
@@ -425,17 +427,19 @@ public:
         return {fd};
     }
 
-    Result addSocket(std::shared_ptr<GuestSocket> socket, std::shared_ptr<Necp> necp = {}) {
+    Result addSocket(std::shared_ptr<GuestSocket> socket, std::shared_ptr<Necp> necp = {},
+                     std::shared_ptr<LegacyQueue> queue = {}) {
         using namespace idroid::darwin;
         if (files.size() >= descriptorLimit) return {EMFILE_, true};
         uint64_t fd = 0;
         while (files.contains(fd)) ++fd;
-        File file{nullptr, !necp, !necp, false, 0, {}, O_RDWR_};
+        File file{nullptr, bool(socket), bool(socket), false, 0, {}, O_RDWR_};
         if (necp) {
             file.flags |= O_CLOFORK_ | O_CLOEXEC_;
             file.description->necp = std::move(necp);
         }
         file.description->socket = std::move(socket);
+        file.description->queue = std::move(queue);
         files.emplace(fd, std::move(file));
         return {fd};
     }
@@ -446,6 +450,10 @@ public:
     std::shared_ptr<Necp> necp(uint64_t fd) const {
         auto it = files.find(fd);
         return it == files.end() ? nullptr : it->second.description->necp;
+    }
+    std::shared_ptr<LegacyQueue> queue(uint64_t fd) const {
+        auto it = files.find(fd);
+        return it == files.end() ? nullptr : it->second.description->queue;
     }
     bool nonblocking(uint64_t fd) const { return files.at(fd).description->nonblocking; }
 
@@ -538,7 +546,7 @@ public:
             return {0};
         case 51: case 85: return sync(fd); // F_FULLFSYNC, F_BARRIERFSYNC
         case 50: case 102: // F_GETPATH / F_GETPATH_NOFIRMLINK
-            if (f.description->socket || f.description->necp) return {EBADF_, true};
+            if (f.description->socket || f.description->necp || f.description->queue) return {EBADF_, true};
             if (f.name.size() >= 1024) return {ENAMETOOLONG_, true};
             path = f.name;
             return {0};
@@ -886,7 +894,7 @@ public:
         using namespace idroid::darwin;
         if (!files.contains(fd)) return {EBADF_, true};
         if (origin > 2) return {EINVAL_, true};
-        if (socket(fd) || necp(fd)) return {ESPIPE_, true};
+        if (socket(fd) || necp(fd) || queue(fd)) return {ESPIPE_, true};
         if (device(fd)) return {0};
         auto& file = files.at(fd);
         if (!file.contents.empty()) {

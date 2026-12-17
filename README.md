@@ -333,11 +333,13 @@ BackBoard 的 HID 服务使用独立的连接，能接受事件投递管理器�
 
 ### TCP 客户端
 
-翻译宿主、`tools/ipa.py run` 和桌面快捷方式默认关闭来宾网络。启动单个应用时可在程序名或应用标识前加 `--network loopback`，仅允许 IPv4 的 127.0.0.0/8 和 IPv6 的 ::1。快捷方式脚本使用 `-Network loopback`。本机其他服务也可能监听这些地址。对需要连接其他数字 IP 的可信程序可显式选 `client`，该选项允许访问局域网和公网。桌面应用库的默认启动方式保持关闭。
+翻译宿主、`tools/ipa.py run` 和桌面快捷方式默认关闭来宾网络。启动单个应用时可在程序名或应用标识前加 `--network loopback`，仅允许 IPv4 的 127.0.0.0/8 和 IPv6 的 ::1。快捷方式脚本使用 `-Network loopback`。本机其他服务也可能监听这些地址。对需要普通域名解析或其他目标地址的可信应用可显式选 `--network client`，该选项允许访问局域网和公网，来宾查询的名称可能发送给 Windows 配置的解析服务。桌面应用库的默认启动方式保持关闭。
 
 已接入 Darwin TCP 客户端的连接、地址查询、部分套接字选项、阻塞与非阻塞收发、`poll`、`select`、半关闭和 `dup`。等待数据时会让出虚拟 CPU。Network.framework 可通过 NECP 查询路径，再由工作队列报告连接、可读和可写事件。回环接口为 `lo0`。`client` 模式还可向 Windows 查询指定数字 IP 的路由和 MTU，不向来宾列出宿主网卡。
 
-来宾的只读 `/etc/hosts` 和进程内的 `/var/run/mDNSResponder` 只提供 `localhost` 的 IPv4、IPv6 记录。DNS-SD 查询用虚拟流套接字对回传状态，CFSocket 用虚拟数据报套接字对唤醒线程。这些通道均不连接宿主的本地套接字。以下测试只在本机创建临时服务，另用文档示例地址查询路由，不向它发起连接。
+来宾的只读 `/etc/hosts` 提供 `localhost` 的 IPv4、IPv6 记录。进程内的 `/var/run/mDNSResponder` 还会就地解析以 `.localhost` 结尾的名称。`loopback` 不向 Windows 提交查询。只有 `client` 才会为普通名称异步查询 A 和 AAAA 记录。原版 libSystem 通过经典 `kqueue` 和 `kevent` 等待结果，Network.framework 走工作队列。两条路径都可以逐项取消请求。每个宿主最多同时处理 32 个 Windows 查询，单次查询限时 5 秒。
+
+当前接受 ASCII 主机名和已编码的国际化域名，不支持服务发现、组播和任意 DNS 记录类型。Windows 返回的地址没有原始 DNS 生存时间，来宾收到的有效期暂定为 60 秒。针对指定出口或要求避开计费网络的查询不会交给无此保证的 Windows 解析接口。以下测试在回环地址创建临时 HTTP 服务，另用本机计算机名核对解析结果，用文档示例地址查询路由。不会向这两类地址发起 TCP 连接。
 
 ```powershell
 .venv/Scripts/python.exe tests/network.py
@@ -348,7 +350,13 @@ BackBoard 的 HID 服务使用独立的连接，能接受事件投递管理器�
 
 `Network.test_urlsession_redirect` 检查同一个任务从数字地址收到 HTTP 302 后，能否自行解析 `localhost`、连接第二个端口并读完分块编码的 JSON。`Firmware.test_installed_urlsession` 将测试程序封装成 IPA，验证安装后通过 `localhost` 请求 JSON。`Firmware.test_installed_stream` 验证默认启动时禁用网络，指定 `--network loopback` 的一次启动可以读取 JSON，下次普通启动恢复禁用。
 
-目前只验证了本机 HTTP 和部分 Network.framework 接口。尚未支持通用域名解析、UDP 和监听服务，HTTPS、公网访问和联网书源仍待验证。实验性原生宿主不能启用网络。
+目前已验证本机 HTTP、通过 Windows 解析计算机名和部分 Network.framework 接口。尚未支持 UDP 和监听服务。公网访问和联网书源仍待验证。实验性原生宿主不能启用网络。
+
+### HTTPS 握手与证书拒绝
+
+准备好本地系统目录和 OpenSSL 3 或更高版本后，可以运行 `.venv/Scripts/python.exe tests/tls.py .cache/sysroot -v`。脚本优先使用 Git for Windows 附带的 OpenSSL，临时签发仅用于本机的测试证书。Windows 端的对照客户端单独加载测试根证书后可取得 HTTP 200，未加载测试根或主机名不匹配时会拒绝连接。脚本不会修改系统信任库。
+
+iOS 27.3 的 URLSession 能发出 TLS ClientHello，使用 `localhost` 时带有对应的 SNI，使用 `127.0.0.1` 时省略 SNI。两种情况下都收到证书错误 `-1202`，没有完成握手。另用 ioswine NetProbe 离线评估证书，即使显式指定匹配的测试根，SecTrustEvaluateWithError 也返回 `-26276`。当前宿主没有提供 `com.apple.trustd`，尚未验证来宾能正确区分可信证书、未知根和错误名称。
 
 ### Windows ARM64
 
@@ -356,7 +364,7 @@ BackBoard 的 HID 服务使用独立的连接，能接受事件投递管理器�
 
 ### 双架构离线验证
 
-在完成 `./build.ps1 -Test -Arm64` 的构建机上运行下面的命令，生成 `build/iUWP-desktop-check.zip`。它包含测试宿主、十二个自编译的 ARM64 Mach-O 程序、一个 ARM64e 测试模板及配套动态库、验证脚本和第三方说明。验证无需 IPA 或 Apple 固件。解压后可另行运行 `python tests/network.py` 做 TCP 回环、进程内套接字对、NECP 和本地 DNS-SD 测试。
+在完成 `./build.ps1 -Test -Arm64` 的构建机上运行下面的命令，生成 `build/iUWP-desktop-check.zip`。它包含测试宿主、十三个自编译的 ARM64 Mach-O 程序、一个 ARM64e 测试模板及配套动态库、验证脚本和第三方说明。验证无需 IPA 或 Apple 固件。解压后可另行运行 `python tests/network.py` 做 TCP 回环、进程内套接字对、NECP、经典事件队列和 DNS-SD 测试。
 
 ```powershell
 .venv/Scripts/python.exe tests/arm64.py --pack

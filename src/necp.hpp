@@ -47,7 +47,18 @@ private:
     // Like ioswine's route lookup, ask the host about this destination
     // without opening a connection. Expose one guest uplink, not Windows
     // interface names, MAC addresses or all the user's network adapters.
-    static Route lookup(std::span<const uint8_t> address, NetworkMode mode) {
+    static Route uplink(SOCKADDR_INET destination, bool requireDefault) {
+        SOCKADDR_INET source{};
+        MIB_IPFORWARD_ROW2 best{};
+        if (GetBestRoute2(nullptr, 0, nullptr, &destination, 0, &best, &source) != NO_ERROR) return {};
+        if (requireDefault && best.DestinationPrefix.PrefixLength != 0) return {};
+        MIB_IPINTERFACE_ROW row{};
+        row.Family = destination.si_family;
+        row.InterfaceLuid = best.InterfaceLuid;
+        if (GetIpInterfaceEntry(&row) != NO_ERROR || !row.Connected) return {};
+        return {4, destination.si_family == AF_INET ? 0x24u : 0x28u, row.NlMtu};
+    }
+    static Route lookup(std::span<const uint8_t> address, NetworkMode mode, std::string_view domain) {
         if (address.size() < 28) return {};
         if (address[1] == 0) {
             // ioswine host_endpoint: endpoint type 2 followed by a C string.
@@ -59,29 +70,44 @@ private:
             auto end = name.find('\0');
             if (end == name.npos) return {};
             name = name.substr(0, end);
+            // Network.framework caps the endpoint length at 255 bytes.
+            // The separate domain TLV can carry the complete owner name.
+            if (name.size() == 246 && address.size() == 255) {
+                if (!domain.starts_with(name)) return {};
+                name = domain;
+            }
             if (name.ends_with('.')) name.remove_suffix(1);
-            return DnsSd::localhost(name) ? local : Route{};
+            if (!DnsSd::validName(name)) return {};
+            if (DnsSd::localhost(name)) return local;
+            if (mode != NetworkMode::client) return {};
+            // ioswine route_lookup uses documentation addresses solely for
+            // routing-table lookups until an actual IP has been resolved.
+            SOCKADDR_INET v4{}, v6{};
+            v4.si_family = AF_INET;
+            v4.Ipv4.sin_addr.s_addr = htonl(0xc0000201);
+            v6.si_family = AF_INET6;
+            auto& ip = v6.Ipv6.sin6_addr.s6_addr;
+            ip[0] = 0x20; ip[1] = 1; ip[2] = 0x0d; ip[3] = 0xb8; ip[15] = 1;
+            auto a = uplink(v4, true), b = uplink(v6, true);
+            if (!a.index) return b;
+            if (!b.index) return a;
+            return {4, a.flags | b.flags, std::min(a.mtu, b.mtu)};
         }
         if ((address[1] == 2 && address[0] != 16) || (address[1] == 30 && address[0] != 28) ||
             (address[1] != 2 && address[1] != 30)) return {};
         if (loopback(address[1], address.data())) return local;
         if (mode != NetworkMode::client) return {};
-        SOCKADDR_INET destination{}, source{};
+        SOCKADDR_INET destination{};
         std::memcpy(&destination, address.data(), address[0]);
         destination.si_family = address[1] == 2 ? AF_INET : AF_INET6;
-        MIB_IPFORWARD_ROW2 best{};
-        if (GetBestRoute2(nullptr, 0, nullptr, &destination, 0, &best, &source) != NO_ERROR) return {};
-        MIB_IPINTERFACE_ROW row{};
-        row.Family = destination.si_family;
-        row.InterfaceLuid = best.InterfaceLuid;
-        if (GetIpInterfaceEntry(&row) != NO_ERROR || !row.Connected) return {};
-        return {4, address[1] == 2 ? 0x24u : 0x28u, row.NlMtu};
+        return uplink(destination, false);
     }
 
     static bool parse(Client& client, NetworkMode mode, bool trace) {
         // Client parameters and results are packed TLVs with no padding.
         std::span<const uint8_t> bytes(client.params);
         std::span<const uint8_t> remote;
+        std::string_view domain;
         while (!bytes.empty()) {
             if (bytes.size() < 5) return false;
             auto type = bytes[0];
@@ -92,6 +118,8 @@ private:
             auto value = bytes.first(size);
             bytes = bytes.subspan(size);
             if (trace) std::fprintf(stderr, " tlv=%u/%u", type, size);
+            if (type == 3 && !value.empty() && value.back() == 0)
+                domain = std::string_view(reinterpret_cast<const char*>(value.data()), value.size() - 1);
             if (type == 13 || type == 201) { // remote address or endpoint
                 if (type == 13 && !value.empty()) value = value.subspan(1);
                 if (value.size() < 28 || value[0] > value.size()) return false;
@@ -101,7 +129,7 @@ private:
                 remote = value;
             }
         }
-        if (!remote.empty()) client.route = lookup(remote, mode);
+        if (!remote.empty()) client.route = lookup(remote, mode, domain);
         if (trace) std::fprintf(stderr, " interface=%u mtu=%u", client.route.index, client.route.mtu);
         return true;
     }

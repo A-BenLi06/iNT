@@ -654,3 +654,15 @@ Windows x64 加 iOS 27.3 实测两个普通线程同时运行并经 ulock 等待
 Windows x64 配 iOS 27.3 的 16 组网络测试全部通过。原版 URLSession 自行请求 127.0.0.1、::1 和 localhost，校验 HTTP 状态与 JSON。另验证 HTTP 302 切换端口和主机名后读完分块响应，以及拒绝连接时的 SO_ERROR 61 与 NSURLErrorDomain 回调。本机观察到框架错误 -1005。原版 ioswine NetProbe 的 URLSession 与直接 CFStream 均收到 HTTP 200，独立 nw_connection 进入 ready。原版下载测试从 localhost 收齐 1048593 字节。未验证通用 DNS、HTTPS、公网或联网书源。
 
 ./build.ps1 -Test -Arm64 -Library 构建成功，生成两个桌面应用库。无固件 Python 测试通过 111 项，隔离窗口站不可用导致 Win32 系统剪贴板跳过，内存及快捷键测试通过。42 项固件回归均通过，包含将样例安装为 IPA 后走 localhost。另测框架、原子写入、偏好设置、SQLite 共 7 项，最小化还原关窗，以及 Aidoku v0.9-4 全新安装、切换标签和重启保留设置，均通过。重新构建 WSM，2 项 Rust 测试和 13 项 Mach-O 对照通过。双架构验证包共 32 个文件，核对许可、CRC 和解压后的二进制，在 x64 离线复跑 10 项执行检查和 9 组网络测试。Windows ARM64 已交叉编译并核对 PE，尚未真机运行。
+
+## 2026-12-18 05:38:24 UTC+08:00
+
+### 让原版 libSystem 和 URLSession 通过 Windows 异步解析名称，验证 TLS 握手
+
+复用 ioswine 6abc931e 的 dnssd.c、necp.c 和 kevent.c。只有显式选择 client 的普通查询才会进入 GetAddrInfoExW，回环模式的 localhost 和 .localhost 子域名在进程内应答。按完整 8 字节请求标识将地址组交回原连接，处理逐项取消、关闭、超时、重复地址和状态套接字。限制同时在途的 Windows 查询为 32 项，遇到无法满足的接口或费用策略时不发出查询。Winsock 未提供原始 TTL，返回值暂用 60 秒。未解析端点先查 Windows 默认路由，实际连接仍按目标 IP 判断。用 251 字节的 .localhost 名称验证 iOS 27.3 的 255 字节端点截断和完整域名字段。
+
+单有 DNS-SD 还不能运行 getaddrinfo。实测 libinfo 在 kqueue 调用失败后直接结束，因此新增经典 kevent 和 kevent64 的套接字读写与用户事件，和工作队列分开。等待时让出虚拟 CPU，处理超时、重复描述符和原编号复用。Windows x64 上用本机计算机名核对原版 getaddrinfo 和直接 DNS-SD 的 A 记录，回环模式对同一名称返回无记录。独立运行 ioswine NetProbe，向本机名称的未监听端口发起连接，观察到 IPv4 与 IPv6 的尝试及预期的 SO_ERROR 61。未请求外部 HTTP 站点，未验证公网 DNS 或联网书源。
+
+新增 tests/tls.py，复用 ioswine 的 https_fixture.py。用临时测试根和叶证书验证宿主受信任、未知根和错误名称三种情况，不改动系统信任库。iOS 27.3 的原版 URLSession 对 localhost 和 127.0.0.1 都发出 ClientHello，SNI 分别为 localhost 和空，随后收到 -1202，未完成 TLS。另用 NetProbe 的 trust-default、trust-ca 和 trust-wrong-name 离线对照，三种均记录三次未命中的 com.apple.trustd 查找和 -26276。尚缺信任评估服务，不能据拒绝结果认定证书判断正确。
+
+./build.ps1 -Test -Arm64 -Library 成功，生成 x64 和 ARM64 桌面应用库。无固件 Python 测试通过 113 项，隔离窗口站不可用导致 Win32 系统剪贴板测试跳过，内存和快捷键测试通过。带固件的 19 组网络、2 组 TLS、42 项固件回归、框架及持久化等 7 项、最小化还原关窗、Aidoku v0.9-4 全新安装切换标签及重启保留设置均通过。增加 TLS 分支后重新编译 URLSession 客体，并复测网络、安装后请求及证书拒绝。WSM 通过 2 项 Rust 和 13 项 Mach-O 双后端对照。重新打包 33 个文件并校验许可、CRC、二进制哈希，解压后在 x64 离线运行 10 项执行检查和 11 组网络测试通过。Windows ARM64 仅交叉编译及 PE 检查。

@@ -58,6 +58,8 @@ __attribute__((objc_root_class))
 @end
 
 static int checkResponse(NSData *data, NSURLResponse *response, NSError *error) {
+    if (error && [[error domain] isEqual:@"NSURLErrorDomain"] && [error code] == -1202)
+        return 10; // NSURLErrorServerCertificateUntrusted
     // A refused nonblocking connect may surface as CannotConnectToHost or
     // NetworkConnectionLost. The host test checks the underlying SO_ERROR.
     if (error && [[error domain] isEqual:@"NSURLErrorDomain"] &&
@@ -89,6 +91,8 @@ int main(int argc, char **argv) {
         if (host[0] == '4' && !host[1]) format = @"http://127.0.0.1:%u/fixture.json";
         else if (host[0] == '6' && !host[1]) format = @"http://[::1]:%u/fixture.json";
         else if (!__builtin_strcmp(host, "localhost")) format = @"http://localhost:%u/fixture.json";
+        else if (!__builtin_strcmp(host, "tls")) format = @"https://localhost:%u/fixture.json";
+        else if (!__builtin_strcmp(host, "tls4")) format = @"https://127.0.0.1:%u/fixture.json";
         else return 1;
         NSURL *url = [NSURL URLWithString:[NSString stringWithFormat:format, port]];
         NSURLSessionConfiguration *config = [NSURLSessionConfiguration ephemeralSessionConfiguration];

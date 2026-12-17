@@ -86,7 +86,7 @@ def package():
     files = [X64, TRANSLATED, NATIVE, Path(__file__).resolve(), ROOT / "tests/arm64e.py",
              BUILD / "pac-template", BUILD / "libadd.dylib",
              ROOT / "tests/network.py", BUILD / "internet", BUILD / "netcheck", BUILD / "socketpair",
-             BUILD / "necp", BUILD / "dnssd",
+             BUILD / "necp", BUILD / "dnssd", BUILD / "kqread",
              ROOT / "tools/ipa.py", ROOT / "third_party/idroid/scripts/ipa_preflight.py"]
     files.extend(BUILD / guest for guest, _, _ in TRANSLATED_CASES)
     for project in ("idroid", "ioswine", "x86sim"):

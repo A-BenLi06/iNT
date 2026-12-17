@@ -5,5 +5,5 @@ install-name: '/usr/lib/libSystem.B.dylib'
 exports:
   - targets: [ arm64-ios ]
     symbols: [ _getifaddrs, _freeifaddrs, _if_nametoindex, _if_indextoname,
-               _getaddrinfo, _freeaddrinfo, _strcmp, _memcmp, _write ]
+               _getaddrinfo, _freeaddrinfo, _inet_pton, _strcmp, _memcmp, _write ]
 ...

@@ -23,6 +23,7 @@ extern unsigned if_nametoindex(const char *);
 extern char *if_indextoname(unsigned, char *);
 extern int getaddrinfo(const char *, const char *, const struct addrinfo *, struct addrinfo **);
 extern void freeaddrinfo(struct addrinfo *);
+extern int inet_pton(int, const char *, void *);
 extern int strcmp(const char *, const char *);
 extern int memcmp(const void *, const void *, unsigned long);
 extern long write(int, const void *, unsigned long);
@@ -81,7 +82,7 @@ static int check_localhost(const struct addrinfo *list) {
     return ipv4 && ipv6 ? 0 : 20;
 }
 
-int main(void) {
+int main(int argc, char **argv) {
     struct ifaddrs *list = 0;
     if (getifaddrs(&list) || !list) return 1;
     int result = check(list);
@@ -98,6 +99,21 @@ int main(void) {
     result = check_localhost(answers);
     freeaddrinfo(answers);
     if (result) return result;
+    if (argc == 3) {
+        // Resolve an additional name through the unmodified libinfo client.
+        unsigned char ip[4];
+        if (inet_pton(AF_INET, argv[2], ip) != 1) return 21;
+        answers = 0;
+        const struct addrinfo v4 = {.family = AF_INET, .socktype = SOCK_STREAM};
+        if (getaddrinfo(argv[1], "80", &v4, &answers) || !answers) return 22;
+        int found = 0;
+        for (const struct addrinfo *item = answers; item; item = item->next) {
+            if (item->family == AF_INET && item->addr && item->length == 16 &&
+                item->addr[3] == 80 && !memcmp(item->addr + 4, ip, 4)) found = 1;
+        }
+        freeaddrinfo(answers);
+        if (!found) return 23;
+    }
     static const char ok[] = "interfaces ok\n";
     return write(1, ok, sizeof ok - 1) == sizeof ok - 1 ? 0 : 13;
 }

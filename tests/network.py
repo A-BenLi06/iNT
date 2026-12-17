@@ -1,4 +1,4 @@
-"""Loopback only. Exercise Darwin TCP from actual ARM64 Mach-O binaries."""
+"""Local TCP fixtures and machine-name lookups from ARM64 Mach-O binaries."""
 import argparse
 from contextlib import contextmanager, ExitStack
 from pathlib import Path
@@ -23,12 +23,12 @@ RESPONSE = b"HTTP/1.0 200 OK\r\nConnection: close\r\nContent-Length: 13\r\n\r\ni
 
 
 @contextmanager
-def server(request, reply, ipv6=False, *, session=False, named=False):
+def server(request, reply, ipv6=False, *, session=False, hostname=None):
     with ExitStack() as stack:
         listener = stack.enter_context(socket.socket(socket.AF_INET6 if ipv6 else socket.AF_INET))
         listener.bind(("::1" if ipv6 else "127.0.0.1", 0))
         listeners = [listener]
-        if named:  # Let Apple's resolver and address selection choose the family.
+        if hostname:  # Let Apple's resolver and address selection choose the family.
             other = stack.enter_context(socket.socket(socket.AF_INET6))
             other.bind(("::1", listener.getsockname()[1]))
             listeners.append(other)
@@ -41,7 +41,7 @@ def server(request, reply, ipv6=False, *, session=False, named=False):
         def matches():
             if not session:
                 return received == request
-            host = "localhost" if named else "[::1]" if ipv6 else "127.0.0.1"
+            host = hostname or ("[::1]" if ipv6 else "127.0.0.1")
             authority = f"host: {host}:{listener.getsockname()[1]}".encode()
             return (received.startswith(request) and received.endswith(b"\r\n\r\n") and
                     authority in received.lower().split(b"\r\n"))
@@ -96,7 +96,7 @@ def json_server(*, session=False, ipv6=False, named=False):
              b"Content-Length: %d\r\n\r\n" % len(body)) + body
     if session:
         request = b"GET /fixture.json HTTP/1.1\r\n"
-    return server(request, reply, ipv6, session=session, named=named)
+    return server(request, reply, ipv6, session=session, hostname="localhost" if named else None)
 
 
 class Network(unittest.TestCase):
@@ -125,14 +125,57 @@ class Network(unittest.TestCase):
         p = self.guest("socketpair")
         self.assertEqual(p.stdout, b"socketpair ok\n")
 
+    def test_classic_kqueue(self):
+        p = self.guest("kqread")
+        self.assertEqual(p.stdout, b"kqread ok\n")
+        self.assertIn(b"kevent[363]", p.stderr)
+        self.assertIn(b"kevent64[369]", p.stderr)
+
     def test_network_policy(self):
         p = self.guest("necp")
         self.assertEqual(p.stdout, b"necp ok\n")
 
     def test_local_dns_service(self):
-        p = self.guest("dnssd")
+        for args in ([], ["fixture.deep.localhost.", "127.0.0.1"], ["--blocked", "remote.example"]):
+            with self.subTest(args=args):
+                p = self.guest("dnssd", *args)
+                self.assertEqual(p.stdout, b"dnssd ok\n")
+                self.assertIn(b"/var/run/mDNSResponder", p.stderr)
+                self.assertNotIn(b"dns=windows", p.stderr)
+
+    def machine_name(self):
+        # No public DNS dependency. Compare the local computer's A records
+        # with Windows and never connect to the returned addresses.
+        name = socket.gethostname()
+        if not re.fullmatch(r"[a-zA-Z0-9_-]+", name) or name.lower() == "localhost":
+            self.skipTest("requires a non-localhost computer name in ASCII")
+        try:
+            local = socket.getaddrinfo(name, None, socket.AF_INET, socket.SOCK_STREAM)
+        except socket.gaierror:
+            self.skipTest("no IPv4 address for this computer name")
+        return name, local[0][4][0]
+
+    def test_windows_dns_service(self):
+        p = self.guest("dnssd", *self.machine_name(), mode="client")
         self.assertEqual(p.stdout, b"dnssd ok\n")
-        self.assertIn(b"/var/run/mDNSResponder", p.stderr)
+        self.assertIn(b"dns=windows op=15 families=1", p.stderr)
+        self.assertIn(b"dns=windows op=8 families=1", p.stderr)
+        self.assertGreaterEqual(p.stderr.count(b"dns=complete"), 2)
+        self.assertNotIn(b"connectx[447]", p.stderr)
+
+    def test_libsystem_dns(self):
+        if not SYSROOT:
+            self.skipTest("requires --sysroot")
+        name, addr = self.machine_name()
+        p = self.guest("interfaces", name, addr, mode="client", system=True)
+        self.assertEqual(p.stdout, b"interfaces ok\n")
+        self.assertIn(b"kevent[363]", p.stderr)
+        self.assertIn(b"dns=windows op=8", p.stderr)
+        self.assertRegex(p.stderr, rb"dns=complete count=[1-9]\d* error=0")
+        self.assertNotIn(b"connectx[447]", p.stderr)
+        blocked = self.guest("interfaces", name, addr, system=True, code=22)
+        self.assertNotIn(b"dns=windows", blocked.stderr)
+        self.assertIn(b"/var/run/mDNSResponder", blocked.stderr)
 
     def test_client_route(self):
         p = self.guest("necp", "route", mode="client")
@@ -185,14 +228,22 @@ class Network(unittest.TestCase):
         response = (b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n"
                     b"Transfer-Encoding: chunked\r\n\r\n" +
                     b"".join(b"%x\r\n" % len(c) + c + b"\r\n" for c in chunks) + b"0\r\n\r\n")
-        with server(request, response, session=True, named=True) as target:
-            redirect = (b"HTTP/1.1 302 Found\r\nConnection: close\r\nContent-Length: 0\r\n"
-                        b"Location: http://localhost:%s/fixture.json\r\n\r\n" % target.encode())
-            with server(request, redirect, session=True) as source:
-                p = self.guest("urlsession", source, system=True)
-                self.assertEqual(p.stdout, b"urlsession ok\n")
-                self.assertGreaterEqual(p.stderr.count(b"connectx[447]"), 2)
-                self.assertIn(b"/var/run/mDNSResponder", p.stderr)
+        # At 251 bytes the endpoint is truncated, but the domain TLV has
+        # the whole name. Only the complete name identifies the suffix.
+        long_name = ".".join(["a" * 60] * 3 + ["b" * 58, "localhost"])
+        for name in ("localhost", long_name):
+            with self.subTest(length=len(name)), server(request, response, session=True, hostname=name) as target:
+                redirect = (b"HTTP/1.1 302 Found\r\nConnection: close\r\nContent-Length: 0\r\n"
+                            b"Location: http://%s:%s/fixture.json\r\n\r\n" % (name.encode(), target.encode()))
+                with server(request, redirect, session=True) as source:
+                    p = self.guest("urlsession", source, system=True)
+                    self.assertEqual(p.stdout, b"urlsession ok\n")
+                    self.assertGreaterEqual(p.stderr.count(b"connectx[447]"), 2)
+                    self.assertIn(b"/var/run/mDNSResponder", p.stderr)
+                    self.assertNotIn(b"dns=windows", p.stderr)
+                    if name == long_name:
+                        self.assertIn(b"tlv=201/255 af=0", p.stderr)
+                        self.assertIn(b"tlv=3/252", p.stderr)
 
     def test_preconnected_stream(self):
         if not SYSROOT:
