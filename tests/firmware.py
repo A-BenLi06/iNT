@@ -19,7 +19,7 @@ from ld64 import linker
 from taplamp import SOURCE, ZIG, check_image
 
 
-def build_scroll_probe(folder, sample="scroll"):
+def build_scene_probe(folder, sample):
     # Reuse ControlProbe's scene manifest and the SDK-free ioswine declarations.
     # Keep the probe and all build products private to this test.
     name = sample.capitalize() + "Probe"
@@ -32,6 +32,8 @@ def build_scroll_probe(folder, sample="scroll"):
     guest = ROOT / "tests/guest"
     shared = SOURCE / "TapLamp"
     frameworks = [ROOT / "tests/system/Foundation.tbd"] if sample == "page" else []
+    if sample == "webkit":
+        frameworks.append(ROOT / "tests/system/WebKit.tbd")
     subprocess.run([ZIG, "clang", "-target", "arm64-apple-ios17.0", "-ffreestanding", "-nostdlib",
                     "-fno-stack-protector", "-fblocks", "-O2", "-fobjc-arc", "-c", guest / f"{sample}.m",
                     "-o", obj], check=True)
@@ -258,10 +260,24 @@ class Firmware(unittest.TestCase):
             for actual, offset in zip(times, (0, 35, 70, 280, 315, 350)):
                 self.assertAlmostEqual((actual - times[0]) * 1000, offset, delta=.002)
 
+    def test_webkit_agent(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            exe, identifier = build_scene_probe(folder, "webkit")
+            runtime = folder / "Runtime"
+            runtime.mkdir()
+            launcher.stage_uikit(exe.parent, runtime)
+            p = subprocess.run([HOST, "--sysroot", SYSROOT, "--home", launcher.prepare_data(folder),
+                                "--uikit-runtime", runtime, "--bundle-id", identifier,
+                                "--display", "360x480", "--frame", folder / "page.bmp", "--wait-frames", "3",
+                                "--instruction-limit", "5000000000", "--timeout-ms", "150000", exe],
+                               capture_output=True, timeout=170)
+            self.assertEqual(p.returncode, 42, (p.stdout, p.stderr[-1000:]))
+
     def scroll_paging(self, sample, swipes, color):
         with tempfile.TemporaryDirectory() as tmp:
             folder = Path(tmp)
-            exe, identifier = build_scroll_probe(folder, sample)
+            exe, identifier = build_scene_probe(folder, sample)
             runtime, frame = folder / "Runtime", folder / "page.bmp"
             runtime.mkdir()
             launcher.stage_uikit(exe.parent, runtime)
