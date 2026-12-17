@@ -31,6 +31,7 @@ struct Mounts {
     Display display;
     Present present;
     PollPointer pollPointer;
+    bool interactive = false;
     uint64_t instructionLimit = 0;
     uint32_t timeoutMs = 0;
 

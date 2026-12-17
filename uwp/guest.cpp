@@ -37,6 +37,7 @@ int launch(const std::wstring& installed, const std::wstring& local,
         // more guest execution than a short Foundation client.
         paths.timeoutMs = 180000;
         paths.instructionLimit = 400'000'000;
+        paths.interactive = true;
         prepareSystem(image, file, paths);
     } else {
         BundleLinker{}.resolve(path, image, file);

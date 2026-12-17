@@ -1,4 +1,5 @@
 #include "process.hpp"
+#include "interactive.hpp"
 #include <unicorn/unicorn.h>
 #include <exception>
 #include <chrono>
@@ -99,6 +100,7 @@ class Engine final : public Memory {
     uint64_t remainingInstructions = 100'000'000;
     std::chrono::steady_clock::time_point deadline;
     uint32_t blocksUntilClockCheck = 0;
+    InteractiveBudget interactive;
     // A single emulated CPU shares the address space and the process budget.
     // Save and restore contexts only outside Unicorn's execution callbacks.
     struct Context {
@@ -153,7 +155,9 @@ class Engine final : public Memory {
             if (!ready.empty()) return resume(next);
             if (next == Clock::time_point::max()) throw std::runtime_error("no runnable guest threads");
             if (next >= deadline) throw std::runtime_error("guest wait exceeds execution budget");
+            auto before = Clock::now();
             std::this_thread::sleep_until(next);
+            if (next > before) interactive.idle(before, Clock::now(), deadline, remainingInstructions);
             next = collect();
         }
         current = idle.front();
@@ -399,7 +403,19 @@ public:
             check(uc_hook_add(uc, &fill, UC_HOOK_TLB_FILL, reinterpret_cast<void*>(onFill),
                               this, 1, 0));
         }
-        process.load(image, file, args, paths);
+        auto mounts = paths;
+        if (paths.interactive && paths.present && paths.pollPointer) {
+            mounts.present = [this, present = paths.present](Frame frame) {
+                present(std::move(frame));
+                interactive.submitted();
+            };
+            mounts.pollPointer = [this, poll = paths.pollPointer] {
+                auto event = poll();
+                interactive.polled(!event);
+                return event;
+            };
+        }
+        process.load(image, file, args, mounts);
         uc_hook hook;
         check(uc_hook_add(uc, &hook, UC_HOOK_INTR, reinterpret_cast<void*>(onInterrupt), this, 1, 0));
         using namespace std::chrono;
@@ -411,6 +427,7 @@ public:
         auto duration = paths.timeoutMs ? milliseconds(paths.timeoutMs) : seconds(system ? 15 : 5);
         deadline = steady_clock::now() + duration;
         if (paths.instructionLimit) remainingInstructions = paths.instructionLimit;
+        interactive.configure(duration, remainingInstructions);
         for (size_t i = 0; i <= image.initializers.size(); ++i) {
             set(UC_ARM64_REG_SP, process.sp);
             if (!image.viaDyld) {

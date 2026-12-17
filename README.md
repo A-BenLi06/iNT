@@ -4,17 +4,21 @@
 
 ## 从开始菜单启动 UIKit 应用
 
-Windows 10 x64 已实测「iUWP · UIKit」。自有 ARM64 IPA 进入 iOS 27.3 的 `UIApplicationMain`，与 FrontBoard 建立前台场景，收到启动回调后创建 `UIWindow` 和根控制器。窗口调用 `makeKeyAndVisible`，应用收到 `applicationDidBecomeActive:` 后提交画面。UWP 按启动时的客户区尺寸显示这张图。首次运行可能需要约两分钟。
+Windows 10 x64 已实测「iUWP · UIKit」。打开后用鼠标左键点任意柱条，选中时变成橙色，再点一次还原。按住并拖动可以预览，松开时以落点为准。关闭窗口再打开，选中状态仍在。数据保存在该应用独享的 `LocalState/Data/bars`。
+
+自有 ARM64 IPA 进入 iOS 27.3 的 `UIApplicationMain`，与 FrontBoard 建立前台场景，收到启动回调后创建 `UIWindow` 和根控制器。窗口调用 `makeKeyAndVisible`，应用收到 `applicationDidBecomeActive:` 后提交画面。窗口调整大小时，UWP 等比缩放启动时生成的画布。命令行测试的 320 × 480 首帧在本机约需 13 秒。
 
 按下文准备本地系统目录，再用 PowerShell 7 执行以下命令。
 
 ```powershell
 ./build.ps1 -Test -Sysroot .cache/sysroot
-./uwp/build.ps1 -Ipa build/uikit.ipa -GuestArguments '--snapshot'
+./uwp/build.ps1 -Ipa build/uikit.ipa
 ./uwp/deploy.ps1 -Sysroot .cache/sysroot
 ```
 
-`--snapshot` 是样例自己的参数。收到首帧后客体退出，窗口保留画面。此版本没有触摸交互。完整启动测试的位图位于 `build/window.bmp`，与下面的独立视图测试分别生成。
+以上命令用于首次部署。更新时在构建命令中指定更高的 `-Version`，关闭旧窗口，执行 `./uwp/deploy.ps1` 沿用已有系统目录。开发包注册后须保留对应的 `build/iUWP.*` 目录。
+
+示例在 ARM64 主循环中读取输入，用 IOKit 构建手指事件，通过 UIKit 的 `hitTest:withEvent:` 选取视图，再由 `UIApplication sendEvent:` 投递。应用视图的 `touchesBegan:withEvent:`、`touchesMoved:withEvent:`、`touchesEnded:withEvent:` 和 `touchesCancelled:withEvent:` 回调处理选择。屏幕传输和输入需要应用链接项目的桥接代码。触摸构造使用此版 UIKit 的私有接口，只支持单指，尚未接通系统级输入队列或未适配的第三方 IPA。
 
 ## 在 UWP 中显示 UIKit 视图
 
@@ -139,7 +143,7 @@ $resources = 'System/Library/PrivateFrameworks/CoreEmoji.framework'
 
 Windows 宿主预先分配应用的 HOME，客体以 `/Data` 访问。没有启动 Apple 的 launchd、MobileContainerManager 或其他系统守护进程。已支持部分 Mach 时钟、信号量、voucher、线程注册及内存接口。只读挂载中的文件支持只读 `MAP_SHARED`，包括 CoreEmoji 的位图资源。尚不支持写回共享映射。同进程 Mach 消息支持向量、辅助数据、一次性回复权、阻塞接收和内联端口描述符，可传递接收权和普通发送权。已覆盖无发送者、端口销毁、死亡名称、队列恢复可写和未用发送一次权的通知。应用间消息外部缓冲区、跨进程转移和完整 XPC 服务仍待实现。
 
-UWP 启动客体时，使用当前窗口的逻辑尺寸和像素比例提供主屏信息。命令行可用 `--display 390x844@3` 指定宽、高及缩放比例，省略 `@比例` 时为 1，不传 `--display` 时无屏幕。测试程序 `build/display` 通过 iOS 27.3 的 BackBoardServices 客户端发起 XPC 查询。启用屏幕后，QuartzCore 还能查询渲染服务管理的显示器列表。目前没有接入合成器，列表为空。`build/cas` 验证接收缓冲区过小时可以重试，每份列表有独立的客体内存，释放后不能再读取。尚无图层合成或触摸输入。
+UWP 启动客体时，使用当前窗口的逻辑尺寸和像素比例提供主屏信息。命令行可用 `--display 390x844@3` 指定宽、高及缩放比例，省略 `@比例` 时为 1，不传 `--display` 时无屏幕。测试程序 `build/display` 通过 iOS 27.3 的 BackBoardServices 客户端发起 XPC 查询。启用屏幕后，QuartzCore 还能查询渲染服务管理的显示器列表。目前没有接入合成器，列表为空。`build/cas` 验证接收缓冲区过小时可以重试，每份列表有独立的客体内存，释放后不能再读取。
 
 同一程序带 `views` 参数时，用 `UIView` 创建父视图和圆角子视图，完成布局后通过 `CALayer renderInContext:` 离屏绘制图层树。测试检查子视图的覆盖范围、圆角和背景，保存为 `build/views.png`。
 
@@ -152,9 +156,12 @@ BackBoard 的 HID 服务使用独立的连接，能接受事件投递管理器�
 ```powershell
 .venv/Scripts/python tools/ipa.py --library .cache/probes install build/uikit.ipa
 .venv/Scripts/python tools/ipa.py --library .cache/probes run --sysroot .cache/sysroot --display 320x480@1 --frame build/window.bmp --timeout-ms 180000 --instruction-limit 400000000 org.iuwp.uikit --snapshot
+.venv/Scripts/python tools/ipa.py --library .cache/probes run --sysroot .cache/sysroot --display 320x480@1 --frame build/tapped.bmp --tap 0.4,0.5 --timeout-ms 180000 --instruction-limit 400000000 org.iuwp.uikit --until-tap
 ```
 
-x64 命令行可通过 `--timeout-ms` 和 `--instruction-limit` 分别指定总时限和指令数。示例给 UIKit 留出 180 秒和 4 亿条指令。UWP 加载系统库时也使用这一上限。打包时可用 `-GuestArguments` 传入测试程序自己的参数，例如 `-GuestArguments '--snapshot'`。
+`--snapshot` 在提交第一帧后退出。`--until-tap` 等到视图收到抬起事件并提交变化后的画面再退出。上例会切换第三根柱条。固件测试使用临时应用目录，依次检查初始图、回调顺序、变化区域和重启后的完整位图。两次截图保留在 `build/window.bmp` 和 `build/tapped.bmp`。
+
+x64 命令行可通过 `--timeout-ms` 和 `--instruction-limit` 分别指定总时限和指令数。示例给 UIKit 留出 180 秒和 4 亿条指令。命令行始终使用总额度。UWP 加载系统库时也从这一额度开始。交互窗口提交首帧后，如果输入队列为空且所有客体线程都在等待，宿主按实际休眠时间补充执行时间和指令数，最多恢复到初始额度。打包时可用 `-GuestArguments` 传入测试程序自己的参数，例如 `-GuestArguments '--snapshot'`。
 
 使用 `./build.ps1 -Test -Arm64` 可额外交叉编译实验性的 `build/iuwp-arm64.exe`。在 Windows ARM64 上可将该文件、`hello`、`memory`、`machvm` 和 `ports` 放在 `build` 目录，执行 `python tests/arm64.py` 验证。脚本在 x64 上只检查 PE 类型。原生后端参考 [Megler 的 ARM64 异常分派](https://github.com/Computershik73/megler-w10m/blob/ad2bdf224ae2675acd364f791052a5f4926804bd/core/src/arm64/mg_patch_arm64.c)，仅用于本项目以 `-mno-red-zone` 构建的可信测试客体，共用宿主地址空间，不具备隔离或指令限额。
 

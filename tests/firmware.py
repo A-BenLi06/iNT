@@ -9,7 +9,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from PIL import Image
+from PIL import Image, ImageChops
 
 from ipa import BUILD, ROOT, package
 
@@ -24,18 +24,25 @@ class Firmware(unittest.TestCase):
                          b"UIApplicationDelegate didFinishLaunching\n"
                          b"UIWindow makeKeyAndVisible returned\n"
                          b"UIApplicationDelegate didBecomeActive\n"
-                         b"UIWindow frame submitted\n", "--snapshot")
+                         b"UIWindow frame submitted\n", "--snapshot", check_tap=True)
 
-    def check_frame(self, sample, display, size, output, expected_output, *args):
+    def check_frame(self, sample, display, size, output, expected_output, *args, check_tap=False):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "frame.bmp"
             cli = [sys.executable, ROOT / "tools/ipa.py", "--library", Path(tmp) / "apps"]
             subprocess.run([*cli, "install", BUILD / f"{sample}.ipa"], capture_output=True, check=True)
-            p = subprocess.run([*cli, "run", "--sysroot", SYSROOT, "--timeout-ms", "180000",
-                                "--instruction-limit", "400000000", "--display", display,
-                                "--frame", path, f"org.iuwp.{sample}", *args],
-                               capture_output=True, timeout=190)
-            self.assertEqual((p.returncode, p.stdout, p.stderr), (0, expected_output, b""))
+            def run(*guest, tap=None):
+                path.unlink(missing_ok=True)
+                options = ["--tap", tap] if tap else []
+                p = subprocess.run([*cli, "run", "--sysroot", SYSROOT, "--timeout-ms", "180000",
+                                    "--instruction-limit", "400000000", "--display", display,
+                                    "--frame", path, *options, f"org.iuwp.{sample}", *guest],
+                                   capture_output=True, timeout=190)
+                callbacks = b"UIView touchesBegan\nUIView touchesEnded\n" if tap else b""
+                self.assertEqual((p.returncode, p.stdout, p.stderr), (0, expected_output + callbacks, b""))
+                return path.read_bytes()
+
+            initial = run(*args)
             with Image.open(path, formats=["BMP"]) as image:
                 self.assertEqual(image.size, size)
                 side = min(size)
@@ -51,7 +58,16 @@ class Firmware(unittest.TestCase):
                     height = sum(image.getpixel((x, y)) != background for y in range(image.height))
                     self.assertAlmostEqual(height, side * fraction, delta=2)
                     self.assertEqual(image.getpixel((x + round(.04 * side), center_y)), background)
-            (BUILD / output).write_bytes(path.read_bytes())
+            (BUILD / output).write_bytes(initial)
+            if check_tap:
+                # Tap the tallest bar. Only that bar should change, and its
+                # new color should survive an independent second launch.
+                selected = run("--until-tap", tap="0.4,0.5")
+                with Image.open(io.BytesIO(initial)) as before, Image.open(io.BytesIO(selected)) as after:
+                    self.assertEqual(after.getpixel((128, 240)), (255, 173, 20))
+                    self.assertEqual(ImageChops.difference(before, after).getbbox(), (118, 156, 138, 324))
+                self.assertEqual(run(*args), selected)
+                (BUILD / "tapped.bmp").write_bytes(selected)
 
     def test_frame_transport(self):
         runner = [BUILD / "iuwp.exe", "--sysroot", SYSROOT, "--display", "320x480"]

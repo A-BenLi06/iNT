@@ -11,7 +11,7 @@ int main(void) {
         CGRect bounds = {0, 0, width, height};
         UIView *canvas = [[UIView alloc] initWithFrame:bounds];
         if (!canvas) return 2;
-        pattern(canvas, bounds);
+        pattern(canvas, bounds, 0);
         int status = iuwp_present_view(canvas, scale);
         [canvas release];
         return status ? 3 : 0;

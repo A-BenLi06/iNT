@@ -61,7 +61,9 @@ if __name__ == "__main__":
     subprocess.run([*link, "-o", "build/display", "-e", "_main", "build/display.o",
                     "tests/system/libSystem.tbd", "tests/system/BackBoardServices.tbd"], cwd=ROOT, check=True)
     display = ["build/snapshot.o", "build/submit.o", "tests/system/UIKit.tbd", "tests/system/CoreGraphics.tbd"]
-    for sample, frameworks in (("foundation", []), ("bundle", []), ("uikit", display),
+    window = [*display, "build/touch.o", "tests/system/CoreFoundation.tbd",
+              "tests/system/IOKit.tbd", "tests/system/BackBoardServices.tbd"]
+    for sample, frameworks in (("foundation", []), ("bundle", []), ("uikit", window),
                                ("views", [*display, "tests/system/BackBoardServices.tbd"]),
                                ("offscreen", ["tests/system/UIKit.tbd"])):
         subprocess.run([*link, "-o", f"build/{sample}", "-e", "_main", f"build/{sample}.o",
