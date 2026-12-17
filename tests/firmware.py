@@ -342,6 +342,14 @@ class Firmware(unittest.TestCase):
             packet.write_bytes(p.stdout)
             subprocess.run([BUILD / "scene.exe", packet], check=True, timeout=10)
 
+    def test_system_symbol(self):
+        assets = SYSROOT / "System/Library/PrivateFrameworks/SFSymbols.framework/CoreGlyphs.bundle/Assets.car"
+        self.assertTrue(assets.is_file(), "extract the SFSymbols resources from tools/firmware/uikit.paths")
+        p = subprocess.run([HOST, "--sysroot", SYSROOT, "--timeout-ms", "60000",
+                            "--display", "390x844@3", BUILD / "symbol"],
+                           capture_output=True, timeout=70)
+        self.assertEqual((p.returncode, p.stdout, p.stderr), (0, b"system symbol ok\n", b""))
+
     def offscreen(self, *args):
         p = subprocess.run([HOST, "--sysroot", SYSROOT, "--timeout-ms", "60000",
                             "--display", "390x844@3", BUILD / "offscreen", *args],

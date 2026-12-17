@@ -92,6 +92,7 @@ if __name__ == "__main__":
               "tests/system/IOKit.tbd", "tests/system/BackBoardServices.tbd"]
     for sample, frameworks in (("foundation", []), ("bundle", []), ("persistence", []), ("uikit", window),
                                ("views", [*display, "tests/system/BackBoardServices.tbd"]),
+                               ("symbol", ["tests/system/UIKit.tbd"]),
                                ("offscreen", ["tests/system/UIKit.tbd"])):
         subprocess.run([*link, "-o", f"build/{sample}", "-e", "_main", f"build/{sample}.o",
                         "tests/system/libSystem.tbd", "tests/system/objc.tbd", "tests/system/Foundation.tbd",

@@ -426,3 +426,7 @@ Windows 10 x64 实测从 build/EditProbe.lnk 启动，Windows 拼音输入“你
 ## 2026-12-18 00:40:11 UTC+08:00
 
 复用 Unicorn uc_mem_map_ptr 将 Windows 文件视图直接映射到客体 /Data，按 Windows 分配粒度向下对齐，再取需要的完整 16 KiB 页。用页级共享所有权保持文件关闭、局部解除后的剩余视图，限制不可执行、只读不可提权及文件尾界限。引入 ioswine 原版 SQLite 和链接声明，核对源文件哈希。Windows x64 上多视图写入、pread、关闭后可见性、解除和落盘均通过，iOS 27.3 两个 SQLite 连接验证 WAL 争用、回滚和提交，Python 重开核对记录和 quick_check 成功。原版 Aidoku v0.9-4 创建两个 Core Data 文件，分别 18 和 15 张表，均通过 quick_check。WSM 重建后 2 个 Rust 测试与 11 个直接执行程序对照通过，仍仅 Unicorn 使用共享文件视图。
+
+## 2026-12-18 00:43:43 UTC+08:00
+
+原版 Aidoku 在 SwiftUICore 获取 SFSCoreGlyphsBundle 时停止。通过 dyld 缓存和文件跟踪确认缺少 CoreGlyphs.bundle。将 SFSymbols.framework、CoreGlyphs、优先图标和元数据目录加入资源清单，按同版 iOS 27.3 镜像提取，仅保留在本机。参考 ioswine UIKitCTS 用系统 UIImage 验证有效和缺失符号。Windows x64 上原版 Aidoku v0.9-4 首次捕获书库、搜索框与五个标签，第二次启动点击设置后在 JavaScriptCore 请求永久映射时中止，尚未完成交互。双架构构建和应用库发布成功，基础 88 项、固件 28 项及新增符号 1 项、动态依赖 4 项、存档与 WAL 各 1 项通过，系统剪贴板隔离测试跳过。离线包解压复测通过，ARM64 仍仅交叉构建与 PE 核验。

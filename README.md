@@ -192,6 +192,13 @@ $dir = 'System/Library/Caches/com.apple.dyld'
 ./build/iuwp-firmware.exe -paths -out .cache/sysroot $ipsw usr/share/icu usr/share/langid/langid.inv System/Library/PrivateFrameworks/FontServices.framework/CorePrivate/PingFangUI.ttc System/Library/Fonts/CoreAddition/AppleColorEmoji-160px.ttc
 ```
 
+SwiftUI 和 UIKit 的系统图标需要同版 SF Symbols 资源。已准备旧目录时，可按新清单补齐。普通框架目录的提取只复制顶层文件，清单会分别列出图标包及元数据目录。
+
+```powershell
+$symbols = Get-Content ./tools/firmware/uikit.paths | Where-Object { $_ -like '*/SFSymbols.framework*' }
+./build/iuwp-firmware.exe -paths -out .cache/sysroot $ipsw @symbols
+```
+
 系统字体解析会逐层查询路径。宿主为 Darwin 的 `getattrlist` 提供名称、设备号、对象类型和标识，文件身份与 `stat64` 一致。当前只处理这组通用属性，尚未实现卷属性或扩展属性。
 
 `--sysroot` 把所选目录以只读方式提供给客体的绝对路径访问，应用包和数据目录仍单独挂载。路径中的 Windows 重解析点会被拒绝。只应选择可信的系统目录和开发应用。已在 Windows x64 上用 iOS 27.3 的原版 dyld、libSystem 和 libobjc 完成下列测试。
