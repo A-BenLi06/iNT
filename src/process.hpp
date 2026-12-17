@@ -12,6 +12,7 @@
 #include <array>
 #include <cstdio>
 #include <map>
+#include <set>
 #include <string>
 
 namespace iuwp {
@@ -62,8 +63,82 @@ class Process {
     struct ThreadState {
         uint64_t tsd = 0, qos = 0, stack = 0;
         uint32_t port = 0;
+        uint64_t workInterval = 0;
     };
     std::array<ThreadState, 33> threads{};
+    uint64_t nextInterval = 0x10000;
+    uint64_t nextInstance = 1;
+    std::set<uint64_t> liveInstances;
+
+    // XNU sys_work_interval.c and work_interval.h. Like ioswine workinterval.c,
+    // treat frame timing as advisory. Keep the owner and lifetime in the guest
+    // without changing the scheduling policy of the Windows thread.
+    Result workInterval(const Args& a) {
+        using namespace idroid::darwin;
+        constexpr uint32_t destroy = 2, notify = 3, create2 = 4;
+        constexpr uint32_t start = 6, update = 7, finish = 8;
+        constexpr uint32_t caClient = 0x30000000;
+        auto& owned = threads[current].workInterval;
+        switch (uint32_t(a[0])) {
+        case create2: {
+            struct Params { uint64_t id; uint32_t port, flags; } params{};
+            static_assert(sizeof(params) == 16);
+            if (a[1] || !a[2] || a[3] < sizeof(params)) return {EINVAL_, true};
+            if (!copyIn(a[2], &params, sizeof(params))) return {EFAULT_, true};
+            // UIKit's CA_CLIENT interval is task-unique and joined by its
+            // creator. A joinable interval would need a transferable port.
+            if (params.flags != caClient) return {ENOTSUP_, true};
+            for (const auto& t : threads)
+                if (t.workInterval) return {EALREADY_, true};
+            if (!accessible(a[2], sizeof(params), 2)) return {EFAULT_, true};
+            params.id = nextInterval++;
+            params.port = 0;
+            memory.write(a[2], &params, sizeof(params));
+            owned = params.id;
+            return {0};
+        }
+        case notify: {
+            struct Notification {
+                uint64_t start, finish, deadline, nextStart;
+                uint32_t flags, createFlags;
+            } note{};
+            static_assert(sizeof(note) == 40);
+            if (!a[1] || !a[2] || a[3] < sizeof(note)) return {EINVAL_, true};
+            if (!copyIn(a[2], &note, sizeof(note))) return {EFAULT_, true};
+            if (owned != a[1]) return {EINVAL_, true};
+            return {0};
+        }
+        case start: case update: case finish: {
+            // iOS 27.3 libsystem_kernel work_interval_instance_* uses a
+            // 96-byte block. Only write the new instance ID, retaining the
+            // caller's timing, complexity and private telemetry fields.
+            struct Instance { uint64_t interval, id, payload[10]; } instance{};
+            static_assert(sizeof(instance) == 96);
+            if (!a[1] || owned != a[1] || !a[2] || a[3] < sizeof(instance)) return {EINVAL_, true};
+            if (!copyIn(a[2], &instance, sizeof(instance))) return {EFAULT_, true};
+            if (instance.interval != owned) return {EINVAL_, true};
+            if (uint32_t(a[0]) == start) {
+                if (instance.id) return {EINVAL_, true};
+                if (!accessible(a[2], sizeof(instance), 2)) return {EFAULT_, true};
+                if (liveInstances.size() >= 16384) return {ENOMEM_, true};
+                instance.id = nextInstance++;
+                memory.write(a[2] + sizeof(uint64_t), &instance.id, sizeof(instance.id));
+                liveInstances.insert(instance.id);
+            } else {
+                auto it = liveInstances.find(instance.id);
+                if (it == liveInstances.end()) return {EINVAL_, true};
+                if (uint32_t(a[0]) == finish) liveInstances.erase(it);
+            }
+            return {0};
+        }
+        case destroy:
+            if (!a[1] || a[2] || owned != a[1]) return {EINVAL_, true};
+            liveInstances.clear();
+            owned = 0;
+            return {0};
+        default: return {ENOTSUP_, true};
+        }
+    }
     struct UniqueInfo {
         std::array<uint8_t, 16> uuid{};
         uint64_t unique = 0, parent = 0;
@@ -596,6 +671,35 @@ class Process {
             if (!writing && result.value) memory.write(addr + done, chunk, result.value);
             done += result.value;
             if (result.value < count) break;
+        }
+        return {done};
+    }
+
+    Result transferVector(uint64_t fd, uint64_t address, int32_t count, bool writing) {
+        using namespace idroid::darwin;
+        // XNU sys_generic.c and uio_calculateresid_user. Snapshot the entire
+        // ARM64 user_iovec array first: a read may overwrite a later entry.
+        struct IoVec { uint64_t base, length; };
+        if (count <= 0 || count > 1024) return {EINVAL_, true}; // UIO_MAXIOV
+        std::vector<IoVec> vectors(count);
+        if (!copyIn(address, vectors.data(), vectors.size() * sizeof(IoVec))) return {EFAULT_, true};
+        uint64_t total = 0;
+        for (auto& v : vectors) {
+            if (v.length > INT64_MAX - total) return {EINVAL_, true};
+            total += v.length;
+        }
+
+        uint64_t done = 0;
+        for (auto& v : vectors) {
+            // Reuse scalar descriptor, guard and memory checks. Do not touch
+            // the next buffer after EOF or a short transfer.
+            auto result = transfer(fd, v.base, v.length, writing);
+            if (result.error) {
+                if (done && (result.value == EINTR_ || result.value == EAGAIN_)) break;
+                return result;
+            }
+            done += result.value;
+            if (result.value < v.length) break;
         }
         return {done};
     }
@@ -1383,6 +1487,7 @@ public:
             return result;
         }
         case B_read: case B_read_nocancel: return transfer(a[0], a[1], a[2], false);
+        case B_readv: case B_readv_nocancel: return transferVector(a[0], a[1], int32_t(a[2]), false);
         case B_pread: case B_pread_nocancel: return transfer(a[0], a[1], a[2], false, &a[3]);
         case B_pwrite: case B_pwrite_nocancel: return transfer(a[0], a[1], a[2], true, &a[3]);
         case B_fsync: case B_fsync_nocancel: return files.sync(a[0]);
@@ -1392,6 +1497,7 @@ public:
         case B_getattrlistbulk: return pathAttributes(a[0], a[1], a[2], a[3], a[4], true);
         case B_fstat64: return statFile(a[0], a[1], false);
         case B_write: case B_write_nocancel: return transfer(a[0], a[1], a[2], true);
+        case B_writev: case B_writev_nocancel: return transferVector(a[0], a[1], int32_t(a[2]), true);
         case B_guarded_write_np: case B_guarded_pwrite_np: {
             uint64_t guard;
             if (!copyIn(a[1], &guard, sizeof guard)) return {EFAULT_, true};
@@ -1454,6 +1560,7 @@ public:
             if (!memory.hasThreadPointer()) return {ENOSYS_, true};
             if (!thread.size) return {EINVAL_, true};
             return work.syscall(*this, number, a, current);
+        case B_work_interval_ctl: return workInterval(a);
         case B_bsdthread_ctl:
             if (!thread.size) return {EINVAL_, true};
             switch (a[0]) {

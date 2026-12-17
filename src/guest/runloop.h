@@ -12,12 +12,14 @@ typedef struct {
     CFStringRef (*copyDescription)(const void *);
 } CFRunLoopTimerContext;
 extern const CFStringRef kCFRunLoopDefaultMode;
+extern const CFStringRef kCFRunLoopCommonModes;
 extern double CFAbsoluteTimeGetCurrent(void);
 extern CFRunLoopRef CFRunLoopGetCurrent(void);
 extern CFRunLoopRef CFRunLoopGetMain(void);
 extern CFRunLoopTimerRef CFRunLoopTimerCreate(CFAllocatorRef, double, double, unsigned long, long,
                                              void (*)(CFRunLoopTimerRef, void *), CFRunLoopTimerContext *);
 extern void CFRunLoopAddTimer(CFRunLoopRef, CFRunLoopTimerRef, CFStringRef);
+extern void CFRunLoopRemoveTimer(CFRunLoopRef, CFRunLoopTimerRef, CFStringRef);
 extern int CFRunLoopRunInMode(CFStringRef, double, unsigned char);
 extern void CFRunLoopStop(CFRunLoopRef);
 extern unsigned char CFRunLoopTimerIsValid(CFRunLoopTimerRef);

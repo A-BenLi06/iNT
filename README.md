@@ -37,7 +37,7 @@ Aidoku 默认关闭点按翻页。要在窗口里用鼠标点按翻页，可将�
 .venv/Scripts/python.exe tools/ipa.py --library $apps run --window --uikit --sysroot .cache/sysroot --display 390x844 app.aidoku.Aidoku -Reader.readingMode rtl -Reader.tapZones left-right -Reader.disableDoubleTap YES -Reader.animatePageTransitions NO
 ```
 
-阅读检查还在临时库中关闭隐身模式，以核对已读标记。尚未验证默认滑动手势、长篇连续阅读或中途退出后的进度恢复。列表封面是异步加载的，可能比书名晚几帧出现。当前详情页的 SwiftUI 封面仍可能显示占位图。
+阅读检查还在临时库中关闭隐身模式，以核对已读标记。默认阅读模式下，向右拖动可以连续显示三页样本的第二、第三页。当前底栏可能仍停在第一页，退出后没有保存这两次滑动的进度。需要写入已读标记时请使用上面的点按参数。列表封面是异步加载的，可能比书名晚几帧出现。当前详情页的 SwiftUI 封面仍可能显示占位图。
 
 ## 从桌面应用库打开 IPA
 
@@ -182,6 +182,8 @@ Start-Process ./build/ControlProbe.lnk
 `views.ipa` 绘制七个圆角子视图后退出，窗口保留最后一帧。无窗口模式下，`--frame` 配合 `--display` 将最新一帧保存为 BMP。加上 `--tap 0.25,0.75` 可以在首帧后模拟一次点击，坐标从图像左上角起算，范围是 `[0, 1)`。重复传入 `--tap` 时，宿主在应用消费完上一次点击并提交新画面后才发送下一次。客体提交的每帧上限为 64 MiB，每边上限为 16384 像素。
 
 无窗口测试可用 `--swipe X1,Y1,X2,Y2` 模拟 350 毫秒的单指直线滑动。起点和终点需不同，坐标范围与点击相同。例如 `--swipe 0.17,0.52,0.86,0.52` 从画面中部偏左向右拖动。与窗口鼠标拖动共用移动队列，保留开始和结束各两个采样位置，供 UIKit 识别拖动并计算释放速度。
+
+本地 UIKit 桥会在拖动跟踪时继续接收抬手事件。对于主线程的 `UIScrollView` 减速回调，桥接层参考 [ioswine](third_party/ioswine/README.md) 在原运行循环模式中驱动显示链接，使用客体 QuartzCore 的单调时间。UIKit 决定滚动位置和停止时机。定时器目标为 60 Hz，实际画面采集速度取决于宿主负载。通用显示同步和其他动画尚未覆盖。可用 `.venv/Scripts/python.exe -B tests/firmware.py .cache/sysroot -v Firmware.test_scroll_paging` 验证原生分页控件的减速结束事件及最终画面。
 
 应用异步加载图片或切换页面时，可以在操作前、两次操作之间或最后加 `--wait-frames N`，等待客体再提交 N 帧，期间不发送输入。例如 `--tap 0.3,0.9 --wait-frames 2 --tap 0.5,0.2 --wait-frames 1` 会在第一次点击的响应画面之后多等两帧，第二次点击的响应画面之后再多等一帧。N 必须为正整数。应用提前退出会报告未到达指定帧。文字和编辑按键在所有点击、滑动与等待之后发送。以上操作需要 `--frame`，不能和 `--window` 同用。
 

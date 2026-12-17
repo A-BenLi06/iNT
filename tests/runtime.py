@@ -20,6 +20,12 @@ def run(image, *args):
 
 
 class Runtime(unittest.TestCase):
+    def test_vector_io(self):
+        with tempfile.TemporaryDirectory() as home:
+            p = subprocess.run([HOST, "--home", home, BUILD / "vectorio"], capture_output=True, timeout=10)
+            self.assertEqual((p.returncode, p.stdout, p.stderr), (0, b"vector ok\n", b"vector ok\n"))
+            self.assertEqual((Path(home) / "vector.bin").read_bytes(), b"abcdef")
+
     def test_shared_file_views(self):
         with tempfile.TemporaryDirectory() as home:
             p = subprocess.run([HOST, "--home", home, BUILD / "sharedfile"], capture_output=True, timeout=10)
@@ -203,6 +209,10 @@ class Runtime(unittest.TestCase):
             with self.subTest(name=name):
                 p = run(name)
                 self.assertEqual((p.returncode, p.stdout, p.stderr), (0, b"", b""))
+
+    def test_work_interval(self):
+        p = run("workinterval")
+        self.assertEqual((p.returncode, p.stdout, p.stderr), (0, b"", b""))
 
     def test_workqueue(self):
         for name in ("workqueue", "machevent", "ulock", "psynch", "semawait", "timer", "wlsync"):

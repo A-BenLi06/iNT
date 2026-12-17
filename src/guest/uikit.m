@@ -4,6 +4,7 @@
 #include "runloop.h"
 
 extern int iuwp_present_windows(void);
+extern void iuwp_install_scroll_clock(void);
 extern void *iuwp_key_window(void);
 extern _Bool iuwp_update_picker(void *);
 extern int iuwp_deliver_pointer(void *, const IuwpPointer *);
@@ -152,7 +153,9 @@ static void tick(CFRunLoopTimerRef timer, void *context) {
         TRACE("timer creation failed");
         return;
     }
-    CFRunLoopAddTimer(CFRunLoopGetMain(), timer, kCFRunLoopDefaultMode);
+    // UIKit switches to tracking mode when a scroll view takes the drag.
+    // The input timer must still deliver the release in that mode.
+    CFRunLoopAddTimer(CFRunLoopGetMain(), timer, kCFRunLoopCommonModes);
     CFRelease(timer); // Owned by the main loop.
 }
 @end
@@ -163,6 +166,7 @@ static void observeApplication(void) {
     trace = value && !strcmp(value, "1");
     TRACE("loaded");
     @autoreleasepool {
+        iuwp_install_scroll_clock();
         NSNotificationCenter *center = [objc_getClass("NSNotificationCenter") defaultCenter];
         [center addObserver:[IUWPDisplayObserver class] selector:@selector(activated:)
                        name:UIApplicationDidBecomeActiveNotification object:0];

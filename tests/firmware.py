@@ -2,6 +2,7 @@
 import io
 import math
 import plistlib
+import re
 import stat
 import struct
 import subprocess
@@ -14,9 +15,44 @@ from pathlib import Path
 from PIL import Image, ImageChops
 
 from ipa import HOST, BUILD, ROOT, launcher, package
+from ld64 import linker
+from taplamp import SOURCE, ZIG, check_image
+
+
+def build_scroll_probe(folder):
+    # Reuse ControlProbe's scene manifest and the SDK-free ioswine declarations.
+    # Keep the probe and all build products private to this test.
+    bundle = folder / "ScrollProbe.app"
+    bundle.mkdir()
+    info = plistlib.loads((SOURCE / "ControlProbe/Info.plist").read_bytes())
+    info.update(CFBundleIdentifier="org.iuwp.scrollprobe", CFBundleName="ScrollProbe",
+                CFBundleExecutable="ScrollProbe")
+    (bundle / "Info.plist").write_bytes(plistlib.dumps(info))
+    obj, exe = folder / "scroll.o", bundle / info["CFBundleExecutable"]
+    guest = ROOT / "tests/guest"
+    shared = SOURCE / "TapLamp"
+    subprocess.run([ZIG, "clang", "-target", "arm64-apple-ios17.0", "-ffreestanding", "-nostdlib",
+                    "-fno-stack-protector", "-fblocks", "-O2", "-fobjc-arc", "-c", guest / "scroll.m",
+                    "-o", obj], check=True)
+    subprocess.run([*linker(), "-arch", "arm64", "-platform_version", "ios", "17.0", "17.0",
+                    "-fixup_chains", "-e", "_main", "-o", exe, obj, guest / "scroll.tbd",
+                    shared / "libobjc.tbd", shared / "CoreFoundation.tbd", shared / "libSystem.tbd"], check=True)
+    check_image(exe.read_bytes(), [])
+    return exe, info["CFBundleIdentifier"]
 
 
 class Firmware(unittest.TestCase):
+    def assert_probe(self, result, probe, warning=b""):
+        # NSLog reaches stderr via writev. Both diagnostics also occur on
+        # the original bridge. Still fail on any other output or nonzero exit.
+        self.assertEqual(result.returncode, 0, result.stderr[-1000:])
+        if not warning:
+            self.assertEqual(result.stderr, b"")
+            return
+        prefix = rb"\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\.\d+ " + probe + rb"\[\d+:\d+\] "
+        for line in result.stderr.splitlines():
+            self.assertIsNotNone(re.fullmatch(prefix + re.escape(warning), line), line)
+
     def test_unmodified_taplamp(self):
         ipa = BUILD / "TapLamp.ipa"
         archive = ipa.read_bytes()
@@ -71,7 +107,11 @@ class Firmware(unittest.TestCase):
                                 "--instruction-limit", "2200000000", "--frame", frame, "--tap", "0.2,0.4",
                                 "--type-text", text, *(arg for key in keys for arg in ("--key", key)),
                                 install.stdout.strip().decode("ascii")], capture_output=True, timeout=190)
-            self.assertEqual((p.returncode, p.stderr), (0, b""), p.stdout)
+            # The minimal system directory has no predictive typing lexicon.
+            reason = b"Could not determine the location of the base unigrams file, or one was not provided."
+            self.assert_probe(p, b"EditProbe",
+                              b"Lexicon creation for en_US failed: Error Domain=com.apple.Lexicon.ErrorDomain "
+                              b'Code=0 "' + reason + b'" UserInfo={NSLocalizedDescription=' + reason + b"}")
             self.assertIn(b"focus field=destination start=0 length=0 textLength=0", p.stdout)
             self.assertIn(b"field=destination firstResponder=1 keyWindow=1", p.stdout)
             with Image.open(frame) as image:
@@ -205,6 +245,25 @@ class Firmware(unittest.TestCase):
             for actual, offset in zip(times, (0, 35, 70, 280, 315, 350)):
                 self.assertAlmostEqual((actual - times[0]) * 1000, offset, delta=.002)
 
+    def test_scroll_paging(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            exe, identifier = build_scroll_probe(folder)
+            runtime, frame = folder / "Runtime", folder / "page.bmp"
+            runtime.mkdir()
+            launcher.stage_uikit(exe.parent, runtime)
+            p = subprocess.run([HOST, "--sysroot", SYSROOT, "--home", launcher.prepare_data(folder),
+                                "--uikit-runtime", runtime, "--bundle-id", identifier,
+                                "--display", "360x480", "--frame", frame, "--swipe", "0.17,0.5,0.83,0.5",
+                                "--wait-frames", "3", exe], capture_output=True, timeout=190)
+            self.assertEqual(p.returncode, 0, (p.stdout, p.stderr[-1000:]))
+            self.assertEqual(p.stdout.splitlines(), [b"drag 720", b"settled 360"])
+            with Image.open(frame, formats=["BMP"]) as image:
+                self.assertEqual(image.size, (360, 480))
+                # A stuck drag at x=506 already has a green center pixel.
+                # Check the full width, away from the scroll indicator.
+                self.assertEqual(image.crop((0, 240, 360, 241)).getcolors(), [(360, (0, 255, 0))])
+
     def test_scene_delegate_window(self):
         # ControlProbe owns a custom UIWindow through its scene delegate.
         # Verify real UIKit callbacks as well as the frame after dispatch.
@@ -223,7 +282,10 @@ class Firmware(unittest.TestCase):
                                         "--display", "360x480", "--frame", frame, "--tap",
                                         f"{x / 360},{y / 480}", "org.ioswine.fixture.controlprobe"],
                                        capture_output=True, timeout=190)
-                    self.assertEqual((p.returncode, p.stderr), (0, b""), p.stdout)
+                    warning = (b"invalid mode 'kCFRunLoopCommonModes' provided to CFRunLoopRunSpecific - "
+                               b"break on _CFRunLoopError_RunCalledWithInvalidMode to debug. "
+                               b"This message will only appear once per execution.")
+                    self.assert_probe(p, b"ControlProbe", warning if control == "switch" else b"")
                     events = p.stdout.splitlines()
                     self.assertEqual(len(events), 3, events)
                     self.assertTrue(events[0].startswith(b"ControlProbe: phase=0 "), events)

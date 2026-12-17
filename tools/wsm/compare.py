@@ -22,6 +22,7 @@ if __name__ == "__main__":
     check("memory", code=17, stdout=b"AB", stderr=b"ok\n")
     check("anonshared", stdout=b"anon shared ok\n")
     check("machvm", stdout=b"MVM")
+    check("workinterval")
     check("ports", stdout=b"ipc ok\n")
     for fixture in ("rights", "notifications", "machwait", "portset", "mktimer", "portattrs"):
         check(fixture)

@@ -536,3 +536,13 @@ Windows x64 上新版宿主和原始 IPA 验证通过。独立运行设置回归
 PowerShell 7 重建双架构宿主与应用库，97 项常规 Python 测试通过，Win32 私有剪贴板站不可用（183）跳过。x64 五例离线包校验及执行通过，ARM64 只验 PE。iOS 27.3 固件 37 项通过。未改动的 ioswine ControlProbe 收到 UIButton 按下、四次移动和抬起，时间差为 0、35、70、280、315、350 毫秒，拖到按钮外没有触发点击。
 
 真实 Aidoku 阅读器和独立 UIScrollView 都在拖动后抛异常。滚动代理实测偏移从 720 变成 506，Objective-C 诊断捕获 Failed to create work interval，两个程序都调用了未实现的 work_interval_ctl(499) CREATE2，接着补调度兼容。
+
+## 2026-12-18 03:21:10 UTC+08:00
+
+补齐拖动释放后的 UIKit 分页。在 iOS 27.3 固件确认 libsystem_kernel 的工作间隔创建块为 16 字节，实例操作 6、7、8 使用 96 字节参数。参照 XNU、ioswine 和 iDroid，只支持本次实测的 CA_CLIENT，限制创建线程和实例的生存期，保留遥测字段。未给 Windows 线程提升优先级。输入计时器注册到通用模式，避免进入跟踪模式后收不到抬手。参照 ioswine cadisplay.c 给主线程的 UIScrollView 平滑滚动链接单独挂接运行循环计时器，读取 CACurrentMediaTime，复用原始显示链接和 UIKit 回调。未写入滚动偏移或应用偏好，也没有修改 IPA。
+
+补充 readv、writev 和相应 nocancel 操作。先快照 iovec，再复用标量 I/O 验证内存和文件权限。客体日志由此可见。首次固件回归 36/38，旧桥与新桥在相同宿主的逐项复测显示 ControlProbe 均打印同一条运行循环模式警告，EditProbe 均提示 en_US 词库缺失，输出画面完全一致。用例仅允许对应程序的明确提示，其他错误照常失败，保留事件和像素断言。两项以及混排编辑、新分页用例复跑都通过，共 38 项。新增三页测试程序复用 ioswine 的场景清单和声明，检查偏移 720 到 360 的回调以及整行像素，排除旧版停在 506 的误判。
+
+Windows 10 x64 运行 ./build.ps1 -Test -Arm64 -Library，99 项常规 Python 测试通过，系统剪贴板受独立窗口站错误 183 限制跳过。离线包解压到中文目录复验通过，Windows ARM64 仅交叉构建并检查 PE。其余框架、偏好、持久化和 SQLite 共 7 项通过。重建 WSM，2 项 Rust 测试和加入 workinterval 后的 13 项双后端对照通过。
+
+原版 Aidoku 三页本地样本连续右滑，两次分别显示第二、第三页。第二页图像通道最大平均差 0.66/255。底栏仍显示 1 of 3，点关闭后 ZHISTORY 为空，已把这个界限写入 README，继续追踪 UIPageViewController 完成事件。

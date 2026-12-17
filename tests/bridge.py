@@ -13,11 +13,11 @@ def build():
     output = BUILD / "Runtime/iUWPUIKit.dylib"
     output.parent.mkdir(exist_ok=True, parents=True)
     frameworks = ("libSystem", "objc", "Foundation", "bridge", "CoreFoundation", "CoreGraphics",
-                  "IOKit", "BackBoardServices")
+                  "IOKit", "BackBoardServices", "QuartzCore")
     with tempfile.TemporaryDirectory(dir=BUILD) as tmp:
         objects = []
         dylib = Path(tmp) / output.name
-        for unit in ("uikit", "picker"):
+        for unit in ("uikit", "picker", "scroll"):
             obj = Path(tmp) / f"{unit}.o"
             subprocess.run([ZIG / "zig.exe", "clang", "-target", "arm64-apple-ios17.0",
                             "-isystem", ZIG / "lib/include", "-ffreestanding",
