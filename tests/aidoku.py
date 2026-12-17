@@ -115,7 +115,39 @@ class Aidoku(unittest.TestCase):
     def test_swipe_cbz(self):
         self.check_local_cbz(swipe=True)
 
-    def check_local_cbz(self, *, swipe):
+    def test_close_window_cbz(self):
+        self.check_local_cbz(swipe=True, close_window=True)
+
+    def close_reader_window(self, identifier, home, steps):
+        # Use the real Windows client area, window close and guest run loop.
+        # Do not dismiss the reader, write the app's DB or synthesize UIKit events.
+        from lifecycle import desktop_window
+        record, bundle = launcher.installation(home, identifier)
+        runtime = self.work / "Runtime"
+        runtime.mkdir()
+        launcher.stage_uikit(bundle, runtime)
+        command = [args.host.resolve(), "--window", "--trace", "--bundle-id", identifier,
+                   "--display", "390x844", "--sysroot", args.sysroot, "--home", launcher.prepare_data(home),
+                   "--uikit-runtime", runtime, bundle / record["executable"]]
+        with desktop_window(command, self.work) as app:
+            app.marker(b"frame submitted")
+            for action, value in zip(steps[::2], steps[1::2], strict=True):
+                if action == "--wait-frames":
+                    for _ in range(int(value)):
+                        app.marker(b"idle frame submitted")
+                else:
+                    self.assertEqual(action, "--tap")
+                    app.click(*map(float, value.split(",")))
+                    app.marker(b"frame submitted")
+            app.drag((0.17, 0.52), (0.86, 0.52))
+            app.marker(b"frame submitted")
+            for _ in range(5):
+                app.marker(b"idle frame submitted")
+            app.close()
+            app.marker(b"background")
+            app.marker(b"terminate")
+
+    def check_local_cbz(self, *, swipe, close_window=False):
         cli, identifier, home = self.install()
         data = home / "data"
         sample = data / "Documents/Local/Sample"
@@ -155,7 +187,8 @@ class Aidoku(unittest.TestCase):
         # Browse, Add Source, GET Local Files, Done. Let the sheet dismiss
         # before closing the process. Do not write the app's databases.
         browse = ["--tap", "0.30,0.966"]
-        capture("swipe-sources" if swipe else "sources",
+        prefix = "window-" if close_window else "swipe-" if swipe else ""
+        capture(prefix + "sources",
                 [*browse, "--tap", "0.928,0.026", "--tap", "0.834,0.295",
                  "--tap", "0.9,0.08", "--wait-frames", "2"])
         original = self.stores(home)
@@ -173,7 +206,9 @@ class Aidoku(unittest.TestCase):
                     "--tap", "0.25,0.345", "--wait-frames", "3",
                     "--tap", "0.48,0.309", "--wait-frames", "5"]
 
-        if swipe:
+        if close_window:
+            self.close_reader_window(identifier, home, open_chapter())
+        elif swipe:
             # Use default gestures, close the reader with its own button,
             # then reopen the book without supplying a page or swiping.
             capture("swipe-closed", [*open_chapter(), "--swipe", "0.17,0.52,0.86,0.52",
@@ -196,7 +231,7 @@ class Aidoku(unittest.TestCase):
             if swipe:
                 self.assertEqual(rows[0][2], 2)
         if swipe:
-            image = capture("swipe-resumed", open_chapter())
+            image = capture(prefix + "resumed", open_chapter())
             self.assertEqual(self.stores(home), original)
         cached = (data / "Library/Caches/ReaderSessions").glob("*/*.png")
         self.assertCountEqual([path.read_bytes() for path in cached], pages)
