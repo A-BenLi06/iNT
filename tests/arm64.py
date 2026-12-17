@@ -9,7 +9,9 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(ROOT / "tests"))
 from tools.ipa import HOSTS, default_host
+from arm64e import FORMATS, authenticated_image
 
 BUILD = ROOT / "build"
 X64 = BUILD / HOSTS[0x8664]
@@ -55,12 +57,34 @@ def check_guest(exe):
             if guest == "vectorio" and (Path(home) / "vector.bin").read_bytes() != b"abcdef":
                 raise RuntimeError(f"{exe.name}: unexpected bytes after writev")
             print(f"{exe.name} {guest}: exit={proc.returncode}, output={proc.stdout!r}")
+        if exe != NATIVE:
+            check_authenticated_calls(exe, Path(home))
+
+
+def check_authenticated_calls(exe, root):
+    # The loader's signer and the guest CPU must use separate JIT caches
+    # with matching PAC keys. No Apple libraries or system directory needed.
+    bundle = root / "Probe.app"
+    library = bundle / "Frameworks/libadd.dylib"
+    library.parent.mkdir(parents=True)
+    library.write_bytes((BUILD / library.name).read_bytes())
+    home = root / "data"
+    home.mkdir()
+    guest = bundle / "probe"
+    for fmt, name in FORMATS.items():
+        guest.write_bytes(authenticated_image(fmt))
+        p = subprocess.run([exe, "--home", home, guest], capture_output=True, timeout=15)
+        if (p.returncode, p.stdout, p.stderr) != (56, b"", b""):
+            raise RuntimeError(f"{exe.name} {name}: expected exit 56, got {p.returncode}, "
+                               f"stdout={p.stdout!r}, stderr={p.stderr!r}")
+        print(f"{exe.name} {name}: exit={p.returncode}")
 
 
 def package():
     # Use an explicit list. The build tree also contains installed apps,
     # captures and diagnostics that do not belong in a test kit.
-    files = [X64, TRANSLATED, NATIVE, Path(__file__).resolve(),
+    files = [X64, TRANSLATED, NATIVE, Path(__file__).resolve(), ROOT / "tests/arm64e.py",
+             BUILD / "pac-template", BUILD / "libadd.dylib",
              ROOT / "tools/ipa.py", ROOT / "third_party/idroid/scripts/ipa_preflight.py"]
     files.extend(BUILD / guest for guest, _, _ in TRANSLATED_CASES)
     for project in ("idroid", "ioswine", "x86sim"):
@@ -79,6 +103,7 @@ def package():
             out.writestr("README.txt", "iUWP desktop checks for Windows x64 / ARM64\r\n"
                          "Extract the whole archive and run python tests/arm64.py from its root.\r\n"
                          "Only Python 3 and its standard library are needed. No Apple firmware is included.\r\n"
+                         "The translated host also checks three ARM64e authenticated calls.\r\n"
                          "Use the bundled test binaries only. The desktop hosts are not sandboxed.\r\n")
         archive.replace(target)
     print(f"Packaged {target}")
