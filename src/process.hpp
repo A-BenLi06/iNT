@@ -53,6 +53,7 @@ class Process {
         std::shared_ptr<Files::Media> source{};
         std::shared_ptr<uint32_t> purgeState{};
         std::shared_ptr<void> view{};
+        bool permanent = false;
     };
     Memory& memory;
     Workqueue work;
@@ -179,14 +180,15 @@ class Process {
         }
     }
 
-    bool accessible(uint64_t addr, uint64_t length, unsigned prot, bool releasable = false) {
+    bool accessible(uint64_t addr, uint64_t length, unsigned prot, bool releasable = false,
+                    bool allowPermanent = false) {
         if (!releasable && memory.onStack(addr, length)) return true;
         if (addr >= guest_hi() || length > guest_hi() - addr) return false;
         for (auto p = round_down(addr); p < addr + length; p += kPage) {
             if (cache && !releasable && !pages.contains(p) && !pageIn(p, prot)) return false;
             auto it = pages.find(p);
             if (it == pages.end() || (it->second.prot & prot) != prot ||
-                (releasable && !it->second.releasable)) return false;
+                (releasable && !it->second.releasable && !(allowPermanent && it->second.permanent))) return false;
             if ((prot & 1) && it->second.source) loadMedia(p, it->second);
         }
         return true;
@@ -487,13 +489,58 @@ class Process {
         if (prot > 3 || maximum > 7 || (prot & ~maximum)) return krProtection;
         if (!length || length > UINT64_MAX - (kPage - 1)) return krArgument;
         auto size = round_up(length);
-        constexpr uint32_t purgeable = 2; // VM_FLAGS_PURGABLE in XNU vm_statistics.h
-        if (auto error = prepareMapping(address, size, mask, flags & ~purgeable)) return error;
-        reserve(address, size, prot, {}, true, maximum & 3);
+        constexpr uint32_t purgeable = 2, permanent = 0x80; // XNU vm_statistics.h
+        if ((flags & permanent) && (flags & purgeable)) return krArgument;
+        if ((flags & permanent) && (flags & overwrite) && cache && range_in_guest(address, size) &&
+            cache->overlaps(address, size)) {
+            if (flags & ~(0xff000000u | permanent | overwrite)) return krArgument;
+            if (mask >= guest_hi() || address % kPage || (address & mask)) return krAddress;
+            return replaceCacheData(address, size, prot, maximum);
+        }
+        if (auto error = prepareMapping(address, size, mask, flags & ~(purgeable | permanent))) return error;
+        reserve(address, size, prot, {}, !(flags & permanent), maximum & 3);
+        if (flags & permanent)
+            for (auto p = address; p < address + size; p += kPage) pages.at(p).permanent = true;
         if (flags & purgeable) {
             auto state = std::make_shared<uint32_t>(0);
             for (auto p = address; p < address + size; p += kPage) pages.at(p).purgeState = state;
         }
+        return krSuccess;
+    }
+
+    // ioswine vm.c: WTF replaces writable shared-cache data with private
+    // anonymous pages before permanently lowering their maximum protection.
+    // Keep Unicorn's virtual-to-physical slots stable and the cache file intact.
+    uint32_t replaceCacheData(uint64_t address, uint64_t size, unsigned prot, unsigned maximum) {
+        if (size > maxMapped) return krSpace;
+        size_t cold = 0;
+        for (auto p = address; p < address + size; p += kPage) {
+            unsigned initial, limit;
+            if (!cache->permissions(p, initial, limit) || initial != 3 || (maximum & ~limit))
+                return krProtection;
+            Page current{};
+            if (auto it = pages.find(p); it != pages.end()) current = it->second;
+            else {
+                if (!cachePage(p, current)) return krAddress;
+                ++cold;
+            }
+            if (current.permanent || (maximum & ~current.maximum) || !(current.prot & 2))
+                return krProtection;
+        }
+        if (cold > maxCachePages - cachePages) return krSpace;
+        std::array<uint8_t, kPage> zero{};
+        for (auto p = address; p < address + size; p += kPage) {
+            if (pages.contains(p)) memory.write(p, zero.data(), zero.size());
+            else {
+                memory.map(p, kPage, prot, zero);
+                ++cachePages;
+            }
+            pendingCache.erase(p);
+            auto& page = pages[p];
+            page = Page{prot, maximum, false};
+            page.permanent = true;
+        }
+        memory.protect(address, size, prot);
         return krSuccess;
     }
 
@@ -643,8 +690,16 @@ class Process {
             if (prot > 7 || (prot & 6) == 6) return krProtection;
             return protectPages(base, end - base, unsigned(prot), a[3] != 0);
         }
-        if (cache && cache->overlaps(base, end - base)) return krProtection;
         auto first = pages.lower_bound(base), last = pages.lower_bound(end);
+        // XNU leaves a no-access reservation when removing permanent pages.
+        if (first != last && first->second.permanent) {
+            for (auto p = base; p < end; p += kPage) {
+                auto it = pages.find(p);
+                if (it == pages.end() || !it->second.permanent) return krProtection;
+            }
+            return protectPages(base, end - base, 0, true);
+        }
+        if (cache && cache->overlaps(base, end - base)) return krProtection;
         for (auto it = first; it != last; ++it)
             if (!it->second.releasable) return krProtection;
         residentRuns(base, end, [&](uint64_t start, uint64_t length) { memory.unmap(start, length); });
@@ -770,7 +825,7 @@ class Process {
         if (base % kPage || !length || length > maxMapped || (!release && prot > 7))
             return {EINVAL_, true};
         auto size = round_up(length);
-        if (!accessible(base, size, 0, true)) return {ENOMEM_, true};
+        if (!accessible(base, size, 0, true, true)) return {ENOMEM_, true};
         if (release) {
             if (machChange({idroid::ipc::kTaskName, base, size}, true) != krSuccess)
                 return {EACCES_, true};

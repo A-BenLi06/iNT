@@ -146,6 +146,11 @@ class Runtime(unittest.TestCase):
         p = run("machvm", "write")
         self.assertEqual(p.returncode, 125)
         self.assertIn(b"UC_ERR_WRITE_PROT", p.stderr)
+        self.assertNotIn(b"stop pc=", p.stderr)
+        p = subprocess.run([HOST, "--trace", BUILD / "machvm", "write"], capture_output=True, timeout=10)
+        self.assertEqual(p.returncode, 125)
+        self.assertRegex(p.stderr, rb"stop pc=[0-9a-f]+ lr=[0-9a-f]+ thread=1 sp=[0-9a-f]+ fp=[0-9a-f]+")
+        self.assertIn(b"UC_ERR_WRITE_PROT", p.stderr)
 
     def test_remap(self):
         p = run("remap")

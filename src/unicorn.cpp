@@ -257,16 +257,33 @@ class Engine final : public Memory {
     }
     void set(int id, uint64_t value) { check(uc_reg_write(uc, id, &value)); }
 
+    // Read only already-mapped guest stack frames. Unwinding diagnostics
+    // must neither fault in pages nor replace the original execution error.
+    void traceStop() {
+        auto pc = reg(UC_ARM64_REG_PC), lr = reg(UC_ARM64_REG_LR);
+        auto sp = reg(UC_ARM64_REG_SP), fp = reg(UC_ARM64_REG_FP);
+        for (int i = 0; i < 29; ++i)
+            std::fprintf(stderr, "x%d=%llx%c", i, (unsigned long long)reg(UC_ARM64_REG_X0 + i),
+                         i % 6 == 5 || i == 28 ? '\n' : ' ');
+        std::fprintf(stderr, "stop pc=%llx lr=%llx thread=%zu sp=%llx fp=%llx\n",
+            (unsigned long long)pc, (unsigned long long)lr, current + 1,
+            (unsigned long long)sp, (unsigned long long)fp);
+        constexpr uint64_t addressMask = (1ull << 47) - 1;
+        for (unsigned depth = 0; depth < 32 && fp >= sp && fp - sp < (16u << 20); ++depth) {
+            uint64_t pair[2];
+            if ((fp & 15) || !range_in_guest(fp, sizeof pair) || (cache && cache->overlaps(fp, sizeof pair)) ||
+                uc_mem_read(uc, fp, pair, sizeof pair) != UC_ERR_OK || !pair[1]) break;
+            std::fprintf(stderr, "frame[%u]=%llx\n", depth, (unsigned long long)(pair[1] & addressMask));
+            if (pair[0] <= fp) break;
+            fp = pair[0];
+        }
+    }
+
     void interrupt(uint32_t code) {
         uint32_t instruction;
         if (code != 2) {
             auto pc = reg(UC_ARM64_REG_PC);
             read(pc, &instruction, sizeof instruction);
-            if (trace) {
-                for (int i = 0; i < 29; ++i)
-                    std::fprintf(stderr, "x%d=%llx%c", i, (unsigned long long)reg(UC_ARM64_REG_X0 + i),
-                                 i % 6 == 5 || i == 28 ? '\n' : ' ');
-            }
             char message[160];
             std::snprintf(message, sizeof message,
                 "unexpected ARM64 exception %u at 0x%llx (instruction 0x%08x, LR 0x%llx)",
@@ -445,8 +462,7 @@ public:
                 if (steady_clock::now() >= deadline) throw std::runtime_error("guest exceeded execution budget");
                 auto result = uc_emu_start(uc, pc, returnPC, 0, 0);
                 if (closing()) return 0;
-                if (trace && (failure || result != UC_ERR_OK)) std::fprintf(stderr, "stop pc=%llx lr=%llx\n",
-                    (unsigned long long)reg(UC_ARM64_REG_PC), (unsigned long long)reg(UC_ARM64_REG_LR));
+                if (trace && (failure || result != UC_ERR_OK)) traceStop();
                 if (failure) std::rethrow_exception(failure);
                 check(result);
                 if (steady_clock::now() >= deadline) throw std::runtime_error("guest exceeded execution budget");

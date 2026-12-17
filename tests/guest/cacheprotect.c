@@ -1,10 +1,70 @@
 #include "calls.h"
 
-int main(void) {
-    const word page = 16384, copyRW = 0x13;
+enum { page = 16384 };
+
+// Mach VM flags from XNU vm_statistics.h. Keep the address in/out parameter
+// off the mapping itself. A fixed request must never relocate it.
+static long permanent(word task, word address, word size) {
+    enum { vm_flags_permanent = 0x80, vm_flags_overwrite = 0x4000 };
+    word target = address;
+    long kr = call(-15, task, (word)&target, size, page - 1, vm_flags_permanent | vm_flags_overwrite, 3);
+    return target == address ? kr : -1;
+}
+
+#define CHECK(condition) do { if (!(condition)) return __LINE__; } while (0)
+static int test_permanent(word task, word base) {
+    // The synthetic cache contains an R header, two RW pages, one RX
+    // page and two more RW pages followed by a hole.
+    word data = base + page, code = data + 2 * page, tail = code + page;
+    volatile unsigned char *marker = (volatile unsigned char *)tail;
+    CHECK(marker[0] == 'a');
+    marker[0] = 'A';
+    CHECK(permanent(task, tail, 3 * page) > 0);
+    CHECK(marker[0] == 'A' && marker[page] == 'b');
+    marker[page] = 'B';
+    CHECK(permanent(task, base, page) == 2);
+    CHECK(permanent(task, code, page) == 2);
+    CHECK(*(volatile char *)base == 'd' && *(volatile char *)code == 'x');
+
+    // Replace a dirty resident page and an untouched non-zero page.
+    volatile word *words = (volatile word *)data;
+    CHECK(words[0] != 0);
+    words[0] = 17;
+    CHECK(permanent(task, data, 2 * page) == 0);
+    for (word i = 0; i < 2 * page / sizeof(word); ++i) CHECK(words[i] == 0);
+    words[0] = 31;
+    words[page / sizeof(word)] = 47;
+    CHECK(permanent(task, data, page) == 2);
+    CHECK(permanent(task, data + page, page) == 2);
+    CHECK(words[0] == 31 && words[page / sizeof(word)] == 47);
+
+    // Lowering max protection also revokes current write access. Neither
+    // VM_PROT_COPY nor an explicit max change can restore that access.
+    CHECK(call(-14, task, data, page, 1, 1, 0) == 0);
+    CHECK(call(294, data, 0, 0, 0, 0, 0) == -14);
+    CHECK(call(-14, task, data, page, 0, 0x13, 0) == 2);
+    CHECK(call(-14, task, data, page, 1, 3, 0) == 2);
+    CHECK(words[0] == 31);
+    words[page / sizeof(word)] = 61;
+    CHECK(words[page / sizeof(word)] == 61);
+
+    // XNU keeps permanent ranges reserved even when deallocation revokes
+    // all access. Check the reservation without reading the revoked page.
+    if (!call(-12, task, data + page, page, 0, 0, 0)) {
+        CHECK(call(294, data + page, 0, 0, 0, 0, 0) == -14);
+        CHECK(call(-14, task, data + page, page, 0, 1, 0) == 2);
+    }
+    CHECK(permanent(task, data + page, page) == 2);
+    CHECK(words[0] == 31 && marker[0] == 'A' && marker[page] == 'B');
+    return 0;
+}
+
+int main(int argc, char **argv) {
+    const word copyRW = 0x13;
     word base = 0;
     if (call(294, (word)&base, 0, 0, 0, 0, 0) || !base) return 1;
     word task = call(-28, 0, 0, 0, 0, 0, 0);
+    if (argc > 1 && argv[1][0] == 'p') return test_permanent(task, base);
     word first = base + page, end = base + *(volatile word *)(base + 0xe8);
     volatile word *resident = (volatile word *)first;
     volatile char *last = (volatile char *)(end - page);

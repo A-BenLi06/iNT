@@ -430,3 +430,7 @@ Windows 10 x64 实测从 build/EditProbe.lnk 启动，Windows 拼音输入“你
 ## 2026-12-18 00:43:43 UTC+08:00
 
 原版 Aidoku 在 SwiftUICore 获取 SFSCoreGlyphsBundle 时停止。通过 dyld 缓存和文件跟踪确认缺少 CoreGlyphs.bundle。将 SFSymbols.framework、CoreGlyphs、优先图标和元数据目录加入资源清单，按同版 iOS 27.3 镜像提取，仅保留在本机。参考 ioswine UIKitCTS 用系统 UIImage 验证有效和缺失符号。Windows x64 上原版 Aidoku v0.9-4 首次捕获书库、搜索框与五个标签，第二次启动点击设置后在 JavaScriptCore 请求永久映射时中止，尚未完成交互。双架构构建和应用库发布成功，基础 88 项、固件 28 项及新增符号 1 项、动态依赖 4 项、存档与 WAL 各 1 项通过，系统剪贴板隔离测试跳过。离线包解压复测通过，ARM64 仍仅交叉构建与 PE 核验。
+
+## 2026-12-18 00:49:24 UTC+08:00
+
+依据 XNU 永久映射语义和 ioswine vm.c 对 JavaScriptCore 配置页的处理，按 dyld 映射表和进程当前权限检查整段范围，允许用匿名零页永久替换原本可读写的缓存数据，保留 Unicorn 地址转换及原文件。禁止替换代码、只读和已永久化的页，降低权限上限后不能复原，移除后保留无权限的地址。新增故障跟踪，限制在已映射栈帧，打印线程、寄存器与去除返回地址认证位后的回溯。合成缓存 28 项及 Mach VM 正常和写保护异常均通过。原版应用仍有间歇性启动异常，继续分离排查。

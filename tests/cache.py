@@ -108,6 +108,19 @@ class Cache(unittest.TestCase):
             stream.seek(size - PAGE)
             self.assertEqual(stream.read(len(marker)), marker)
 
+    def test_permanent_overwrite(self):
+        # Include a trailing hole inside the cache's reserved range. All
+        # data pages start non-zero, so a lazy reload cannot pass as a reset.
+        cache = header(6, [(BASE, 1, 0, 0, 1), (BASE + PAGE, 2, 1, 0, 3),
+                           (BASE + 3 * PAGE, 1, 3, 0, 5), (BASE + 4 * PAGE, 2, 4, 0, 3)], bytes(16))
+        for i, marker in enumerate(b"12xab", start=1):
+            cache[i * PAGE:(i + 1) * PAGE] = bytes([marker]) * PAGE
+        self.path.write_bytes(cache)
+        p = subprocess.run([HOST, "--cache", self.path, BUILD / "cacheprotect", "permanent"],
+                           capture_output=True, timeout=10)
+        self.assertEqual((p.returncode, p.stdout, p.stderr), (0, b"", b""))
+        self.assertEqual(self.path.read_bytes(), cache)
+
     def test_bad_dynamic_region(self):
         for offset, length in [(PAGE, PAGE), (63 * PAGE, PAGE + 1), (5 * PAGE, 40)]:
             struct.pack_into("<QQ", self.main, 0x1f0, offset, length)
