@@ -554,3 +554,9 @@ Windows 10 x64 运行 ./build.ps1 -Test -Arm64 -Library，99 项常规 Python �
 复用 ioswine ControlProbe 场景配置和 TapLamp 声明，新增 UIPageViewController 原生三页程序，对两次右滑逐条核对 willTransition、didFinishAnimating、completed、前页和当前页，并比对最终画面整行蓝色。重建正式桥后 Windows x64 下全部 39 项 iOS 27.3 固件用例通过。另用隔离的 Win32 桌面和相同程序测试鼠标窗口路径。第一次验证时宿主缓冲了重定向的标准输出，关闭窗口后确认首个手势已完成。第二次用客体写入跟踪同步，向右两次再向左一次，退出后核对 6 个事件和白、绿、蓝、绿顺序，宿主退出 0。没有切换用户桌面。
 
 原版 Aidoku v0.9-4 三页样本右滑后，诊断日志记录实际翻页代理 finished=1、completed=1。底栏显示第 2 页、剩 1 页，正文与第二张图最大通道平均差为 0.66/255。点阅读器左上角退出后，SQLite 的 ZHISTORY 为未完成、进度 2，含阅读时间。生成并核对本机 build/Aidoku-Swipe.lnk，指向独立样本库，使用正常窗口启动参数，无临时阅读偏好。未打包固件、IPA 或快捷方式。
+
+## 2026-12-18 03:37:16 UTC+08:00
+
+把本轮支持滑动所需的工作间隔和向量读写放入双架构离线验证包，方便 Windows ARM64 机器无需 IPA 和固件就能核对底层行为。两个架构的 Unicorn 翻译宿主都跑七个 Mach-O 程序。原生 ARM64 实验宿主保留六个不依赖工作线程的用例，向量 I/O 另在临时数据目录核对最终文件字节。
+
+Windows 10 x64 实测 .venv/Scripts/python.exe -B tests/arm64.py --pack 通过。逐个校验 PE、解压出的构建文件和 ZIP 内容，再从含中文及空格的临时目录用 -I -S -B 重跑七项。包内 24 个条目，5,615,076 字节，不含应用、固件或个人数据。ARM64 真机执行结果仍待验证。

@@ -21,7 +21,10 @@ CASES = (
     ("anonshared", [], (0, b"anon shared ok\n", b"")),
     ("machvm", [], (0, b"MVM", b"")),
     ("ports", [], (0, b"ipc ok\n", b"")),
+    ("vectorio", [], (0, b"vector ok\n", b"vector ok\n")),
 )
+# The experimental native host has no workqueue thread scheduler.
+TRANSLATED_CASES = CASES + (("workinterval", [], (0, b"", b"")),)
 
 
 def check_pe(exe, machine):
@@ -35,12 +38,16 @@ def check_pe(exe, machine):
 
 
 def check_guest(exe):
-    for guest, args, expected in CASES:
-        proc = subprocess.run([exe, BUILD / guest, *args], capture_output=True, timeout=15)
-        actual = proc.returncode, proc.stdout, proc.stderr
-        if actual != expected:
-            raise RuntimeError(f"{guest}: expected {expected!r}, got {actual!r}")
-        print(f"{exe.name} {guest}: exit={proc.returncode}, output={proc.stdout!r}")
+    with tempfile.TemporaryDirectory() as home:
+        for guest, args, expected in (CASES if exe == NATIVE else TRANSLATED_CASES):
+            options = ["--home", home] if guest == "vectorio" else []
+            proc = subprocess.run([exe, *options, BUILD / guest, *args], capture_output=True, timeout=15)
+            actual = proc.returncode, proc.stdout, proc.stderr
+            if actual != expected:
+                raise RuntimeError(f"{guest}: expected {expected!r}, got {actual!r}")
+            if guest == "vectorio" and (Path(home) / "vector.bin").read_bytes() != b"abcdef":
+                raise RuntimeError(f"{exe.name}: unexpected bytes after writev")
+            print(f"{exe.name} {guest}: exit={proc.returncode}, output={proc.stdout!r}")
 
 
 def package():
@@ -48,7 +55,7 @@ def package():
     # captures and diagnostics that do not belong in a test kit.
     files = [X64, TRANSLATED, NATIVE, BUILD / "unicorn.dll", Path(__file__).resolve(),
              ROOT / "tools/ipa.py", ROOT / "third_party/idroid/scripts/ipa_preflight.py"]
-    files.extend(BUILD / guest for guest, _, _ in CASES)
+    files.extend(BUILD / guest for guest, _, _ in TRANSLATED_CASES)
     for project in ("idroid", "ioswine", "x86sim"):
         files.extend(ROOT / "third_party" / project / name for name in ("LICENSE", "README.md"))
     target = BUILD / "iUWP-desktop-check.zip"

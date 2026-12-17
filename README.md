@@ -315,7 +315,7 @@ BackBoard 的 HID 服务使用独立的连接，能接受事件投递管理器�
 
 ### 双架构离线验证
 
-在完成 `./build.ps1 -Test -Arm64` 的构建机上运行下面的命令，生成 `build/iUWP-desktop-check.zip`。它只包含测试宿主、五个自编译的 ARM64 Mach-O 程序、验证脚本和第三方说明。验证无需 IPA 或 Apple 固件。
+在完成 `./build.ps1 -Test -Arm64` 的构建机上运行下面的命令，生成 `build/iUWP-desktop-check.zip`。它只包含测试宿主、七个自编译的 ARM64 Mach-O 程序、验证脚本和第三方说明。验证无需 IPA 或 Apple 固件。
 
 ```powershell
 .venv/Scripts/python.exe tests/arm64.py --pack
@@ -325,8 +325,8 @@ BackBoard 的 HID 服务使用独立的连接，能接受事件投递管理器�
 
 | 电脑 | 实际执行的宿主 | 验证状态 |
 | --- | --- | --- |
-| Windows x64 | `iuwp.exe` | 已通过参数、内存、匿名共享映射、Mach 虚拟内存和端口测试 |
-| Windows ARM64 | `iuwp-arm64.exe` 与 `iuwp-native-arm64.exe` | 已交叉编译并检查 PE，待真机执行 |
+| Windows x64 | `iuwp.exe` | 已通过参数、内存、匿名共享映射、Mach 虚拟内存、端口、向量读写和工作间隔测试 |
+| Windows ARM64 | `iuwp-arm64.exe` 与 `iuwp-native-arm64.exe` | 已交叉编译并检查 PE，待真机执行。翻译宿主运行七项，实验性原生宿主缺少工作队列调度，只运行前六项。 |
 
 可用 `run --host build/iuwp-native-arm64.exe` 选择实验性的同架构执行方式。该后端不支持 dyld、共享缓存或 ARM64e，只能在客体调用系统接口时处理关闭请求。原生后端参考 [Megler 的 ARM64 异常分派](https://github.com/Computershik73/megler-w10m/blob/ad2bdf224ae2675acd364f791052a5f4926804bd/core/src/arm64/mg_patch_arm64.c)，仅用于本项目以 `-mno-red-zone` 构建的可信测试客体，共用宿主地址空间，不具备隔离或指令限额。
 
