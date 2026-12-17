@@ -163,7 +163,9 @@ Start-Process ./build/ControlProbe.lnk
 .venv/Scripts/python.exe tools/ipa.py --library .cache/desktop-apps run --sysroot .cache/sysroot --display 360x540@1.25 --frame build/preview.bmp --timeout-ms 120000 org.iuwp.views
 ```
 
-`views.ipa` 绘制七个圆角子视图后退出，窗口保留最后一帧。无窗口模式下，`--frame` 配合 `--display` 将最新一帧保存为 BMP。加上 `--tap 0.25,0.75` 可以在首帧后模拟一次点击，坐标从图像左上角起算，范围是 `[0, 1)`。重复传入 `--tap` 时，宿主在应用消费完上一次点击并提交新画面后才发送下一次。文字和编辑按键在所有点击之后发送。`--frame` 和 `--tap` 均与 `--window` 互斥。客体提交的每帧上限为 64 MiB，每边上限为 16384 像素。
+`views.ipa` 绘制七个圆角子视图后退出，窗口保留最后一帧。无窗口模式下，`--frame` 配合 `--display` 将最新一帧保存为 BMP。加上 `--tap 0.25,0.75` 可以在首帧后模拟一次点击，坐标从图像左上角起算，范围是 `[0, 1)`。重复传入 `--tap` 时，宿主在应用消费完上一次点击并提交新画面后才发送下一次。客体提交的每帧上限为 64 MiB，每边上限为 16384 像素。
+
+应用异步加载图片或切换页面时，可以在点击前、两次点击之间或最后加 `--wait-frames N`，等待客体再提交 N 帧，期间不发送输入。例如 `--tap 0.3,0.9 --wait-frames 2 --tap 0.5,0.2 --wait-frames 1` 会在第一次点击的响应画面之后多等两帧，第二次点击的响应画面之后再多等一帧。N 必须为正整数。应用提前退出会报告未到达指定帧。文字和编辑按键在所有点击与等待之后发送。以上操作需要 `--frame`，不能和 `--window` 同用。
 
 ## 运行开发原型
 

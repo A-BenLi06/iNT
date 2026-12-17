@@ -93,11 +93,22 @@ class Runtime(unittest.TestCase):
             self.assertIn(b"execution budget", guest.stderr)
 
     def test_window_and_capture_are_exclusive(self):
-        for flag, value in (("--frame", "out.bmp"), ("--tap", "0.5,0.5")):
+        for flag, value in (("--frame", "out.bmp"), ("--tap", "0.5,0.5"), ("--wait-frames", "1")):
             p = subprocess.run([HOST, "--window", "--display", "320x480",
                                 flag, value, BUILD / "hello"], capture_output=True, timeout=5)
             self.assertEqual(p.returncode, 125)
             self.assertIn(b"--window", p.stderr)
+
+    def test_frame_wait_arguments(self):
+        for value in ("0", "-1", "4294967296", "1.5", "1x", "+2", " 1"):
+            with self.subTest(value=value):
+                p = subprocess.run([HOST, "--wait-frames", value, BUILD / "hello"],
+                                   capture_output=True, timeout=5)
+                self.assertEqual(p.returncode, 125)
+                self.assertIn(b"expected --wait-frames", p.stderr)
+        p = subprocess.run([HOST, "--wait-frames", "1", BUILD / "hello"], capture_output=True, timeout=5)
+        self.assertEqual(p.returncode, 125)
+        self.assertIn(b"--frame", p.stderr)
 
     def test_execution_limits(self):
         for option, value in (("--timeout-ms", "0"), ("--timeout-ms", "4294967296"),

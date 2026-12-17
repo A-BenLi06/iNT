@@ -78,7 +78,8 @@ int wmain(int argc, wchar_t** argv) {
     const wchar_t* runtime = nullptr;
     std::u16string text;
     std::vector<uint32_t> keys;
-    std::vector<iuwp::PointerPosition> taps;
+    struct FrameStep { iuwp::PointerPosition point; uint32_t wait; };
+    std::vector<FrameStep> steps;
     uint64_t instructions = 0;
     uint32_t timeout = 0;
     const wchar_t *dyld = nullptr, *home = nullptr, *cache = nullptr, *sysroot = nullptr;
@@ -132,7 +133,20 @@ int wmain(int argc, wchar_t** argv) {
                 std::fprintf(stderr, "expected --tap X,Y with image fractions in [0,1)\n");
                 return 125;
             }
-            taps.push_back({x, y});
+            steps.push_back({{x, y}, 0});
+            first += 2;
+            continue;
+        }
+        if (arg == L"--wait-frames") {
+            auto input = first + 1 < argc ? argv[first + 1] : L"";
+            wchar_t* end = nullptr;
+            errno = 0;
+            auto count = std::wcstoull(input, &end, 10);
+            if (!count || errno || count > UINT32_MAX || *input < L'0' || *input > L'9' || *end) {
+                std::fprintf(stderr, "expected --wait-frames N with a positive 32-bit frame count\n");
+                return 125;
+            }
+            steps.push_back({{}, uint32_t(count)});
             first += 2;
             continue;
         }
@@ -211,8 +225,8 @@ int wmain(int argc, wchar_t** argv) {
         else if (arg == L"--sysroot") sysroot = argv[first++];
         else cache = argv[first++];
     }
-    if (window && (framePath || !taps.empty())) {
-        std::fprintf(stderr, "--window cannot be used with --frame or --tap\n");
+    if (window && (framePath || !steps.empty())) {
+        std::fprintf(stderr, "--window cannot be used with --frame, --tap or --wait-frames\n");
         return 125;
     }
     if (!text.empty() && (!runtime || !framePath)) {
@@ -228,8 +242,8 @@ int wmain(int argc, wchar_t** argv) {
         std::fprintf(stderr, "--key requires --uikit-runtime and --frame\n");
         return 125;
     }
-    if (argc <= first || (framePath && !display.available()) || (!taps.empty() && !framePath)) {
-        std::fprintf(stderr, "usage: iuwp [--trace] [--timeout-ms N] [--instruction-limit N] [--window] [--display WIDTHxHEIGHT[@SCALE] [--frame FILE.bmp [--tap X,Y]... [--type-text TEXT] [--key ACTION]... [--pick-file FILE | --cancel-picker]]] [--guest-env NAME=VALUE]... [--bundle-id ID] [--sysroot <dir>] [--uikit-runtime <dir>] [--dyld <MH_DYLINKER>] [--cache <dyld_shared_cache>] [--home <dir>] <ARM64 Mach-O> [args...]\n");
+    if (argc <= first || (framePath && !display.available()) || (!steps.empty() && !framePath)) {
+        std::fprintf(stderr, "usage: iuwp [--trace] [--timeout-ms N] [--instruction-limit N] [--window] [--display WIDTHxHEIGHT[@SCALE] [--frame FILE.bmp [--tap X,Y | --wait-frames N]... [--type-text TEXT] [--key ACTION]... [--pick-file FILE | --cancel-picker]]] [--guest-env NAME=VALUE]... [--bundle-id ID] [--sysroot <dir>] [--uikit-runtime <dir>] [--dyld <MH_DYLINKER>] [--cache <dyld_shared_cache>] [--home <dir>] <ARM64 Mach-O> [args...]\n");
         return 125;
     }
     try {
@@ -271,18 +285,26 @@ int wmain(int argc, wchar_t** argv) {
             paths.localInfo = std::filesystem::is_regular_file(file);
         }
         bool done = false;
+        // A standalone guest may consume a single tap and exit without redrawing.
+        const bool requireFinalFrame = runtime || steps.size() > 1 || (!steps.empty() && steps.front().wait);
         if (framePath) {
             auto queue = std::make_shared<iuwp::PointerQueue>();
-            paths.present = [framePath, queue, &taps, next = size_t{0}, text = std::move(text), keys = std::move(keys),
+            paths.present = [framePath, queue, &steps, next = size_t{0}, text = std::move(text), keys = std::move(keys),
                              &done, &waitingForPicker](iuwp::Frame frame) mutable {
                 saveFrame(framePath, frame);
                 if (!queue->empty()) return;
-                if (next < taps.size()) {
+                if (next < steps.size()) {
+                    // Leave input idle until the guest submits N more frames.
+                    auto& step = steps[next];
+                    if (step.wait) {
+                        if (!--step.wait) ++next;
+                        return;
+                    }
                     // A tap may push a controller or change the active tab.
                     // Wait for its next rendered frame before hitting the next target.
-                    auto point = taps[next++];
-                    queue->push(IUWP_POINTER_DOWN, 1, point);
-                    queue->push(IUWP_POINTER_UP, 1, point);
+                    ++next;
+                    queue->push(IUWP_POINTER_DOWN, 1, step.point);
+                    queue->push(IUWP_POINTER_UP, 1, step.point);
                 } else if (!text.empty()) {
                     // Let UIKit commit the tap and focus before posting text.
                     if (!queue->pushKey(IUWP_KEY_TEXT, text))
@@ -365,7 +387,7 @@ int wmain(int argc, wchar_t** argv) {
             return iuwp::runDesktop(L"iUWP · " + name, std::move(paths), run);
         }
         int status = run(paths);
-        if (!status && (runtime || taps.size() > 1) && framePath && !done)
+        if (!status && requireFinalFrame && framePath && !done)
             throw std::runtime_error("application exited before the requested frame");
         return status;
     } catch (const std::exception& e) {

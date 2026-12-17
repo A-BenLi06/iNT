@@ -42,6 +42,12 @@ int main(int argc, char **argv) {
     if (argc > 2) {
         // Two frames arrived before we drained the first tap. There must
         // be no second tap until the following presentation.
+        if (argc > 3) {
+            // Two extra frames must not produce any input.
+            for (int i = 0; i < 2; ++i) {
+                if (iuwp_submit_frame(first, 2, 1, sizeof first) || iuwp_poll_pointer(&down)) return 25;
+            }
+        }
         if (iuwp_submit_frame(first, 2, 1, sizeof first)) return 21;
         if (iuwp_poll_pointer(&down) != 1 || down.phase != IUWP_POINTER_DOWN ||
             down.x != .75f || down.y != .25f) return 22;

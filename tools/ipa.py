@@ -345,6 +345,12 @@ def stage_uikit(folder, runtime):
         (runtime / "Application.plist").write_bytes(plistlib.dumps(info, fmt=fmt, sort_keys=False))
 
 
+def frame_count(value):
+    if not value.isascii() or not value.isdecimal() or not 1 <= int(value) <= 0xffffffff:
+        raise argparse.ArgumentTypeError("expected a positive 32-bit frame count")
+    return int(value)
+
+
 def run(library, identifier, args, dyld, cache=None, sysroot=None, *, host=None, window=False,
         display=None, frame=None, trace=False, timeout_ms=None, instruction_limit=None, tap=None,
         uikit=False, auto_uikit=False, type_text=None, keys=(), pick_file=None, guest_env=(), cancel_picker=False):
@@ -371,8 +377,15 @@ def run(library, identifier, args, dyld, cache=None, sysroot=None, *, host=None,
                           ("--instruction-limit", instruction_limit)):
         if value is not None:
             command.extend([option, str(value)])
-    for point in ([tap] if isinstance(tap, str) else tap or ()):
-        command.extend(["--tap", point])
+    # Both options append to one sequence. A single coordinate string is
+    # still accepted for callers that don't need an ordered script.
+    for step in ([tap] if isinstance(tap, str) else tap or ()):
+        if isinstance(step, int):
+            if not frame or window:
+                raise ValueError("--wait-frames requires --frame without --window")
+            command.extend(["--wait-frames", str(step)])
+        else:
+            command.extend(["--tap", step])
     if type_text is not None:
         command.extend(["--type-text", type_text])
     for key in keys:
@@ -441,6 +454,8 @@ def main(argv=None):
                         help="set one explicit guest environment entry, repeat for multiple entries")
     launch.add_argument("--tap", action="append", metavar="X,Y",
                         help="tap using image fractions, repeat for successive frames")
+    launch.add_argument("--wait-frames", dest="tap", action="append", type=frame_count, metavar="N",
+                        help="wait for N extra guest frames before the next tap or final capture")
     launch.add_argument("--type-text", help="send test text after the first frame or optional tap (UIKit only)")
     launch.add_argument("--key", action="append", default=[], help="repeatable editing key after text, uses a private clipboard for captures")
     launch.add_argument("--trace", action="store_true")
@@ -457,7 +472,7 @@ def main(argv=None):
             return 0
         if cli.window and (cli.frame is not None or cli.tap is not None or cli.type_text is not None or
                            cli.key or cli.pick_file is not None or cli.cancel_picker):
-            launch.error("--window cannot be combined with --frame, --tap, --type-text, --key or picker scripts")
+            launch.error("--window cannot be combined with --frame, --tap, --wait-frames, --type-text, --key or picker scripts")
         if (cli.uikit or cli.auto_uikit) and (not cli.sysroot or not (cli.window or (cli.display and cli.frame))):
             option = "--uikit" if cli.uikit else "--auto-uikit"
             launch.error(f"{option} requires --sysroot and either --window or --display with --frame")

@@ -47,15 +47,32 @@ class Launcher(unittest.TestCase):
 
     def test_manual_host_headless(self):
         host = Path("custom build") / "host.exe"
-        options = ["--frame", "画面.bmp", "--tap", "0.25,0.75"]
+        options = ["--frame", "画面.bmp", "--wait-frames", "1", "--tap", "0.25,0.75",
+                   "--wait-frames", "3", "--tap", "0.75,0.25", "--wait-frames", "2"]
         with mock.patch.object(launcher, "native_machine") as detect:
             code = launcher.main([*self.cli, "--host", str(host), *options, self.identifier])
             detect.assert_not_called()
         self.assertEqual(code, 42)
         self.start.assert_called_once_with([host, "--bundle-id", self.identifier, *options, *self.paths])
 
+    def test_tap_api(self):
+        for tap in ("0.25,0.75", ["0.25,0.75"]):
+            self.start.reset_mock()
+            launcher.run(Path(self.cli[1]), self.identifier, [], None, host=HOST, frame="out.bmp", tap=tap)
+            self.start.assert_called_once_with([HOST, "--bundle-id", self.identifier, "--frame", "out.bmp",
+                                                "--tap", "0.25,0.75", *self.paths])
+
+    def test_invalid_frame_wait(self):
+        for count in ("0", "-1", "1.5", "4294967296", "1x"):
+            with self.subTest(count=count), mock.patch("sys.stderr", new_callable=io.StringIO) as errors:
+                with self.assertRaises(SystemExit):
+                    launcher.main([*self.cli, "--frame", "out.bmp", "--wait-frames", count, self.identifier])
+                self.assertIn("--wait-frames", errors.getvalue())
+                self.start.assert_not_called()
+
     def test_window_conflicts(self):
-        for option, value in (("--frame", "out.bmp"), ("--tap", "0.5,0.5"), ("--type-text", "example"),
+        for option, value in (("--frame", "out.bmp"), ("--tap", "0.5,0.5"), ("--wait-frames", "1"),
+                              ("--type-text", "example"),
                               ("--key", "copy"), ("--pick-file", "sample.txt")):
             with self.subTest(option=option), mock.patch("sys.stderr", new_callable=io.StringIO) as errors:
                 with self.assertRaises(SystemExit) as caught:

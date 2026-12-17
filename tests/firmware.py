@@ -338,6 +338,18 @@ class Firmware(unittest.TestCase):
                                capture_output=True, timeout=20)
             self.assertEqual((p.returncode, p.stdout, p.stderr), (0, b"", b""))
             self.assertEqual(path.read_bytes(), data)
+            waited = [*taps[:2], "--wait-frames", "2", *taps[2:]]
+            p = subprocess.run([*runner, "--frame", path, *waited, BUILD / "present", "tap", "again", "wait"],
+                               capture_output=True, timeout=20)
+            self.assertEqual((p.returncode, p.stdout, p.stderr), (0, b"", b""))
+            self.assertEqual(path.read_bytes(), data)
+            # The guest submits exactly two frames when no taps are scripted.
+            for count, expected in (("1", 0), ("2", 125)):
+                p = subprocess.run([*runner, "--frame", path, "--wait-frames", count, BUILD / "present"],
+                                   capture_output=True, timeout=20)
+                self.assertEqual(p.returncode, expected, p.stderr)
+                if expected:
+                    self.assertIn(b"before the requested frame", p.stderr)
             p = subprocess.run([*runner, "--frame", path, *taps, BUILD / "present", "tap"],
                                capture_output=True, timeout=20)
             self.assertEqual(p.returncode, 125)
