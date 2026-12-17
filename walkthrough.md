@@ -546,3 +546,11 @@ PowerShell 7 重建双架构宿主与应用库，97 项常规 Python 测试通�
 Windows 10 x64 运行 ./build.ps1 -Test -Arm64 -Library，99 项常规 Python 测试通过，系统剪贴板受独立窗口站错误 183 限制跳过。离线包解压到中文目录复验通过，Windows ARM64 仅交叉构建并检查 PE。其余框架、偏好、持久化和 SQLite 共 7 项通过。重建 WSM，2 项 Rust 测试和加入 workinterval 后的 13 项双后端对照通过。
 
 原版 Aidoku 三页本地样本连续右滑，两次分别显示第二、第三页。第二页图像通道最大平均差 0.66/255。底栏仍显示 1 of 3，点关闭后 ZHISTORY 为空，已把这个界限写入 README，继续追踪 UIPageViewController 完成事件。
+
+## 2026-12-18 03:35:40 UTC+08:00
+
+解决 UIPageViewController 只切换画面却没有触发 didFinishAnimating 的问题。新三页样例在旧桥下已经整屏变绿，但只收到 willTransition。开关 UIView 动画均可复现。对照 iOS 27.3 的滚动方法发现 _smoothScrollDisplayLink: 使用 UIKit 维护的显示时间，改 CADisplayLink 的时间戳无法稳定推进。去掉三处时间属性替换，保留原链接的模式、暂停、移除和失效机制，在可用时调用 UIKit 自身的 _smoothScrollWithUpdateTime:，按客体 QuartzCore 时钟每次最多推进两个刷新周期。避免一次 CPU 抓帧跳过 UIKit 的中间更新。没有自行设置目标页或调用应用的翻页代理。
+
+复用 ioswine ControlProbe 场景配置和 TapLamp 声明，新增 UIPageViewController 原生三页程序，对两次右滑逐条核对 willTransition、didFinishAnimating、completed、前页和当前页，并比对最终画面整行蓝色。重建正式桥后 Windows x64 下全部 39 项 iOS 27.3 固件用例通过。另用隔离的 Win32 桌面和相同程序测试鼠标窗口路径。第一次验证时宿主缓冲了重定向的标准输出，关闭窗口后确认首个手势已完成。第二次用客体写入跟踪同步，向右两次再向左一次，退出后核对 6 个事件和白、绿、蓝、绿顺序，宿主退出 0。没有切换用户桌面。
+
+原版 Aidoku v0.9-4 三页样本右滑后，诊断日志记录实际翻页代理 finished=1、completed=1。底栏显示第 2 页、剩 1 页，正文与第二张图最大通道平均差为 0.66/255。点阅读器左上角退出后，SQLite 的 ZHISTORY 为未完成、进度 2，含阅读时间。生成并核对本机 build/Aidoku-Swipe.lnk，指向独立样本库，使用正常窗口启动参数，无临时阅读偏好。未打包固件、IPA 或快捷方式。

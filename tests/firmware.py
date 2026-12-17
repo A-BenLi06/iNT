@@ -19,25 +19,26 @@ from ld64 import linker
 from taplamp import SOURCE, ZIG, check_image
 
 
-def build_scroll_probe(folder):
+def build_scroll_probe(folder, sample="scroll"):
     # Reuse ControlProbe's scene manifest and the SDK-free ioswine declarations.
     # Keep the probe and all build products private to this test.
-    bundle = folder / "ScrollProbe.app"
+    name = sample.capitalize() + "Probe"
+    bundle = folder / f"{name}.app"
     bundle.mkdir()
     info = plistlib.loads((SOURCE / "ControlProbe/Info.plist").read_bytes())
-    info.update(CFBundleIdentifier="org.iuwp.scrollprobe", CFBundleName="ScrollProbe",
-                CFBundleExecutable="ScrollProbe")
+    info.update(CFBundleIdentifier=f"org.iuwp.{name.lower()}", CFBundleName=name, CFBundleExecutable=name)
     (bundle / "Info.plist").write_bytes(plistlib.dumps(info))
-    obj, exe = folder / "scroll.o", bundle / info["CFBundleExecutable"]
+    obj, exe = folder / f"{sample}.o", bundle / name
     guest = ROOT / "tests/guest"
     shared = SOURCE / "TapLamp"
+    frameworks = [ROOT / "tests/system/Foundation.tbd"] if sample == "page" else []
     subprocess.run([ZIG, "clang", "-target", "arm64-apple-ios17.0", "-ffreestanding", "-nostdlib",
-                    "-fno-stack-protector", "-fblocks", "-O2", "-fobjc-arc", "-c", guest / "scroll.m",
+                    "-fno-stack-protector", "-fblocks", "-O2", "-fobjc-arc", "-c", guest / f"{sample}.m",
                     "-o", obj], check=True)
     subprocess.run([*linker(), "-arch", "arm64", "-platform_version", "ios", "17.0", "17.0",
-                    "-fixup_chains", "-e", "_main", "-o", exe, obj, guest / "scroll.tbd",
+                    "-fixup_chains", "-e", "_main", "-o", exe, obj, guest / "scroll.tbd", *frameworks,
                     shared / "libobjc.tbd", shared / "CoreFoundation.tbd", shared / "libSystem.tbd"], check=True)
-    check_image(exe.read_bytes(), [])
+    check_image(exe.read_bytes(), frameworks)
     return exe, info["CFBundleIdentifier"]
 
 
@@ -245,24 +246,40 @@ class Firmware(unittest.TestCase):
             for actual, offset in zip(times, (0, 35, 70, 280, 315, 350)):
                 self.assertAlmostEqual((actual - times[0]) * 1000, offset, delta=.002)
 
-    def test_scroll_paging(self):
+    def scroll_paging(self, sample, swipes, color):
         with tempfile.TemporaryDirectory() as tmp:
             folder = Path(tmp)
-            exe, identifier = build_scroll_probe(folder)
+            exe, identifier = build_scroll_probe(folder, sample)
             runtime, frame = folder / "Runtime", folder / "page.bmp"
             runtime.mkdir()
             launcher.stage_uikit(exe.parent, runtime)
+            action = ["--swipe", "0.17,0.5,0.83,0.5", "--wait-frames", "3"]
             p = subprocess.run([HOST, "--sysroot", SYSROOT, "--home", launcher.prepare_data(folder),
                                 "--uikit-runtime", runtime, "--bundle-id", identifier,
-                                "--display", "360x480", "--frame", frame, "--swipe", "0.17,0.5,0.83,0.5",
-                                "--wait-frames", "3", exe], capture_output=True, timeout=190)
+                                "--display", "360x480", "--frame", frame, *(action * swipes), exe],
+                               capture_output=True, timeout=190)
             self.assertEqual(p.returncode, 0, (p.stdout, p.stderr[-1000:]))
-            self.assertEqual(p.stdout.splitlines(), [b"drag 720", b"settled 360"])
             with Image.open(frame, formats=["BMP"]) as image:
                 self.assertEqual(image.size, (360, 480))
                 # A stuck drag at x=506 already has a green center pixel.
                 # Check the full width, away from the scroll indicator.
-                self.assertEqual(image.crop((0, 240, 360, 241)).getcolors(), [(360, (0, 255, 0))])
+                self.assertEqual(image.crop((0, 240, 360, 241)).getcolors(), [(360, color)], p.stdout)
+            return p.stdout.splitlines()
+
+    def test_scroll_paging(self):
+        events = self.scroll_paging("scroll", 1, (0, 255, 0))
+        self.assertEqual(events, [b"drag 720", b"settled 360"])
+
+    def test_page_controller_paging(self):
+        # A page can fill the display without UIKit notifying its delegate.
+        # Require the first transition to finish before the next one starts.
+        events = self.scroll_paging("page", 2, (0, 0, 255))
+        self.assertEqual(events, [
+            b"willTransition green",
+            b"didFinishAnimating finished=1 completed=1 from=white visible=green",
+            b"willTransition blue",
+            b"didFinishAnimating finished=1 completed=1 from=green visible=blue",
+        ])
 
     def test_scene_delegate_window(self):
         # ControlProbe owns a custom UIWindow through its scene delegate.

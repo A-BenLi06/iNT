@@ -21,6 +21,7 @@ __attribute__((objc_root_class))
 - (void)release;
 - (void)dealloc;
 - (_Bool)isKindOfClass:(Class)cls;
+- (_Bool)respondsToSelector:(SEL)selector;
 @end
 @interface NSRunLoop : NSObject
 - (CFRunLoopRef)getCFRunLoop;
@@ -29,7 +30,7 @@ __attribute__((objc_root_class))
 - (_Bool)isPaused;
 @end
 @interface UIScrollView : NSObject
-- (void)_smoothScrollDisplayLink:(CADisplayLink *)link;
+- (void)_smoothScrollWithUpdateTime:(double)time;
 @end
 
 static const double period = 1. / 60;
@@ -65,8 +66,15 @@ static void pulse(CFRunLoopTimerRef timer, void *context) {
         // The last callback can invalidate the link and release its target.
         [link retain];
         [clock retain];
-        clock->time = CACurrentMediaTime();
-        [clock->view _smoothScrollDisplayLink:link];
+        // iOS 27.3's _smoothScrollDisplayLink: takes its update time from
+        // UIKit's display scheduler, not the link's timestamp. Local drawing
+        // can stall that clock, then skip the entire page transition. Feed
+        // the same UIKit integrator a monotonic time in steps of at most
+        // two refresh intervals, even after a slow bitmap capture.
+        double now = CACurrentMediaTime();
+        double limit = clock->time + 2 * period;
+        clock->time = now < limit ? now : limit;
+        [clock->view _smoothScrollWithUpdateTime:clock->time];
         [clock release];
         [link release];
     }
@@ -76,12 +84,13 @@ static id (*makeLink)(id, SEL, id, id, SEL);
 static void (*addLink)(id, SEL, NSRunLoop *, id);
 static void (*removeLink)(id, SEL, NSRunLoop *, id);
 static void (*invalidateLink)(id, SEL);
-static double (*timestamp)(id, SEL), (*targetTimestamp)(id, SEL), (*duration)(id, SEL);
 
 static id create(id cls, SEL cmd, id display, id target, SEL action) {
     id link = makeLink(cls, cmd, display, target, action);
     if (link && action == @selector(_smoothScrollDisplayLink:) &&
-        [target isKindOfClass:objc_getClass("UIScrollView")] && CFRunLoopGetCurrent() == CFRunLoopGetMain()) {
+        [target isKindOfClass:objc_getClass("UIScrollView")] &&
+        [target respondsToSelector:@selector(_smoothScrollWithUpdateTime:)] &&
+        CFRunLoopGetCurrent() == CFRunLoopGetMain()) {
         IUWPScrollClock *clock = [IUWPScrollClock new];
         CFRunLoopTimerContext context = {.info = link};
         clock->view = [target retain];
@@ -118,18 +127,6 @@ static void invalidate(id link, SEL cmd) {
     invalidateLink(link, cmd);
 }
 
-static double current(id link, SEL cmd) {
-    IUWPScrollClock *clock = clockFor(link);
-    return clock ? clock->time : timestamp(link, cmd);
-}
-static double next(id link, SEL cmd) {
-    IUWPScrollClock *clock = clockFor(link);
-    return clock ? clock->time + period : targetTimestamp(link, cmd);
-}
-static double interval(id link, SEL cmd) {
-    return clockFor(link) ? period : duration(link, cmd);
-}
-
 void iuwp_install_scroll_clock(void) {
     Class cls = objc_getClass("CADisplayLink");
     if (!cls || makeLink) return;
@@ -137,16 +134,10 @@ void iuwp_install_scroll_clock(void) {
     void *schedule = class_getInstanceMethod(cls, @selector(addToRunLoop:forMode:));
     void *unschedule = class_getInstanceMethod(cls, @selector(removeFromRunLoop:forMode:));
     void *stop = class_getInstanceMethod(cls, @selector(invalidate));
-    void *time = class_getInstanceMethod(cls, @selector(timestamp));
-    void *target = class_getInstanceMethod(cls, @selector(targetTimestamp));
-    void *length = class_getInstanceMethod(cls, @selector(duration));
-    if (!factory || !schedule || !unschedule || !stop || !time || !target || !length ||
+    if (!factory || !schedule || !unschedule || !stop ||
         !class_getInstanceMethod(cls, @selector(isPaused))) return;
     addLink = method_setImplementation(schedule, add);
     removeLink = method_setImplementation(unschedule, removeMode);
     invalidateLink = method_setImplementation(stop, invalidate);
-    timestamp = method_setImplementation(time, current);
-    targetTimestamp = method_setImplementation(target, next);
-    duration = method_setImplementation(length, interval);
     makeLink = method_setImplementation(factory, create);
 }
