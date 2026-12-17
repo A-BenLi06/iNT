@@ -60,6 +60,7 @@ ARM64 机器使用 `build/Library-arm64/iUWP.Library.exe`。只构建 x64 时可
 
 1. 在「目录设置」中选应用库和系统目录。默认使用 `%LOCALAPPDATA%\iUWP\Apps` 和项目内的 `.cache/sysroot`。设置保存在 `%LOCALAPPDATA%\iUWP\library.json`。应用库请选择普通目录，避免目录联接和符号链接。
 2. 点击「导入 IPA」或把文件拖到窗口中。也可以把 IPA 路径作为程序参数。导入后选中应用，双击或点击「打开」。按 Ctrl+F 搜索名称或标识，按 F5 刷新。
+   应用默认离线。需要联网时，先勾选「仅本次启动允许联网」。这会允许访问局域网和互联网。切换应用或启动时勾选自动清除，启动失败也不会保留。快捷方式不继承这个选项。
 3. 在详情中选窗口尺寸，点击「创建快捷方式」。再次导入相同标识的包需要确认，更新后保留数据目录。快捷方式记录库路径、系统目录、应用标识和尺寸，每次打开读取当前版本。
 
 要复用下文的样例库，可执行 `./build/Library/iUWP.Library.exe --library .cache/desktop-apps --sysroot .cache/sysroot`。这两个参数只覆盖本次启动。加上 `--open` 和应用标识可直接启动应用。
@@ -333,7 +334,9 @@ BackBoard 的 HID 服务使用独立的连接，能接受事件投递管理器�
 
 ### TCP 客户端
 
-翻译宿主、`tools/ipa.py run` 和桌面快捷方式默认关闭来宾网络。启动单个应用时可在程序名或应用标识前加 `--network loopback`，仅允许 IPv4 的 127.0.0.0/8 和 IPv6 的 ::1。快捷方式脚本使用 `-Network loopback`。本机其他服务也可能监听这些地址。对需要普通域名解析或其他目标地址的可信应用可显式选 `--network client`，该选项允许访问局域网和公网，来宾查询的名称可能发送给 Windows 配置的解析服务。桌面应用库的默认启动方式保持关闭。
+翻译宿主、`tools/ipa.py run` 和桌面快捷方式默认关闭来宾网络。启动单个应用时可在程序名或应用标识前加 `--network loopback`，仅允许 IPv4 的 127.0.0.0/8 和 IPv6 的 ::1。快捷方式脚本使用 `-Network loopback`。本机其他服务也可能监听这些地址。对需要普通域名解析或其他目标地址的可信应用可显式选 `--network client`，该选项允许访问局域网和公网，来宾查询的名称可能发送给 Windows 配置的解析服务。桌面应用库的「仅本次启动允许联网」对应 `--network client`。
+
+可用 `dotnet run --file tests/library-network.cs --artifacts-path .cache/library-ui` 离线检查中英文界面、选中状态和启动参数。测试使用临时目录和本地启动脚本替身。
 
 已接入 Darwin TCP 客户端的连接、地址查询、部分套接字选项、阻塞与非阻塞收发、`poll`、`select`、半关闭和 `dup`。等待数据时会让出虚拟 CPU。Network.framework 可通过 NECP 查询路径，再由工作队列报告连接、可读和可写事件。回环接口为 `lo0`。`client` 模式还可向 Windows 查询指定数字 IP 的路由和 MTU，不向来宾列出宿主网卡。
 

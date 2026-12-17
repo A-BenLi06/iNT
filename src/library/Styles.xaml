@@ -86,7 +86,7 @@
   <Style x:Key="Rule" TargetType="Border">
     <Setter Property="BorderBrush" Value="{StaticResource Line}"/>
     <Setter Property="BorderThickness" Value="0,1,0,0"/>
-    <Setter Property="MinHeight" Value="50"/>
+    <Setter Property="MinHeight" Value="46"/>
   </Style>
   <Style x:Key="Row" TargetType="ListBoxItem">
     <Setter Property="HorizontalContentAlignment" Value="Stretch"/>

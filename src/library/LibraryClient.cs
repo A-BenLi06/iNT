@@ -150,11 +150,12 @@ public sealed class LibraryClient(Folders paths)
         ? Invoke(["install", "--expected-id=" + confirmedId, file])
         : Invoke(["install", "--new-only", file], allowExisting: true);
 
-    public async Task Run(string identifier, string? display)
+    public async Task Run(string identifier, string? display, bool allowNetwork = false)
     {
         if (!Directory.Exists(Paths.Sysroot)) throw new DirectoryNotFoundException(App.Text("MissingSystem"));
         List<string> arguments = ["run", "--window", "--sysroot", Paths.Sysroot, "--auto-uikit"];
         if (!string.IsNullOrEmpty(display)) arguments.AddRange(["--display", display]);
+        if (allowNetwork) arguments.AddRange(["--network", "client"]);
         arguments.AddRange(["--", identifier]);
         await Invoke(arguments.ToArray());
     }

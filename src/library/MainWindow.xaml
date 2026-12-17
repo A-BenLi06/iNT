@@ -73,7 +73,7 @@
       </Border>
       <Grid Grid.Column="1" Margin="36,0">
         <StackPanel x:Name="Details" Visibility="Collapsed" VerticalAlignment="Center">
-          <DockPanel Margin="0,0,0,24">
+          <DockPanel Margin="0,0,0,18">
             <ContentControl Width="80" Height="80" Content="{Binding}" ContentTemplate="{StaticResource Tile}" Margin="0,0,21,0"/>
             <StackPanel VerticalAlignment="Center">
               <TextBlock Text="{Binding Name}" FontSize="26" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" ToolTip="{Binding Name}"/>
@@ -81,7 +81,7 @@
                          Margin="0,6,0,0" Style="{StaticResource Label}"/>
             </StackPanel>
           </DockPanel>
-          <StackPanel Orientation="Horizontal" Margin="0,0,0,26">
+          <StackPanel Orientation="Horizontal" Margin="0,0,0,18">
             <Button x:Name="Launch" Style="{StaticResource Primary}" MinWidth="114" Height="39" Click="LaunchClick"
                     AutomationProperties.Name="{Binding Text,ElementName=LaunchLabel}">
               <StackPanel Orientation="Horizontal">
@@ -114,6 +114,15 @@
               <ComboBox x:Name="Display" Width="135" Height="30" HorizontalAlignment="Right" VerticalContentAlignment="Center"
                         Padding="8,2" AutomationProperties.Name="{StaticResource WindowSize}"/>
             </Grid>
+          </Border>
+          <Border Style="{StaticResource Rule}">
+            <DockPanel>
+              <TextBlock Style="{StaticResource Label}" Text="{StaticResource Network}"/>
+              <CheckBox x:Name="NetworkOnce" Content="{StaticResource AllowNetworkOnce}"
+                        ToolTip="{StaticResource NetworkHint}" AutomationProperties.HelpText="{StaticResource NetworkHint}"
+                        HorizontalAlignment="Right" VerticalAlignment="Center" VerticalContentAlignment="Center"
+                        Cursor="Hand"/>
+            </DockPanel>
           </Border>
           <Border Style="{StaticResource Rule}" BorderThickness="0,1,0,1">
             <Grid>

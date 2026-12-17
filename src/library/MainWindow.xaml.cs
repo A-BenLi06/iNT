@@ -32,6 +32,7 @@ public partial class MainWindow : Window
         Display.ItemsSource = new[] { KeyValuePair.Create(Text("Automatic"), "") }
             .Concat(dimensions.Select(x => KeyValuePair.Create(x.Replace("x", " × "), x))).ToArray();
         Display.SelectedIndex = 0;
+        UpdateLaunch();
         Loaded += async (_, _) => {
             await Reload();
             if (initialFile != null) await Import(initialFile);
@@ -90,6 +91,7 @@ public partial class MainWindow : Window
 
     private void Selected(object sender, SelectionChangedEventArgs e)
     {
+        NetworkOnce.IsChecked = false;
         Details.DataContext = Selection;
         Details.Visibility = Selection == null ? Visibility.Collapsed : Visibility.Visible;
         if (Selection != null && LastId != Selection.Identifier)
@@ -103,7 +105,7 @@ public partial class MainWindow : Window
     private void UpdateLaunch()
     {
         var active = Selection != null && running.Contains(Selection.Data);
-        Launch.IsEnabled = !busy && !active && Selection != null;
+        Launch.IsEnabled = NetworkOnce.IsEnabled = !busy && !active && Selection != null;
         LaunchLabel.Text = Text(active ? "Running" : "OpenApp");
     }
 
@@ -166,18 +168,20 @@ public partial class MainWindow : Window
     private void AppDoubleClick(object sender, MouseButtonEventArgs e)
     {
         if (e.ChangedButton == MouseButton.Left && e.OriginalSource is DependencyObject node &&
-            ItemsControl.ContainerFromElement(Apps, node) is ListBoxItem)
+            ItemsControl.ContainerFromElement(Apps, node) is ListBoxItem { IsSelected: true })
             LaunchClick(sender, e);
     }
 
     private async void LaunchClick(object sender, RoutedEventArgs e)
     {
         if (busy || Selection is not { } app || !running.Add(app.Data)) return;
+        var allowNetwork = NetworkOnce.IsChecked == true;
+        NetworkOnce.IsChecked = false;
         UpdateLaunch();
         Status.Text = Text("Started", app.Name);
         try
         {
-            await client.Run(app.Identifier, SizeOption);
+            await client.Run(app.Identifier, SizeOption, allowNetwork);
             Status.Text = Text("Closed", app.Name);
         }
         catch (Exception error) { ShowError(error); }
