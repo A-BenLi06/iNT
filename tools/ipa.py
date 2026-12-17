@@ -358,6 +358,9 @@ class EditKey(str):
     """Editing action at its original position in the frame script."""
 
 
+WAIT_PICKER = object()
+
+
 def frame_count(value):
     if not value.isascii() or not value.isdecimal() or not 1 <= int(value) <= 0xffffffff:
         raise argparse.ArgumentTypeError("expected a positive 32-bit frame count")
@@ -395,6 +398,11 @@ def run(library, identifier, args, dyld, cache=None, sysroot=None, *, host=None,
         steps.append(TypeText(type_text))
     steps.extend(EditKey(key) for key in keys)
     for step in steps:
+        if step is WAIT_PICKER:
+            if pick_file is None and not cancel_picker:
+                raise ValueError("--wait-picker requires --pick-file or --cancel-picker")
+            command.append("--wait-picker")
+            continue
         if isinstance(step, TypeText):
             if not uikit or not frame or window or not step:
                 raise ValueError("--type-text requires nonempty text, a UIKit runtime and --frame")
@@ -480,6 +488,8 @@ def main(argv=None):
                         help="swipe between two image fractions in the --frame script")
     launch.add_argument("--wait-frames", dest="steps", action="append", type=frame_count, metavar="N",
                         help="wait for N extra guest frames before the next action or final capture")
+    launch.add_argument("--wait-picker", dest="steps", action="append_const", const=WAIT_PICKER,
+                        help="wait for the next file or photo picker reply before continuing")
     launch.add_argument("--type-text", dest="steps", action="append", type=TypeText, metavar="TEXT",
                         help="insert text in script order, repeat for multiple fields (UIKit only)")
     launch.add_argument("--key", dest="steps", action="append", type=EditKey, metavar="KEY",
@@ -497,7 +507,7 @@ def main(argv=None):
             print(json.dumps(catalog(cli.library, cli.locale), ensure_ascii=True))
             return 0
         if cli.window and (cli.frame is not None or cli.steps or cli.pick_file is not None or cli.cancel_picker):
-            launch.error("--window cannot be combined with --frame, --tap, --swipe, --wait-frames, "
+            launch.error("--window cannot be combined with --frame, --tap, --swipe, --wait-frames, --wait-picker, "
                          "--type-text, --key or picker scripts")
         if (cli.uikit or cli.auto_uikit) and (not cli.sysroot or not (cli.window or (cli.display and cli.frame))):
             option = "--uikit" if cli.uikit else "--auto-uikit"

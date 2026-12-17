@@ -243,6 +243,91 @@ class Firmware(unittest.TestCase):
             self.assertEqual(source.stat().st_mtime_ns, before.st_mtime_ns)
             self.assertEqual(source.stat().st_file_attributes, before.st_file_attributes)
 
+    def photo_picker(self, turns, name=None, payload=None, *, copied=False):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        cli = [sys.executable, ROOT / "tools/ipa.py", "--library", root / "apps"]
+        install = subprocess.run([*cli, "install", BUILD / "PhotoPickerProbe.ipa"],
+                                 capture_output=True, check=True)
+        identifier = install.stdout.strip().decode("ascii")
+        options = ["--cancel-picker"]
+        if name:
+            source = root / name
+            source.write_bytes(payload)
+            before = source.stat()
+            options = ["--pick-file", source]
+        # UIKit can delay presentation across several frames. Every request
+        # must finish before the next tap, even when the same picker reopens.
+        for kind in turns:
+            y = {"modern": "0.25", "legacy": "0.75"}[kind]
+            options.extend(["--tap", "0.5," + y, "--wait-picker"])
+        frame = root / "photo.bmp"
+        result = subprocess.run([*cli, "run", "--auto-uikit", "--sysroot", SYSROOT,
+                                 "--display", "360x780", "--instruction-limit", "4200000000",
+                                 "--timeout-ms", "180000", "--frame", frame, *options, identifier],
+                                capture_output=True, timeout=200)
+        self.assertEqual((result.returncode, result.stderr), (0, b""), result.stdout)
+        with Image.open(frame, formats=["BMP"]) as image:
+            self.assertEqual(image.size, (360, 780))
+            self.assertEqual(image.getpixel((10, 100))[:3], (0, 0, 255))
+            self.assertEqual(image.getpixel((10, 680))[:3], (0, 0, 0))
+        prefix = "PhotoPickerProbe: "
+        events = [line.removeprefix(prefix) for line in result.stdout.decode().splitlines()
+                  if line.startswith(prefix)]
+        self.assertEqual([line for line in events if line.startswith("open=")],
+                         [f"open={i} kind={kind}" for i, kind in enumerate(turns, 1)])
+        inbox = launcher.location(root / "apps", identifier) / "data/tmp/Inbox"
+        copies = [p for p in inbox.rglob("*") if p.is_file()]
+        self.assertEqual(len(copies), int(copied), (copies, events))
+        if name:
+            self.assertEqual(source.read_bytes(), payload)
+            self.assertEqual(source.stat().st_mtime_ns, before.st_mtime_ns)
+        if copied:
+            self.assertFalse(copies[0].samefile(source))
+            self.assertEqual(copies[0].read_bytes(), payload)
+            self.assertTrue(copies[0].stat().st_file_attributes & stat.FILE_ATTRIBUTE_READONLY)
+        return [line for line in events if not line.startswith("open=")]
+
+    def test_photos_provider(self):
+        png = bytes(int(v, 16) for v in (SOURCE / "PhotoPickerProbe/pixel.inc").read_text().split(","))
+        events = self.photo_picker(["modern", "modern", "legacy"], "照片 1.PNG", png, copied=True)
+        self.assertEqual(events, [
+            "modern callback=1 open=1 current=1 results=1",
+            "provider open=1 png=1 bytes=69 exact=1 error=0",
+            "modern callback=2 open=2 current=1 results=0",
+            "legacy available=1 images=1",
+            "legacy cancel callback=3 open=3 current=1",
+            "legacy dismissed open=3 restored=1",
+        ])
+
+    def test_photos_legacy(self):
+        jpeg = io.BytesIO()
+        Image.new("RGB", (1, 1), "white").save(jpeg, "JPEG")
+        payload = jpeg.getvalue()
+        events = self.photo_picker(["legacy", "legacy"], "样本.Jpeg", payload, copied=True)
+        # The upstream exact flag compares against its built-in PNG.
+        self.assertEqual(events, [
+            "legacy available=1 images=1",
+            "legacy callback=1 open=1 current=1 typeImage=1 pixel=1 fileURL=1 "
+            f"bytes={len(payload)} exact=0",
+            "legacy dismissed open=1 restored=1",
+            "legacy available=1 images=1",
+            "legacy cancel callback=2 open=2 current=1",
+            "legacy dismissed open=2 restored=1",
+        ])
+
+    def test_photos_reject_invalid_file(self):
+        events = self.photo_picker(["modern"], "invalid.png", b"not a picture")
+        self.assertEqual(events, ["modern callback=1 open=1 current=1 results=0"])
+
+    def test_photos_cancel(self):
+        events = self.photo_picker(["legacy", "modern"])
+        self.assertEqual(events, [
+            "legacy available=1 images=1",
+            "legacy cancel callback=1 open=1 current=1",
+            "legacy dismissed open=1 restored=1",
+            "modern callback=2 open=2 current=1 results=0",
+        ])
+
     def test_button_drag(self):
         # The original ControlProbe logs timestamps and phases before UIKit
         # dispatch. Leave the button while pressed: no touchUpInside callback.

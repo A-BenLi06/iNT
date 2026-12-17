@@ -131,8 +131,10 @@ int wmain(int argc, wchar_t** argv) {
         std::optional<iuwp::PointerPosition> destination{};
         uint32_t key = 0;
         std::u16string text{};
+        size_t picker = 0;
     };
     std::vector<FrameStep> steps;
+    size_t pickerSteps = 0;
     bool editing = false;
     uint64_t instructions = 0;
     uint32_t timeout = 0;
@@ -214,6 +216,11 @@ int wmain(int argc, wchar_t** argv) {
             }
             steps.push_back({from, 0, swipe ? std::optional{to} : std::nullopt});
             first += 2;
+            continue;
+        }
+        if (arg == L"--wait-picker") {
+            steps.push_back({.picker = ++pickerSteps});
+            ++first;
             continue;
         }
         if (arg == L"--wait-frames") {
@@ -307,20 +314,24 @@ int wmain(int argc, wchar_t** argv) {
         else cache = argv[first++];
     }
     if (window && (framePath || !steps.empty())) {
-        std::fprintf(stderr, "--window cannot be used with --frame, --tap, --swipe, --wait-frames, --key or --type-text\n");
+        std::fprintf(stderr, "--window cannot be used with --frame, --tap, --swipe, --wait-frames, --wait-picker, --key or --type-text\n");
         return 125;
     }
     if (editing && (!runtime || !framePath)) {
         std::fprintf(stderr, "--type-text and --key require --uikit-runtime and --frame\n");
         return 125;
     }
-    bool waitingForPicker = pickedFile || cancelPicker;
-    if (waitingForPicker && (!runtime || !framePath || (pickedFile && cancelPicker))) {
+    const bool requirePicker = pickedFile || cancelPicker;
+    if (pickerSteps && !requirePicker) {
+        std::fprintf(stderr, "--wait-picker requires --pick-file or --cancel-picker\n");
+        return 2;
+    }
+    if (requirePicker && (!runtime || !framePath || (pickedFile && cancelPicker))) {
         std::fprintf(stderr, "use either --pick-file or --cancel-picker with --uikit-runtime and --frame\n");
         return 2;
     }
     if (argc <= first || (framePath && !display.available()) || (!steps.empty() && !framePath)) {
-        std::fprintf(stderr, "usage: iuwp [--trace] [--network off|loopback|client] [--timeout-ms N] [--instruction-limit N] [--window] [--display WIDTHxHEIGHT[@SCALE] [--frame FILE.bmp [--tap X,Y | --swipe X1,Y1,X2,Y2 | --wait-frames N]... [--type-text TEXT] [--key ACTION]... [--pick-file FILE | --cancel-picker]]] [--guest-env NAME=VALUE]... [--bundle-id ID] [--sysroot <dir>] [--uikit-runtime <dir>] [--dyld <MH_DYLINKER>] [--cache <dyld_shared_cache>] [--home <dir>] <ARM64 Mach-O> [args...]\n");
+        std::fprintf(stderr, "usage: iuwp [--trace] [--network off|loopback|client] [--timeout-ms N] [--instruction-limit N] [--window] [--display WIDTHxHEIGHT[@SCALE] [--frame FILE.bmp [--tap X,Y | --swipe X1,Y1,X2,Y2 | --wait-frames N | --wait-picker]... [--type-text TEXT] [--key ACTION]... [--pick-file FILE | --cancel-picker]]] [--guest-env NAME=VALUE]... [--bundle-id ID] [--sysroot <dir>] [--uikit-runtime <dir>] [--dyld <MH_DYLINKER>] [--cache <dyld_shared_cache>] [--home <dir>] <ARM64 Mach-O> [args...]\n");
         return 125;
     }
     try {
@@ -363,6 +374,7 @@ int wmain(int argc, wchar_t** argv) {
             paths.localInfo = std::filesystem::is_regular_file(file);
         }
         bool done = false;
+        size_t pickerReplies = 0;
         // A standalone guest may consume a single tap and exit without redrawing.
         const bool requireFinalFrame = runtime || steps.size() > 1 ||
             (!steps.empty() && (steps.front().wait || steps.front().destination));
@@ -372,12 +384,19 @@ int wmain(int argc, wchar_t** argv) {
             // clipboard across taps and waits within the same launch.
             auto local = std::make_shared<std::optional<std::u16string>>();
             paths.present = [framePath, queue, &steps, next = size_t{0}, local,
-                             &done, &waitingForPicker](iuwp::Frame frame) mutable {
+                             &done, requirePicker, &pickerReplies](iuwp::Frame frame) mutable {
                 saveFrame(framePath, frame);
                 if (!queue->empty()) return;
                 if (next < steps.size()) {
                     // Leave input idle until the guest submits N more frames.
                     auto& step = steps[next];
+                    // UIKit can delay presentation across many frames. Count
+                    // each pick or cancellation once, including an early
+                    // reply between the triggering tap and this frame.
+                    if (step.picker) {
+                        if (pickerReplies >= step.picker) ++next;
+                        return;
+                    }
                     if (step.wait) {
                         if (!--step.wait) ++next;
                         return;
@@ -413,7 +432,7 @@ int wmain(int argc, wchar_t** argv) {
                     }
                     queue->push(IUWP_POINTER_DOWN, 1, step.point);
                     queue->push(IUWP_POINTER_UP, 1, step.point);
-                } else if (!waitingForPicker) {
+                } else if (!requirePicker || pickerReplies) {
                     done = true;
                 }
             };
@@ -472,12 +491,12 @@ int wmain(int argc, wchar_t** argv) {
         if (framePath && runtime) {
             // A script may supply one file. Subsequent requests cancel.
             auto source = pickedFile ? std::filesystem::absolute(pickedFile) : std::filesystem::path{};
-            paths.pickDocument = [home = paths.home, file = std::move(source), &waitingForPicker]
-                                 (std::optional<std::string_view> types) mutable -> std::optional<std::string> {
-                waitingForPicker = false;
+            paths.pickDocument = [home = paths.home, file = std::move(source), &pickerReplies]
+                                 (std::optional<iuwp::PickFilter> filter) mutable -> std::optional<std::string> {
+                ++pickerReplies;
                 auto choice = std::exchange(file, {});
-                if (!types) return {};
-                return iuwp::stageDocument(home, choice, *types);
+                if (!filter) return {};
+                return iuwp::stageDocument(home, choice, *filter);
             };
         }
         auto run = [&](const iuwp::Mounts& mounts) {

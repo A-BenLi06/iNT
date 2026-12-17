@@ -151,7 +151,7 @@ int iuwp_paste_text(uint16_t *text, uint32_t capacity) {
     return n && n <= capacity ? (int)n : -1;
 }
 
-int iuwp_pick_document(const char *extensions, char *path, uint32_t capacity) {
+static int pick_file(uint32_t id, const char *extensions, char *path, uint32_t capacity) {
     if (!extensions || !path || capacity != IUWP_DOCUMENT_PATH) return -1;
     uint32_t length = 0;
     while (length < IUWP_DOCUMENT_TYPES && extensions[length]) ++length;
@@ -159,9 +159,17 @@ int iuwp_pick_document(const char *extensions, char *path, uint32_t capacity) {
     Message message;
     message.document = (DocumentRequest){{0}, {0, 1}, (uintptr_t)extensions,
                                           (uintptr_t)path, length, capacity};
-    if (exchange(&message, IUWP_PICK_DOCUMENT, sizeof(DocumentRequest), sizeof(WordReply))) return -1;
+    if (exchange(&message, id, sizeof(DocumentRequest), sizeof(WordReply))) return -1;
     uint32_t n = message.word.value;
     return n < capacity && !path[n] ? (int)n : -1;
+}
+
+int iuwp_pick_document(const char *extensions, char *path, uint32_t capacity) {
+    return pick_file(IUWP_PICK_DOCUMENT, extensions, path, capacity);
+}
+
+int iuwp_pick_photo(char *path, uint32_t capacity) {
+    return pick_file(IUWP_PICK_PHOTO, IUWP_PHOTO_TYPES, path, capacity);
 }
 
 void iuwp_decline_document(void) {

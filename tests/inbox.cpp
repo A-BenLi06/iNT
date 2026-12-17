@@ -89,7 +89,7 @@ int main() {
     // publication. Neither a partial file nor an empty directory survives.
     for (int stop : {2, 4}) {
         int checks = 0;
-        CHECK(!stageDocument(other, source, "txt", [&] { return ++checks == stop; }));
+        CHECK(!stageDocument(other, source, {"txt"}, [&] { return ++checks == stop; }));
         CHECK(checks == stop && fs::is_empty(other));
     }
     CHECK(bytes(source) == std::string(131072, 'z'));
@@ -132,6 +132,7 @@ int main() {
         fs::create_directory_symlink(box, other / "tmp" / "Inbox");
         CHECK(!importDocument(other, source));
         CHECK(fs::remove(other / "tmp" / "Inbox"));
+        CHECK(fs::remove(other / "tmp"));
         CHECK(std::distance(fs::directory_iterator(box), fs::directory_iterator{}) == 2);
     }
     // A user can select an existing file under the app's tmp folder.
@@ -142,6 +143,38 @@ int main() {
     auto result = home / nested->substr(Mounts::data.size());
     CHECK(bytes(result) == "local" && !fs::equivalent(local, result));
     CHECK(SetFileAttributesW(result.c_str(), FILE_ATTRIBUTE_NORMAL));
+
+    // A photo is checked before any directories are created. The same
+    // extension filter on an ordinary document must not imply a photo.
+    constexpr PickFilter photos{IUWP_PHOTO_TYPES, true};
+    auto png = root / L"图片.PNG";
+    CHECK(std::ofstream(png, std::ios::binary) << "document");
+    CHECK(!stageDocument(other, png, photos) && fs::is_empty(other));
+    auto document = stageDocument(home, png, {IUWP_PHOTO_TYPES});
+    CHECK(document && document->starts_with(prefix));
+    auto ordinary = box / ("r" + document->substr(prefix.size(), 16)) / png.filename();
+    CHECK(bytes(ordinary) == "document" && SetFileAttributesW(ordinary.c_str(), FILE_ATTRIBUTE_NORMAL));
+    CHECK(std::ofstream(png, std::ios::binary) << "\x89PNG\r\n\x1a");
+    CHECK(!stageDocument(other, png, photos) && fs::is_empty(other));
+    for (auto file : {png, root / "pic.jpg", root / "photo.JPEG"}) {
+        std::string content = file == png ? "\x89PNG\r\n\x1a\n" : "\xff\xd8\xff";
+        content.append(80000, 'x');
+        CHECK(std::ofstream(file, std::ios::binary) << content);
+        auto picked = stageDocument(home, file, photos);
+        CHECK(picked && picked->starts_with(prefix));
+        auto copy = box / ("r" + picked->substr(prefix.size(), 16)) / file.filename();
+        CHECK(bytes(copy) == content && bytes(file) == content);
+        CHECK(SetFileAttributesW(copy.c_str(), FILE_ATTRIBUTE_NORMAL));
+    }
+    CHECK(std::ofstream(source, std::ios::binary) << "\x89PNG\r\n\x1a\n");
+    CHECK(!stageDocument(other, source, photos) && fs::is_empty(other));
+    fs::resize_file(png, IUWP_PHOTO_MAX_BYTES + 1);
+    CHECK(!stageDocument(other, png, photos) && fs::is_empty(other));
+    // Test the inclusive upper limit without copying a 64 MiB fixture.
+    fs::resize_file(png, IUWP_PHOTO_MAX_BYTES);
+    int cancelled = 0;
+    CHECK(!stageDocument(other, png, photos, [&] { return ++cancelled == 1; }));
+    CHECK(cancelled == 1 && fs::is_empty(other));
     std::puts("Inbox tests passed");
     return 0;
 }

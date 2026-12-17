@@ -3,12 +3,14 @@
 // document_picker_delivery.c and document_picker_placeholder.h (MIT,
 // Copyright (c) 2026 ioswine contributors, see third_party/ioswine/LICENSE).
 #include "present.h"
+#include "picker.h"
 
 extern Class objc_getClass(const char *);
 extern id objc_retain(id);
 extern void objc_release(id);
 extern int open(const char *, int, ...);
 extern int close(int);
+extern long long lseek(int, long long, int);
 
 __attribute__((objc_root_class))
 @interface NSObject
@@ -80,7 +82,7 @@ static _Bool filenameExtensions(NSArray *types, char *out) {
 }
 
 // Accept only one staged file inside the app's per-request Inbox directory.
-static NSArray *importedURLs(const char *path, int length) {
+static NSURL *importedURL(const char *path, int length, long long maxBytes) {
     static const char prefix[] = "/Data/tmp/Inbox/";
     if (length <= 0 || (unsigned)length >= IUWP_DOCUMENT_PATH || path[length]) return 0;
     unsigned start = sizeof prefix - 1;
@@ -98,10 +100,17 @@ static NSArray *importedURLs(const char *path, int length) {
     if (parts != 2) return 0;
     int fd = open(path, 0); // The guest mount also rejects reparse points.
     if (fd < 0) return 0;
+    long long size = maxBytes ? lseek(fd, 0, 2) : 0;
     close(fd);
+    if (size < 0 || size > maxBytes) return 0;
     NSString *name = [objc_getClass("NSString") stringWithUTF8String:path];
-    NSURL *url = name ? [objc_getClass("NSURL") fileURLWithPath:name isDirectory:0] : 0;
-    return url ? [objc_getClass("NSArray") arrayWithObject:url] : 0;
+    return name ? [objc_getClass("NSURL") fileURLWithPath:name isDirectory:0] : 0;
+}
+
+id iuwp_pick_photo_url(void) {
+    char path[IUWP_DOCUMENT_PATH];
+    int length = iuwp_pick_photo(path, sizeof path);
+    return importedURL(path, length, IUWP_PHOTO_MAX_BYTES);
 }
 
 // Called on the main run loop. Each presentation owns one synchronous request
@@ -115,12 +124,13 @@ _Bool iuwp_update_picker(void *keyWindow) {
         if (!next) break;
         top = next;
     }
-    UIDocumentPickerViewController *picker = (UIDocumentPickerViewController *)top;
     id presentation = 0;
-    if ([picker isKindOfClass:objc_getClass("UIDocumentPickerViewController")] &&
-        [picker presentingViewController] && ![picker presentedViewController]) {
-        presentation = [picker presentationController];
-        if ([presentation presentedViewController] != picker) presentation = 0;
+    id photo = 0;
+    if ([top presentingViewController] && ![top presentedViewController]) {
+        _Bool document = [top isKindOfClass:objc_getClass("UIDocumentPickerViewController")];
+        if (!document) photo = iuwp_find_photo_picker(top);
+        if (document || photo) presentation = [top presentationController];
+        if ([presentation presentedViewController] != top) presentation = 0;
     }
     if (!presentation && [[active presentedViewController] isBeingDismissed]) return 1;
     if (active != presentation) {
@@ -130,8 +140,14 @@ _Bool iuwp_update_picker(void *keyWindow) {
         return 1; // Allow the presentation or dismissal completion a turn.
     }
     if (!active) return 0;
-    if ([picker isBeingPresented] || [picker isBeingDismissed]) return 1;
+    if ([top isBeingPresented] || [top isBeingDismissed]) return 1;
     if (delivered) return 0;
+    if (photo) {
+        delivered = 1;
+        iuwp_deliver_photo(photo, top);
+        return 1;
+    }
+    UIDocumentPickerViewController *picker = (UIDocumentPickerViewController *)top;
     Class remote = objc_getClass("DOCRemoteViewController");
     if ([remote respondsToSelector:@selector(serviceExtension)] && [remote serviceExtension]) return 0;
     if (![picker respondsToSelector:@selector(documentPickerMode)] ||
@@ -145,7 +161,8 @@ _Bool iuwp_update_picker(void *keyWindow) {
         if (![picker respondsToSelector:@selector(documentTypes)] ||
             !filenameExtensions([picker documentTypes], types)) types[0] = 0;
         int length = iuwp_pick_document(types, path, sizeof path);
-        urls = importedURLs(path, length);
+        NSURL *url = importedURL(path, length, 0);
+        if (url) urls = [objc_getClass("NSArray") arrayWithObject:url];
     } else iuwp_decline_document();
     if (urls) [picker _callDelegateWithSelectedURLsAndDismiss:urls];
     else [picker _didTapCancel];

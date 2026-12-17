@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
+#include "guest/present.h"
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
@@ -110,6 +111,19 @@ inline HANDLE directory(std::deque<Entry>& chain, const std::filesystem::path& p
     return parent;
 }
 
+// ioswine photos_bridge.c validates the prefix of the staged photo. Check
+// the same handle used for copying before creating anything in the guest.
+inline bool photoHeader(HANDLE source, int64_t size) {
+    constexpr std::array<unsigned char, 8> png{137, 80, 78, 71, 13, 10, 26, 10};
+    if (size < 8 || size > IUWP_PHOTO_MAX_BYTES) return false;
+    std::array<unsigned char, 8> bytes{};
+    DWORD read;
+    if (!ReadFile(source, bytes.data(), DWORD(bytes.size()), &read, nullptr) || read != bytes.size())
+        return false;
+    bool jpeg = bytes[0] == 0xff && bytes[1] == 0xd8 && bytes[2] == 0xff;
+    return (jpeg || bytes == png) && SetFilePointerEx(source, {}, nullptr, FILE_BEGIN);
+}
+
 inline bool copy(HANDLE source, HANDLE output, int64_t size, const std::function<bool()>& cancelled) {
     std::array<unsigned char, 65536> buffer;
     while (size > 0) {
@@ -133,7 +147,7 @@ inline bool copy(HANDLE source, HANDLE output, int64_t size, const std::function
 } // namespace inbox
 
 inline std::optional<std::string> importDocument(const std::filesystem::path& home,
-        const std::filesystem::path& file, const std::function<bool()>& cancelled = {}) {
+        const std::filesystem::path& file, const std::function<bool()>& cancelled = {}, bool photo = false) {
     auto leaf = file.filename().native();
     if (!inbox::component(leaf) || home.relative_path().empty()) return {};
     char utf8[inbox::maxLeaf];
@@ -145,6 +159,7 @@ inline std::optional<std::string> importDocument(const std::filesystem::path& ho
     if (!source.open(inbox::directory(chain, file.parent_path()), leaf, false, FILE_OPEN)) return {};
     LARGE_INTEGER size{};
     if (!GetFileSizeEx(source.handle, &size) || size.QuadPart < 0 || size.QuadPart > inbox::maxBytes) return {};
+    if (photo && !inbox::photoHeader(source.handle, size.QuadPart)) return {};
 
     uint64_t id = 0;
     if (BCryptGenRandom(nullptr, reinterpret_cast<PUCHAR>(&id), sizeof id,

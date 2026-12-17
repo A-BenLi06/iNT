@@ -59,7 +59,7 @@ class Runtime(unittest.TestCase):
                 self.assertEqual(guest.stdout, b"")
 
     def test_document_picker_requires_capture(self):
-        for options in (["--cancel-picker"], ["--pick-file", "abc.txt"],
+        for options in (["--wait-picker"], ["--cancel-picker"], ["--pick-file", "abc.txt"],
                         ["--pick-file", "a.txt", "--pick-file", "b.txt"]):
             with self.subTest(options=options):
                 guest = subprocess.run([HOST, *options, BUILD / "hello"], capture_output=True, timeout=10)

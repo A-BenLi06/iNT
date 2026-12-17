@@ -774,3 +774,13 @@ Windows x64 完成双架构构建、离线回归和解包复测。ioswine EditPr
 引入 ioswine 的 PhotoPickerProbe 作为 Windows 选图对照，固定 6abc931e 修订。复用仓库现有 TapLamp 的头文件、链接桩以及 EditProbe 的 Foundation 桩。五个新输入保留原始字节和 MIT 来源说明，构建时逐一核对 SHA-256。检查客体 Mach-O 依赖，原版应用只调用系统 UIKit、PhotosUI 和 Foundation 等接口，不依赖宿主专用符号。
 
 PowerShell 7 运行 tests/taplamp.py，六个原版探针均成功生成 IPA。Windows x64、iOS 27.3 上全新安装 PhotoPickerProbe，首帧 360×780，顶部蓝色 PhotosUI 按钮、底部黑色 UIImagePicker 按钮。样本 pixel.inc 提供 69 字节的 1×1 PNG，可用来核对单张选择的完整字节和关闭选择器后的异步读取。
+
+## 2026-12-18 07:43:23 UTC+08:00
+
+接通 Windows 单张选图。复用 ioswine 的 photos_wiring.h 和 photos_bridge.c，沿用现有 UIKit 窗口、真实选择器对象、应用委托、Windows 文件对话框和每次请求单独的 Inbox 副本。新增 IUWP_PICK_PHOTO 区分照片与普通文档，保持 56 字节消息布局。在创建目录前用源文件同一只读句柄核对扩展名以外的大小和 PNG 或 JPEG 文件头，最大 64 MiB。客体检查路径与长度，用 UIImage 读取。PHPickerResult 的进程内 NSItemProvider 保留原图数据，可在界面关闭后加载。旧接口给委托传递 UIImage 和副本 URL。图库以外的来源保留 UIKit 处理，未提供相机、视频、编辑、批量选择或图库服务。
+
+实测 UIImagePickerController 的延迟呈现会让下一次脚本点击过早到达。新增按顺序等待第 N 次回复的 --wait-picker，保留只允许脚本提供一份文件的规则。跟踪记录仅标记请求完成，不包含文件名。另从 iOS 27.3 实际读取到默认 minimumSelectionLimit 为 NSIntegerMax，按 NSNotFound 处理，明确最低数量大于一的配置仍拒绝。
+
+Windows 10 x64、iOS 27.3 上，四项选图和两项文档回归通过。原版 PhotoPickerProbe 重开后回调对象及次数正确，PhotosUI 关闭后取回 69 个原始字节，旧接口取回 1×1 的 JPEG 和 PNG。取消及文件头不符不会写入应用。独立桌面的 tests/window_picker.py 两项通过，正式宿主保留前台条件，后台点选返回取消。独立程序调用同一个 DocumentDialog 和 stageDocument，实际选择中文文件名、核对副本并再次取消。尚未在用户可见的前台窗口完成整条链路验证。
+
+PowerShell 7 下 ./build.ps1 -Test -Arm64 -Library 成功。常规 Python 测试组 33、19、31、10、6、28 项通过，包含补跑带本地系统目录的 19 项网络测试。系统剪贴板因私有窗口站不可用跳过（183）。重新生成 33 项离线包并核对 CRC。Aidoku v0.9-4 首帧 RGB 与前次一致，窗口生命周期和输入两项通过，WSM 重建的两项 Rust 检查与 13 项双后端对照通过。ARM64 仅交叉构建和文件检查。

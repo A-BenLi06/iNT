@@ -11,6 +11,7 @@
 #define IUWP_PICK_DOCUMENT 6u
 #define IUWP_DECLINE_DOCUMENT 7u
 #define IUWP_POLL_BACKGROUND 8u
+#define IUWP_PICK_PHOTO 9u
 #define IUWP_BGRA_PREMULTIPLIED 1u
 
 #define IUWP_POINTER_DOWN 1u
@@ -40,6 +41,8 @@ typedef struct {
 #define IUWP_CLIPBOARD_UNITS 16384u
 #define IUWP_DOCUMENT_PATH 1024u
 #define IUWP_DOCUMENT_TYPES 512u
+#define IUWP_PHOTO_TYPES "png;jpg;jpeg"
+#define IUWP_PHOTO_MAX_BYTES (64u * 1024u * 1024u)
 
 // Exactly one of pointer.phase and key is nonzero for a queued event.
 // A text event contains length UTF-16 code units, without a terminator.
@@ -73,6 +76,8 @@ int iuwp_paste_text(uint16_t *text, uint32_t capacity);
 // or "" for any file. Return the UTF-8 guest
 // path length excluding NUL, 0 for cancellation and -1 for a protocol error.
 int iuwp_pick_document(const char *extensions, char *path, uint32_t capacity);
+// Same return values. The host checks photo size and signature before import.
+int iuwp_pick_photo(char *path, uint32_t capacity);
 // Complete an unsupported picker request without consuming a host file.
 void iuwp_decline_document(void);
 

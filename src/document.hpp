@@ -25,9 +25,9 @@ inline bool acceptsDocument(const std::filesystem::path& file, std::string_view 
 }
 
 inline std::optional<std::string> stageDocument(const std::filesystem::path& home,
-        const std::filesystem::path& file, std::string_view types,
+        const std::filesystem::path& file, PickFilter filter,
         const std::function<bool()>& cancelled = {}) {
-    if (!acceptsDocument(file, types)) return {};
-    return importDocument(home, file, cancelled);
+    if (!acceptsDocument(file, filter.types)) return {};
+    return importDocument(home, file, cancelled, filter.photo);
 }
 } // namespace iuwp

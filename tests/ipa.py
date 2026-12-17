@@ -177,6 +177,19 @@ class Launcher(unittest.TestCase):
                                             *options, "--sysroot", Path("ios"), "--uikit-runtime",
                                             mock.ANY, *self.paths, *guest_args])
 
+    def test_ordered_picker_replies(self):
+        self.prepare_uikit().write_bytes(plistlib.dumps({}))
+        options = ["--display", "360x780", "--frame", "photo.bmp",
+                   "--tap", ".5,.25", "--wait-picker", "--tap", ".5,.75", "--wait-picker"]
+        with mock.patch("sys.stderr", new_callable=io.StringIO) as errors:
+            self.assertEqual(launcher.main([*self.cli, *options, self.identifier]), 125)
+            self.assertIn("--wait-picker requires", errors.getvalue())
+        self.start.assert_not_called()
+        self.assertEqual(launcher.main([*self.cli, *options, "--cancel-picker", self.identifier]), 42)
+        self.start.assert_called_once_with([Path("test.exe"), "--bundle-id", self.identifier,
+                                            *options, "--cancel-picker", "--sysroot", Path("ios"),
+                                            "--uikit-runtime", mock.ANY, *self.paths])
+
     def test_legacy_text_and_keys_api(self):
         self.prepare_uikit().write_bytes(plistlib.dumps({}))
         launcher.run(Path(self.cli[1]), self.identifier, [], None, sysroot=Path("ios"), host=HOST,

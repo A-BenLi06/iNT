@@ -17,7 +17,7 @@ def build():
     with tempfile.TemporaryDirectory(dir=BUILD) as tmp:
         objects = []
         dylib = Path(tmp) / output.name
-        for unit in ("uikit", "picker", "scroll", "webkit"):
+        for unit in ("uikit", "picker", "photos", "scroll", "webkit"):
             obj = Path(tmp) / f"{unit}.o"
             subprocess.run([ZIG / "zig.exe", "clang", "-target", "arm64-apple-ios17.0",
                             "-isystem", ZIG / "lib/include", "-ffreestanding", "-fblocks",

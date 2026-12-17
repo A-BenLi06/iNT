@@ -134,9 +134,9 @@ int main() {
     words[10] = uint32_t(output);
     words[12] = uint32_t(filter.size());
     words[13] = sizeof buffer;
-    auto pick = [&](size_t size = sizeof words) {
+    auto pick = [&](size_t size = sizeof words, uint32_t request = IUWP_PICK_DOCUMENT) {
         idroid::ipc::MsgArgs m{};
-        m.id = IUWP_PICK_DOCUMENT;
+        m.id = request;
         m.local = 0x203;
         auto result = kernel.submit(m, {reinterpret_cast<uint8_t*>(words), size},
             [&](uint64_t address, void* dest, size_t n) {
@@ -156,13 +156,17 @@ int main() {
     unsigned prompts = 0;
     std::string staged = "/Data/tmp/Inbox/r1234567812345678/文档.txt";
     unsigned refusals = 0;
-    kernel.pickDocument = [&](std::optional<std::string_view> types) -> std::optional<std::string> {
-        if (!types) {
+    unsigned photos = 0;
+    kernel.pickDocument = [&](std::optional<PickFilter> request) -> std::optional<std::string> {
+        if (!request) {
             ++refusals;
             return {};
         }
         ++prompts;
-        if (types == "txt;md") return staged;
+        if (request->photo) {
+            ++photos;
+            if (request->types == IUWP_PHOTO_TYPES) return staged;
+        } else if (request->types == "txt;md") return staged;
         return {};
     };
     CHECK(pick(52) == -304);
@@ -183,5 +187,19 @@ int main() {
     CHECK(!pick() && prompts == 2 && !buffer[0]);
     CHECK(submit(IUWP_DECLINE_DOCUMENT) == -304 && !refusals);
     CHECK(!submit(IUWP_DECLINE_DOCUMENT, 0, 0, 24) && refusals == 1 && prompts == 2);
-    std::puts("Document picker request validation, file delivery and cancellation: ok");
+    // A photo uses the same wire layout but must supply the fixed filter.
+    auto photo = [&] { return pick(sizeof words, IUWP_PICK_PHOTO); };
+    CHECK(pick(52, IUWP_PICK_PHOTO) == -304 && photo() == 4);
+    words[12] = uint32_t(filter.size());
+    CHECK(photo() == 4 && prompts == 2);
+    filter = IUWP_PHOTO_TYPES;
+    words[12] = uint32_t(filter.size());
+    ++words[10];
+    CHECK(photo() == 1 && prompts == 2);
+    --words[10];
+    staged = "/Data/tmp/Inbox/r1234567812345678/图片.png";
+    CHECK(!photo() && staged == buffer && photos == 1 && prompts == 3);
+    // A regular document may happen to request those same extensions.
+    CHECK(!pick() && !buffer[0] && photos == 1 && prompts == 4);
+    std::puts("Document and photo request validation, file delivery and cancellation: ok");
 }

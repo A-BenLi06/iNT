@@ -3,6 +3,7 @@
 // Copyright (c) 2026 ioswine contributors, see third_party/ioswine/LICENSE).
 // ARM64 guest bridge. UIKit owns the application, its delegates and its run loop.
 #include "present.h"
+#include "picker.h"
 #include "runloop.h"
 
 extern int iuwp_present_windows(void);
@@ -10,7 +11,6 @@ extern double CACurrentMediaTime(void);
 extern void iuwp_install_scroll_clock(void);
 extern void iuwp_install_webkit(_Bool trace);
 extern void *iuwp_key_window(void);
-extern _Bool iuwp_update_picker(void *);
 extern int iuwp_deliver_pointer(void *, const IuwpPointer *);
 extern void *iuwp_touched_view(void);
 extern void *iuwp_selection_candidate(void *hit);
@@ -209,6 +209,7 @@ static void tick(CFRunLoopTimerRef timer, void *context) {
 + (void)activated:(id)notification {
     static CFRunLoopTimerRef timer;
     TRACE("active");
+    iuwp_install_photos(trace);
     iuwp_install_webkit(trace);
     background = 0;
     terminateAfter = 0;
@@ -235,6 +236,7 @@ static void observeApplication(void) {
     TRACE("loaded");
     @autoreleasepool {
         iuwp_install_scroll_clock();
+        iuwp_install_photos(trace);
         iuwp_install_webkit(trace);
         NSNotificationCenter *center = [objc_getClass("NSNotificationCenter") defaultCenter];
         [center addObserver:[IUWPDisplayObserver class] selector:@selector(activated:)

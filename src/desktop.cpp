@@ -6,7 +6,7 @@
 #include "pointer.hpp"
 #include "clipboard.hpp"
 #include "document.hpp"
-#include <shobjidl.h>
+#include "document_dialog.hpp"
 #include <windowsx.h>
 #include <atomic>
 #include <condition_variable>
@@ -21,43 +21,6 @@ namespace {
 [[noreturn]] void winError(const char* operation) {
     throw std::system_error(int(GetLastError()), std::system_category(), operation);
 }
-
-// The shell dialog belongs to the owner window's STA. File I/O stays on
-// the guest worker, after the user confirms a selection.
-struct DocumentDialog {
-    HRESULT initialized = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
-    IFileOpenDialog* dialog = nullptr;
-    IShellItem* item = nullptr;
-    PWSTR path = nullptr;
-    ~DocumentDialog() {
-        CoTaskMemFree(path);
-        if (item) item->Release();
-        if (dialog) dialog->Release();
-        if (SUCCEEDED(initialized)) CoUninitialize();
-    }
-
-    std::filesystem::path show(HWND owner, std::string_view types) {
-        if (FAILED(initialized) || FAILED(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER,
-                                                           IID_PPV_ARGS(&dialog)))) return {};
-        FILEOPENDIALOGOPTIONS options{};
-        if (FAILED(dialog->GetOptions(&options)) ||
-            FAILED(dialog->SetOptions(options | FOS_FORCEFILESYSTEM | FOS_FILEMUSTEXIST | FOS_PATHMUSTEXIST |
-                                      FOS_NOCHANGEDIR | FOS_DONTADDTORECENT | FOS_NODEREFERENCELINKS))) return {};
-        std::wstring pattern;
-        if (!types.empty()) {
-            pattern = L"*.";
-            for (char c : types) {
-                if (c == ';') pattern += L";*.";
-                else pattern += wchar_t(c);
-            }
-            COMDLG_FILTERSPEC filter{pattern.c_str(), pattern.c_str()};
-            if (FAILED(dialog->SetFileTypes(1, &filter))) return {};
-        }
-        if (FAILED(dialog->Show(owner)) || FAILED(dialog->GetResult(&item)) ||
-            FAILED(item->GetDisplayName(SIGDN_FILESYSPATH, &path))) return {};
-        return path;
-    }
-};
 
 struct Desktop {
     static constexpr wchar_t className[] = L"iUWP.Desktop";
@@ -376,17 +339,17 @@ struct Desktop {
         paths.pollInput = [this] { return pointers.pollInput(); };
         if (!paths.home.empty() && !paths.runtime.empty()) {
             paths.pickDocument = [this, home = paths.home]
-                                 (std::optional<std::string_view> types) -> std::optional<std::string> {
-                if (!types) return {};
+                                 (std::optional<PickFilter> filter) -> std::optional<std::string> {
+                if (!filter) return {};
                 std::unique_lock lock(mutex);
                 if (closing || request) return {};
-                request.emplace(*types);
+                request.emplace(filter->types);
                 SetEvent(changed);
                 picked.wait(lock, [this] { return closing || !request; });
                 if (closing) return {};
                 auto path = std::exchange(selected, {});
                 lock.unlock();
-                return stageDocument(home, path, *types, [this] { return closing.load(); });
+                return stageDocument(home, path, *filter, [this] { return closing.load(); });
             };
         }
         usesUIKit = !paths.runtime.empty();

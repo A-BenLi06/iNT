@@ -199,6 +199,31 @@ Start-Process ./build/ControlProbe.lnk
 .venv/Scripts/python.exe tests/firmware.py .cache/sysroot Firmware.test_document_picker_copy Firmware.test_document_picker_cancel
 ```
 
+### 从 Windows 选择照片
+
+在桌面应用库中启动使用 UIKit 桥的应用。让窗口保持在前台，点击应用中的选图按钮，在 Windows 打开文件对话框里选择一张 PNG 或 JPEG。宿主在应用的 `/Data/tmp/Inbox/` 中保存一份只读副本，应用不会收到 Windows 源文件的路径。取消或窗口不在前台时，应用收到空结果或取消回调。选图不授予访问整个图库的权限。
+
+可以用 [ioswine 的原版 PhotoPickerProbe](third_party/ioswine/PhotoPickerProbe/README.md) 试用。运行 `./build.ps1 -Test` 后执行以下命令。
+
+```powershell
+.venv/Scripts/python.exe tools/ipa.py --library .cache/desktop-apps install build/PhotoPickerProbe.ipa
+.venv/Scripts/python.exe tools/ipa.py --library .cache/desktop-apps run --auto-uikit --window --sysroot .cache/sysroot --display 360x780 org.ioswine.fixture.photopickerprobe
+```
+
+- 蓝色上半区打开 `PHPickerViewController`。系统返回一个 `PHPickerResult`，应用可在关闭选择器后通过 `NSItemProvider` 读取原图数据。样例固定请求 PNG。用其他图片测试时，它的字节比对只会对内置的 1×1 PNG 报告完全一致。
+- 黑色下半区打开 `UIImagePickerController`。应用收到媒体类型、`UIImage` 和只读副本的文件 URL。回调结束后可以再次点击两个区域。
+
+目前每次最多一张，文件大小上限为 64 MiB，扩展名为 `.png`、`.jpg`、`.jpeg`。宿主复制前检查文件头，客体再用 UIKit 读取图片。支持普通图片筛选或无筛选。预选项目、要求至少两张、仅视频、编辑及特殊照片筛选按取消处理。尚未接入相机、照片写入或 PhotoKit 图库服务。桥使用的框架私有接口已在 iOS 27.3 验证，其他版本需要复测。
+
+无窗口运行时，`--pick-file` 只供首次选择使用，后续请求按取消处理。`--cancel-picker` 取消全部请求。可在 `--tap` 之后加入 `--wait-picker` 等待对应的回复，再点击下一个按钮。第 N 个等待对应第 N 次回复，应用未提出相应请求时会等待到运行超时。文件和照片选择器共用这一规则。
+
+```powershell
+.venv/Scripts/python.exe -B tests/firmware.py .cache/sysroot -v Firmware.test_photos_provider Firmware.test_photos_legacy Firmware.test_photos_cancel Firmware.test_photos_reject_invalid_file
+.venv/Scripts/python.exe -B tests/window_picker.py .cache/sysroot -v
+```
+
+第一组用原版 IPA 检查图片字节、回调对象、连续打开、取消、拒绝错误文件和原文件不变。第二组使用不可见的 Win32 桌面，独立测试程序调用宿主共用的文件对话框和复制逻辑，正式宿主则验证后台请求会被拒绝。前台应用与对话框的完整联动仍需在可见桌面复测。
+
 ## 运行内置显示接口的桌面样例
 
 在 Windows 10 x64 上使用 PowerShell 7、Git 和 uv。无需注册应用包、开启开发者模式或为每个应用复制系统目录。仅运行可信的未加密开发应用，桌面宿主没有提供系统级安全隔离。
@@ -540,7 +565,7 @@ Unicorn 后端直接映射 Windows 文件视图，用于 SQLite WAL 的共享索
 | Darwin 兼容 | 启动原版 dyld，测试系统调用、线程、虚拟内存和 Mach IPC | x64 上已运行 iOS 27.3 的 libSystem 和 Foundation 样例。跨进程 Mach IPC 尚未完成。 |
 | 网络 | 由应用发起请求并验证响应与证书错误 | 已验证本机 HTTP、重定向、名称解析、[指定信任根的 HTTPS](#https-与应用指定的信任根)及 [NetProbe 公网请求](#公网-https-与系统信任根)。默认关闭网络。 |
 | 图形和交互 | 应用在独立窗口启动，输入后能看到画面变化和应用回调 | 已用 ioswine 的 TapLamp、ControlProbe、EditProbe 验证点击、控件和文本编辑。已验证 Win32 鼠标连续翻页。[Aidoku](#用真实-ipa-验证书库设置和阅读) 可保留设置、打开本地 CBZ、滑动翻页、重启续读和点按完成章节。已通过[本机 HTTP 书源](#通过本机-http-读取章节)读取章节。通用远程合成待实现。 |
-| Windows 集成 | 导入一次即可从桌面打开，更新后保留各应用的数据 | 已有应用库、快捷方式和独立数据目录。已验证[文档副本导入](#从-windows-选择文档)。文本剪贴板已接入，系统剪贴板读写仍待隔离环境验证。 |
+| Windows 集成 | 导入一次即可从桌面打开，更新后保留各应用的数据 | 已有应用库、快捷方式和独立数据目录。已验证[文档副本导入](#从-windows-选择文档)及[单张照片选择](#从-windows-选择照片)的客体回调。文本剪贴板已接入，系统剪贴板读写仍待隔离环境验证。 |
 
 ## 值得验证的原创方向
 
