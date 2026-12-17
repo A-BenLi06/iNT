@@ -117,14 +117,23 @@ class SystemRoot(unittest.TestCase):
         self.cache.parent.mkdir(parents=True)
         self.cache.write_bytes(header(1, [(BASE, 1, 0, 0, 1)], bytes(16)))
 
-    def run_image(self, exe="sysroot"):
-        return subprocess.run([BUILD / "iuwp.exe", "--sysroot", self.root, BUILD / exe],
+    def run_image(self, exe="sysroot", *args):
+        return subprocess.run([BUILD / "iuwp.exe", "--sysroot", self.root, BUILD / exe, *args],
                               capture_output=True, timeout=10)
 
     def test_readonly_system(self):
         p = self.run_image()
         self.assertEqual((p.returncode, p.stdout, p.stderr), (0, b"dyld_v1", b""))
         self.assertEqual(self.dyld.read_bytes(), (BUILD / "linker-probe").read_bytes())
+
+    def test_standalone_image_directory(self):
+        image = self.root.parent / "独立程序"
+        image.write_bytes((BUILD / "sysroot").read_bytes())
+        sibling = image.with_name("private.txt")
+        sibling.write_bytes(b"outside the guest bundle")
+        p = self.run_image(image, sibling.name)
+        self.assertEqual((p.returncode, p.stderr), (0, b""))
+        self.assertEqual(p.stdout, b".\0..\0" + image.name.encode() + b"\0")
 
     def test_sysctl_with_pac(self):
         p = self.run_image("sysctl")

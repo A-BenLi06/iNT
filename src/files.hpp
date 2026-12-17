@@ -75,6 +75,7 @@ class Files {
         uint32_t flags = 0;
         uint64_t signedStart = 0, signedLength = 0;
         Directory directory{};
+        bool virtualDirectory() const { return !handle && (flags & idroid::darwin::O_DIRECTORY_); }
     };
     std::map<uint64_t, File> files{
         {0, {nullptr, true, false, false, false, "/dev/null"}},
@@ -84,6 +85,8 @@ class Files {
     Mounts mounts;
     using FileId = std::pair<uint32_t, uint64_t>;
     std::map<FileId, std::string> known;
+    static constexpr FileId appDirectory{0, 3}; // device 0 also holds null and console
+    uint64_t executableInode = 0;
 
     static Result failure() {
         using namespace idroid::darwin;
@@ -111,7 +114,13 @@ public:
     Files(const Files&) = delete;
     Files& operator=(const Files&) = delete;
     ~Files() { for (auto& [fd, file] : files) if (file.handle) CloseHandle(file.handle); }
-    void mount(const Mounts& paths) { mounts = paths; }
+    void mount(const Mounts& paths) {
+        mounts = paths;
+        if (mounts.bundle.empty() && !mounts.executable.empty()) {
+            known[appDirectory] = "/App";
+            executableInode = remember(mounts.executable, mounts.executableName).second;
+        }
+    }
     bool hasHome() const { return !mounts.home.empty(); }
 
     FileId remember(const std::filesystem::path& file, const std::string& guest) {
@@ -175,8 +184,16 @@ public:
             readOnlyMount = true;
             if (writable || (flags & O_CREAT_)) return {EROFS_, true};
             base = mounts.bundle;
-            if (base.empty() && !mounts.executable.empty() && path == mounts.executableName)
+            if (base.empty() && !mounts.executable.empty()) {
+                // A standalone image has a guest bundle directory, but the
+                // host directory containing the image is never mounted.
+                if (path == "/App") {
+                    files.emplace(fd, File{nullptr, true, false, true, false, name, flags | O_DIRECTORY_});
+                    return {fd};
+                }
+                if (path != mounts.executableName) return {ENOENT_, true};
                 base = mounts.executable.parent_path();
+            }
             path.remove_prefix(std::min(path.size(), Mounts::app.size()));
         } else if (path == "/Data" || path.starts_with(Mounts::data)) {
             path.remove_prefix(std::min(path.size(), Mounts::data.size()));
@@ -263,7 +280,10 @@ public:
     }
 
     bool console(uint64_t fd) const { return files.at(fd).console; }
-    bool device(uint64_t fd) const { return !files.at(fd).handle; }
+    bool device(uint64_t fd) const {
+        const auto& file = files.at(fd);
+        return !file.handle && !file.virtualDirectory();
+    }
 
     Result stat(uint64_t fd, idroid::darwin::stat64_& out) {
         using namespace idroid::darwin;
@@ -271,9 +291,15 @@ public:
         auto h = files.at(fd).handle;
         if (!h) {
             out = {};
-            out.mode = 0020666;
-            out.ino = console(fd) ? 2 : 1;
-            out.nlink = 1;
+            if (files.at(fd).virtualDirectory()) {
+                out.mode = 0040555;
+                out.ino = appDirectory.second;
+                out.nlink = 2;
+            } else {
+                out.mode = 0020666;
+                out.ino = console(fd) ? 2 : 1;
+                out.nlink = 1;
+            }
             out.blksize = int32_t(idroid::vm::kPage);
             return {0};
         }
@@ -304,6 +330,7 @@ public:
     }
 
     Result transfer(uint64_t fd, bool writing, void* data, DWORD length) {
+        if (files.at(fd).flags & idroid::darwin::O_DIRECTORY_) return {idroid::darwin::EISDIR_, true};
         auto h = files.at(fd).handle;
         if (!h) return {writing ? length : 0};
         DWORD count = 0;
@@ -327,7 +354,39 @@ public:
         auto tail = directoryFlagsSize(data.size());
         auto capacity = data.size() - tail;
         size_t used = 0;
+        // Darwin dirent64, following iDroid kernel/bsd_fd.cpp. The offset
+        // is an opaque cookie for the next visible entry, not a byte count.
+        auto emit = [&](uint64_t ino, std::string_view name, bool directory) {
+            auto length = name.size();
+            size_t size = (21 + length + 1 + 7) & ~size_t(7);
+            if (size > capacity - used || size > UINT16_MAX) return false;
+            auto out = data.data() + used;
+            uint16_t recordSize = uint16_t(size), nameSize = uint16_t(length);
+            ++dir.position;
+            std::memcpy(out, &ino, 8);
+            std::memcpy(out + 8, &dir.position, 8);
+            std::memcpy(out + 16, &recordSize, 2);
+            std::memcpy(out + 18, &nameSize, 2);
+            out[20] = directory ? 4 : 8;
+            std::memcpy(out + 21, name.data(), length);
+            std::memset(out + 21 + length, 0, size - 21 - length);
+            used += size;
+            return true;
+        };
         while (!dir.eof) {
+            if (file.virtualDirectory()) {
+                std::string_view names[] = {".", "..", std::string_view(mounts.executableName).substr(Mounts::app.size())};
+                if (dir.position >= std::size(names)) {
+                    dir.eof = true;
+                    break;
+                }
+                bool dot = dir.position < 2;
+                if (!emit(dot ? appDirectory.second : executableInode, names[dir.position], dot)) {
+                    if (!used) return {EINVAL_, true};
+                    break;
+                }
+                continue;
+            }
             if (dir.offset == dir.batch.size() * sizeof(uint64_t)) {
                 auto query = dir.batch.empty() ? FileIdBothDirectoryRestartInfo : FileIdBothDirectoryInfo;
                 constexpr DWORD batchBytes = 16 * 1024;
@@ -367,13 +426,6 @@ public:
                 if (!used) return {EIO_, true};
                 break;
             }
-            // Darwin dirent64, following iDroid kernel/bsd_fd.cpp. The offset
-            // is an opaque cookie for the next visible entry, not a byte count.
-            uint16_t size = uint16_t((21 + length + 1 + 7) & ~7);
-            if (size > capacity - used) {
-                if (!used) return {EINVAL_, true};
-                break;
-            }
             uint64_t ino = uint64_t(entry.FileId.QuadPart);
             if (std::string_view(name, length) == ".." &&
                 (file.name == "/" || file.name == "/App" || file.name == "/Data")) {
@@ -382,17 +434,10 @@ public:
                 if (!GetFileInformationByHandleEx(file.handle, FileIdInfo, &self, sizeof self)) return failure();
                 std::memcpy(&ino, self.FileId.Identifier, sizeof ino);
             }
-            auto out = data.data() + used;
-            uint16_t nameSize = uint16_t(length);
-            ++dir.position;
-            std::memcpy(out, &ino, 8);
-            std::memcpy(out + 8, &dir.position, 8);
-            std::memcpy(out + 16, &size, 2);
-            std::memcpy(out + 18, &nameSize, 2);
-            out[20] = entry.FileAttributes & FILE_ATTRIBUTE_DIRECTORY ? 4 : 8;
-            std::memcpy(out + 21, name, length);
-            std::memset(out + 21 + length, 0, size - 21 - length);
-            used += size;
+            if (!emit(ino, std::string_view(name, length), entry.FileAttributes & FILE_ATTRIBUTE_DIRECTORY)) {
+                if (!used) return {EINVAL_, true};
+                break;
+            }
             dir.offset += step;
         }
         if (tail) {

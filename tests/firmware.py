@@ -28,10 +28,9 @@ class Firmware(unittest.TestCase):
             subprocess.run([BUILD / "scene.exe", packet], check=True, timeout=10)
 
     def offscreen(self, *args):
-        with tempfile.TemporaryDirectory() as home:
-            p = subprocess.run([BUILD / "iuwp.exe", "--sysroot", SYSROOT, "--timeout-ms", "60000",
-                                "--home", home, "--display", "390x844@3", BUILD / "offscreen", *args],
-                               capture_output=True, timeout=70)
+        p = subprocess.run([BUILD / "iuwp.exe", "--sysroot", SYSROOT, "--timeout-ms", "60000",
+                            "--display", "390x844@3", BUILD / "offscreen", *args],
+                           capture_output=True, timeout=70)
         self.assertEqual((p.returncode, p.stderr), (0, b""))
         with Image.open(io.BytesIO(p.stdout), formats=["PNG"]) as image:
             self.assertEqual(image.size, (64, 64))
