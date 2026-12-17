@@ -117,6 +117,35 @@ class Engine final : public Memory {
         }
     };
     Context initial;
+    // Unicorn saves the exclusive monitor along with the registers. An
+    // intervening writer can restore the old value and fool STLXR after
+    // a switch. Run CLREX on the saved CPU state in a separate address
+    // space so no helper instructions are visible to the application.
+    std::unique_ptr<uc_engine, decltype(&uc_close)> monitor{nullptr, uc_close};
+    void clearExclusive(Context& saved) {
+        constexpr uint64_t code = 0x10000;
+        if (!monitor) {
+            uc_engine* cpu = nullptr;
+            check(uc_open(UC_ARCH_ARM64, UC_MODE_ARM, &cpu));
+            monitor.reset(cpu);
+            int model;
+            check(uc_ctl_get_cpu_model(uc, &model));
+            if (cache) check(uc_ctl_set_page_size(cpu, uint32_t(kPage)));
+            check(uc_ctl_set_cpu_model(cpu, model));
+            if (uc_context_size(cpu) != uc_context_size(uc))
+                throw std::runtime_error("incompatible ARM64 CPU contexts");
+            constexpr uint32_t clrex = 0xd5033f5f;
+            check(uc_mem_map(cpu, code, kPage, UC_PROT_READ | UC_PROT_EXEC));
+            check(uc_mem_write(cpu, code, &clrex, sizeof clrex));
+        }
+        auto cpu = monitor.get();
+        check(uc_context_restore(cpu, saved.cpu.get()));
+        uint64_t pc;
+        check(uc_reg_read(cpu, UC_ARM64_REG_PC, &pc));
+        check(uc_emu_start(cpu, code, code + 4, 0, 0));
+        check(uc_reg_write(cpu, UC_ARM64_REG_PC, &pc));
+        saved.save(cpu);
+    }
     std::vector<Context> contexts = std::vector<Context>(process.threadLimit());
     std::deque<size_t> ready, idle;
     size_t current = 0;
@@ -176,6 +205,7 @@ class Engine final : public Memory {
 
     uint64_t resume(std::chrono::steady_clock::time_point next) {
         using Clock = std::chrono::steady_clock;
+        if (current != ready.front()) clearExclusive(contexts[ready.front()]);
         current = ready.front();
         ready.pop_front();
         auto& saved = contexts[current];

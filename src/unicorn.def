@@ -16,6 +16,7 @@ uc_hook_add
 uc_emu_start
 uc_emu_stop
 uc_context_alloc
+uc_context_size
 uc_context_save
 uc_context_restore
 uc_context_free

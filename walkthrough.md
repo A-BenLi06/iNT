@@ -442,3 +442,7 @@ Windows 10 x64 实测从 build/EditProbe.lnk 启动，Windows 拼音输入“你
 ## 2026-12-18 00:59:06 UTC+08:00
 
 Aidoku 初始化 JavaScriptCore 后在 psynch_cvwait 上反复收到 ENOSYS。参考 iDroid 的等待前检查和 Apple libpthread 的票号队列，在进程内调度器中实现私有条件变量等待、定向通知、广播与超时。复用已有互斥量移交和恢复路径，让 libpthread 自己完成计数和重新持锁。新样例使用三个真实 libdispatch 工作者验证单唤醒、广播、20 毫秒超时与重新持锁。x64 下初版连续 10 次通过，细化票号顺序后再跑 Firmware.test_pthread_condition 与 test_firstfit_mutex 均通过。真实应用仍有独立的 Core Data 启动故障。
+
+## 2026-12-18 01:03:29 UTC+08:00
+
+用两个真实客体线程重现 ARM64 独占写入问题。主线程 LDAXR 读零，工作线程将同一地址从零改为 39 再恢复，旧版 Unicorn 恢复线程上下文后连续四次允许 STLXR 成功。在隔离的同型号 CPU 上对保存的状态执行 CLREX 并还原 PC，不读写 Unicorn 私有布局，不在应用内映射辅助代码。旧预订现已失效，重新预订可正常写入。x64 通过独占、条件变量、互斥、调度和定时器测试，双架构构建及应用库发布通过。此改动未消除 Core Data 的间歇性错误。

@@ -486,6 +486,11 @@ class Firmware(unittest.TestCase):
                                  rb".*?psynch_mutexdrop\[302\] \1 [^\n]* -> 0\n"
                                  rb".*?resumed thread=\2 -> 103(?:\n|$)")
 
+    def test_exclusive_store_after_switch(self):
+        p = subprocess.run([HOST, "--sysroot", SYSROOT, BUILD / "exclusive"],
+                           capture_output=True, timeout=20)
+        self.assertEqual((p.returncode, p.stdout, p.stderr), (0, b"", b""))
+
     def test_pthread_condition(self):
         p = subprocess.run([HOST, "--sysroot", SYSROOT, "--trace", BUILD / "condition"],
                            capture_output=True, timeout=20)
