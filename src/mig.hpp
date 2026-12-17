@@ -24,6 +24,7 @@ class KernelMessages {
         uint32_t port = 0;
         if (name && *name == "com.apple.backboard.display.services") port = displayPort;
         if (name && *name == "com.apple.CARenderServer") port = renderPort;
+        if (name && *name == "com.apple.frontboard.systemappservices") port = frontBoardPort;
         auto body = port ? ioswine::xpc::reply(0, true, pid, 1) : ioswine::xpc::reply(name ? 124 : 22);
         uint32_t size = uint32_t(body.size()) + (port ? 40u : 24u);
         uint32_t header[] = {(18u << 8) | (port ? 0x80000000u : 0u), size, 0, m.local, 0, 0x20000000,
@@ -84,7 +85,7 @@ public:
     static constexpr uint32_t systemClock = 0x403, calendarClock = 0x303;
     static constexpr uint32_t bootstrap = 0x503;
     static constexpr uint32_t taskVoucher = 0x603;
-    uint32_t displayPort = 0, renderPort = 0;
+    uint32_t displayPort = 0, renderPort = 0, frontBoardPort = 0;
     Display display;
     Image::Code allImages{};
     bool arm64e = false;

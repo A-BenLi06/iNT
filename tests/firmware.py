@@ -15,6 +15,18 @@ from ipa import BUILD, ROOT, package
 
 
 class Firmware(unittest.TestCase):
+    def test_frontboard(self):
+        runner = [BUILD / "iuwp.exe", "--sysroot", SYSROOT, "--display", "393x852@3"]
+        p = subprocess.run([*runner, BUILD / "frontboard"], capture_output=True, timeout=20)
+        self.assertEqual((p.returncode, p.stdout, p.stderr), (1, b"", b""))
+        p = subprocess.run([*runner, "--bundle-id", "org.iuwp.frontboard", BUILD / "frontboard"],
+                           capture_output=True, timeout=20)
+        self.assertEqual((p.returncode, p.stderr), (0, b""))
+        with tempfile.TemporaryDirectory() as tmp:
+            packet = Path(tmp) / "scene.bin"
+            packet.write_bytes(p.stdout)
+            subprocess.run([BUILD / "scene.exe", packet], check=True, timeout=10)
+
     def offscreen(self, *args):
         with tempfile.TemporaryDirectory() as home:
             p = subprocess.run([BUILD / "iuwp.exe", "--sysroot", SYSROOT, "--timeout-ms", "60000",

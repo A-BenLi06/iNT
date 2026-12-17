@@ -2,6 +2,7 @@
 #include "kernel/gen/trap_names.inc"
 #include "kernel/ipc_types.h"
 #include "mig.hpp"
+#include "frontboard.hpp"
 #include "deadline.hpp"
 #include <array>
 #include <chrono>
@@ -54,6 +55,8 @@ class Ports {
     std::deque<ReceiveWait> receivers;
     static_assert(sizeof(Header) == 24);
     std::map<uint32_t, Port> ports;
+    std::map<uint32_t, FrontBoard> connections;
+    std::string bundleIdentifier;
     // A receive right can belong to several run loop modes. The queues stay
     // on the member ports, and a set names the ones eligible for a receive.
     std::map<uint32_t, std::vector<uint32_t>> sets;
@@ -309,7 +312,7 @@ class Ports {
             case moveReceive:
                 if (port.transit || delta.receive || !port.movable) return MACH_SEND_INVALID_RIGHT;
                 // No cycles in chains of rights held inside other messages.
-                for (auto target = remote; target; target = ports.at(target).transit)
+                for (auto target = remote; target && target != kernel.frontBoardPort; target = ports.at(target).transit)
                     if (target == name) return MACH_SEND_INVALID_RIGHT;
                 delta.receive = true;
                 break;
@@ -412,6 +415,76 @@ class Ports {
         }
     }
 
+    // A service connection owns its incoming receive right and one
+    // in-flight send right to the client's dispatch source.
+    void releaseConnections() {
+        for (auto it = connections.begin(); it != connections.end();) {
+            auto name = it->first;
+            const auto& port = ports.at(name);
+            if (port.sends || port.inFlight) { ++it; continue; }
+            if (auto cb = ports.find(it->second.callback); cb != ports.end()) {
+                --cb->second.inFlight;
+                checkSenders(cb->second);
+            }
+            it = connections.erase(it);
+            destroy(name);
+        }
+    }
+
+    uint32_t openConnection(const idroid::ipc::MsgArgs& m, std::vector<uint8_t>& request,
+                            std::optional<uint32_t> count) {
+        using namespace idroid::ipc;
+        // iOS 27.3 libxpc wINt. Two descriptors precede the connection
+        // properties. Their type and order are part of the wire protocol.
+        if (m.id != 0x77494e74 || m.bits != (complexMessage | copySend) || m.local)
+            return MACH_SEND_INVALID_HEADER;
+        if (request.size() < 52 || field<uint32_t>(request.data() + 24) != 2 ||
+            request[38] != moveReceive || request[50] != makeSend ||
+            !ioswine::xpc::decode(Bytes(request).subspan(52), 0x42133742)) return MACH_SEND_INVALID_DATA;
+        auto name = field<uint32_t>(request.data() + 28);
+        auto callback = field<uint32_t>(request.data() + 40);
+        if (name == callback || !canReceive(name) || !canReceive(callback) ||
+            !ports.at(name).sends || !ports.at(name).queue.empty()) return MACH_SEND_INVALID_RIGHT;
+        if (auto error = transfer(request, m.remote, false, count)) return error;
+        connections.emplace(name, FrontBoard{callback});
+        if (trace) std::fprintf(stderr, " frontboard=%x callback=%x", name, callback);
+        return success;
+    }
+
+    uint32_t dispatchService(const idroid::ipc::MsgArgs& m, Bytes request, FrontBoard& connection) {
+        using namespace idroid::ipc;
+        constexpr uint32_t oneway = 0x10000000, response = 0x20000000, sync = 0x40000000;
+        if ((m.id != oneway && m.id != sync) || m.bits != (m.id == sync ? 0x1513u : copySend) ||
+            bool(m.local) != (m.id == sync)) return MACH_SEND_INVALID_HEADER;
+        if (!ports.at(m.remote).sends || (m.local && !canReceive(m.local))) return MACH_SEND_INVALID_RIGHT;
+        auto message = ioswine::xpc::decode(request.subspan(sizeof(Header)));
+        if (!message) return MACH_SEND_INVALID_DATA;
+        if (trace) {
+            std::fprintf(stderr, " channel=%llu", static_cast<unsigned long long>(message->cid.value_or(0)));
+            for (auto text : {message->command, message->service, message->selector})
+                if (!text.empty()) std::fprintf(stderr, " %.*s", int(text.size()), text.data());
+        }
+        auto nextState = connection;
+        auto result = nextState.dispatch(*message, m.local, bundleIdentifier, kernel.display);
+        if (!result) return MACH_SEND_INVALID_DATA;
+        if (auto target = result->target) {
+            if (!canReceive(target)) return MACH_SEND_INVALID_DEST;
+            auto& port = ports.at(target);
+            auto& body = result->body;
+            auto size = uint32_t(sizeof(Header) + body.size());
+            if (port.queue.size() >= port.limit || queued + size > (4u << 20)) return MACH_SEND_TIMED_OUT;
+            Header header{(m.local ? 18u : moveSend) << 8, size, 0, target, 0, m.local ? response : oneway};
+            std::vector<uint8_t> data(size);
+            std::memcpy(data.data(), &header, sizeof header);
+            std::memcpy(data.data() + sizeof header, body.data(), body.size());
+            port.queue.push_back({std::move(data), {}, 0, false, true});
+            queued += size;
+            if (trace) std::fprintf(stderr, " deliver=%x bytes=%u", target, size);
+        }
+        connection = nextState;
+        return success;
+    }
+
     template<class Guest>
     uint32_t send(Guest& guest, idroid::ipc::MsgArgs m, std::vector<uint8_t> aux,
                   std::optional<uint32_t> count) {
@@ -422,6 +495,16 @@ class Ports {
             if (m.voucher != KernelMessages::taskVoucher || !kernelSends.contains(m.voucher) ||
                 ((m.bits >> 16) & 0xff) != copySend) return 0x10000005; // MACH_SEND_INVALID_VOUCHER
             m.bits &= ~0xff0000u;
+        }
+        if (kernel.frontBoardPort && m.remote == kernel.frontBoardPort && kernelSends.contains(m.remote)) {
+            std::vector<uint8_t> request(m.send_size);
+            if (!guest.copyIn(m.buf, request.data(), request.size())) return MACH_SEND_INVALID_DATA;
+            return openConnection(m, request, count);
+        }
+        if (auto it = connections.find(m.remote); it != connections.end()) {
+            std::vector<uint8_t> request(m.send_size);
+            if (!guest.copyIn(m.buf, request.data(), request.size())) return MACH_SEND_INVALID_DATA;
+            return dispatchService(m, request, it->second);
         }
         if (kernelSends.contains(m.remote)) {
             constexpr uint32_t makeSendOnce = 21;
@@ -797,11 +880,15 @@ public:
     bool trace = false;
     explicit Ports(uint32_t pid) : selfPid(pid) {}
     KernelMessages kernel;
-    void setDisplay(Display display) {
+    void setDisplay(Display display, std::string_view bundle = {}) {
         kernel.display = display;
         if (display.available()) {
             kernel.displayPort = newName();
             kernel.renderPort = newName();
+            if (!bundle.empty()) {
+                bundleIdentifier = bundle;
+                kernel.frontBoardPort = newName();
+            }
         }
     }
     bool isSelfThread(uint64_t name) const { return name && name == threadName; }
@@ -1072,6 +1159,7 @@ public:
             if (p.transit) return invalidRight;
             destroy(it->first);
         }
+        releaseConnections();
         return success;
     }
 };

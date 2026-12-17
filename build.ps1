@@ -35,7 +35,7 @@ try {
     }
     if ($Test -or $Sysroot) {
         Invoke-BuildTool $zig cc -target aarch64-ios -c -O2 -ffreestanding -mno-red-zone -fno-stack-protector tests/system/guest.c -o build/system.o
-        foreach ($sample in 'dispatch', 'after', 'runloop', 'graphics', 'display', 'cas') {
+        foreach ($sample in 'dispatch', 'after', 'runloop', 'graphics', 'display', 'cas', 'frontboard') {
             Invoke-BuildTool $zig cc -target aarch64-ios -c -O2 -ffreestanding -mno-red-zone -fno-stack-protector "tests/system/$sample.c" -o "build/$sample.o"
         }
         foreach ($sample in 'foundation', 'bundle', 'uikit', 'offscreen') {
@@ -55,6 +55,10 @@ try {
         Invoke-BuildTool ./build/machotest.exe
         Invoke-BuildTool $zig c++ -std=c++20 -O2 third_party/idroid/tests/host/sysctltest.cpp -o build/sysctltest.exe
         Invoke-BuildTool ./build/sysctltest.exe
+        foreach ($unit in 'xpcwire', 'scene') {
+            Invoke-BuildTool $zig c++ -std=c++20 -O2 -Wall -Wextra "tests/$unit.cpp" -o "build/$unit.exe"
+            Invoke-BuildTool "./build/$unit.exe"
+        }
         Invoke-BuildTool $zig c++ -std=c++20 -O2 -Wall -Wextra -Isrc -Ithird_party/idroid tests/native_memory.cpp -lbcrypt -o build/native-memory.exe
         Invoke-BuildTool ./build/native-memory.exe
         Invoke-BuildTool $zig c++ -std=c++20 -O2 -Wall -Wextra -municode -Ithird_party/idroid tests/codesign.cpp -lbcrypt -o build/codesign.exe

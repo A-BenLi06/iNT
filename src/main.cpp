@@ -31,12 +31,24 @@ int wmain(int argc, wchar_t** argv) {
     int first = 1;
     bool trace = false;
     iuwp::Display display;
+    std::string bundleIdentifier;
     uint64_t instructions = 0;
     uint32_t timeout = 0;
     const wchar_t *dyld = nullptr, *home = nullptr, *cache = nullptr, *sysroot = nullptr;
     while (first < argc) {
         auto arg = std::wstring_view(argv[first]);
         if (arg == L"--trace") { trace = true; ++first; continue; }
+        if (arg == L"--bundle-id" && first + 1 < argc) {
+            bundleIdentifier = utf8(argv[first + 1]);
+            if (bundleIdentifier.empty() ||
+                bundleIdentifier.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-")
+                    != std::string::npos) {
+                std::fprintf(stderr, "invalid bundle identifier\n");
+                return 125;
+            }
+            first += 2;
+            continue;
+        }
         if (arg == L"--timeout-ms" || arg == L"--instruction-limit") {
 #if defined(_M_ARM64) || defined(__aarch64__)
             std::fprintf(stderr, "execution limits require the x64 backend\n");
@@ -77,7 +89,7 @@ int wmain(int argc, wchar_t** argv) {
         else cache = argv[first++];
     }
     if (argc <= first) {
-        std::fprintf(stderr, "usage: iuwp [--trace] [--timeout-ms N] [--instruction-limit N] [--display WIDTHxHEIGHT[@SCALE]] [--sysroot <dir>] [--dyld <MH_DYLINKER>] [--cache <dyld_shared_cache>] [--home <dir>] <ARM64 Mach-O> [args...]\n");
+        std::fprintf(stderr, "usage: iuwp [--trace] [--timeout-ms N] [--instruction-limit N] [--display WIDTHxHEIGHT[@SCALE]] [--bundle-id ID] [--sysroot <dir>] [--dyld <MH_DYLINKER>] [--cache <dyld_shared_cache>] [--home <dir>] <ARM64 Mach-O> [args...]\n");
         return 125;
     }
     try {
@@ -92,6 +104,7 @@ int wmain(int argc, wchar_t** argv) {
         image.trace = trace;
         iuwp::Mounts paths;
         paths.display = display;
+        paths.bundleIdentifier = bundleIdentifier;
         paths.instructionLimit = instructions;
         paths.timeoutMs = timeout;
         if (dyld) paths.interpreter = dyld;

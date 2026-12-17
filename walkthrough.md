@@ -239,3 +239,7 @@ UIKit 创建 IOHID 队列端口时已正确设置容量，queuePort 断言消失
 ## 2026-12-17 19:24:18 UTC+08:00
 
 加入原版 UIKit 离屏图形和 UIView 视图树回归。第一个模式通过 UIColor、UIRectFill 和 UIBezierPath 绘制重叠图案，第二个模式创建父子视图并对圆角子图层执行布局与 renderInContext。原版 UIImagePNGRepresentation 负责 PNG 编码，Windows 端用 Pillow 解码检查内部和外部像素、曲线覆盖面积，并直接保存客体输出。两个测试在独立的应用数据目录中通过。单独运行视图程序未给 HOME 时出现未映射读取，继续追踪原因。
+
+## 2026-12-17 19:30:07 UTC+08:00
+
+按 iOS 27 实测的 wINt 双端口消息建立本地 FrontBoard 连接，复用 ioswine 的 bsxpc、fakeboard 和场景编码。按 CID 区分应用初始化和工作区，使用已安装 IPA 的包名与主屏尺寸生成场景。窗口可绘制区不保留手机状态栏。对缺失的子服务单独发失效通知，不破坏主连接。新增真实消息回放、格式边界、场景字段和真实 libSystem 端到端检查。原版客户端发出的工作区握手已收到 4152 字节回调，测试探针另验证 64 位 CID、单独失效与去重。实际 UIApplicationMain 接下来在查询 Mach 端口上下文时中止。

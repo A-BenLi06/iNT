@@ -53,6 +53,7 @@ def package(path, publisher, version, locale):
         stage = Path(tempfile.mkdtemp(prefix=identity + "-", dir=BUILD))
         bundle.rename(stage / "Guest")
         (stage / "Executable.txt").write_text(app["executable"], encoding="utf-8")
+        (stage / "BundleID.txt").write_text(app["identifier"], encoding="utf-8")
         manifest(identity, title, publisher, version, locale).write(
             stage / "AppxManifest.xml", encoding="utf-8", xml_declaration=True)
         shutil.copyfile(OBJ / "iUWP.exe", stage / "iUWP.exe")

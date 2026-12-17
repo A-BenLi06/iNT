@@ -18,6 +18,9 @@ int launch(const std::wstring& installed, const std::wstring& local,
     auto path = bundle / fs::path(std::u8string_view(reinterpret_cast<const char8_t*>(name.data()), name.size()));
     auto file = readImage(path);
     Mounts paths{home, bundle, &output};
+    std::ifstream identifier(fs::path(installed) / L"BundleID.txt", std::ios::binary);
+    if (!std::getline(identifier, paths.bundleIdentifier) || paths.bundleIdentifier.empty())
+        throw std::runtime_error("missing bundle identifier");
     paths.display = display;
     paths.executableName = std::string(Mounts::app) + name;
     auto root = fs::path(cache) / L"SystemRoot";

@@ -27,7 +27,7 @@ struct Mounts {
     std::filesystem::path sysroot;
     std::filesystem::path executable, interpreter;
     std::filesystem::path cache;
-    std::string cacheName, executableName;
+    std::string cacheName, executableName, bundleIdentifier;
     Display display;
     uint64_t instructionLimit = 0;
     uint32_t timeoutMs = 0;

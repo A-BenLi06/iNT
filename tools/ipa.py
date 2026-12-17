@@ -94,7 +94,7 @@ def run(library, identifier, args, dyld, cache=None, sysroot=None, *, display=No
     if record["identifier"] != identifier or not re.fullmatch("[0-9a-f]{32}", record["version"]):
         raise ValueError("invalid installation record")
     folder = home / record["version"]
-    command = [ROOT / "build/iuwp.exe"]
+    command = [ROOT / "build/iuwp.exe", "--bundle-id", identifier]
     if trace:
         command.append("--trace")
     for option, value in (("--display", display), ("--timeout-ms", timeout_ms),

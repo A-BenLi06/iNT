@@ -111,7 +111,9 @@ UWP 启动客体时，使用当前窗口的逻辑尺寸和像素比例提供主�
 
 同一程序带 `views` 参数时，用 `UIView` 创建父视图和圆角子视图，完成布局后通过 `CALayer renderInContext:` 离屏绘制图层树。测试检查子视图的覆盖范围、圆角和背景，保存为 `build/views.png`。
 
-可单独跟踪 UIKit 的启动过程。请安装测试构建生成的 IPA，以便 Foundation 能从应用包的 `Info.plist` 读取实际标识。开发探针已能进入原版 `UIApplicationMain` 并查询屏幕，尚未执行 `UIApplicationDelegate` 的启动回调或显示窗口。它不计入自动回归的通过项目。
+已安装的 IPA 会从安装记录传入原包的 `CFBundleIdentifier`。有应用标识和屏幕时，宿主提供进程内的 FrontBoard 连接，处理应用初始化、工作区握手和单个前台场景的创建消息。场景使用窗口可绘制区域和实际缩放比例，不预留手机状态栏空间。直接启动 Mach-O 时可用 `--bundle-id` 指定场景标识。`build/frontboard` 通过原版 libSystem 验证两个独立的 XPC 通道、回调端口、场景身份和几何信息。
+
+可单独跟踪 UIKit 的启动过程。请安装测试构建生成的 IPA，以便 Foundation 能从应用包的 `Info.plist` 读取实际标识。开发探针已能进入原版 `UIApplicationMain` 并完成工作区握手，尚未执行 `UIApplicationDelegate` 的启动回调或显示窗口。它不计入自动回归的通过项目。
 
 ```powershell
 .venv/Scripts/python tools/ipa.py --library .cache/probes install build/uikit.ipa

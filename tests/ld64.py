@@ -51,8 +51,9 @@ if __name__ == "__main__":
                         "tests/system/dispatch.tbd"], cwd=ROOT, check=True)
     subprocess.run([*link, "-o", "build/runloop", "-e", "_main", "build/runloop.o",
                     "tests/system/libSystem.tbd", "tests/system/CoreFoundation.tbd"], cwd=ROOT, check=True)
-    subprocess.run([*link, "-o", "build/cas", "-e", "_main", "build/cas.o",
-                    "tests/system/libSystem.tbd"], cwd=ROOT, check=True)
+    for sample in ("cas", "frontboard"):
+        subprocess.run([*link, "-o", f"build/{sample}", "-e", "_main", f"build/{sample}.o",
+                        "tests/system/libSystem.tbd"], cwd=ROOT, check=True)
     subprocess.run([*link, "-o", "build/graphics", "-e", "_main", "build/graphics.o",
                     "tests/system/libSystem.tbd", "tests/system/CoreGraphics.tbd"], cwd=ROOT, check=True)
     subprocess.run([*link, "-o", "build/display", "-e", "_main", "build/display.o",
