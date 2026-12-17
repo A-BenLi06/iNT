@@ -125,14 +125,15 @@ int wmain(int argc, wchar_t** argv) {
     bool cancelPicker = false;
     std::vector<std::string> environment;
     const wchar_t* runtime = nullptr;
-    std::u16string text;
-    std::vector<uint32_t> keys;
     struct FrameStep {
-        iuwp::PointerPosition point;
-        uint32_t wait;
+        iuwp::PointerPosition point{};
+        uint32_t wait = 0;
         std::optional<iuwp::PointerPosition> destination{};
+        uint32_t key = 0;
+        std::u16string text{};
     };
     std::vector<FrameStep> steps;
+    bool editing = false;
     uint64_t instructions = 0;
     uint32_t timeout = 0;
     const wchar_t *dyld = nullptr, *home = nullptr, *cache = nullptr, *sysroot = nullptr;
@@ -234,11 +235,12 @@ int wmain(int argc, wchar_t** argv) {
         }
         if (arg == L"--type-text" && first + 1 < argc) {
             std::wstring_view value(argv[first + 1]);
-            if (value.empty() || !text.empty()) {
-                std::fprintf(stderr, "expected one nonempty --type-text argument\n");
+            if (value.empty()) {
+                std::fprintf(stderr, "expected nonempty --type-text argument\n");
                 return 125;
             }
-            text.assign(value.begin(), value.end());
+            editing = true;
+            steps.push_back({.key = IUWP_KEY_TEXT, .text = std::u16string(value.begin(), value.end())});
             first += 2;
             continue;
         }
@@ -248,7 +250,8 @@ int wmain(int argc, wchar_t** argv) {
                 std::fprintf(stderr, "expected --key select-all, copy, cut, paste, backspace, enter or escape\n");
                 return 125;
             }
-            keys.push_back(key);
+            editing = true;
+            steps.push_back({.key = key});
             first += 2;
             continue;
         }
@@ -303,21 +306,17 @@ int wmain(int argc, wchar_t** argv) {
         else cache = argv[first++];
     }
     if (window && (framePath || !steps.empty())) {
-        std::fprintf(stderr, "--window cannot be used with --frame, --tap, --swipe or --wait-frames\n");
+        std::fprintf(stderr, "--window cannot be used with --frame, --tap, --swipe, --wait-frames, --key or --type-text\n");
         return 125;
     }
-    if (!text.empty() && (!runtime || !framePath)) {
-        std::fprintf(stderr, "--type-text requires --uikit-runtime and --frame\n");
+    if (editing && (!runtime || !framePath)) {
+        std::fprintf(stderr, "--type-text and --key require --uikit-runtime and --frame\n");
         return 125;
     }
     bool waitingForPicker = pickedFile || cancelPicker;
     if (waitingForPicker && (!runtime || !framePath || (pickedFile && cancelPicker))) {
         std::fprintf(stderr, "use either --pick-file or --cancel-picker with --uikit-runtime and --frame\n");
         return 2;
-    }
-    if (!keys.empty() && (!runtime || !framePath)) {
-        std::fprintf(stderr, "--key requires --uikit-runtime and --frame\n");
-        return 125;
     }
     if (argc <= first || (framePath && !display.available()) || (!steps.empty() && !framePath)) {
         std::fprintf(stderr, "usage: iuwp [--trace] [--network off|loopback|client] [--timeout-ms N] [--instruction-limit N] [--window] [--display WIDTHxHEIGHT[@SCALE] [--frame FILE.bmp [--tap X,Y | --swipe X1,Y1,X2,Y2 | --wait-frames N]... [--type-text TEXT] [--key ACTION]... [--pick-file FILE | --cancel-picker]]] [--guest-env NAME=VALUE]... [--bundle-id ID] [--sysroot <dir>] [--uikit-runtime <dir>] [--dyld <MH_DYLINKER>] [--cache <dyld_shared_cache>] [--home <dir>] <ARM64 Mach-O> [args...]\n");
@@ -368,7 +367,10 @@ int wmain(int argc, wchar_t** argv) {
             (!steps.empty() && (steps.front().wait || steps.front().destination));
         if (framePath) {
             auto queue = std::make_shared<iuwp::PointerQueue>();
-            paths.present = [framePath, queue, &steps, next = size_t{0}, text = std::move(text), keys = std::move(keys),
+            // Captures never touch the Windows clipboard. Preserve the private
+            // clipboard across taps and waits within the same launch.
+            auto local = std::make_shared<std::optional<std::u16string>>();
+            paths.present = [framePath, queue, &steps, next = size_t{0}, local,
                              &done, &waitingForPicker](iuwp::Frame frame) mutable {
                 saveFrame(framePath, frame);
                 if (!queue->empty()) return;
@@ -379,6 +381,29 @@ int wmain(int argc, wchar_t** argv) {
                         if (!--step.wait) ++next;
                         return;
                     }
+                    if (step.key == IUWP_KEY_TEXT) {
+                        ++next;
+                        if (!queue->pushKey(step.key, step.text))
+                            throw std::runtime_error("invalid or oversized --type-text argument");
+                        return;
+                    }
+                    if (step.key) {
+                        // Keep consecutive shortcuts in one queue so UIKit
+                        // edits between keys without waiting for a screenshot.
+                        do {
+                            auto key = steps[next++].key;
+                            iuwp::ClipboardAction action;
+                            if (key == IUWP_KEY_COPY || key == IUWP_KEY_CUT)
+                                action.copy = [local](std::u16string_view value) {
+                                    local->emplace(value);
+                                    return true;
+                                };
+                            if (key == IUWP_KEY_PASTE) action.paste = [local] { return *local; };
+                            if (!queue->pushKey(key, {}, std::move(action)))
+                                throw std::runtime_error("too many --key events");
+                        } while (next < steps.size() && steps[next].key && steps[next].key != IUWP_KEY_TEXT);
+                        return;
+                    }
                     ++next;
                     if (step.destination) {
                         if (!queue->swipe(step.point, *step.destination))
@@ -387,27 +412,6 @@ int wmain(int argc, wchar_t** argv) {
                     }
                     queue->push(IUWP_POINTER_DOWN, 1, step.point);
                     queue->push(IUWP_POINTER_UP, 1, step.point);
-                } else if (!text.empty()) {
-                    // Let UIKit commit the tap and focus before posting text.
-                    if (!queue->pushKey(IUWP_KEY_TEXT, text))
-                        throw std::runtime_error("invalid or oversized --type-text argument");
-                    text.clear();
-                } else if (!keys.empty()) {
-                    // Captures never access the Windows clipboard. Read the
-                    // private value at delivery, after preceding edits commit.
-                    auto local = std::make_shared<std::optional<std::u16string>>();
-                    for (auto key : keys) {
-                        iuwp::ClipboardAction action;
-                        if (key == IUWP_KEY_COPY || key == IUWP_KEY_CUT)
-                            action.copy = [local](std::u16string_view value) {
-                                local->emplace(value);
-                                return true;
-                            };
-                        if (key == IUWP_KEY_PASTE) action.paste = [local] { return *local; };
-                        if (!queue->pushKey(key, {}, std::move(action)))
-                            throw std::runtime_error("too many --key events");
-                    }
-                    keys.clear();
                 } else if (!waitingForPicker) {
                     done = true;
                 }

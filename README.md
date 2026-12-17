@@ -133,7 +133,7 @@ Start-Process ./build/ControlProbe.lnk
 
 运行库在应用激活后，从主线程收集可见窗口，借助 UIKit 和 QuartzCore 呈现内容，投递单指输入。目前采用 CPU 绘制，空闲时降低刷新频率。尚未支持通用的远程 Core Animation 合成或多点触摸。需要跟踪加载与触摸时，可附加 `--trace`。
 
-如需无窗口测试，用 `--frame` 保存首帧。加上 `--tap` 后，运行库在抬起事件后的下一轮主循环提交画面，让 UIKit 先处理延迟回调。可加 `--type-text Mango` 输入测试文字，再重复指定 `--key` 依次执行 `select-all`、`copy`、`cut`、`paste`、`backspace`、`enter` 或 `escape`。无窗口模式的剪贴板仅在本次进程内有效，初始内容为空。命令行参数可见，请勿输入隐私内容。
+如需无窗口测试，用 `--frame` 保存首帧。加上 `--tap` 后，运行库在抬起事件后的下一轮主循环提交画面，让 UIKit 先处理延迟回调。`--tap`、`--swipe`、`--wait-frames`、`--type-text` 和 `--key` 可重复使用，按命令行顺序执行。可以先点击输入框、输入服务器地址，再点击确认并等候下一帧。`--key` 支持 `select-all`、`copy`、`cut`、`paste`、`backspace`、`enter` 和 `escape`。无窗口模式的剪贴板仅在本次进程内有效，初始内容为空。命令行参数可见，请勿输入隐私内容。
 
 ```powershell
 .venv/Scripts/python.exe tools/ipa.py --library .cache/desktop-apps run --uikit --sysroot .cache/sysroot --display 360x780 --frame build/edit.bmp --tap 0.2,0.4 --type-text Mango --key select-all --key cut --key paste --instruction-limit 2200000000 org.ioswine.fixture.editprobe

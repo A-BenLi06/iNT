@@ -350,6 +350,14 @@ class Swipe(str):
     """Distinguish a swipe from a tap without parsing guest coordinates."""
 
 
+class TypeText(str):
+    """Preserve text, including strings that resemble coordinates or keys."""
+
+
+class EditKey(str):
+    """Editing action at its original position in the frame script."""
+
+
 def frame_count(value):
     if not value.isascii() or not value.isdecimal() or not 1 <= int(value) <= 0xffffffff:
         raise argparse.ArgumentTypeError("expected a positive 32-bit frame count")
@@ -369,10 +377,6 @@ def run(library, identifier, args, dyld, cache=None, sysroot=None, *, host=None,
         # another instance has installed an update since the library was read.
         checked(folder)
         uikit = not embedded_display(folder / record["executable"])
-    if type_text is not None and (not uikit or not frame or not type_text):
-        raise ValueError("--type-text requires nonempty text, a UIKit runtime and --frame")
-    if keys and (not uikit or not frame or window):
-        raise ValueError("--key requires a UIKit runtime and --frame")
     if (pick_file is not None or cancel_picker) and (not uikit or not frame or window):
         raise ValueError("--pick-file and --cancel-picker require a UIKit runtime and --frame")
     command = [host or default_host(), "--bundle-id", identifier]
@@ -384,20 +388,28 @@ def run(library, identifier, args, dyld, cache=None, sysroot=None, *, host=None,
                           ("--timeout-ms", timeout_ms), ("--instruction-limit", instruction_limit)):
         if value is not None:
             command.extend([option, str(value)])
-    # Script options append to one sequence. A single coordinate string is
-    # still accepted for callers that don't need an ordered script.
-    for step in ([tap] if isinstance(tap, str) else tap or ()):
-        if isinstance(step, (int, Swipe)):
+    # The CLI supplies one ordered sequence. Keep the original run() API's
+    # single-coordinate form and trailing text and keys for Python callers.
+    steps = [tap] if isinstance(tap, str) else list(tap or ())
+    if type_text is not None:
+        steps.append(TypeText(type_text))
+    steps.extend(EditKey(key) for key in keys)
+    for step in steps:
+        if isinstance(step, TypeText):
+            if not uikit or not frame or window or not step:
+                raise ValueError("--type-text requires nonempty text, a UIKit runtime and --frame")
+            option = "--type-text"
+        elif isinstance(step, EditKey):
+            if not uikit or not frame or window:
+                raise ValueError("--key requires a UIKit runtime and --frame")
+            option = "--key"
+        elif isinstance(step, (int, Swipe)):
             option = "--swipe" if isinstance(step, Swipe) else "--wait-frames"
             if not frame or window:
                 raise ValueError(f"{option} requires --frame without --window")
-            command.extend([option, str(step)])
         else:
-            command.extend(["--tap", step])
-    if type_text is not None:
-        command.extend(["--type-text", type_text])
-    for key in keys:
-        command.extend(["--key", key])
+            option = "--tap"
+        command.extend([option, str(step)])
     if pick_file is not None:
         command.extend(["--pick-file", pick_file])
     if cancel_picker:
@@ -462,14 +474,16 @@ def main(argv=None):
     picker.add_argument("--cancel-picker", action="store_true", help="capture after cancelling a UIKit import")
     launch.add_argument("--guest-env", action="append", default=[], metavar="NAME=VALUE",
                         help="set one explicit guest environment entry, repeat for multiple entries")
-    launch.add_argument("--tap", action="append", metavar="X,Y",
+    launch.add_argument("--tap", dest="steps", action="append", metavar="X,Y",
                         help="tap using image fractions, repeat for successive frames")
-    launch.add_argument("--swipe", dest="tap", action="append", type=Swipe, metavar="X1,Y1,X2,Y2",
+    launch.add_argument("--swipe", dest="steps", action="append", type=Swipe, metavar="X1,Y1,X2,Y2",
                         help="swipe between two image fractions in the --frame script")
-    launch.add_argument("--wait-frames", dest="tap", action="append", type=frame_count, metavar="N",
+    launch.add_argument("--wait-frames", dest="steps", action="append", type=frame_count, metavar="N",
                         help="wait for N extra guest frames before the next action or final capture")
-    launch.add_argument("--type-text", help="send test text after the first frame or optional tap (UIKit only)")
-    launch.add_argument("--key", action="append", default=[], help="repeatable editing key after text, uses a private clipboard for captures")
+    launch.add_argument("--type-text", dest="steps", action="append", type=TypeText, metavar="TEXT",
+                        help="insert text in script order, repeat for multiple fields (UIKit only)")
+    launch.add_argument("--key", dest="steps", action="append", type=EditKey, metavar="KEY",
+                        help="send an editing key in script order, using a private clipboard for captures")
     launch.add_argument("--trace", action="store_true")
     launch.add_argument("--timeout-ms", type=int)
     launch.add_argument("--instruction-limit", type=int)
@@ -482,8 +496,7 @@ def main(argv=None):
         if cli.action == "list":
             print(json.dumps(catalog(cli.library, cli.locale), ensure_ascii=True))
             return 0
-        if cli.window and (cli.frame is not None or cli.tap is not None or cli.type_text is not None or
-                           cli.key or cli.pick_file is not None or cli.cancel_picker):
+        if cli.window and (cli.frame is not None or cli.steps or cli.pick_file is not None or cli.cancel_picker):
             launch.error("--window cannot be combined with --frame, --tap, --swipe, --wait-frames, "
                          "--type-text, --key or picker scripts")
         if (cli.uikit or cli.auto_uikit) and (not cli.sysroot or not (cli.window or (cli.display and cli.frame))):
@@ -492,7 +505,7 @@ def main(argv=None):
         return run(cli.library, cli.identifier, cli.args, cli.dyld, cli.cache, cli.sysroot,
                    host=cli.host, window=cli.window, network=cli.network, uikit=cli.uikit, auto_uikit=cli.auto_uikit,
                    display=cli.display, frame=cli.frame, trace=cli.trace, timeout_ms=cli.timeout_ms,
-                   instruction_limit=cli.instruction_limit, tap=cli.tap, type_text=cli.type_text, keys=cli.key,
+                   instruction_limit=cli.instruction_limit, tap=cli.steps,
                    pick_file=cli.pick_file, guest_env=cli.guest_env, cancel_picker=cli.cancel_picker)
     except (OSError, ValueError, EOFError, RuntimeError, KeyError, TypeError, plistlib.InvalidFileException,
             zipfile.BadZipFile, xml.parsers.expat.ExpatError, struct.error, zlib.error, OverflowError) as error:

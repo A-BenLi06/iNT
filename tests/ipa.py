@@ -162,6 +162,46 @@ class Launcher(unittest.TestCase):
         self.cli.extend(["--host", "test.exe", "--uikit", "--sysroot", "ios"])
         return self.executable.with_name("Info.plist")
 
+    def test_ordered_keyboard_and_pointer_input(self):
+        self.prepare_uikit().write_bytes(plistlib.dumps({}))
+        options = ["--display", "390x844", "--frame", "画面.bmp",
+                   "--tap", ".2,.3", "--key", "select-all", "--type-text", "示例 🙂",
+                   "--key", "copy", "--wait-frames", "2", "--swipe", ".2,.7,.2,.3",
+                   "--tap", ".3,.5", "--type-text", "http://127.0.0.1:4567",
+                   "--key", "enter", "--wait-frames", "1", "--tap", ".9,.1",
+                   "--type-text", "0.5,0.5", "--key", "paste"]
+        guest_args = ["--type-text", "guest argument", "--key", "enter"]
+        code = launcher.main([*self.cli, *options, self.identifier, *guest_args])
+        self.assertEqual(code, 42)
+        self.start.assert_called_once_with([Path("test.exe"), "--bundle-id", self.identifier,
+                                            *options, "--sysroot", Path("ios"), "--uikit-runtime",
+                                            mock.ANY, *self.paths, *guest_args])
+
+    def test_legacy_text_and_keys_api(self):
+        self.prepare_uikit().write_bytes(plistlib.dumps({}))
+        launcher.run(Path(self.cli[1]), self.identifier, [], None, sysroot=Path("ios"), host=HOST,
+                     uikit=True, display="320x480", frame="out.bmp", tap="0.25,0.75",
+                     type_text="example", keys=("select-all", "copy"))
+        self.start.assert_called_once_with([HOST, "--bundle-id", self.identifier,
+                                            "--display", "320x480", "--frame", "out.bmp",
+                                            "--tap", "0.25,0.75", "--type-text", "example",
+                                            "--key", "select-all", "--key", "copy",
+                                            "--sysroot", Path("ios"), "--uikit-runtime", mock.ANY, *self.paths])
+
+    def test_invalid_script_input(self):
+        for options in (["--type-text", "hi"], ["--key", "enter"]):
+            with self.subTest(options=options), mock.patch("sys.stderr", new_callable=io.StringIO) as errors:
+                code = launcher.main([*self.cli, "--frame", "out.bmp", *options, self.identifier])
+                self.assertEqual(code, 125)
+                self.assertIn(f"{options[0]} requires", errors.getvalue())
+        self.prepare_uikit().write_bytes(plistlib.dumps({}))
+        with mock.patch("sys.stderr", new_callable=io.StringIO) as errors:
+            code = launcher.main([*self.cli, "--display", "320x480", "--frame", "out.bmp",
+                                  "--type-text", "", "--tap", ".2,.4", "--type-text", "ok", self.identifier])
+            self.assertEqual(code, 125)
+            self.assertIn("--type-text requires nonempty text", errors.getvalue())
+        self.start.assert_not_called()
+
     def test_uikit_private_runtime(self):
         plist = self.prepare_uikit()
         scene = dict(UISceneConfigurationName="主窗口", UISceneDelegateClassName="App.SceneDelegate")

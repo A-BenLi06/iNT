@@ -99,14 +99,14 @@ class Firmware(unittest.TestCase):
             self.assertNotEqual(titles[0], titles[1])
             self.assertEqual(ipa.read_bytes(), archive)
 
-    def edit_destination(self, text, keys, output):
+    def edit_destination(self, text, keys, output, *, then=()):
         with tempfile.TemporaryDirectory() as tmp:
             cli = [sys.executable, ROOT / "tools/ipa.py", "--library", Path(tmp) / "apps"]
             install = subprocess.run([*cli, "install", BUILD / "EditProbe.ipa"], capture_output=True, check=True)
             frame = Path(tmp) / "edit.bmp"
             p = subprocess.run([*cli, "run", "--auto-uikit", "--sysroot", SYSROOT, "--display", "360x780",
                                 "--instruction-limit", "2200000000", "--frame", frame, "--tap", "0.2,0.4",
-                                "--type-text", text, *(arg for key in keys for arg in ("--key", key)),
+                                "--type-text", text, *(arg for key in keys for arg in ("--key", key)), *then,
                                 install.stdout.strip().decode("ascii")], capture_output=True, timeout=190)
             # The minimal system directory has no predictive typing lexicon.
             reason = b"Could not determine the location of the base unigrams file, or one was not provided."
@@ -130,6 +130,18 @@ class Firmware(unittest.TestCase):
         edits = [line for line in stdout.splitlines() if line.startswith(b"EditProbe: edit ")]
         self.assertEqual(edits, [value, empty, value, empty, value])
         self.assertEqual(stdout.count(b"selection field=destination start=0 length=5 "), 2)
+
+    def test_interleaved_edit(self):
+        # Preserve the private clipboard across a frame, then tap outside
+        # the text field only after UIKit has applied all edits.
+        stdout, _ = self.edit_destination(
+            "Man", [], "EditProbe-ordered.png",
+            then=["--wait-frames", "1", "--type-text", "go", "--key", "select-all",
+                  "--key", "cut", "--wait-frames", "1", "--key", "paste", "--tap", "0.5,0.9"])
+        edits = [line.split(b"textLength=")[1] for line in stdout.splitlines()
+                 if line.startswith(b"EditProbe: edit field=destination ")]
+        self.assertEqual(edits, [b"3 matchesFixture=0", b"5 matchesFixture=1",
+                                 b"0 matchesFixture=0", b"5 matchesFixture=1"])
 
     def test_mixed_text(self):
         text = "你好 🙂 iUWP 🍎"
