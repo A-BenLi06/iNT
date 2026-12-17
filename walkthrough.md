@@ -139,3 +139,11 @@
 复用 iDroid fwprep 的 AEA 读取器、Go 依赖和 blacktop 的 APFS 解析，新增本地 IPSW 与 Apple CDN 分段提取工具。按 BuildManifest 选卷，以 NTFS 硬链接发布完整文件，重复执行时比较 SHA-256，保留原文件。构建脚本固定依赖版本，测试范围校验、卷选择和上游 AEA 用例。
 
 Windows 实测 iPhone14,7 的 iOS 27.3（24C69）镜像，提取 dyld 及 87 个原始共享缓存文件到忽略目录。重跑逐文件校验通过。只读取所需范围，尚未验证完整恢复镜像或 APFS 密封卷。
+
+## 2026-12-17 15:48:24 UTC+08:00
+
+首次在 Windows x64 上通过 iOS 27.3（24C69）原版 dyld 和共享缓存启动 ARM64 Mach-O。按 iDroid 的文件标识、缓存动态区和 Mach 协议接入原版 libSystem 与 libobjc。加载器使用 16 KiB 私有页并遵循缓存最大保护权限。按 XNU 主程序子类型配置 ARM64e 的 A 密钥和数据指针高字节，避免把普通 ARM64 的函数指针误作已签名回调。
+
+补充标准描述符、空设备、目录相对访问、进程标识、主线程注册、优先级、受保护端口、时钟、信号量、匿名映射、Objective-C 可重启区间及任务自身的 voucher。宿主在启动前配置 HOME。客体没有 Apple 容器管理器、系统守护进程或多线程调度。新增 --trace 诊断和可选真实固件用例，AppContainer 测试对 Windows 释放映像文件的延迟进行有界重试。
+
+完整运行 ./build.ps1 -Test -Arm64 -AppContainer -Sysroot .cache/sysroot 通过，包括 13 项运行时、8 项 IPA、22 项缓存与系统目录、2 项真实固件、7 项 AppContainer 用例及上游和原生内存检查。Objective-C 根类初始化和方法调用返回 42，真实 dyld 启动的 IPA 两次计数分别为 1、2。Windows ARM64 仅交叉编译和检查 PE。

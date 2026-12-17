@@ -41,6 +41,13 @@ int main(void) {
     if (call(-19, task, port, 1, -1, 0, 0)) return 15;
     if (receive(&m, port, sizeof m) != 0x10004002) return 16;
     if (call(-16, task, 1, 0, 0, 0, 0) != 1) return 17;
+    word options[] = {(1ul << 32) | 0x13, 0};
+    if (call(-24, task, (word)options, 123, (word)&port, 0, 0)) return 19;
+    m.bits = 19; m.dest = port; m.reply = 0; m.size = 28;
+    if (send(&m) || send(&m) != 0x10000004) return 20;
+    if (call(-25, task, port, -1, 0, 0, 0) != 4) return 21;
+    if (call(-25, task, port, -1, 123, 0, 0)) return 22;
+    if (receive(&m, port, sizeof m) != 0x10004002) return 23;
     if (call(0, 4, 1, (word)"ipc ok\n", 7, 0, 0) != 7) return 18;
     return 0;
 }

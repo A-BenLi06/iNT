@@ -37,13 +37,13 @@ $LASTEXITCODE
 
 可选的 `-AppContainer` 在 Windows 创建临时无附加能力的容器配置，复制测试程序并仅向该容器授予副本的读取和执行权限。它检查每个进程的 AppContainer 令牌、退出码和两个输出流，结束后清理配置和副本。该测试覆盖了 Win32 宿主在 AppContainer 下的行为。上面的独立 UWP 开发包使用另外的部署流程。
 
-默认直接调用 `LC_MAIN`，只适用于可信、无动态绑定依赖的 ARM64 测试程序。支持参数、标准输出和错误输出、退出、初始进程 ID，以及 16 KiB 匿名私有内存的映射、保护与释放。x64 宿主每次进入客体最多执行 1,000 万条指令，所有初始化器和主程序合计最多运行 5 秒，宿主错误返回 125。未验证 Apple 固件、系统库、图形框架和 Windows ARM64 真机。
+默认直接调用 `LC_MAIN`，只适用于可信、无动态绑定依赖的 ARM64 测试程序。支持参数、标准输出和错误输出、退出、进程 ID，以及 16 KiB 匿名私有内存的映射、保护与释放。x64 宿主每次进入客体最多执行 1,000 万条指令，所有初始化器和主程序合计最多运行 5 秒，宿主错误返回 125。图形框架和 Windows ARM64 真机仍待验证。
 
 在 x64 上可执行 `./build/iuwp.exe --dyld ./build/linker-probe ./build/hello iUWP` 测试动态加载器入口。`--dyld` 显式指定 ARM64 MH_DYLINKER 文件，宿主映射到主程序上方，按 LC_UNIXTHREAD 设置 PC 并在栈上提供 KernelArgs。随测试构建的探针只检查启动约定并转交主程序，不做符号绑定。
 
 动态加载器的 Apple 参数包括启动路径、栈范围、主程序与加载器的文件标识、主线程端口和随机种子。Windows 系统随机数生成器同时为客体 getentropy 和 ARM64e 模拟密钥提供随机数据。当前任务、宿主和主线程端口支持查询发送权及释放引用。
 
-x64 命令行可加 `--cache <主缓存路径>`，子缓存按主文件声明的后缀从同一目录读取。客体可用 shared_region_check_np 查询起始地址，按需访问 16 KiB 页。已用合成的 ARM64 dyld_v1 双文件样本验证映射、slide v5 普通指针与带认证的代码和数据指针。Apple 固件、dyld 与 libSystem 尚未实测。
+x64 命令行可加 `--cache <主缓存路径>`，子缓存按主文件声明的后缀从同一目录读取。客体可用 shared_region_check_np 查询起始地址，按需访问 16 KiB 页。已用合成的 ARM64 dyld_v1 双文件样本验证映射、slide v5 普通指针与带认证的代码和数据指针。真实共享缓存的动态配置区使用原文件的标识和客体路径，权限变化仅应用到进程私有页。
 
 如已有自行解包的系统目录，可运行 `./build/iuwp.exe --sysroot <目录> <Mach-O>` 或 `.venv/Scripts/python tools/ipa.py run --sysroot <目录> <包标识>`。目录应含程序 LC_LOAD_DYLINKER 指向的加载器（通常为 `usr/lib/dyld`），以及原始 dyld 共享缓存和对应子文件。按 iDroid 的目录顺序查找 Cryptex、Preboot 和 System/Library 中的 ARM64e 或 ARM64 缓存，可以用 `--dyld` 和 `--cache` 分别指定文件。这里需要保留重定位数据和原始指令的文件。不要使用已为其他宿主重写过的缓存。
 
@@ -60,7 +60,16 @@ $dir = 'System/Library/Caches/com.apple.dyld'
 
 实测 iPhone14,7 的 iOS 27.3（24C69）提取 dyld 和 87 个共享缓存文件，共约 6 GiB，网络读取约 2 GiB，另需预留分段缓存空间。这些文件仅供本地测试，仓库与 UWP 包不含 Apple 固件。
 
-`--sysroot` 把所选目录以只读方式提供给客体的绝对路径访问，应用包和数据目录仍单独挂载。路径中的 Windows 重解析点会被拒绝。只应选择可信的系统目录和开发应用。该入口目前通过了自编译加载器探针测试，尚未验证真实 iOS 启动。
+`--sysroot` 把所选目录以只读方式提供给客体的绝对路径访问，应用包和数据目录仍单独挂载。路径中的 Windows 重解析点会被拒绝。只应选择可信的系统目录和开发应用。已在 Windows x64 上用 iOS 27.3 的原版 dyld、libSystem 和 libobjc 完成下列测试。
+
+```powershell
+./build.ps1 -Test -Arm64 -AppContainer -Sysroot .cache/sysroot
+./build/iuwp.exe --sysroot .cache/sysroot ./build/system 你好
+```
+
+预期输出 `IUWPProbe 42 - 你好`。程序通过动态绑定调用 Apple 的内存分配、主线程查询、格式化和输出函数。它注册 Objective-C 根类和方法，通过 objc_msgSend 验证回调、类初始化和返回值。测试用的 TBD 只有符号声明。指定 `-Sysroot` 还会安装计数器 IPA 并连续运行两次，验证同一个数据目录中的计数递增。已有构建时可单独运行 `.venv/Scripts/python tests/firmware.py .cache/sysroot`。排查问题时加 `--trace` 可在标准错误流查看 x64 宿主的客体系统调用、寄存器和中止原因，日志可能含应用数据。
+
+当前只模拟单进程主线程。Windows 宿主预先分配应用的 HOME，客体以 `/Data` 访问。没有启动 Apple 的 launchd、MobileContainerManager 或其他系统守护进程。本地 bootstrap 端口没有注册外部服务。已支持部分 Mach 时钟、信号量、voucher、线程注册及内存接口。依赖完整 XPC 服务、后台工作线程或 UIKit 的应用仍需后续适配。
 
 使用 `./build.ps1 -Test -Arm64` 可额外交叉编译实验性的 `build/iuwp-arm64.exe`。在 Windows ARM64 上可将该文件、`hello`、`memory`、`machvm` 和 `ports` 放在 `build` 目录，执行 `python tests/arm64.py` 验证。脚本在 x64 上只检查 PE 类型。原生后端参考 [Megler 的 ARM64 异常分派](https://github.com/Computershik73/megler-w10m/blob/ad2bdf224ae2675acd364f791052a5f4926804bd/core/src/arm64/mg_patch_arm64.c)，仅用于本项目以 `-mno-red-zone` 构建的可信测试客体，共用宿主地址空间，不具备隔离或指令限额。
 
@@ -72,13 +81,13 @@ $dir = 'System/Library/Caches/com.apple.dyld'
 
 `./build/iuwp.exe ./build/machvm` 验证 Mach 与 BSD 接口共用页表。支持当前任务的 mach_vm_allocate、匿名 mach_vm_map、mach_vm_protect 和 mach_vm_deallocate，涵盖地址提示、对齐掩码、固定空闲地址、按标签选择分配区、降低最大权限和跨空洞释放。分配限于非可执行内存，暂不支持跨任务映射或内存对象。
 
-`./build/iuwp.exe ./build/ports` 在同一个客体任务内分配端口，通过 `mach_msg` 和 `mach_msg2` 传递内联消息，成功后输出 `ipc ok`。支持单个消息向量和独立接收缓冲区。队列满或空时立即返回超时，尚无阻塞调度、复杂描述符或跨任务传递。
+`./build/iuwp.exe ./build/ports` 在同一个客体任务内分配端口，通过 `mach_msg` 和 `mach_msg2` 传递内联消息，成功后输出 `ipc ok`。支持单个消息向量和独立接收缓冲区。队列满或空时立即返回超时，已支持部分内核回复中的端口描述符，尚无阻塞调度和跨任务传递。
 
 内核消息支持宿主页大小、基本信息和 TASK_DYLD_INFO。运行 `.venv/Scripts/python tests/runtime.py Runtime.test_task_dyld_info` 会在客体里查询加载器的 __all_image_info 节，按 iDroid 的 ABI 记录核对旧版与新版回复，以及受限任务名称端口的权限。测试依赖 `./build.ps1 -Test` 生成的加载器探针。
 
 ## ARM64e 指针认证
 
-x64 翻译后端在启用缓存或加载 ARM64e 程序时使用 Unicorn 的 ARM64 MAX CPU 和每次启动生成的密钥。加载器与客体各有独立 CPU 实例，共用密钥和 48 位虚拟地址配置。支持 ARM64E、ARM64E_USERLAND 和 ARM64E_USERLAND24 链式修复。测试使用 Clang 编译的认证调用与返回指令，链表由测试脚本从 LLD 输出的 PTR_64 样本转换。此验证仅覆盖这些 ABI 样本。Windows ARM64 原生后端尚未支持 PAC。
+x64 翻译后端在启用缓存或加载 ARM64e 程序时使用 Unicorn 的 ARM64 MAX CPU 和每次启动生成的密钥。加载器与客体各有独立 CPU 实例，共用密钥和 47 位虚拟地址配置，数据指针保留高字节标记。通过 dyld 启动时，按照主程序的 ARM64 或 ARM64e 子类型选择 A 密钥策略，系统库的 B 密钥保持启用。支持 ARM64E、ARM64E_USERLAND 和 ARM64E_USERLAND24 链式修复。测试使用 Clang 编译的认证调用与返回指令，链表由测试脚本从 LLD 输出的 PTR_64 样本转换。此验证仅覆盖这些 ABI 样本。Windows ARM64 原生后端尚未支持 PAC。
 
 ## 导入测试 IPA
 
@@ -89,7 +98,7 @@ x64 翻译后端在启用缓存或加载 ARM64e 程序时使用 Unicorn 的 ARM6
 ./.venv/Scripts/python.exe tools/ipa.py --library build/apps run org.iuwp.counter
 ```
 
-省略 `--library` 时，安装位置为 `%LOCALAPPDATA%\iUWP\Apps`。导入工具复用 iDroid 的 IPA 预检，解析 XML 或二进制 Info.plist，选择未加密的 ARM64 切片。更新时先准备完整的新目录，再切换当前版本记录。旧版本目录暂时保留。导入成功只说明包通过预检，依赖 Apple 框架的应用仍无法运行。
+省略 `--library` 时，安装位置为 `%LOCALAPPDATA%\iUWP\Apps`。导入工具复用 iDroid 的 IPA 预检，解析 XML 或二进制 Info.plist，选择未加密的 ARM64 切片。更新时先准备完整的新目录，再切换当前版本记录。旧版本目录暂时保留。导入成功只说明包通过预检，具体应用依赖的框架和系统服务仍需逐项验证。
 
 客体通过 `/App/` 只读访问包内文件，通过 `/Data/` 或相对路径访问按包标识区分的可写目录。支持基本的 open、read、write、lseek、close、pread、stat64、lstat64 和 fstat64。文件标识、大小和时间取自 Windows，权限按挂载方式与只读标志折算。当前导入工具直接启动桌面 x64 宿主，仅用于可信开发包，不提供系统级安全隔离。
 

@@ -44,6 +44,15 @@ class Runtime(unittest.TestCase):
         p = run("ports")
         self.assertEqual((p.returncode, p.stdout, p.stderr), (0, b"ipc ok\n", b""))
 
+    def test_services(self):
+        p = run("services")
+        self.assertEqual((p.returncode, p.stdout, p.stderr), (0, b"", b""))
+        p = subprocess.run([BUILD / "iuwp.exe", "--trace", BUILD / "services", "abort"],
+                           capture_output=True, timeout=10)
+        self.assertEqual(p.returncode, 125)
+        self.assertIn(b"abort_with_payload", p.stderr)
+        self.assertIn(b"probe reason", p.stderr)
+
     def test_commpages_time_and_tls(self):
         p = run("environment")
         self.assertEqual((p.returncode, p.stderr), (0, b""))

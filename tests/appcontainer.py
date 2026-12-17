@@ -8,6 +8,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import tempfile
+import time
 import uuid
 
 kernel = c.WinDLL("kernel32", use_last_error=True)
@@ -151,14 +152,32 @@ def execute(folder, sid, guest):
         return code.value, output.read(), errors.read()
 
 
+@contextmanager
+def staging():
+    # Windows may hold the image section briefly after the process exits.
+    folder = tempfile.TemporaryDirectory()
+    try:
+        yield folder.name
+    finally:
+        for attempt in range(6):
+            try:
+                folder.cleanup()
+                break
+            except PermissionError as error:
+                if error.winerror not in (5, 32) or attempt == 5:
+                    raise
+                time.sleep(0.05 * 2 ** attempt)
+
+
 def main():
     cases = {"hello": (42, b"Hello from ARM64 iOS!\n", b""),
              "memory": (17, b"AB", b"ok\n"),
              "environment": (0, b"", b""),
              "machvm": (0, b"MVM", b""),
              "sysctl": (0, b"", b""),
-             "ports": (0, b"ipc ok\n", b"")}
-    with profile() as (sid, name), tempfile.TemporaryDirectory() as tmp:
+             "ports": (0, b"ipc ok\n", b""),
+             "services": (0, b"", b"")}
+    with profile() as (sid, name), staging() as tmp:
         folder = Path(tmp)
         # Only the temporary copies receive read and execute access for this SID.
         subprocess.run(["icacls", tmp, "/grant", f"*{name}:(OI)(CI)RX"],

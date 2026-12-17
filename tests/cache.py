@@ -64,6 +64,18 @@ class Cache(unittest.TestCase):
         self.assertEqual(p.returncode, 125)
         self.assertIn(b"UC_ERR_WRITE_PROT", p.stderr)
 
+    def test_dynamic_region_and_copy(self):
+        struct.pack_into("<QQ", self.main, 0x1f0, 4 * PAGE, PAGE)
+        struct.pack_into("<I", self.sub, 0x400 + 48, 3)
+        p = self.launch("dynamic")
+        self.assertEqual((p.returncode, p.stderr), (0, b""))
+        self.assertEqual(Path(str(self.path) + ".01.data").read_bytes(), self.sub)
+
+    def test_bad_dynamic_region(self):
+        for offset, length in [(PAGE, PAGE), (63 * PAGE, PAGE + 1), (5 * PAGE, 40)]:
+            struct.pack_into("<QQ", self.main, 0x1f0, offset, length)
+            self.assertIn(b"dynamic region", self.launch().stderr)
+
     def test_auth_page(self):
         p = self.launch("pac")
         self.assertEqual(p.returncode, 0, p.stderr)

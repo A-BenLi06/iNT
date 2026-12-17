@@ -4,6 +4,7 @@
 #include "../third_party/ioswine/slice.hpp"
 #include "../third_party/x86sim/macho.h"
 #include <algorithm>
+#include <array>
 #include <cstring>
 #include <memory>
 #include <span>
@@ -27,12 +28,13 @@ struct PointerAuth {
     virtual uint64_t sign(uint64_t value, unsigned key, uint64_t modifier) = 0;
     virtual uint64_t authenticate(uint64_t value, unsigned key, uint64_t modifier) = 0;
 };
-std::shared_ptr<PointerAuth> makeAuth();
+std::shared_ptr<PointerAuth> makeAuth(bool arm64eABI = true);
 
 struct Image {
     std::shared_ptr<SharedCache> cache;
     std::shared_ptr<PointerAuth> auth;
     bool arm64e = false;
+    bool interpreterArm64e = false;
     struct Code { uint64_t base, size; };
     Code allImages{};
     struct InitSection { uint64_t offset, length; bool relative; uint64_t address; };
@@ -48,8 +50,10 @@ struct Image {
     ioswine::dyld_info_command info{};
     a64::linkedit_data_command chains{};
     std::string interpreter;
+    std::array<uint8_t, 16> uuid{};
     uint64_t header = 0;
     bool viaDyld = false;
+    bool trace = false;
     uint64_t entry = 0;
     uint64_t stack = 1 << 20;
 };
@@ -162,6 +166,9 @@ inline Image parse(Bytes file, LoadMode mode = LoadMode::direct, uint64_t slide 
             auto name = reinterpret_cast<const char*>(p + start);
             if (type == loadDylinker) result.interpreter = name;
             else result.rpaths.emplace_back(name);
+        } else if (type == 0x1b) { // LC_UUID
+            if (size != 24) throw std::runtime_error("invalid LC_UUID");
+            std::memcpy(result.uuid.data(), p + 8, result.uuid.size());
         } else if (type == a64::LC_UNIXTHREAD && linker) {
             if (foundMain || size < 288 || field<uint32_t>(p + 8) != 6 ||
                 field<uint32_t>(p + 12) != 68) throw std::runtime_error("invalid ARM_THREAD_STATE64");
@@ -230,7 +237,7 @@ inline void loadInterpreter(Image& exe, std::vector<uint8_t>& file, Bytes interp
     auto last = exe.segments.back();
     auto slide = last.base + round_up(last.size) + kPage;
     auto dyld = parse(interpreter, LoadMode::linker, slide);
-    exe.arm64e |= dyld.arm64e;
+    exe.interpreterArm64e = dyld.arm64e;
     exe.allImages = dyld.allImages;
     uint64_t total = exe.stack;
     for (auto& s : exe.segments) total += round_up(s.size);

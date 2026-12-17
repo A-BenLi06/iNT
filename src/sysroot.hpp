@@ -15,7 +15,7 @@ inline std::filesystem::path systemInterpreter(const std::filesystem::path& root
     return host;
 }
 
-inline std::filesystem::path systemCache(const std::filesystem::path& root) {
+inline std::filesystem::path systemCache(const std::filesystem::path& root, std::string& guest) {
     constexpr std::string_view directories[] = {
         "System/Cryptexes/OS/System/Library/Caches/com.apple.dyld",
         "System/Cryptexes/OS/System/Library/dyld",
@@ -29,7 +29,10 @@ inline std::filesystem::path systemCache(const std::filesystem::path& root) {
             std::wstring host;
             if (Mounts::resolve(root, name, host))
                 throw std::runtime_error("invalid system cache path");
-            if (std::filesystem::is_regular_file(host)) return host;
+            if (std::filesystem::is_regular_file(host)) {
+                guest = "/" + name;
+                return host;
+            }
         }
     }
     throw std::runtime_error("no ARM64 dyld shared cache in system directory");

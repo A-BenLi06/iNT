@@ -4,11 +4,38 @@
 #include "image.hpp"
 #include "kernel/gen/mig_names.inc"
 #include "kernel/ipc_types.h"
+#include "kernel/commpage.h"
 #include <array>
 
 namespace iuwp {
 class KernelMessages {
     static constexpr int32_t badId = -303, badArguments = -304, invalidArgument = 4;
+    // XNU osfmk/mach/restartable.defs, outside the generated MIG table.
+    static constexpr uint32_t registerRanges = 8000, synchronizeRanges = 8001;
+    struct Range { uint64_t start; uint16_t length, recovery; uint32_t flags; };
+    static_assert(sizeof(Range) == 16);
+    std::vector<Range> ranges;
+
+    int32_t registerRestartable(Bytes request) {
+        if (request.size() < 36 || request[28] != 1) return badArguments;
+        auto count = field<uint32_t>(request.data() + 32);
+        if (count > 64 || request.size() != 36 + count * sizeof(Range)) return badArguments;
+        if (!count) return invalidArgument;
+        std::vector<Range> input(count);
+        std::memcpy(input.data(), request.data() + 36, count * sizeof(Range));
+        std::sort(input.begin(), input.end(), [](const Range& a, const Range& b) {
+            return a.start < b.start || (a.start == b.start && a.length < b.length);
+        });
+        uint64_t end = 0;
+        for (auto r : input) {
+            if (r.flags || r.length > 4096 || r.recovery > 4096 || r.start < end ||
+                r.start > UINT64_MAX - std::max(r.length, r.recovery)) return invalidArgument;
+            end = r.start + r.length;
+        }
+        if (!ranges.empty()) return 46;
+        ranges = std::move(input);
+        return 0;
+    }
 
     static std::vector<uint8_t> response(const idroid::ipc::MsgArgs& m, int32_t kr,
                                          std::span<const uint32_t> payload = {}) {
@@ -22,12 +49,98 @@ class KernelMessages {
     }
 
 public:
+    static std::vector<uint8_t> portReply(const idroid::ipc::MsgArgs& m, uint32_t name) {
+        uint32_t reply[] = {0x80000000u | (18u << 8), 40, 0, m.local, 0, m.id + 100,
+                            1, name, 0, 17u << 16};
+        std::vector<uint8_t> bytes(sizeof reply);
+        std::memcpy(bytes.data(), reply, sizeof reply);
+        return bytes;
+    }
+    static constexpr uint32_t systemClock = 0x403, calendarClock = 0x303;
+    static constexpr uint32_t bootstrap = 0x503;
+    static constexpr uint32_t taskVoucher = 0x603;
     Image::Code allImages{};
     bool arm64e = false;
+    KernelMessages() = default;
+    KernelMessages(Image::Code images, bool pac) : allImages(images), arm64e(pac) {}
 
-    std::vector<uint8_t> reply(const idroid::ipc::MsgArgs& m, Bytes request) const {
+    template<class Create, class Destroy, class Map>
+    std::vector<uint8_t> reply(const idroid::ipc::MsgArgs& m, Bytes request,
+                               Create createSemaphore, Destroy destroySemaphore, Map map) {
         using namespace idroid::ipc;
         using namespace idroid::gen;
+        if (m.remote == taskVoucher && m.id == MIG_mach_voucher_attr_command) {
+            if (request.size() != 48 || request[28] != 1) return response(m, badArguments);
+            auto key = field<uint32_t>(request.data() + 32);
+            auto command = field<uint32_t>(request.data() + 36);
+            if (key != 3 || (command != 3 && command != 4) ||
+                field<uint32_t>(request.data() + 40) || field<uint32_t>(request.data() + 44) < 4)
+                return response(m, invalidArgument);
+            // No assigned persona and no permission to adopt one.
+            uint32_t payload[] = {4, command == 3 ? UINT32_MAX : 0};
+            return response(m, 0, payload);
+        }
+        if (m.remote == bootstrap) {
+            // launchd protocol_jobmgr.defs. This isolated namespace has no
+            // registered external services and is its own root.
+            if (m.id == 406 && request.size() == 24) return portReply(m, bootstrap);
+            if (m.id == 404 && request.size() > 32 && request[28] == 1)
+                return response(m, 1102); // BOOTSTRAP_UNKNOWN_SERVICE
+            return response(m, badId);
+        }
+        if (m.remote == kTaskName && m.id == registerRanges)
+            return response(m, registerRestartable(request));
+        // A single guest thread has no peer instruction pointers to restart.
+        if (m.remote == kTaskName && m.id == synchronizeRanges)
+            return response(m, request.size() == 24 ? 0 : badArguments);
+        if (m.id == MIG_mach_vm_map && m.remote == kTaskName) {
+            if (request.size() != 100 || field<uint32_t>(request.data() + 24) != 1 ||
+                request[39] != 0 || request[44] != 1) return response(m, badArguments);
+            if (field<uint32_t>(request.data() + 28)) return response(m, invalidArgument);
+            const auto* args = request.data() + 48;
+            auto address = field<uint64_t>(args);
+            auto kr = map(address, field<uint64_t>(args + 8), field<uint64_t>(args + 16),
+                          field<uint32_t>(args + 24), field<uint32_t>(args + 40), field<uint32_t>(args + 44));
+            if (kr) return response(m, kr);
+            uint32_t out[] = {uint32_t(address), uint32_t(address >> 32)};
+            return response(m, 0, out);
+        }
+        if (m.id == MIG_semaphore_create && m.remote == kTaskName) {
+            if (request.size() != 40 || request[28] != 1) return response(m, badArguments);
+            auto policy = field<uint32_t>(request.data() + 32);
+            auto value = field<int32_t>(request.data() + 36);
+            if ((policy & ~6u) || value < 0) return response(m, invalidArgument);
+            auto name = createSemaphore(value);
+            return name ? portReply(m, name) : response(m, 6);
+        }
+        if (m.id == MIG_semaphore_destroy && m.remote == kTaskName) {
+            if (request.size() != 40 || !(m.bits & 0x80000000u) ||
+                field<uint32_t>(request.data() + 24) != 1 || request[39] != 0 ||
+                (request[38] != 17 && request[38] != 19)) return response(m, badArguments);
+            return response(m, destroySemaphore(field<uint32_t>(request.data() + 28)));
+        }
+        if (m.id == MIG_task_get_special_port_from_user && m.remote == kTaskName) {
+            if (request.size() != 36 || request[28] != 1) return response(m, badArguments);
+            switch (field<uint32_t>(request.data() + 32)) {
+            case 1: return portReply(m, kTaskName);
+            case 2: return portReply(m, kHostName);
+            case 4: return portReply(m, bootstrap);
+            default: return response(m, invalidArgument);
+            }
+        }
+        if (m.id == MIG_host_get_clock_service && m.remote == kHostName) {
+            if (request.size() != 36 || request[28] != 1) return response(m, badArguments);
+            auto id = field<uint32_t>(request.data() + 32);
+            if (id > 1) return response(m, invalidArgument);
+            return portReply(m, id ? calendarClock : systemClock);
+        }
+        if (m.id == MIG_clock_get_time && (m.remote == systemClock || m.remote == calendarClock)) {
+            using namespace idroid::commpage;
+            uint64_t ticks = m.remote == systemClock ? absolute_time() : wallMicros();
+            uint64_t hz = m.remote == systemClock ? kFrequency : 1000000;
+            uint32_t ts[] = {uint32_t(ticks / hz), uint32_t((ticks % hz) * 1000000000 / hz)};
+            return response(m, 0, ts);
+        }
         if (m.id == MIG_host_page_size && m.remote == kHostName) {
             uint32_t size[] = {uint32_t(kPage), 0};
             return response(m, 0, size);
@@ -51,6 +164,12 @@ public:
             uint32_t info[] = {count, 1, 1, uint32_t(maxMapped), idroid::macho::kCpuTypeArm64,
                                arm64e ? ioswine::CPU_SUBTYPE_ARM64E : ioswine::CPU_SUBTYPE_ARM64_ALL,
                                0, 1, 1, 1, 1, uint32_t(maxMapped), uint32_t(maxMapped >> 32)};
+            return response(m, 0, std::span(info).first(1 + count));
+        }
+        if (m.id == MIG_host_info && m.remote == kHostName && flavor == 5) {
+            // HOST_PRIORITY_INFO: Darwin priority classes used by libpthread.
+            auto count = std::min(capacity, 8u);
+            uint32_t info[] = {count, 31, 47, 31, 0, 4, 63, 80, 127};
             return response(m, 0, std::span(info).first(1 + count));
         }
         return response(m, invalidArgument);

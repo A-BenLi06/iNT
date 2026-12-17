@@ -4,6 +4,7 @@
 #include "mig.hpp"
 #include <array>
 #include <cstring>
+#include <cstdio>
 #include <deque>
 #include <map>
 #include <vector>
@@ -14,6 +15,9 @@ using Args = std::array<uint64_t, 8>;
 class Ports {
     struct Port {
         uint32_t sends = 0;
+        uint32_t limit = 5;
+        uint64_t context = 0;
+        bool guarded = false;
         std::deque<std::vector<uint8_t>> queue;
     };
     struct Header {
@@ -22,8 +26,9 @@ class Ports {
     static_assert(sizeof(Header) == 24);
     std::map<uint32_t, Port> ports;
     std::map<uint32_t, uint32_t> kernelSends;
+    std::map<uint32_t, uint32_t> semaphores;
     uint32_t threadName = 0, restrictedName = 0;
-    uint32_t next = 0x503;
+    uint32_t next = KernelMessages::taskVoucher + 0x100;
     size_t queued = 0;
     enum : uint32_t {
         success = 0, invalidAddress = 1, invalidArgument = 4, shortage = 6,
@@ -52,6 +57,15 @@ class Ports {
         return name;
     }
 
+    void discard(const std::vector<uint8_t>& bytes) {
+        // Drop a never-delivered semaphore when its reply port is destroyed.
+        if (bytes.size() == 40 && (field<uint32_t>(bytes.data()) & 0x80000000u)) {
+            auto name = field<uint32_t>(bytes.data() + 28);
+            if (!kernelSends.contains(name)) semaphores.erase(name);
+        }
+        queued -= bytes.size();
+    }
+
     template<class Guest>
     uint32_t send(Guest& guest, const idroid::ipc::MsgArgs& m) {
         using namespace idroid::ipc;
@@ -59,13 +73,31 @@ class Ports {
             return MACH_SEND_INVALID_DATA;
         if (kernelSends.contains(m.remote)) {
             constexpr uint32_t makeSendOnce = 21;
-            if (m.voucher || m.bits != (copySend | (makeSendOnce << 8))) return MACH_SEND_INVALID_HEADER;
+            uint32_t expected = copySend | (makeSendOnce << 8);
+            if (m.id == idroid::gen::MIG_semaphore_destroy || m.id == idroid::gen::MIG_mach_vm_map)
+                expected |= 0x80000000u;
+            if (m.voucher || m.bits != expected) return MACH_SEND_INVALID_HEADER;
             auto reply = ports.find(m.local);
             if (reply == ports.end()) return MACH_SEND_INVALID_RIGHT;
-            if (reply->second.queue.size() >= 5) return MACH_SEND_TIMED_OUT;
+            if (reply->second.queue.size() >= reply->second.limit) return MACH_SEND_TIMED_OUT;
             std::vector<uint8_t> request(m.send_size);
             if (!guest.copyIn(m.buf, request.data(), request.size())) return MACH_SEND_INVALID_DATA;
-            auto bytes = kernel.reply(m, request);
+            if (queued + 88 > (4u << 20)) return MACH_SEND_TIMED_OUT;
+            auto bytes = kernel.reply(m, request, [&](uint32_t count) {
+                auto name = semaphores.size() < 4096 ? newName() : 0;
+                if (name) semaphores.emplace(name, count);
+                return name;
+            }, [&](uint32_t name) {
+                if (!kernelSends.contains(name) || !semaphores.erase(name)) return invalidArgument;
+                kernelSends.erase(name);
+                return success;
+            }, [&](auto& addr, auto... args) {
+                return guest.mapAnonymous(addr, args...);
+            });
+            if (trace && request.size() >= 40)
+                std::fprintf(stderr, " mig=%u ndr=%u arg0=%u arg1=%u kr=%d", m.id,
+                    unsigned(request[28]), field<uint32_t>(request.data() + 32),
+                    field<uint32_t>(request.data() + 36), field<int32_t>(bytes.data() + 32));
             if (queued + bytes.size() > (4u << 20)) return MACH_SEND_TIMED_OUT;
             queued += bytes.size();
             reply->second.queue.push_back(std::move(bytes));
@@ -77,7 +109,7 @@ class Ports {
         auto& port = it->second;
         if (m.bits != makeSend && ((m.bits != copySend && m.bits != moveSend) || !port.sends))
             return MACH_SEND_INVALID_RIGHT;
-        if (port.queue.size() >= 5 || queued + m.send_size > (4u << 20))
+        if (port.queue.size() >= port.limit || queued + m.send_size > (4u << 20))
             return MACH_SEND_TIMED_OUT;
         std::vector<uint8_t> bytes(m.send_size);
         if (!guest.copyIn(m.buf, bytes.data(), bytes.size())) return MACH_SEND_INVALID_DATA;
@@ -108,10 +140,14 @@ class Ports {
         }
         if (!small) {
             if (!guest.accessible(m.buf, size + sizeof trailer, 2)) return MACH_RCV_INVALID_DATA;
+            // Only kernel replies can carry a port descriptor. Install the
+            // send right on delivery, not while the message is queued.
+            if (size == 40 && (field<uint32_t>(bytes.data()) & 0x80000000u))
+                copySendRight(field<uint32_t>(bytes.data() + 28));
             guest.copyOut(m.buf, bytes.data(), size);
             guest.copyOut(m.buf + size, trailer, sizeof trailer);
         }
-        queued -= size;
+        discard(bytes);
         q.pop_front();
         return small ? MACH_RCV_TOO_LARGE : MACH_MSG_SUCCESS;
     }
@@ -166,8 +202,11 @@ class Ports {
     }
 
 public:
-    static constexpr uint32_t selfPid = 1;
+    const uint32_t selfPid;
+    bool trace = false;
+    explicit Ports(uint32_t pid) : selfPid(pid) {}
     KernelMessages kernel;
+    bool isSelfThread(uint64_t name) const { return name && name == threadName; }
     uint32_t threadSelf() {
         if (!threadName) threadName = newName();
         return copySendRight(threadName);
@@ -179,6 +218,48 @@ public:
         using namespace idroid::ipc;
         switch (number) {
         case M_task_self_trap: return copySendRight(kTaskName);
+        case M_host_create_mach_voucher_trap: {
+            // iDroid mach.cpp bank recipes. Only this task's own identity
+            // can be carried, without any persona-management entitlement.
+            if (a[0] != kHostName || !kernelSends.contains(kHostName) || a[2] > 5120)
+                return invalidArgument;
+            if (!guest.accessible(a[3], 4, 2)) return invalidAddress;
+            bool have = false;
+            for (size_t off = 0; off < a[2];) {
+                uint32_t recipe[4];
+                if (a[2] - off < sizeof recipe) return invalidArgument;
+                if (!guest.copyIn(a[1] + off, recipe, sizeof recipe)) return invalidAddress;
+                auto [key, command, previous, size] = recipe;
+                if (size > a[2] - off - sizeof recipe) return invalidArgument;
+                if (size || (key != 3 && key != UINT32_MAX)) return unsupported;
+                if (key == 3 && command == 610) have = true;
+                else if (command == 2) have = false;
+                else if (command == 1 || command == 10) {
+                    have = previous == KernelMessages::taskVoucher && kernelSends.contains(previous);
+                    if (!have && (previous || command == 10)) return 20;
+                } else if (command != 5 || key != 3) return unsupported;
+                off += sizeof recipe + size;
+            }
+            auto name = have ? copySendRight(KernelMessages::taskVoucher) : 0;
+            guest.copyOut(a[3], &name, sizeof name);
+            return success;
+        }
+        case M_semaphore_signal_trap: case M_semaphore_signal_all_trap:
+        case M_semaphore_wait_trap: case M_semaphore_timedwait_trap: {
+            auto name = uint32_t(a[0]);
+            if (!kernelSends.contains(name) || !semaphores.contains(name)) return invalidArgument;
+            auto& count = semaphores.at(name);
+            if (number == M_semaphore_signal_all_trap) return success; // no blocked peer threads
+            if (number == M_semaphore_signal_trap) {
+                if (count == INT32_MAX) return shortage;
+                ++count;
+            } else {
+                if (!count) return number == M_semaphore_timedwait_trap && !a[1] && !a[2]
+                    ? 49u : unsupported; // KERN_OPERATION_TIMED_OUT for a poll
+                --count;
+            }
+            return success;
+        }
         case M_host_self_trap: return copySendRight(kHostName);
         case M_thread_self_trap: return threadSelf();
         case M_task_name_for_pid: {
@@ -207,6 +288,26 @@ public:
         case M_mach_reply_port: return create();
         case M_mach_msg_trap: case M_mach_msg2_trap:
             return message(guest, a, number == M_mach_msg2_trap);
+        case M__kernelrpc_mach_port_construct_trap: {
+            if (a[0] != kTaskName) return invalidArgument;
+            struct Options { uint32_t flags, limit; uint64_t reserved; } opts{};
+            if (!guest.copyIn(a[1], &opts, sizeof opts) || !guest.accessible(a[3], 4, 2))
+                return invalidAddress;
+            constexpr unsigned contextGuard = 1, queueLimit = 2, insertSend = 0x10;
+            if (trace) std::fprintf(stderr, " flags=%x limit=%u", opts.flags, opts.limit);
+            if ((opts.flags & queueLimit) && opts.limit > 1024) return invalidArgument;
+            auto name = create();
+            if (!name) return shortage;
+            auto& port = ports.at(name);
+            port.context = a[2];
+            port.guarded = opts.flags & contextGuard;
+            if (opts.flags & queueLimit) port.limit = opts.limit;
+            if (opts.flags & insertSend) port.sends = 1;
+            guest.copyOut(a[3], &name, sizeof name);
+            return success;
+        }
+        case M__kernelrpc_mach_port_destruct_trap:
+            break;
         case M__kernelrpc_mach_port_allocate_trap: {
             if (a[0] != kTaskName || a[1] != 1) return invalidArgument;
             if (!guest.accessible(a[2], sizeof(uint32_t), 2)) return invalidAddress;
@@ -227,8 +328,14 @@ public:
                 uint32_t type = TYPE_SEND;
                 return guest.copyOut(a[2], &type, sizeof type) ? success : invalidAddress;
             }
-            if (number != M__kernelrpc_mach_port_deallocate_trap) return invalidRight;
-            if (!--send->second) {
+            int64_t delta = -1;
+            if (number == M__kernelrpc_mach_port_mod_refs_trap && !a[2]) delta = int32_t(a[3]);
+            else if (number != M__kernelrpc_mach_port_deallocate_trap) return invalidRight;
+            int64_t refs = send->second + delta;
+            if (refs < 0 || refs > 65535) return invalidArgument;
+            send->second = uint32_t(refs);
+            if (!refs) {
+                semaphores.erase(send->first);
                 if (send->first == threadName) threadName = 0;
                 if (send->first == restrictedName) restrictedName = 0;
                 kernelSends.erase(send);
@@ -242,7 +349,12 @@ public:
             uint32_t type = TYPE_RECEIVE | (p.sends ? TYPE_SEND : 0u);
             return guest.copyOut(a[2], &type, sizeof type) ? success : invalidAddress;
         }
-        if (number == M__kernelrpc_mach_port_insert_right_trap) {
+        if (number == M__kernelrpc_mach_port_destruct_trap) {
+            if (p.guarded && a[3] != p.context) return invalidArgument;
+            if (-int64_t(int32_t(a[2])) != p.sends) return invalidRight;
+            for (const auto& bytes : p.queue) discard(bytes);
+            ports.erase(it);
+        } else if (number == M__kernelrpc_mach_port_insert_right_trap) {
             if (a[1] != a[2] || a[3] != makeSend) return invalidArgument;
             if (p.sends >= 65534) return shortage;
             ++p.sends;
@@ -250,8 +362,8 @@ public:
             if (!p.sends) return invalidRight;
             --p.sends;
         } else {
-            if (a[2] != 1 || int32_t(a[3]) != -1 || p.sends) return unsupported;
-            for (const auto& bytes : p.queue) queued -= bytes.size();
+            if (a[2] != 1 || int32_t(a[3]) != -1 || p.sends || p.guarded) return unsupported;
+            for (const auto& bytes : p.queue) discard(bytes);
             ports.erase(it);
         }
         return success;

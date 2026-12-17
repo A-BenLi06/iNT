@@ -1,6 +1,6 @@
 #requires -Version 7.0
 [CmdletBinding()]
-param([switch]$Test, [switch]$AppContainer, [switch]$Arm64)
+param([switch]$Test, [switch]$AppContainer, [switch]$Arm64, [string]$Sysroot)
 $ErrorActionPreference = 'Stop'
 Push-Location $PSScriptRoot
 try {
@@ -30,7 +30,8 @@ try {
         Invoke-BuildTool $zig cc -target aarch64-ios -c -O2 -ffreestanding -mno-red-zone -fno-stack-protector $source.FullName -o "build/$name.o"
         Invoke-BuildTool $zig build-exe "build/$name.o" -target aarch64-ios "-L$packages/ziglang/lib/libc/darwin" -fentry=_main -fno-compiler-rt "-femit-bin=build/$name"
     }
-    if ($Test) {
+    if ($Test -or $Sysroot) {
+        Invoke-BuildTool $zig cc -target aarch64-ios -c -O2 -ffreestanding -mno-red-zone -fno-stack-protector tests/system/guest.c -o build/system.o
         foreach ($unit in 'add', 'import', 'init', 'start') {
             Invoke-BuildTool $zig cc -target aarch64-ios -c -O2 -ffreestanding -mno-red-zone -fno-stack-protector "tests/framework/$unit.c" -o "build/$unit.o"
         }
@@ -49,6 +50,9 @@ try {
         Invoke-BuildTool .venv/Scripts/python.exe tests/runtime.py
         Invoke-BuildTool .venv/Scripts/python.exe tests/ipa.py
         Invoke-BuildTool .venv/Scripts/python.exe tests/cache.py
+        if ($Sysroot) {
+            Invoke-BuildTool .venv/Scripts/python.exe tests/firmware.py $Sysroot
+        }
         if ($Arm64) {
             Invoke-BuildTool .venv/Scripts/python.exe tests/arm64.py
         }

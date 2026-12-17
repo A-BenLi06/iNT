@@ -2,6 +2,7 @@
 #include "kernel/darwin.h"
 #include "kernel/path.h"
 #include "kernel/vm.h"
+#include <algorithm>
 #include <cstring>
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
@@ -22,6 +23,8 @@ struct Mounts {
     std::string* output = nullptr;
     std::filesystem::path sysroot;
     std::filesystem::path executable, interpreter;
+    std::filesystem::path cache;
+    std::string cacheName, executableName;
 
     static uint32_t resolve(const std::filesystem::path& base, std::string_view path, std::wstring& host) {
         using namespace idroid::darwin;
@@ -51,9 +54,20 @@ struct Mounts {
 };
 
 class Files {
-    struct File { HANDLE handle; bool readable, writable, readOnlyMount; };
-    std::map<uint64_t, File> files;
+    struct File {
+        HANDLE handle;
+        bool readable, writable, readOnlyMount, console = false;
+        std::string name{};
+        uint32_t flags = 0;
+    };
+    std::map<uint64_t, File> files{
+        {0, {nullptr, true, false, false, false, "/dev/null"}},
+        {1, {nullptr, false, true, false, true, "/dev/console", idroid::darwin::O_WRONLY_}},
+        {2, {nullptr, false, true, false, true, "/dev/console", idroid::darwin::O_WRONLY_}}
+    };
     Mounts mounts;
+    using FileId = std::pair<uint32_t, uint64_t>;
+    std::map<FileId, std::string> known;
 
     static Result failure() {
         using namespace idroid::darwin;
@@ -80,27 +94,66 @@ public:
     Files() = default;
     Files(const Files&) = delete;
     Files& operator=(const Files&) = delete;
-    ~Files() { for (auto& [fd, file] : files) CloseHandle(file.handle); }
+    ~Files() { for (auto& [fd, file] : files) if (file.handle) CloseHandle(file.handle); }
     void mount(const Mounts& paths) { mounts = paths; }
+    bool hasHome() const { return !mounts.home.empty(); }
 
-    Result open(std::string_view path, uint32_t flags, bool metadata = false) {
+    FileId remember(const std::filesystem::path& file, const std::string& guest) {
+        auto info = identity(file);
+        FileId id{uint32_t(info.VolumeSerialNumber), 0};
+        std::memcpy(&id.second, info.FileId.Identifier, sizeof id.second);
+        if (guest.starts_with('/')) known[id] = guest;
+        return id;
+    }
+    const std::string* pathFor(uint32_t device, uint64_t inode) const {
+        auto it = known.find({device, inode});
+        return it == known.end() ? nullptr : &it->second;
+    }
+
+    Result open(std::string_view path, uint32_t flags, bool metadata = false,
+                int32_t dir = idroid::darwin::AT_FDCWD_) {
         using namespace idroid::darwin;
         if (path.empty()) return {ENOENT_, true};
+        std::string name;
+        if (!path.starts_with('/')) {
+            if (dir != AT_FDCWD_) {
+                if (dir < 0 || !files.contains(dir)) return {EBADF_, true};
+                auto& file = files.at(dir);
+                if (!(file.flags & O_DIRECTORY_)) return {ENOTDIR_, true};
+                name = file.name;
+            } else name = mounts.home.empty() ? "/" : "/Data";
+            if (path != ".") {
+                if (!name.ends_with('/')) name += '/';
+                name += path;
+            }
+        } else name = path;
+        if (name.size() >= idroid::path::kMax) return {ENAMETOOLONG_, true};
+        path = name;
         if (files.size() >= 256) return {EMFILE_, true};
         auto mode = flags & O_ACCMODE_;
         if (mode == O_ACCMODE_ || (flags & ~(O_ACCMODE_ | O_CREAT_ | O_EXCL_ | O_TRUNC_ |
-            O_APPEND_ | O_CLOEXEC_ | O_NOFOLLOW_ | O_NOFOLLOW_ANY_ | O_DIRECTORY_))) return {EINVAL_, true};
+            O_APPEND_ | O_NONBLOCK_ | O_CLOEXEC_ | O_NOCTTY_ | O_NOFOLLOW_ | O_NOFOLLOW_ANY_ | O_DIRECTORY_))) return {EINVAL_, true};
         bool writable = mode != O_RDONLY_, readable = mode != O_WRONLY_;
         if (!writable && (flags & O_TRUNC_)) return {EINVAL_, true};
+        uint64_t fd = 0;
+        while (files.contains(fd)) ++fd;
+        if (path == "/dev/null") {
+            if (flags & O_DIRECTORY_) return {ENOTDIR_, true};
+            if ((flags & O_CREAT_) && (flags & O_EXCL_)) return {EEXIST_, true};
+            files.emplace(fd, File{nullptr, readable, writable, false, false, name, flags});
+            return {fd};
+        }
         auto base = mounts.home;
         bool readOnlyMount = false;
-        if (path.starts_with(Mounts::app)) {
+        if (path == "/App" || path.starts_with(Mounts::app)) {
             readOnlyMount = true;
             if (writable || (flags & O_CREAT_)) return {EROFS_, true};
             base = mounts.bundle;
-            path.remove_prefix(Mounts::app.size());
-        } else if (path.starts_with(Mounts::data)) {
-            path.remove_prefix(Mounts::data.size());
+            if (base.empty() && !mounts.executable.empty() && path == mounts.executableName)
+                base = mounts.executable.parent_path();
+            path.remove_prefix(std::min(path.size(), Mounts::app.size()));
+        } else if (path == "/Data" || path.starts_with(Mounts::data)) {
+            path.remove_prefix(std::min(path.size(), Mounts::data.size()));
         } else if (path.starts_with('/')) {
             readOnlyMount = true;
             if (mounts.sysroot.empty()) return {EACCES_, true};
@@ -109,7 +162,12 @@ public:
             path.remove_prefix(1);
         }
         std::wstring host;
-        if (auto error = Mounts::resolve(base, path, host)) return {error, true};
+        if (base.empty()) return {ENOENT_, true};
+        if (path.empty()) {
+            if (writable || (flags & O_CREAT_)) return {EISDIR_, true};
+            flags |= O_DIRECTORY_;
+            host = base.native();
+        } else if (auto error = Mounts::resolve(base, path, host)) return {error, true};
         DWORD access = readable ? GENERIC_READ : 0;
         if (writable) access |= flags & O_APPEND_ ? FILE_APPEND_DATA : GENERIC_WRITE;
         if (metadata) access = FILE_READ_ATTRIBUTES;
@@ -129,10 +187,26 @@ public:
                 return {ENOTDIR_, true};
             }
         }
-        uint64_t fd = 3;
-        while (files.contains(fd)) ++fd;
-        files.emplace(fd, File{h, readable, writable, readOnlyMount});
+        files.emplace(fd, File{h, readable, writable, readOnlyMount, false, name, flags});
         return {fd};
+    }
+
+    Result control(uint64_t fd, uint32_t cmd, uint64_t arg, std::string& path) {
+        using namespace idroid::darwin;
+        if (!files.contains(fd)) return {EBADF_, true};
+        auto& f = files.at(fd);
+        switch (cmd) {
+        case 1: return {bool(f.flags & O_CLOEXEC_)}; // F_GETFD
+        case 2: // F_SETFD
+            f.flags = (f.flags & ~O_CLOEXEC_) | (arg & 1 ? O_CLOEXEC_ : 0);
+            return {0};
+        case 3: return {f.flags & (O_ACCMODE_ | O_APPEND_ | O_NONBLOCK_)}; // F_GETFL
+        case 50: case 102: // F_GETPATH / F_GETPATH_NOFIRMLINK
+            if (f.name.size() >= 1024) return {ENAMETOOLONG_, true};
+            path = f.name;
+            return {0};
+        default: return {EINVAL_, true};
+        }
     }
 
     bool allowed(uint64_t fd, bool writing) const {
@@ -144,10 +218,21 @@ public:
         return files.contains(fd) && files.at(fd).readOnlyMount;
     }
 
+    bool console(uint64_t fd) const { return files.at(fd).console; }
+    bool device(uint64_t fd) const { return !files.at(fd).handle; }
+
     Result stat(uint64_t fd, idroid::darwin::stat64_& out) {
         using namespace idroid::darwin;
         if (!files.contains(fd)) return {EBADF_, true};
         auto h = files.at(fd).handle;
+        if (!h) {
+            out = {};
+            out.mode = 0020666;
+            out.ino = console(fd) ? 2 : 1;
+            out.nlink = 1;
+            out.blksize = int32_t(idroid::vm::kPage);
+            return {0};
+        }
         FILE_BASIC_INFO basic{};
         FILE_STANDARD_INFO standard{};
         FILE_ID_INFO id{};
@@ -176,6 +261,7 @@ public:
 
     Result transfer(uint64_t fd, bool writing, void* data, DWORD length) {
         auto h = files.at(fd).handle;
+        if (!h) return {writing ? length : 0};
         DWORD count = 0;
         bool ok = writing ? WriteFile(h, data, length, &count, nullptr) :
                             ReadFile(h, data, length, &count, nullptr);
@@ -186,6 +272,7 @@ public:
         using namespace idroid::darwin;
         if (!files.contains(fd)) return {EBADF_, true};
         if (origin > 2) return {EINVAL_, true};
+        if (device(fd)) return {0};
         LARGE_INTEGER distance{}, pos{};
         distance.QuadPart = offset;
         if (!SetFilePointerEx(files.at(fd).handle, distance, &pos, DWORD(origin))) return failure();
@@ -210,7 +297,7 @@ public:
     Result close(uint64_t fd) {
         if (!files.contains(fd)) return {idroid::darwin::EBADF_, true};
         auto file = files.extract(fd);
-        return CloseHandle(file.mapped().handle) ? Result{0} : failure();
+        return !file.mapped().handle || CloseHandle(file.mapped().handle) ? Result{0} : failure();
     }
 };
 } // namespace iuwp

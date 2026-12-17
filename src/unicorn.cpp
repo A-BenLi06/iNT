@@ -14,6 +14,7 @@ void check(uc_err result) {
 class UnicornAuth final : public PointerAuth {
     uc_engine* signer = nullptr;
     std::array<uint64_t, 10> keys;
+    bool arm64eABI;
     static constexpr uint64_t code = 0x10000;
 
     uint64_t invoke(uint64_t value, unsigned key, uint64_t modifier, bool verify) {
@@ -37,18 +38,24 @@ public:
             check(uc_reg_write(cpu, UC_ARM64_REG_CP_REG, &reg));
         };
         // Non-secure AArch64 EL0 with pointer authentication enabled in
-        // SCR_EL3, HCR_EL2 and SCTLR_EL1. TCR_EL1 selects 48-bit addresses.
+        // SCR_EL3, HCR_EL2 and SCTLR_EL1. Use XNU's 47-bit address
+        // range and preserve the tag byte of authenticated data pointers.
         system(6, 1, 1, 0, (3ull << 16) | (1 << 10) | 1, true);
         system(4, 1, 1, 0, (3ull << 40) | (1ull << 31), true);
-        system(0, 1, 0, 0, (3ull << 30) | (1 << 13) | (1 << 27), true);
-        system(0, 2, 0, 2, 16 | (16 << 16));
+        // XNU selects user JOP signing from the main executable's subtype.
+        // ARM64 passes ordinary C callbacks to arm64e system libraries.
+        constexpr uint64_t bKeys = (1ull << 30) | (1 << 13);
+        constexpr uint64_t aKeys = (1ull << 31) | (1 << 27);
+        system(0, 1, 0, 0, bKeys | (arm64eABI ? aKeys : 0), true);
+        constexpr uint64_t tbi0 = 1ull << 37, tbid0 = 1ull << 51;
+        system(0, 2, 0, 2, 17 | (17 << 16) | tbi0 | tbid0);
         system(0, 1, 0, 2, 3 << 20, true);
         for (unsigned i = 0; i < keys.size(); ++i)
             system(0, 2, 1 + i / 4, i % 4, keys[i]);
         uint64_t el0 = 0;
         check(uc_reg_write(cpu, UC_ARM64_REG_PSTATE, &el0));
     }
-    UnicornAuth() {
+    explicit UnicornAuth(bool abi) : arm64eABI(abi) {
         if (!randomBytes(keys.data(), sizeof keys)) throw std::runtime_error("cannot initialize guest PAC keys");
         check(uc_open(UC_ARCH_ARM64, UC_MODE_ARM, &signer));
         try {
@@ -76,6 +83,7 @@ class Engine final : public Memory {
     uc_engine* uc;
     Process process{*this};
     std::exception_ptr failure;
+    bool trace = false;
     static constexpr uint64_t returnPC = kGuestLo - kPage;
     static constexpr uint64_t carry = 1ull << 29;
 
@@ -88,12 +96,38 @@ class Engine final : public Memory {
 
     void interrupt(uint32_t code) {
         uint32_t instruction;
-        if (code != 2) throw std::runtime_error("unexpected ARM64 exception");
+        if (code != 2) {
+            auto pc = reg(UC_ARM64_REG_PC);
+            read(pc, &instruction, sizeof instruction);
+            if (trace) {
+                for (int i = 0; i < 29; ++i)
+                    std::fprintf(stderr, "x%d=%llx%c", i, (unsigned long long)reg(UC_ARM64_REG_X0 + i),
+                                 i % 6 == 5 || i == 28 ? '\n' : ' ');
+            }
+            char message[160];
+            std::snprintf(message, sizeof message,
+                "unexpected ARM64 exception %u at 0x%llx (instruction 0x%08x, LR 0x%llx)",
+                code, (unsigned long long)pc, instruction, (unsigned long long)reg(UC_ARM64_REG_LR));
+            throw std::runtime_error(message);
+        }
         read(reg(UC_ARM64_REG_PC) - 4, &instruction, sizeof instruction);
         if (instruction != 0xd4001001) throw std::runtime_error("expected Darwin svc #0x80");
         Args args;
         for (int i = 0; i < int(args.size()); ++i) args[i] = reg(UC_ARM64_REG_X0 + i);
-        auto result = process.syscall(int32_t(reg(UC_ARM64_REG_X16)), args);
+        auto number = int32_t(reg(UC_ARM64_REG_X16));
+        if (trace) {
+            using namespace idroid::gen;
+            auto table = number < 0 ? std::span<const TrapName>(kMach) : std::span<const TrapName>(kBsd);
+            auto index = number < 0 ? uint64_t(-int64_t(number)) : uint64_t(number);
+            auto entry = index < table.size() ? table[index] : TrapName{};
+            std::fprintf(stderr, "pc=%llx %s[%d]", (unsigned long long)reg(UC_ARM64_REG_PC) - 4,
+                         entry.name ? entry.name : "trap", number);
+            for (size_t i = 0; i < std::min<size_t>(args.size(), entry.nargs); ++i)
+                std::fprintf(stderr, " %llx", (unsigned long long)args[i]);
+        }
+        auto result = process.syscall(number, args);
+        if (trace) std::fprintf(stderr, " -> %s%llx\n", result.error ? "errno " : "",
+                               (unsigned long long)result.value);
         set(UC_ARM64_REG_X0, result.value);
         set(UC_ARM64_REG_NZCV, (reg(UC_ARM64_REG_NZCV) & ~carry) | (result.error ? carry : 0));
         if (process.exited) check(uc_emu_stop(uc));
@@ -112,7 +146,10 @@ class Engine final : public Memory {
         try {
             unsigned prot = type == UC_MEM_WRITE_UNMAPPED ? UC_PROT_WRITE :
                             type == UC_MEM_FETCH_UNMAPPED ? UC_PROT_EXEC : UC_PROT_READ;
-            return self->process.pageIn(address, prot);
+            if (self->process.pageIn(address, prot)) return true;
+            if (self->trace) std::fprintf(stderr, "unmapped access=%u address=%llx\n", prot,
+                                         (unsigned long long)address);
+            return false;
         } catch (...) {
             self->failure = std::current_exception();
             uc_emu_stop(uc);
@@ -146,6 +183,7 @@ public:
     }
 
     int execute(const Image& image, Bytes file, std::span<const std::string> args, const Mounts& paths) {
+        trace = image.trace;
         if (image.auth) static_cast<UnicornAuth&>(*image.auth).configure(uc);
         process.load(image, file, args, paths);
         uc_hook hook;
@@ -168,7 +206,12 @@ public:
             auto remaining = duration_cast<microseconds>(deadline - steady_clock::now()).count();
             if (remaining <= 0) throw std::runtime_error("guest exceeded execution budget");
             auto result = uc_emu_start(uc, pc, returnPC, remaining, 10000000);
-            if (failure) std::rethrow_exception(failure);
+            if (failure) {
+                if (trace) std::fputc('\n', stderr);
+                std::rethrow_exception(failure);
+            }
+            if (trace && result != UC_ERR_OK) std::fprintf(stderr, "stop pc=%llx lr=%llx\n",
+                (unsigned long long)reg(UC_ARM64_REG_PC), (unsigned long long)reg(UC_ARM64_REG_LR));
             check(result);
             if (process.exited) return process.status;
             if (reg(UC_ARM64_REG_PC) != returnPC)
@@ -179,7 +222,7 @@ public:
 };
 } // namespace
 
-std::shared_ptr<PointerAuth> makeAuth() { return std::make_shared<UnicornAuth>(); }
+std::shared_ptr<PointerAuth> makeAuth(bool abi) { return std::make_shared<UnicornAuth>(abi); }
 
 int run(const Image& image, Bytes file, std::span<const std::string> args, const Mounts& paths) {
     return Engine{}.execute(image, file, args, paths);

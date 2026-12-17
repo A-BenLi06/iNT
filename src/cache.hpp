@@ -146,6 +146,7 @@ class SharedCache {
 
 public:
     std::shared_ptr<PointerAuth> auth;
+    uint64_t dynamicAddress = 0, dynamicSize = 0;
     explicit SharedCache(const std::filesystem::path& path) {
         using namespace ioswine::dsc;
         auto& main = files.emplace_back(path);
@@ -170,6 +171,20 @@ public:
             if (std::filesystem::is_symlink(std::filesystem::symlink_status(subpath)))
                 throw std::runtime_error("unexpected dyld subcache symlink");
             mapFile(files.emplace_back(subpath), &sub);
+        }
+        // dyld_cache_header.dynamicDataOffset / dynamicDataMaxSize
+        if (main.get<uint32_t>(mappingOffset) >= 0x200) {
+            auto offset = main.get<uint64_t>(0x1f0);
+            auto length = main.get<uint64_t>(0x1f8);
+            if (!offset && !length) return;
+            if (!length || offset % kPage || offset >= size || length > size - offset ||
+                round_up(length) > size - offset)
+                throw std::runtime_error("invalid dyld dynamic region");
+            dynamicAddress = first + offset;
+            dynamicSize = length;
+            auto next = mappings.lower_bound(dynamicAddress);
+            if (find(dynamicAddress) || (next != mappings.end() && next->first < dynamicAddress + round_up(length)))
+                throw std::runtime_error("overlapping dyld dynamic region");
         }
     }
 
@@ -221,11 +236,14 @@ public:
         return address < limit && address + length > first;
     }
     bool readPage(uint64_t address, unsigned access, std::span<uint8_t, kPage> page,
-                  unsigned& protection, bool initializerCopy = false) {
+                  unsigned& protection, bool initializerCopy = false, unsigned* maximum = nullptr) {
         auto mapping = find(address);
         if (!mapping || address % kPage) return false;
         auto& m = mapping->table;
         protection = m.protection;
+        // A private copy may toggle write access to constant data. Never
+        // promote a cache data page to executable or let code become writable.
+        if (maximum) *maximum = protection & 4 ? protection : m.maxProtection & 3;
         if ((protection & access) != access) return false;
         auto relative = address - m.address;
         mapping->file->read(m.fileOffset + relative, page.data(), page.size());

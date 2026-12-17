@@ -41,7 +41,45 @@ class Process {
     struct Page { unsigned prot, maximum; bool releasable; };
     Memory& memory;
     uint64_t tsd = 0;
+    struct UniqueInfo {
+        std::array<uint8_t, 16> uuid{};
+        uint64_t unique = 0, parent = 0;
+        int32_t version = 1, parentVersion = 0;
+        uint64_t reserved[2]{};
+    } uniqueInfo;
+    static_assert(sizeof(UniqueInfo) == 56);
+    std::string executablePath;
+    struct ThreadRegistration {
+        uint64_t threadStart = 0, workqueueStart = 0, size = 0;
+        uint32_t tsdOffset = 0, portOffset = 0;
+        uint64_t qos = 0;
+    } thread;
+
+    Result registerThread(const Args& a) {
+        using namespace idroid::darwin;
+        // Darwin _pthread_registration_data is packed. The stack hint
+        // immediately follows three 32-bit offsets.
+        std::array<uint8_t, 56> data{};
+        if (thread.size || !a[0] || !a[1] || a[2] < 8 || a[2] > maxMapped || a[4] < data.size())
+            return {EINVAL_, true};
+        if (!copyIn(a[3], data.data(), data.size())) return {EFAULT_, true};
+        if (field<uint64_t>(data.data()) != a[4]) return {EINVAL_, true};
+        auto tsdOffset = field<uint32_t>(data.data() + 24);
+        auto portOffset = field<uint32_t>(data.data() + 32);
+        if (uint64_t(tsdOffset) + portOffset + 8 > a[2]) return {EINVAL_, true};
+        constexpr uint64_t defaultPriority = (1u << 11) | 0xff;
+        uint64_t hint = stackBottom;
+        std::memcpy(data.data() + 16, &defaultPriority, 8);
+        std::memcpy(data.data() + 36, &hint, 8);
+        constexpr uint32_t firstFit = 0;
+        std::memcpy(data.data() + 44, &firstFit, 4);
+        if (!copyOut(a[3], data.data(), data.size())) return {EFAULT_, true};
+        thread = {a[0], a[1], a[2], tsdOffset, portOffset, defaultPriority};
+        // Fine priorities, thread control, set-self, maintenance and default QoS.
+        return {0x4000001e};
+    }
     std::shared_ptr<SharedCache> cache;
+    uint64_t stackBottom = 0;
     std::map<uint64_t, Page> pages;
 
     void reserve(uint64_t base, uint64_t size, unsigned prot, Bytes data, bool releasable,
@@ -80,20 +118,76 @@ class Process {
         return true;
     }
 
-    Result openFile(uint64_t addr, uint32_t flags, bool metadata = false) {
+    // launchd's DynamicRegion v3, adapted from iDroid kernel/loader.cpp.
+    void loadDynamicRegion(const Mounts& paths) {
+        if (!cache || !cache->dynamicSize) return;
+        auto [device, inode] = files.remember(paths.cache, paths.cacheName);
+        struct Region {
+            char magic[16] = "dyld_data    v3";
+            uint32_t device, reserved;
+            uint64_t inode;
+            uint32_t cryptexOffset, pathOffset;
+            uint64_t padding, systemFlags[2], processorFlags[2];
+        } header{};
+        static_assert(sizeof(Region) == 80);
+        header.device = device;
+        header.inode = inode;
+        std::string cryptex;
+        for (std::string_view prefix : {"/System/Cryptexes/OS/", "/System/Volumes/Preboot/Cryptexes/OS/"})
+            if (paths.cacheName.starts_with(prefix)) cryptex = prefix.substr(0, prefix.size() - 1);
+        header.cryptexOffset = sizeof header;
+        header.pathOffset = uint32_t(sizeof header + cryptex.size() + 1);
+        std::vector<uint8_t> data(header.pathOffset + paths.cacheName.size() + 1);
+        if (data.size() > cache->dynamicSize) throw std::runtime_error("dyld dynamic region too small");
+        std::memcpy(data.data(), &header, sizeof header);
+        std::memcpy(data.data() + header.cryptexOffset, cryptex.c_str(), cryptex.size() + 1);
+        std::memcpy(data.data() + header.pathOffset, paths.cacheName.c_str(), paths.cacheName.size() + 1);
+        reserve(cache->dynamicAddress, round_up(cache->dynamicSize), 1, data, false);
+    }
+
+    Result queryContainer(const Args& a) {
+        using namespace idroid::darwin;
+        if (a[1] != 0x43 && a[1] != 4) return {ENOSYS_, true};
+        char policy[sizeof "Sandbox"];
+        if (!copyIn(a[0], policy, sizeof policy)) return {EFAULT_, true};
+        if (std::memcmp(policy, "Sandbox", sizeof policy)) return {ENOSYS_, true};
+        if (a[1] == 0x43) {
+            uint64_t destinations[2];
+            if (!copyIn(a[2], destinations, sizeof destinations)) return {EFAULT_, true};
+            for (auto ptr : destinations)
+                if (ptr && !accessible(ptr, sizeof(uint64_t), 2)) return {EFAULT_, true};
+            // No Apple sandbox profile or MobileContainerManager request is
+            // installed by exec. HOME is provisioned by the Windows host
+            // before launch, independently of these two policy flags.
+            uint64_t expected[2]{};
+            for (unsigned i = 0; i < 2; ++i)
+                if (destinations[i]) memory.write(destinations[i], expected + i, sizeof(uint64_t));
+            return {0};
+        }
+        uint64_t args[4];
+        if (!copyIn(a[2], args, sizeof args)) return {EFAULT_, true};
+        if (uint32_t(args[0]) != ports.selfPid) return {ESRCH_, true};
+        if (!files.hasHome()) return {ENOTSUP_, true};
+        auto path = std::string(Mounts::data.substr(0, Mounts::data.size() - 1));
+        if (args[3] <= path.size()) return {ENOMEM_, true};
+        return copyOut(args[2], path.c_str(), path.size() + 1) ? Result{0} : Result{EFAULT_, true};
+    }
+
+    Result openFile(uint64_t addr, uint32_t flags, bool metadata = false,
+                    int32_t dir = idroid::darwin::AT_FDCWD_) {
         using namespace idroid::darwin;
         std::string path;
         for (size_t i = 0; i < idroid::path::kMax; ++i) {
             char ch;
             if (!copyIn(addr + i, &ch, 1)) return {EFAULT_, true};
-            if (!ch) return files.open(path, flags, metadata);
+            if (!ch) return files.open(path, flags, metadata, dir);
             path += ch;
         }
         return {ENAMETOOLONG_, true};
     }
 
-    Result statFile(uint64_t source, uint64_t buffer, bool byPath) {
-        auto file = byPath ? openFile(source, 0, true) : Result{source};
+    Result statFile(uint64_t source, uint64_t buffer, bool byPath, int32_t dir = idroid::darwin::AT_FDCWD_) {
+        auto file = byPath ? openFile(source, 0, true, dir) : Result{source};
         if (file.error) return file;
         idroid::darwin::stat64_ data{};
         auto result = files.stat(file.value, data);
@@ -106,8 +200,8 @@ class Process {
     Result transfer(uint64_t fd, uint64_t addr, uint64_t length, bool writing,
                     const uint64_t* offset = nullptr) {
         using namespace idroid::darwin;
-        bool console = writing && (fd == 1 || fd == 2);
-        if (!console && !files.allowed(fd, writing)) return {EBADF_, true};
+        if (!files.allowed(fd, writing)) return {EBADF_, true};
+        bool console = writing && files.console(fd);
         if (offset && (*offset > INT64_MAX || length > INT64_MAX - *offset)) return {EINVAL_, true};
         if (!length) return {0};
         if (!accessible(addr, length, writing ? 1 : 2)) return {EFAULT_, true};
@@ -166,14 +260,27 @@ class Process {
         uint64_t address;
         if (!accessible(a[1], sizeof address, 3) || !copyIn(a[1], &address, sizeof address))
             return krAddress;
-        auto flags = uint32_t(a[map ? 4 : 3]);
-        auto prot = map ? uint32_t(a[5]) : 3u;
-        if (flags & ~0xff000001u) return krUnsupported;
-        if (prot > 3) return krProtection;
-        if (!a[2] || a[2] > UINT64_MAX - (kPage - 1)) return krArgument;
-        auto size = round_up(a[2]);
-        if (size > maxMapped - pages.size() * kPage) return krSpace;
-        auto mask = map ? a[3] : 0;
+        if (map && (a[4] & 0x4000) && a[1] + sizeof address > address &&
+            (a[1] < address || a[1] - address < round_up(a[2]))) return krArgument;
+        auto result = mapAnonymous(address, a[2], map ? a[3] : 0, uint32_t(a[map ? 4 : 3]),
+                                   map ? uint32_t(a[5]) : 3u, 3);
+        if (!result) memory.write(a[1], &address, sizeof address);
+        return result;
+    }
+
+    uint32_t mapAnonymous(uint64_t& address, uint64_t length, uint64_t mask,
+                          uint32_t flags, uint32_t prot, uint32_t maximum) {
+        if (ports.trace) std::fprintf(stderr, " addr=%llx size=%llx mask=%llx flags=%x prot=%u/%u",
+            (unsigned long long)address, (unsigned long long)length, (unsigned long long)mask,
+            flags, prot, maximum);
+        constexpr uint32_t overwrite = 0x4000;
+        if (flags & ~(0xff000001u | overwrite)) return krUnsupported;
+        if ((flags & overwrite) && (flags & 1)) return krArgument;
+        if (prot > 3 || maximum > 7 || (prot & ~maximum)) return krProtection;
+        if (!length || length > UINT64_MAX - (kPage - 1)) return krArgument;
+        auto size = round_up(length);
+        if (size > maxMapped || (!(flags & overwrite) && size > maxMapped - pages.size() * kPage))
+            return krSpace;
         if (mask >= guest_hi()) return krSpace;
         auto alignment = std::max(kPage, std::bit_ceil(mask + 1));
         if (flags & 1) {
@@ -183,10 +290,20 @@ class Process {
             if (address < kGuestLo || address % alignment) return krAddress;
             if (!range_in_guest(address, size) || (cache && cache->overlaps(address, size))) return krSpace;
             auto it = pages.lower_bound(address);
-            if (it != pages.end() && it->first < address + size) return krSpace;
+            if (flags & overwrite) {
+                size_t replaced = 0;
+                for (; it != pages.end() && it->first < address + size; ++it) {
+                    if (!it->second.releasable) return krProtection;
+                    ++replaced;
+                }
+                if (size > maxMapped - (pages.size() - replaced) * kPage) return krSpace;
+                if (replaced) {
+                    auto result = machChange({idroid::ipc::kTaskName, address, size}, true);
+                    if (result) return result;
+                }
+            } else if (it != pages.end() && it->first < address + size) return krSpace;
         }
-        reserve(address, size, prot, {}, true, 3);
-        memory.write(a[1], &address, sizeof address);
+        reserve(address, size, prot, {}, true, maximum & 3);
         return krSuccess;
     }
 
@@ -214,8 +331,12 @@ class Process {
         if (!range_in_guest(a[1], a[2])) return krAddress;
         auto base = round_down(a[1]), end = round_up(a[1] + a[2]);
         if (!release) {
-            if (a[4] > 7 || (a[4] & 6) == 6) return krProtection;
-            return protectPages(base, end - base, unsigned(a[4]), a[3] != 0);
+            // VM_PROT_COPY requests a private mapping. Guest pages already
+            // belong to this process, and the original backing file stays intact.
+            constexpr uint64_t copy = 0x10;
+            auto prot = a[4] & ~copy;
+            if (prot > 7 || (prot & 6) == 6) return krProtection;
+            return protectPages(base, end - base, unsigned(prot), a[3] != 0);
         }
         if (cache && cache->overlaps(base, end - base)) return krProtection;
         auto first = pages.lower_bound(base), last = pages.lower_bound(end);
@@ -233,13 +354,15 @@ class Process {
 
     Result allocate(const Args& a) {
         using namespace idroid::darwin;
+        constexpr unsigned mapUnix03 = 0x40000;
         if (!a[1] || a[1] > maxMapped || a[2] > 7 || !(a[3] & MAP_PRIVATE_) ||
-            (a[3] & ~uint64_t(MAP_PRIVATE_ | MAP_FIXED_ | MAP_ANON_ | MAP_NORESERVE_)))
+            (a[3] & ~uint64_t(MAP_PRIVATE_ | MAP_FIXED_ | MAP_ANON_ | MAP_NORESERVE_ | mapUnix03)))
             return {EINVAL_, true};
         bool fixed = a[3] & MAP_FIXED_, file = !(a[3] & MAP_ANON_);
         if ((fixed && (a[0] % kPage || !range_in_guest(a[0], a[1]))) ||
             (file ? a[5] % kPage : a[5])) return {EINVAL_, true};
         if (file && !files.allowed(a[4], false)) return {EBADF_, true};
+        if (file && files.device(a[4])) return {ENXIO_, true};
         bool executable = a[2] & 4;
         if (executable && ((a[2] & 2) || !file || !files.readOnlyMount(a[4]) || !memory.canMapGuestCode()))
             return {EACCES_, true};
@@ -286,14 +409,15 @@ class Process {
     }
 
 public:
-    explicit Process(Memory& mem) : memory(mem) {}
+    // One Windows app process hosts one guest. PID 1 is reserved for launchd.
+    explicit Process(Memory& mem) : ports(GetCurrentProcessId()), memory(mem) {}
     bool pageIn(uint64_t addr, unsigned access) {
         auto base = round_down(addr);
         if (!cache || pages.contains(base) || pages.size() >= maxMapped / kPage) return false;
         std::array<uint8_t, kPage> page;
-        unsigned prot;
-        if (!cache->readPage(base, access, page, prot)) return false;
-        reserve(base, kPage, prot, page, false);
+        unsigned prot, maximum;
+        if (!cache->readPage(base, access, page, prot, false, &maximum)) return false;
+        reserve(base, kPage, prot, page, false, maximum);
         return true;
     }
     bool exited = false;
@@ -302,8 +426,14 @@ public:
 
     void load(const Image& image, Bytes file, std::span<const std::string> args, const Mounts& paths = {}) {
         files.mount(paths);
+        uniqueInfo.uuid = image.uuid;
+        if (!randomBytes(&uniqueInfo.unique, sizeof uniqueInfo.unique))
+            throw std::runtime_error("cannot initialize process identifier");
+        executablePath = paths.executableName;
+        ports.trace = image.trace;
         output = paths.output;
         cache = image.cache;
+        loadDynamicRegion(paths);
         ports.kernel = {image.allImages, bool(image.auth)};
         for (auto address : {kCommpage, kCommpageRo}) {
             if (cache && cache->overlaps(address, kPage))
@@ -320,6 +450,7 @@ public:
             reserve(s.base, round_up(s.size), s.protection, file.subspan(s.offset, s.bytes), false, maximum);
         }
         const uint64_t bottom = guest_hi() - image.stack;
+        stackBottom = bottom;
         if (cache && cache->overlaps(bottom, image.stack)) throw std::runtime_error("stack overlaps cache");
         reserve(bottom, image.stack, 3, {}, false);
         sp = guest_hi();
@@ -340,6 +471,10 @@ public:
         if (image.viaDyld && !args.empty()) {
             auto path = "executable_path=" + args.front();
             pointers.push_back(push(path.c_str(), path.size() + 1));
+            if (image.auth && !image.arm64e) {
+                constexpr char policy[] = "ptrauth_disabled=1";
+                pointers.push_back(push(policy, sizeof policy));
+            }
             auto add = [&](const char* key, std::initializer_list<uint64_t> values) {
                 std::string item(key);
                 char separator = '=';
@@ -351,10 +486,10 @@ public:
                 }
                 pointers.push_back(push(item.c_str(), item.size() + 1));
             };
-            auto addFile = [&](const char* key, const std::filesystem::path& filePath) {
+            auto addFile = [&](const char* key, const std::filesystem::path& filePath, const std::string& guest) {
                 if (filePath.empty()) return;
-                auto info = Files::identity(filePath);
-                add(key, {uint32_t(info.VolumeSerialNumber), field<uint64_t>(info.FileId.Identifier)});
+                auto [dev, ino] = files.remember(filePath, guest);
+                add(key, {dev, ino});
             };
             uint64_t entropy[4];
             if (!randomBytes(entropy, sizeof entropy)) throw std::runtime_error("cannot initialize guest entropy");
@@ -363,8 +498,8 @@ public:
             add("stack_guard", {entropy[1] & ~uint64_t(255)});
             add("malloc_entropy", {entropy[2], entropy[3]});
             add("th_port", {ports.threadSelf()});
-            addFile("executable_file", paths.executable);
-            addFile("dyld_file", paths.interpreter);
+            addFile("executable_file", paths.executable, args.front());
+            addFile("dyld_file", paths.interpreter, image.interpreter);
         }
         pointers.push_back(0);
         if (pointers.size() % 2) pointers.push_back(0);
@@ -406,11 +541,29 @@ public:
             a.back() = 0;
         }
         switch (number) {
+        case B_abort_with_payload: {
+            std::string reason;
+            for (uint64_t i = 0; a[4] && i < 1024; ++i) {
+                char ch;
+                if (!copyIn(a[4] + i, &ch, 1) || !ch) break;
+                reason.push_back(static_cast<unsigned char>(ch) < 32 ? ' ' : ch);
+            }
+            throw std::runtime_error("guest abort (namespace " + std::to_string(uint32_t(a[0])) +
+                ", code " + std::to_string(a[1]) + ") " + reason);
+        }
         case B_exit:
             exited = true;
             status = int(a[0] & 255);
             return {0};
         case B_open: case B_open_nocancel: return openFile(a[0], uint32_t(a[1]));
+        case B_openat: case B_openat_nocancel: return openFile(a[1], uint32_t(a[2]), false, int32_t(a[0]));
+        case B_fstatat64: return statFile(a[1], a[2], true, int32_t(a[0]));
+        case B_fcntl: case B_fcntl_nocancel: {
+            std::string path;
+            auto result = files.control(a[0], uint32_t(a[1]), a[2], path);
+            if (!path.empty() && !copyOut(a[2], path.c_str(), path.size() + 1)) return {EFAULT_, true};
+            return result;
+        }
         case B_read: case B_read_nocancel: return transfer(a[0], a[1], a[2], false);
         case B_pread: case B_pread_nocancel: return transfer(a[0], a[1], a[2], false, &a[3]);
         case B_stat64: case B_lstat64: return statFile(a[0], a[1], true);
@@ -418,7 +571,38 @@ public:
         case B_write: case B_write_nocancel: return transfer(a[0], a[1], a[2], true);
         case B_close: case B_close_nocancel: return files.close(a[0]);
         case B_lseek: return files.seek(a[0], int64_t(a[1]), a[2]);
-        case B_getpid: return {Ports::selfPid};
+        case B_getpid: return {ports.selfPid};
+        case B___mac_syscall: return queryContainer(a);
+        case B_issetugid: return {0}; // no set-ID exec in this namespace
+        case B_proc_info: {
+            if (a[0] != 2) return {ENOTSUP_, true}; // PROC_INFO_CALL_PIDINFO
+            if (uint32_t(a[1]) != ports.selfPid) return {ESRCH_, true};
+            if (a[2] == 17) { // PROC_PIDUNIQIDENTIFIERINFO
+                if (a[5] < sizeof uniqueInfo) return {ENOMEM_, true};
+                return copyOut(a[4], &uniqueInfo, sizeof uniqueInfo) ?
+                    Result{sizeof uniqueInfo} : Result{EFAULT_, true};
+            }
+            if (a[2] == 11 && !executablePath.empty()) {
+                if (a[5] <= executablePath.size()) return {ENOMEM_, true};
+                return copyOut(a[4], executablePath.c_str(), executablePath.size() + 1) ?
+                    Result{0} : Result{EFAULT_, true};
+            }
+            return {ENOTSUP_, true};
+        }
+        case B_bsdthread_register: return registerThread(a);
+        case B_bsdthread_ctl:
+            if (!thread.size) return {EINVAL_, true};
+            switch (a[0]) {
+            case 0x20: // GET_QOS
+                if (!ports.isSelfThread(a[1])) return {EINVAL_, true};
+                return {thread.qos};
+            case 0x100: // SET_SELF, QoS only
+                if (a[3] & ~uint64_t(1)) return {ENOTSUP_, true};
+                if (a[3] & 1) thread.qos = uint32_t(a[1]);
+                return {0};
+            case 0x800: return {1}; // virtual CPU count for the requested QoS
+            default: return {ENOTSUP_, true};
+            }
         case B_sysctl: case B_sysctlbyname: return sysctls.query(*this, a, number == B_sysctlbyname);
         case B_getentropy: {
             std::array<uint8_t, 256> bytes;
@@ -435,6 +619,15 @@ public:
             if ((a[0] && !copyOut(a[0], tv, sizeof tv)) ||
                 (a[2] && !copyOut(a[2], &ticks, sizeof ticks))) return {EFAULT_, true};
             return {0};
+        }
+        case B_fsgetpath: case B_fsgetpath_ext: {
+            uint32_t fsid[2];
+            if (!copyIn(a[2], fsid, sizeof fsid)) return {EFAULT_, true};
+            auto path = files.pathFor(fsid[0], a[3]);
+            if (!path) return {ENOENT_, true};
+            auto length = path->size() + 1;
+            if (length > a[1]) return {ENOSPC_, true};
+            return copyOut(a[0], path->c_str(), length) ? Result{length} : Result{EFAULT_, true};
         }
         case B_shared_region_check_np: {
             if (a[0] == UINT64_MAX) return {0};

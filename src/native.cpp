@@ -62,7 +62,7 @@ struct Native {
 thread_local Native* Native::current = nullptr;
 } // namespace
 
-std::shared_ptr<PointerAuth> makeAuth() {
+std::shared_ptr<PointerAuth> makeAuth(bool) {
     throw std::runtime_error("ARM64e PAC requires the translated backend");
 }
 
