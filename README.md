@@ -49,7 +49,7 @@ $LASTEXITCODE
 
 可选的 `-AppContainer` 在 Windows 创建临时无附加能力的容器配置，复制测试程序并仅向该容器授予副本的读取和执行权限。它检查每个进程的 AppContainer 令牌、退出码和两个输出流，结束后清理配置和副本。该测试覆盖了 Win32 宿主在 AppContainer 下的行为。上面的独立 UWP 开发包使用另外的部署流程。
 
-默认直接调用 `LC_MAIN`，只适用于可信、无动态绑定依赖的 ARM64 测试程序。支持参数、标准输出和错误输出、退出、进程 ID，以及 16 KiB 匿名私有内存的映射、保护与释放。x64 宿主默认每次进入客体最多执行 1,000 万条指令，所有初始化器和主程序合计最多运行 5 秒。通过 dyld 和共享缓存启动时，整个进程按基本块预扣最多 1 亿条指令，限时 15 秒。宿主错误返回 125。图形框架和 Windows ARM64 真机仍待验证。
+默认直接调用 `LC_MAIN`，只适用于可信、无动态绑定依赖的 ARM64 测试程序。支持参数、标准输出和错误输出、退出、进程 ID，以及 16 KiB 匿名私有内存的映射、保护与释放。x64 宿主默认每次进入客体最多执行 1,000 万条指令，所有初始化器和主程序合计最多运行 5 秒。通过 dyld 和共享缓存启动时，整个进程按基本块预扣最多 1 亿条指令，限时 15 秒。宿主错误返回 125。UIKit 窗口和 Windows ARM64 真机仍待验证。
 
 在 x64 上可执行 `./build/iuwp.exe --dyld ./build/linker-probe ./build/hello iUWP` 测试动态加载器入口。`--dyld` 显式指定 ARM64 MH_DYLINKER 文件，宿主映射到主程序上方，按 LC_UNIXTHREAD 设置 PC 并在栈上提供 KernelArgs。随测试构建的探针只检查启动约定并转交主程序，不做符号绑定。
 
@@ -87,7 +87,9 @@ $dir = 'System/Library/Caches/com.apple.dyld'
 
 第三个程序通过 libdispatch 的全局队列提交两次异步回调，用信号量检查结果，并核对工作线程与主线程的身份、端口和线程局部存储。预期输出 `dispatch ok`。x64 宿主在同一颗虚拟 CPU 上轮转主线程和最多 32 个工作线程。已支持工作线程复用、用户事件和部分 Mach 端口、工作循环事件。普通 pthread 创建、完整阻塞等待语义和所有事件过滤器仍待实现。
 
-Windows 宿主预先分配应用的 HOME，客体以 `/Data` 访问。没有启动 Apple 的 launchd、MobileContainerManager 或其他系统守护进程。本地 bootstrap 端口没有注册外部服务。已支持部分 Mach 时钟、信号量、voucher、线程注册及内存接口。依赖完整 XPC 服务或 UIKit 的应用仍需后续适配。
+指定 `-Sysroot` 还会运行 `tests/system/graphics.c`，调用原版 CoreGraphics 绘制 128 × 128 的离屏位图。测试读取 BGRA 像素，检查圆内外颜色、边缘混合和面积，并将原始像素加上 BMP 文件头保存到 `build/coregraphics.bmp`。这个程序不创建屏幕窗口。
+
+Windows 宿主预先分配应用的 HOME，客体以 `/Data` 访问。没有启动 Apple 的 launchd、MobileContainerManager 或其他系统守护进程。本地 bootstrap 端口没有注册外部服务。已支持部分 Mach 时钟、信号量、voucher、线程注册及内存接口。支持同进程的 Mach 向量消息、辅助数据和一次性回复权。复杂描述符转移、完整 XPC 服务和 UIKit 应用仍需后续适配。
 
 使用 `./build.ps1 -Test -Arm64` 可额外交叉编译实验性的 `build/iuwp-arm64.exe`。在 Windows ARM64 上可将该文件、`hello`、`memory`、`machvm` 和 `ports` 放在 `build` 目录，执行 `python tests/arm64.py` 验证。脚本在 x64 上只检查 PE 类型。原生后端参考 [Megler 的 ARM64 异常分派](https://github.com/Computershik73/megler-w10m/blob/ad2bdf224ae2675acd364f791052a5f4926804bd/core/src/arm64/mg_patch_arm64.c)，仅用于本项目以 `-mno-red-zone` 构建的可信测试客体，共用宿主地址空间，不具备隔离或指令限额。
 

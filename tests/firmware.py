@@ -1,4 +1,6 @@
 """Optional integration tests. Supply a locally extracted Apple system directory."""
+import math
+import struct
 import subprocess
 import sys
 import tempfile
@@ -9,6 +11,30 @@ from ipa import BUILD, ROOT, package
 
 
 class Firmware(unittest.TestCase):
+    def test_coregraphics(self):
+        p = subprocess.run([BUILD / "iuwp.exe", "--sysroot", SYSROOT, BUILD / "graphics"],
+                           capture_output=True, timeout=20)
+        self.assertEqual((p.returncode, p.stderr), (0, b""))
+        side, radius = 128, 48
+        self.assertEqual(len(p.stdout), side * side * 4)
+        coverage = 0
+        partial = 0
+        for i, (b, g, r, a) in enumerate(struct.iter_unpack("4B", p.stdout)):
+            self.assertEqual((g, a), (0, 255))
+            self.assertAlmostEqual(b + r, 255, delta=1)
+            y, x = divmod(i, side)
+            distance = math.hypot(x + .5 - side / 2, y + .5 - side / 2)
+            if abs(distance - radius) > 1:
+                self.assertEqual(r, 255 if distance < radius else 0, (x, y))
+            coverage += r / 255
+            partial += 0 < r < 255
+        self.assertGreater(partial, 0)
+        self.assertAlmostEqual(coverage, math.pi * radius ** 2, delta=10)
+        # A top-down, uncompressed 32-bit BMP carries the original BGRA bytes.
+        header = struct.pack("<2sIHHIIiiHHIIIIII", b"BM", 54 + len(p.stdout), 0, 0, 54,
+                             40, side, -side, 1, 32, 0, len(p.stdout), 0, 0, 0, 0)
+        (BUILD / "coregraphics.bmp").write_bytes(header + p.stdout)
+
     def test_dispatch(self):
         p = subprocess.run([BUILD / "iuwp.exe", "--sysroot", SYSROOT, BUILD / "dispatch"],
                            capture_output=True, timeout=20)

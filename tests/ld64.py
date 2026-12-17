@@ -44,6 +44,8 @@ if __name__ == "__main__":
                     "tests/system/libSystem.tbd", "tests/system/objc.tbd"], cwd=ROOT, check=True)
     subprocess.run([*link, "-o", "build/dispatch", "-e", "_main", "build/dispatch.o",
                     "tests/system/dispatch.tbd"], cwd=ROOT, check=True)
+    subprocess.run([*link, "-o", "build/graphics", "-e", "_main", "build/graphics.o",
+                    "tests/system/libSystem.tbd", "tests/system/CoreGraphics.tbd"], cwd=ROOT, check=True)
     subprocess.run([*link, "-o", "build/foundation", "-e", "_main", "build/foundation.o",
                     "tests/system/libSystem.tbd", "tests/system/objc.tbd", "tests/system/Foundation.tbd"],
                    cwd=ROOT, check=True)

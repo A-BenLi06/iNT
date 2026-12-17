@@ -43,6 +43,8 @@ static void worker(word self, word port, word stack, Event *list, word flags, wo
     const Message *msg = (const Message *)list->ext[0];
     if (msg->size != message_size || msg->remote || msg->local != receive_port ||
         msg->id != 100 || msg->payload != 123 || msg->trailer_type || msg->trailer_size != 8) fail(36);
+    const unsigned *aux = (const unsigned *)(msg + 1);
+    if (list->ext[3] != 12 || aux[0] != 12 || aux[1] || aux[2] != 789) fail(38);
     ++deliveries;
     call(368, 0x100, 0, 0, 0, 0, 0); // WQOPS_THREAD_WORKLOOP_RETURN
     fail(37);
@@ -63,7 +65,10 @@ int main(void) {
     if (call8(375, loop_id, (word)&change, 1, (word)&result, 1, 0, 0,
               workloop | immediate | errors) || deliveries) return 5;
     Message msg = {.bits = 19, .size = message_size, .remote = receive_port, .id = 100, .payload = 123};
-    if (call(-31, (word)&msg, send_msg, message_size, 0, 0, 0) || deliveries != 1) return 6;
+    unsigned aux[] = {0, 0, 789};
+    word vectors[] = {(word)&msg, 0, message_size, (word)aux, 0, sizeof aux};
+    if (call8(-47, (word)vectors, 0x100000001ul, (2ul << 32) | 19, receive_port,
+              100ul << 32, 0, 0, 0) || deliveries != 1) return 6;
 
     // The worker consumed the first message. EV_DISPATCH leaves the second queued.
     msg.id = 101;

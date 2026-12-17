@@ -6,6 +6,45 @@ typedef struct {
     u32 trailer_type, trailer_size;
 } Message;
 
+typedef struct {
+    word data, receive;
+    u32 sent, capacity;
+} Vector;
+
+static int vectors(u32 task, u32 port) {
+    const word vector = 1ul << 32;
+    Message in = {0, 0, 0, 0, 0, 0, 456}, out;
+    u32 aux[3] = {99, 99, 77}, copied[3];
+    Vector pair[2] = {{(word)&in, (word)&out, 28, sizeof out},
+                      {(word)aux, (word)copied, sizeof aux, sizeof copied}};
+    word bits = (2ul << 32) | (21 << 8) | 20;
+    word ports = ((word)port << 32) | port;
+    pair[1].sent = 7;
+    if (call8(-47, (word)pair, vector | 1, bits, ports, 0, 0, 0, 0) != 0x10000018) return 30;
+    pair[1].sent = 1025;
+    if (call8(-47, (word)pair, vector | 1, bits, ports, 0, 0, 0, 0) != 0x10000019) return 31;
+    pair[1].sent = sizeof aux;
+    pair[1].data = 1;
+    if (call8(-47, (word)pair, vector | 1, bits, ports, 0, 0, 0, 0) != 0x10000002) return 32;
+    pair[1].data = (word)aux;
+    if (call8(-47, (word)pair, vector | 1, bits, ports, 103ul << 32, 0, 0, 0)) return 33;
+    pair[1].capacity = 7;
+    if (call8(-47, (word)pair, vector | 6, 0, 0, 0, (word)port << 32, 2, 0) != 0x10004013) return 34;
+    pair[1].capacity = 8;
+    if (call8(-47, (word)pair, vector | 6, 0, 0, 0, (word)port << 32, 2, 0) != 0x10004004 ||
+        copied[0] != sizeof aux || out.size != 28) return 35;
+    pair[1].capacity = sizeof copied;
+    if (call8(-47, (word)pair, vector | 6, 0, 0, 0, (word)port << 32, 2, 0)) return 36;
+    if (copied[0] != sizeof aux || copied[1] || copied[2] != 77 || out.payload != 456 ||
+        out.id != 103 || out.reply != port || !out.dest || out.dest == port) return 37;
+    u32 type, once = out.dest;
+    if (call(-76, task, once, (word)&type, 0, 0, 0) || type != 0x40000) return 38;
+    if (call8(-47, (word)pair, vector | 3, vector | 18, once, 104ul << 32,
+              (word)port << 32, 2, 0) || out.id != 104 || copied[0] || copied[1]) return 39;
+    if (call8(-47, (word)pair, vector | 1, vector | 18, once, 0, 0, 0, 0) != 0x1000000a) return 40;
+    return 0;
+}
+
 static long send(Message *m) {
     return call(-31, (word)m, 1, 28, 0, 0, 0);
 }
@@ -38,6 +77,8 @@ int main(void) {
     if (call8(-47, (word)&m, 3, (28ul << 32) | 20, port, 102ul << 32,
               (word)port << 32, sizeof m, 0)) return 13;
     if (m.id != 102 || m.payload != 456 || m.reply != port) return 14;
+    int err = vectors(task, port);
+    if (err) return err;
     if (call(-19, task, port, 1, -1, 0, 0)) return 15;
     if (receive(&m, port, sizeof m) != 0x10004002) return 16;
     if (call(-16, task, 1, 0, 0, 0, 0) != 1) return 17;
