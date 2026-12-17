@@ -224,6 +224,23 @@ private:
 public:
     static constexpr uint64_t descriptorLimit = 256;
     enum class Change { mkdir, unlink, rmdir };
+    Result setTimes(std::string_view path, const FILETIME& accessed, const FILETIME& modified) {
+        using namespace idroid::darwin;
+        std::string name;
+        auto result = dataPath(path, AT_FDCWD_, name, false);
+        if (result.error) return result;
+        // Keep the verified parent chain open until the timestamp update
+        // completes. The leaf must also pass the link and device checks.
+        mutations::Path item;
+        if (int e = item.resolve(mounts.home, std::string_view(name).substr(Mounts::data.size())))
+            return {uint32_t(e), true};
+        mutations::Item leaf;
+        if (int e = mutations::open(item.parent, item.leaf, FILE_WRITE_ATTRIBUTES, FILE_OPEN, 0,
+                                    FILE_SHARE_READ | FILE_SHARE_WRITE, leaf.handle, leaf.info))
+            return {uint32_t(e), true};
+        return SetFileTime(leaf.handle, nullptr, &accessed, &modified) ? Result{0} : failure();
+    }
+
     Result change(Change operation, std::string_view path, int32_t dir) {
         std::string name;
         auto result = dataPath(path, dir, name, operation != Change::unlink);

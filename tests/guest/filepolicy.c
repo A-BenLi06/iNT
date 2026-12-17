@@ -20,10 +20,29 @@ int main(void) {
     word path = (word)"/Data/prefs";
     int fd = call(5, path, 0xa00, 0600, 0, 0, 0);
     CHECK(fd >= 3);
+    CHECK(call(15, path, 0644, 0, 0, 0, 0) == 0);
+    CHECK(call(124, fd, 0644, 0, 0, 0, 0) == 0);
+    CHECK(call(15, path, 0755, 0, 0, 0, 0) == -enotsup);
+    CHECK(call(124, fd, 0600, 0, 0, 0, 0) == -enotsup);
+    struct { long sec; int usec, pad; } times[] = {{1699999998, 100, 7}, {1700000000, 765432, 9}};
+    CHECK(call(138, path, (word)times, 0, 0, 0, 0) == 0);
+    word info[18] = {0};
+    CHECK(call(339, fd, (word)info, 0, 0, 0, 0) == 0);
+    CHECK(info[4] == 1699999998 && info[5] == 100000 && info[6] == 1700000000 && info[7] == 765432000);
+    times[1].usec = 1000000;
+    CHECK(call(138, path, (word)times, 0, 0, 0, 0) == -22);
+    times[1].usec = 0;
+    times[1].sec = 0x7fffffffffffffff;
+    CHECK(call(138, path, (word)times, 0, 0, 0, 0) == -84);
+    CHECK(call(138, path, 1, 0, 0, 0, 0) == -efault);
+    CHECK(call(339, fd, (word)info, 0, 0, 0, 0) == 0 && info[7] == 765432000);
+    CHECK(call(138, path, 0, 0, 0, 0, 0) == 0);
+    CHECK(call(138, (word)"/App/page.png", 0, 0, 0, 0, 0) == -erofs);
     word access[] = {fd, 0x102};
     CHECK(query(12, access) == 0);
     CHECK(output(fd, "!", 1) == -ebadf);
     CHECK(call(6, fd, 0, 0, 0, 0, 0) == 0 && query(12, access) == -ebadf);
+    CHECK(call(124, fd, 0644, 0, 0, 0, 0) == -ebadf);
     check[2] = (word)"file-write-data";
     check[3] = 1;
     check[4] = path;
@@ -32,6 +51,7 @@ int main(void) {
     CHECK(call(10, path, 0, 0, 0, 0, 0) == 0);
 
     check[4] = (word)"/App";
+    CHECK(call(15, check[4], 0555, 0, 0, 0, 0) == -erofs);
     CHECK(query(2, check) == 0 && result == 1);
     check[2] = (word)"file-read-data";
     CHECK(query(2, check) == 0 && result == 0);

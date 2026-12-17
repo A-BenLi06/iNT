@@ -505,6 +505,52 @@ class Process {
         return stop.error ? stop : result;
     }
 
+    Result changeTimes(uint64_t address, uint64_t values) {
+        using namespace idroid::darwin;
+        std::string path;
+        auto read = copyPath(address, path);
+        if (read.error) return read;
+        FILETIME times[2];
+        if (values) {
+            // Darwin LP64 timeval has a 32-bit microsecond field.
+            struct { int64_t sec; int32_t usec, padding; } input[2];
+            static_assert(sizeof input == 32);
+            if (!copyIn(values, input, sizeof input)) return {EFAULT_, true};
+            constexpr int64_t epoch = 11644473600, frequency = 10000000;
+            for (size_t i = 0; i < 2; ++i) {
+                auto& value = input[i];
+                if (value.usec < 0 || value.usec >= 1000000) return {EINVAL_, true};
+                auto fraction = int64_t(value.usec) * 10;
+                if (value.sec < -epoch || value.sec > (INT64_MAX - fraction) / frequency - epoch)
+                    return {EOVERFLOW_, true};
+                auto ticks = (value.sec + epoch) * frequency + fraction;
+                times[i] = {DWORD(ticks), DWORD(ticks >> 32)};
+            }
+        } else {
+            GetSystemTimeAsFileTime(&times[0]);
+            times[1] = times[0];
+        }
+        return files.setTimes(path, times[0], times[1]);
+    }
+
+    Result changeMode(uint64_t target, uint32_t mode, bool byPath) {
+        using namespace idroid::darwin;
+        auto fd = byPath ? openFile(target, 0, true) : Result{target};
+        if (fd.error) return fd;
+        stat64_ info{};
+        auto result = files.stat(fd.value, info);
+        // Archive extractors reapply the archived mode after creating an
+        // entry. Accept only an exact match on a guest-owned data file.
+        // Changing mode bits would require persistent guest metadata.
+        if (!result.error) {
+            if (files.readOnlyMount(fd.value)) result = {EROFS_, true};
+            else if (files.device(fd.value)) result = {EPERM_, true};
+            else if ((info.mode & 07777) != (mode & 07777)) result = {ENOTSUP_, true};
+        }
+        if (byPath) files.close(fd.value);
+        return result;
+    }
+
     Result accessFile(uint64_t address, uint32_t mode, int32_t dir = idroid::darwin::AT_FDCWD_) {
         using namespace idroid::darwin;
         if (mode & ~7u) return {EINVAL_, true};
@@ -1267,6 +1313,8 @@ public:
             return fd;
         }
         case B_access: return accessFile(a[0], uint32_t(a[1]));
+        case B_chmod: case B_fchmod: return changeMode(a[0], uint32_t(a[1]), number == B_chmod);
+        case B_utimes: return changeTimes(a[0], a[1]);
         case B_faccessat:
             if (a[3] & ~uint64_t(AT_EACCESS_ | AT_SYMLINK_NOFOLLOW_)) return {EINVAL_, true};
             return accessFile(a[1], uint32_t(a[2]), int32_t(a[0]));

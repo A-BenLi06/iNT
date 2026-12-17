@@ -486,3 +486,9 @@ x64 下 ARM64 客体直接注册同样的 0x3a5/0x23 组合，验证同级路径
 Aidoku 收到宿主目录事件后调用 Foundation 的 URL 枚举。独立 NSFileManager 样例重现了先因路径属性不完整、后因缺少 getattrlistbulk 而返回 nil。沿用 iDroid kernel/bsd_fs.cpp 的属性掩码、相对字符串引用和批量记录对齐规则，共用现有的 Windows 文件元数据、挂载检查和 getdirentries64 目录游标。返回的完整路径仅使用客体命名空间；允许按实际返回掩码跳过未支持的字段，未提供请求的卷属性或强制占位布局时仍报错。
 
 Windows x64 通过真实 Foundation 两层目录枚举，正确找到 Sample/Chapter 1.cbz 并区分文件和目录。ARM64 客体 bulk 连续 10 次通过，覆盖中文名称、过小缓冲重试、dup 共用游标、EOF 和回绕。测试 IPA direntries 验证同时使用叶名与完整路径的偏移、长度及返回掩码。
+
+## 2026-12-18 02:11:29 UTC+08:00
+
+Aidoku 能显示三本本地书和 Chapter 1，但首次点击阅读后停在 Reload。跟踪确认解压 PNG 的实际写入成功，紧随其后的 chmod(0644) 返回 ENOSYS，应用清除了临时文件。单独调用 iOS Foundation 的 NSFileManager 设置权限与修改时间，复现了 chmod 后调用 utimes 的顺序。
+
+为已存在的应用数据文件实现 chmod/fchmod 权限一致性检查，只在现有虚拟模式与所求模式相同时返回成功，不修改 Windows ACL。utimes 通过既有目录句柄链和链接检查取得目标，仅申请写入属性权限，并校验 Darwin timeval 的微秒、纪元与上界。x64 实测组合调用成功，Windows 侧复查 mtime 为 1700000000。filepolicy 客体测试覆盖精度、无效参数、溢出、无效 fd、不同权限及只读目录。
