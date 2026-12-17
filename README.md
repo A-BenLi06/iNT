@@ -21,7 +21,7 @@ $apps = '.cache/aidoku-local/desktop'
 
 手动验证本地书源时，在 Browse 页点右上角的加号，选择 Local Files 的 GET，点 Done 完成添加。将自己的样本放入该应用数据目录的 `Documents/Local/书名/Chapter 1.cbz`，再打开 Browse → Local Files。若上一次抓帧打断了自动刷新，重启时可能出现 Library Refresh Interrupted，可点 Cancel 关闭提示。
 
-本地书源已在独立测试库中列出三本书，每本各有一章。点 Start Reading Ch.1 后能进入阅读器，显示 Chapter 1 和 1 of 2。两张解压后的 PNG 均与原始 CBZ 内的文件逐字节一致。**当前还不能正常阅读**。本次抓帧中书目封面是占位图，阅读器正文为空白。此项为手动验证，不计入上面的设置测试。
+本地书源已在独立测试库中列出三本书，每本各有一章。点 Start Reading Ch.1 后，原版阅读器显示 Chapter 1、1 of 2 和放大到屏幕宽度的彩色测试图。两张解压后的 PNG 均与原始 CBZ 内的文件逐字节一致。列表封面仍是占位图。此项为单独验证，不计入上面的设置测试。
 
 ## 从桌面应用库打开 IPA
 
@@ -253,6 +253,8 @@ $symbols = Get-Content ./tools/firmware/uikit.paths | Where-Object { $_ -like '*
 
 `tests/system/offscreen.m` 通过原版 UIKit 的 `UIColor`、`UIRectFill` 和 `UIBezierPath` 绘制矩形和圆形。客体抓取 `UIImage` 并调用 `UIImagePNGRepresentation` 编码。固件测试用 Pillow 独立解码并检查颜色、几何和覆盖面积，将客体的 PNG 原样保存到 `build/uikit.png`。这条路径无需启动应用场景。
 
+固件测试 `test_uikit_image` 将同一张 PNG 放到临时数据目录。第二个客体进程分别从文件和 NSData 创建 UIImage，检查两者都能重新编码，再通过 UIImageView 的图层绘制内存中的图像。测试逐一核对 4096 个 RGBA 像素，输出 `build/uikit-image.png`。这样可以捕获 ImageIO 读到宽高却无法解码像素的回归。
+
 Windows 宿主预先分配应用的 HOME，客体以 `/Data` 访问。没有启动 Apple 的 launchd、MobileContainerManager 或其他系统守护进程。已支持部分 Mach 时钟、信号量、voucher、线程注册及内存接口。只读挂载中的文件支持只读 `MAP_SHARED`，包括 CoreEmoji 的位图资源。翻译后端支持[应用数据的共享读写](#应用数据与数据库)。同进程 Mach 消息支持向量、辅助数据、一次性回复权、阻塞接收和内联端口描述符，可传递接收权和普通发送权。已覆盖无发送者、端口销毁、死亡名称、队列恢复可写和未用发送一次权的通知。应用间消息外部缓冲区、跨进程转移和完整 XPC 服务仍待实现。
 
 `--window` 默认提供 390 × 844 逻辑点的屏幕，按系统 DPI 设置像素比例。可用 `--display 390x844@3` 指定宽、高及缩放比例，省略 `@比例` 时为 1，两个参数都未提供时无屏幕。测试程序 `build/display` 通过 iOS 27.3 的 BackBoardServices 客户端发起 XPC 查询。启用屏幕后，QuartzCore 的 CASGetDisplays 和 FrontBoard 场景返回同一主屏标识，供 UIKit 创建显示链接。尚未实现完整合成器或硬件垂直同步。`build/cas` 验证主屏标识、接收缓冲区过小时的重试，以及每份列表独立的内存和释放行为。
@@ -277,7 +279,7 @@ BackBoard 的 HID 服务使用独立的连接，能接受事件投递管理器�
 
 ### Windows x64 上的 Dynarmic 实验
 
-[WSM 实验后端](tools/wsm/README.md) 把 Dynarmic 和写时复制内存接入同一套 Mach-O 解析器和 Darwin 接口。已在 x64 上用 11 个独立 ARM64 程序与 Unicorn 比较退出码、标准输出和错误输出。实验范围限于直接执行模式。使用 dyld、共享缓存或 UIKit 的应用仍由默认的 Unicorn 后端运行。
+[WSM 实验后端](tools/wsm/README.md) 把 Dynarmic 和写时复制内存接入同一套 Mach-O 解析器和 Darwin 接口。已在 x64 上用 12 个独立 ARM64 程序与 Unicorn 比较退出码、标准输出和错误输出。实验范围限于直接执行模式。使用 dyld、共享缓存或 UIKit 的应用仍由默认的 Unicorn 后端运行。
 
 ### Windows ARM64
 
@@ -285,7 +287,7 @@ BackBoard 的 HID 服务使用独立的连接，能接受事件投递管理器�
 
 ### 双架构离线验证
 
-在完成 `./build.ps1 -Test -Arm64` 的构建机上运行下面的命令，生成 `build/iUWP-desktop-check.zip`。它只包含测试宿主、四个自编译的 ARM64 Mach-O 程序、验证脚本和第三方说明。验证无需 IPA 或 Apple 固件。
+在完成 `./build.ps1 -Test -Arm64` 的构建机上运行下面的命令，生成 `build/iUWP-desktop-check.zip`。它只包含测试宿主、五个自编译的 ARM64 Mach-O 程序、验证脚本和第三方说明。验证无需 IPA 或 Apple 固件。
 
 ```powershell
 .venv/Scripts/python.exe tests/arm64.py --pack
@@ -295,7 +297,7 @@ BackBoard 的 HID 服务使用独立的连接，能接受事件投递管理器�
 
 | 电脑 | 实际执行的宿主 | 验证状态 |
 | --- | --- | --- |
-| Windows x64 | `iuwp.exe` | 已通过参数、内存、Mach 虚拟内存和端口测试 |
+| Windows x64 | `iuwp.exe` | 已通过参数、内存、匿名共享映射、Mach 虚拟内存和端口测试 |
 | Windows ARM64 | `iuwp-arm64.exe` 与 `iuwp-native-arm64.exe` | 已交叉编译并检查 PE，待真机执行 |
 
 可用 `run --host build/iuwp-native-arm64.exe` 选择实验性的同架构执行方式。该后端不支持 dyld、共享缓存或 ARM64e，只能在客体调用系统接口时处理关闭请求。原生后端参考 [Megler 的 ARM64 异常分派](https://github.com/Computershik73/megler-w10m/blob/ad2bdf224ae2675acd364f791052a5f4926804bd/core/src/arm64/mg_patch_arm64.c)，仅用于本项目以 `-mno-red-zone` 构建的可信测试客体，共用宿主地址空间，不具备隔离或指令限额。
@@ -307,6 +309,8 @@ BackBoard 的 HID 服务使用独立的连接，能接受事件投递管理器�
 `./build/iuwp.exe ./build/sysctl` 验证按名称和编号读取系统参数、长度探测和缓冲区错误。页大小、启动时间、CPU 数量、内存与缓存行大小来自客体通信页。ARM 能力位描述当前启用的基础 SIMD 与指针认证。此接口仅提供已实现的只读项，未指定的设备与固件字段返回 ENOENT。
 
 `./build/iuwp.exe ./build/machvm` 验证 Mach 与 BSD 接口共用页表。支持当前任务的 mach_vm_allocate、匿名 mach_vm_map、mach_vm_protect 和 mach_vm_deallocate，涵盖地址提示、对齐掩码、固定空闲地址、按标签选择分配区、降低最大权限和跨空洞释放。分配限于非可执行内存，暂不支持跨任务映射或内存对象。
+
+`./build/iuwp.exe ./build/anonshared` 验证 ImageIO 使用的 `MAP_ANON | MAP_SHARED`。按 XNU 的约定，匿名映射的 fd 可传 VM 标签和分配标志，-1 表示无标志。同一任务的线程共享这些页。带 `VM_FLAGS_PURGABLE` 的整段映射共用一份状态，显式置为 EMPTY 时清零。匿名页仍禁止执行。未实现跨进程共享或因系统内存压力自动回收。
 
 `./build/iuwp.exe ./build/ports` 在同一个客体任务内分配端口，通过 `mach_msg` 和 `mach_msg2` 传递内联消息，成功后输出 `ipc ok`。支持单个消息向量和独立接收缓冲区。队列满或空时立即返回超时，已支持部分内核回复中的端口描述符，尚无阻塞调度和跨任务传递。
 
@@ -378,7 +382,7 @@ Unicorn 后端直接映射 Windows 文件视图，用于 SQLite WAL 的共享索
 | --- | --- | --- |
 | 双架构执行 | 两个桌面架构运行相同的 ARM64 程序，核对输出和退出码 | [离线验证](#双架构离线验证)已在 x64 运行。ARM64 待真机复测。 |
 | Darwin 兼容 | 启动原版 dyld，测试系统调用、线程、虚拟内存和 Mach IPC | x64 上已运行 iOS 27.3 的 libSystem 和 Foundation 样例。跨进程 Mach IPC 尚未完成。 |
-| 图形和交互 | 应用在独立窗口启动，输入后能看到画面变化和应用回调 | 已用 ioswine 的 TapLamp、ControlProbe、EditProbe 验证点击、控件和文本编辑。[Aidoku](#用真实-ipa-验证书库和设置页) 可打开书库、切换设置、重启后恢复开关状态，并列出本地书目。通用远程合成待实现。 |
+| 图形和交互 | 应用在独立窗口启动，输入后能看到画面变化和应用回调 | 已用 ioswine 的 TapLamp、ControlProbe、EditProbe 验证点击、控件和文本编辑。[Aidoku](#用真实-ipa-验证书库和设置页) 可打开书库、切换设置、重启后恢复开关状态，并显示本地 CBZ 正文图片。通用远程合成待实现。 |
 | Windows 集成 | 导入一次即可从桌面打开，更新后保留各应用的数据 | 已有应用库、快捷方式和独立数据目录。已验证[文档副本导入](#从-windows-选择文档)。文本剪贴板已接入，系统剪贴板读写仍待隔离环境验证。 |
 
 ## 值得验证的原创方向

@@ -18,6 +18,7 @@ NATIVE = BUILD / "iuwp-native-arm64.exe"
 CASES = (
     ("hello", ["two words", "123"], (42, b"Hello from ARM64 iOS!\ntwo words\n123\n", b"")),
     ("memory", [], (17, b"AB", b"ok\n")),
+    ("anonshared", [], (0, b"anon shared ok\n", b"")),
     ("machvm", [], (0, b"MVM", b"")),
     ("ports", [], (0, b"ipc ok\n", b"")),
 )

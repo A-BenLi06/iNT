@@ -143,6 +143,10 @@ class Runtime(unittest.TestCase):
         p = run("memory")
         self.assertEqual((p.returncode, p.stdout, p.stderr), (17, b"AB", b"ok\n"))
 
+    def test_anonymous_shared_mapping(self):
+        p = run("anonshared")
+        self.assertEqual((p.returncode, p.stdout, p.stderr), (0, b"anon shared ok\n", b""))
+
     def test_descriptor_limit(self):
         p = run("limits")
         self.assertEqual((p.returncode, p.stdout, p.stderr), (0, b"limits ok\n", b""))

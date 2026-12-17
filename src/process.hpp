@@ -640,6 +640,13 @@ class Process {
         return result;
     }
 
+    static constexpr uint32_t purgeable = 2; // XNU VM_FLAGS_PURGABLE
+
+    void makePurgeable(uint64_t address, uint64_t size) {
+        auto state = std::make_shared<uint32_t>(0);
+        for (auto p = address; p < address + size; p += kPage) pages.at(p).purgeState = state;
+    }
+
     uint32_t mapAnonymous(uint64_t& address, uint64_t length, uint64_t mask,
                           uint32_t flags, uint32_t prot, uint32_t maximum) {
         if (ports.trace) std::fprintf(stderr, " addr=%llx size=%llx mask=%llx flags=%x prot=%u/%u",
@@ -648,7 +655,7 @@ class Process {
         if (prot > 3 || maximum > 7 || (prot & ~maximum)) return krProtection;
         if (!length || length > UINT64_MAX - (kPage - 1)) return krArgument;
         auto size = round_up(length);
-        constexpr uint32_t purgeable = 2, permanent = 0x80; // XNU vm_statistics.h
+        constexpr uint32_t permanent = 0x80; // XNU vm_statistics.h
         if ((flags & permanent) && (flags & purgeable)) return krArgument;
         if ((flags & permanent) && (flags & overwrite) && cache && range_in_guest(address, size) &&
             cache->overlaps(address, size)) {
@@ -660,10 +667,7 @@ class Process {
         reserve(address, size, prot, {}, !(flags & permanent), maximum & 3);
         if (flags & permanent)
             for (auto p = address; p < address + size; p += kPage) pages.at(p).permanent = true;
-        if (flags & purgeable) {
-            auto state = std::make_shared<uint32_t>(0);
-            for (auto p = address; p < address + size; p += kPage) pages.at(p).purgeState = state;
-        }
+        if (flags & purgeable) makePurgeable(address, size);
         return krSuccess;
     }
 
@@ -919,9 +923,15 @@ class Process {
             (file ? a[5] % kPage : a[5])) return {EINVAL_, true};
         if (file && !files.allowed(a[4], false)) return {EBADF_, true};
         if (file && files.device(a[4])) return {ENXIO_, true};
-        if (shared && !file) return {ENOTSUP_, true};
-        bool live = shared && !files.readOnlyMount(a[4]);
-        if (shared && (a[2] & 2) && !files.allowed(a[4], true)) return {EACCES_, true};
+        // XNU kern_mman.c accepts VM tags and allocation flags in the
+        // 32-bit fd for MAP_ANON. ImageIO requests tagged purgeable pages.
+        uint32_t vmFlags = file || uint32_t(a[4]) == UINT32_MAX ? 0 : uint32_t(a[4]);
+        constexpr uint32_t allowed = 0xff000000u | 0x70000 | 4 | purgeable;
+        if (vmFlags & ~allowed) return {EINVAL_, true};
+        // All threads in this task already share its anonymous pages.
+        bool sharedFile = shared && file;
+        bool live = sharedFile && !files.readOnlyMount(a[4]);
+        if (sharedFile && (a[2] & 2) && !files.allowed(a[4], true)) return {EACCES_, true};
         if (live && !memory.supportsSharedFiles()) return {ENOTSUP_, true};
         bool executable = a[2] & 4;
         if (executable && ((a[2] & 2) || !file || !files.readOnlyMount(a[4]) || !memory.canMapGuestCode()))
@@ -974,8 +984,9 @@ class Process {
         }
         if (replaced && machChange({idroid::ipc::kTaskName, base, size}, true) != krSuccess)
             return {EACCES_, true};
-        auto maximum = executable ? 5 : ((shared && !(a[2] & 2)) || resilient) ? 1 : 3;
+        auto maximum = executable ? 5 : ((sharedFile && !(a[2] & 2)) || resilient) ? 1 : 3;
         reserve(base, size, unsigned(a[2]), bytes, true, maximum, std::move(media), std::move(view));
+        if (vmFlags & purgeable) makePurgeable(base, size);
         return {base};
     }
 

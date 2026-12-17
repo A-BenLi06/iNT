@@ -7,5 +7,5 @@ exports:
     symbols: [ _UIApplicationMain, _UIBackgroundTaskInvalid, _UIGraphicsBeginImageContextWithOptions, _UIGraphicsEndImageContext,
                _UIGraphicsGetCurrentContext, _UIGraphicsGetImageFromCurrentImageContext,
                _UIRectFill, _UIImagePNGRepresentation ]
-    objc-classes: [ UIScreen, UIColor, UIViewController, UIWindow, UIImage, UIBezierPath, UIView, UIApplication ]
+    objc-classes: [ UIScreen, UIColor, UIViewController, UIWindow, UIImage, UIImageView, UIBezierPath, UIView, UIApplication ]
 ...

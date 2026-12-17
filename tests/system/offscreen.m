@@ -33,13 +33,19 @@ struct Point { double x, y; };
 - (void)layoutIfNeeded;
 - (CALayer *)layer;
 @end
+@interface NSData : NSObject
++ (instancetype)dataWithContentsOfFile:(NSString *)path;
+- (size_t)length;
+- (const unsigned char *)bytes;
+@end
 @interface UIImage : NSObject
++ (instancetype)imageWithContentsOfFile:(NSString *)path;
++ (instancetype)imageWithData:(NSData *)data;
 - (CGSize)size;
 - (double)scale;
 @end
-@interface NSData : NSObject
-- (size_t)length;
-- (const unsigned char *)bytes;
+@interface UIImageView : UIView
+- (instancetype)initWithImage:(UIImage *)image;
 @end
 extern void UIGraphicsBeginImageContextWithOptions(CGSize, _Bool, double);
 extern void UIGraphicsEndImageContext(void);
@@ -63,6 +69,26 @@ static int hierarchy(void *context) {
     return 0;
 }
 
+static int imageView(void *context) {
+    NSString *path = [NSString stringWithUTF8String:"/Data/page.png"];
+    NSData *data = [NSData dataWithContentsOfFile:path];
+    if (!data.length) return 7;
+    UIImage *file = [UIImage imageWithContentsOfFile:path];
+    UIImage *image = [UIImage imageWithData:data];
+    // Reading the PNG header can succeed even if ImageIO cannot allocate
+    // the decoded pixels. Exercise both lazy providers and the view layer.
+    if (!file || file.size.width != 64 || file.size.height != 64 || file.scale != 1) return 8;
+    if (!image || image.size.width != 64 || image.size.height != 64 || image.scale != 1) return 9;
+    if (!UIImagePNGRepresentation(file).length) return 10;
+    if (!UIImagePNGRepresentation(image).length) return 11;
+    UIImageView *view = [[UIImageView alloc] initWithImage:image];
+    if (!view) return 12;
+    [view layoutIfNeeded];
+    [[view layer] renderInContext:context];
+    [view release];
+    return 0;
+}
+
 int main(int argc, char **argv) {
     @autoreleasepool {
         void *previous = UIGraphicsGetCurrentContext();
@@ -70,6 +96,9 @@ int main(int argc, char **argv) {
         if (!UIGraphicsGetCurrentContext()) return 1;
         if (argc > 1 && argv[1][0] == 'v') {
             if (hierarchy(UIGraphicsGetCurrentContext())) return 6;
+        } else if (argc > 1 && argv[1][0] == 'i') {
+            int result = imageView(UIGraphicsGetCurrentContext());
+            if (result) return result;
         } else if (argc > 1 && argv[1][0] == 't') {
             [[NSString stringWithUTF8String:"中"] drawAtPoint:(struct Point){4, 4} withAttributes:0];
             [[NSString stringWithUTF8String:"文"] drawAtPoint:(struct Point){4, 36} withAttributes:0];

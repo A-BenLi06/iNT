@@ -369,14 +369,23 @@ class Firmware(unittest.TestCase):
                            capture_output=True, timeout=70)
         self.assertEqual((p.returncode, p.stdout, p.stderr), (0, b"system symbol ok\n", b""))
 
-    def offscreen(self, *args):
+    def offscreen(self, *args, home=None):
         p = subprocess.run([HOST, "--sysroot", SYSROOT, "--timeout-ms", "60000",
-                            "--display", "390x844@3", BUILD / "offscreen", *args],
+                            "--display", "390x844@3", *(["--home", home] if home is not None else []),
+                            BUILD / "offscreen", *args],
                            capture_output=True, timeout=70)
         self.assertEqual((p.returncode, p.stderr), (0, b""))
         with Image.open(io.BytesIO(p.stdout), formats=["PNG"]) as image:
             self.assertEqual(image.size, (64, 64))
             return image.convert("RGBA"), p.stdout
+
+    def test_uikit_image(self):
+        expected, page = self.offscreen()
+        with tempfile.TemporaryDirectory() as home:
+            (Path(home) / "page.png").write_bytes(page)
+            actual, png = self.offscreen("image", home=home)
+        self.assertEqual(actual.tobytes(), expected.tobytes())
+        (BUILD / "uikit-image.png").write_bytes(png)
 
     def test_uikit_views(self):
         actual, png = self.offscreen("views")

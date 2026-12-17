@@ -20,6 +20,7 @@ def check(name, args=(), code=0, stdout=b"", stderr=b""):
 if __name__ == "__main__":
     check("hello", ("two words", "中文"), 42, "Hello from ARM64 iOS!\ntwo words\n中文\n".encode())
     check("memory", code=17, stdout=b"AB", stderr=b"ok\n")
+    check("anonshared", stdout=b"anon shared ok\n")
     check("machvm", stdout=b"MVM")
     check("ports", stdout=b"ipc ok\n")
     for fixture in ("rights", "notifications", "machwait", "portset", "mktimer", "portattrs"):
