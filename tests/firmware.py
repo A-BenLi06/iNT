@@ -184,6 +184,27 @@ class Firmware(unittest.TestCase):
             self.assertEqual(source.stat().st_mtime_ns, before.st_mtime_ns)
             self.assertEqual(source.stat().st_file_attributes, before.st_file_attributes)
 
+    def test_button_drag(self):
+        # The original ControlProbe logs timestamps and phases before UIKit
+        # dispatch. Leave the button while pressed: no touchUpInside callback.
+        with tempfile.TemporaryDirectory() as tmp:
+            cli = [sys.executable, ROOT / "tools/ipa.py", "--library", Path(tmp) / "apps"]
+            subprocess.run([*cli, "install", BUILD / "ControlProbe.ipa"], capture_output=True, check=True)
+            p = subprocess.run([*cli, "run", "--uikit", "--sysroot", SYSROOT,
+                                "--display", "360x480", "--frame", Path(tmp) / "swipe.bmp",
+                                "--swipe", "0.333333,0.3125,0.333333,0.9",
+                                "org.ioswine.fixture.controlprobe"], capture_output=True, timeout=190)
+            self.assertEqual((p.returncode, p.stderr), (0, b""), p.stdout)
+            events = p.stdout.splitlines()
+            self.assertEqual(len(events), 6, events)
+            times = []
+            for phase, line in zip((0, 1, 1, 1, 1, 3), events):
+                self.assertTrue(line.startswith(f"ControlProbe: phase={phase} time=".encode()), line)
+                self.assertIn(b"view=UIButton", line)
+                times.append(float(line.split(b"time=")[1].split()[0]))
+            for actual, offset in zip(times, (0, 35, 70, 280, 315, 350)):
+                self.assertAlmostEqual((actual - times[0]) * 1000, offset, delta=.002)
+
     def test_scene_delegate_window(self):
         # ControlProbe owns a custom UIWindow through its scene delegate.
         # Verify real UIKit callbacks as well as the frame after dispatch.
@@ -350,6 +371,12 @@ class Firmware(unittest.TestCase):
                 self.assertEqual(p.returncode, expected, p.stderr)
                 if expected:
                     self.assertIn(b"before the requested frame", p.stderr)
+
+            gesture = ["--swipe", "0.25,0.75,0.75,0.25", "--tap", "0.5,0.5"]
+            p = subprocess.run([*runner, "--frame", path, *gesture, BUILD / "present", "swipe"],
+                               capture_output=True, timeout=20)
+            self.assertEqual((p.returncode, p.stdout, p.stderr), (0, b"", b""))
+            self.assertEqual(path.read_bytes(), data)
             p = subprocess.run([*runner, "--frame", path, *taps, BUILD / "present", "tap"],
                                capture_output=True, timeout=20)
             self.assertEqual(p.returncode, 125)

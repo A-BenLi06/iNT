@@ -16,6 +16,8 @@
 #define IUWP_POINTER_MOVE 2u
 #define IUWP_POINTER_UP 3u
 #define IUWP_POINTER_CANCEL 4u
+// Keep the initial pair and the latest pair from each burst of moves.
+#define IUWP_MOVE_HISTORY 4u
 
 // Coordinates are fractions of the displayed image, with (0,0) at top left.
 // time_ns uses the same monotonic epoch as the guest Mach clock.

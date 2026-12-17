@@ -3,7 +3,6 @@
 #include <stdint.h>
 
 int main(int argc, char **argv) {
-    (void)argv;
     // Little-endian BGRA8. Each row of the second frame has a padding word
     // that must be absent from the tightly packed, top-down bitmap.
     static const uint32_t first[] = {0xff000000, 0xffffffff};
@@ -13,6 +12,29 @@ int main(int argc, char **argv) {
     };
     if (iuwp_submit_frame(first, 2, 1, sizeof first)) return 1;
     if (iuwp_submit_frame(last, 3, 2, sizeof last[0])) return 2;
+
+    if (argc == 2 && argv[1][0] == 's') {
+        IuwpPointer p;
+        if (iuwp_poll_pointer(&p) != 1 || p.phase != IUWP_POINTER_DOWN ||
+            p.x != .25f || p.y != .75f || !p.time_ns) return 26;
+        uint32_t finger = p.id;
+        uint64_t start = p.time_ns;
+        // A partial presentation must not advance to the next tap.
+        for (unsigned i = 0; i < IUWP_MOVE_HISTORY; ++i) {
+            IuwpPointer prev = p;
+            if (iuwp_poll_pointer(&p) != 1 || p.phase != IUWP_POINTER_MOVE || p.id != finger ||
+                p.x <= prev.x || p.y >= prev.y || p.time_ns <= prev.time_ns) return 27;
+            if (iuwp_submit_frame(first, 2, 1, sizeof first)) return 28;
+        }
+        if (iuwp_poll_pointer(&p) != 1 || p.phase != IUWP_POINTER_UP || p.id != finger ||
+            p.x != .75f || p.y != .25f || p.time_ns - start != 350000000 ||
+            iuwp_poll_pointer(&p) != 0) return 29;
+        if (iuwp_submit_frame(first, 2, 1, sizeof first)) return 30;
+        if (iuwp_poll_pointer(&p) != 1 || p.phase != IUWP_POINTER_DOWN || p.x != .5f ||
+            p.time_ns <= start + 350000000 || iuwp_poll_pointer(&p) != 1 ||
+            p.phase != IUWP_POINTER_UP || iuwp_poll_pointer(&p) != 0) return 31;
+        return iuwp_submit_frame(last, 3, 2, sizeof last[0]) ? 32 : 0;
+    }
 
     if (!iuwp_submit_frame(0, 1, 1, 4)) return 3;
     if (!iuwp_submit_frame(last, 0, 2, 16) || !iuwp_submit_frame(last, 3, 0, 16)) return 4;

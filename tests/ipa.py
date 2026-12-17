@@ -48,7 +48,8 @@ class Launcher(unittest.TestCase):
     def test_manual_host_headless(self):
         host = Path("custom build") / "host.exe"
         options = ["--frame", "画面.bmp", "--wait-frames", "1", "--tap", "0.25,0.75",
-                   "--wait-frames", "3", "--tap", "0.75,0.25", "--wait-frames", "2"]
+                   "--swipe", "0.20,0.5,0.80,0.5", "--wait-frames", "3", "--swipe", ".8,.5,.2,.5",
+                   "--tap", "0.75,0.25", "--wait-frames", "2"]
         with mock.patch.object(launcher, "native_machine") as detect:
             code = launcher.main([*self.cli, "--host", str(host), *options, self.identifier])
             detect.assert_not_called()
@@ -62,6 +63,13 @@ class Launcher(unittest.TestCase):
             self.start.assert_called_once_with([HOST, "--bundle-id", self.identifier, "--frame", "out.bmp",
                                                 "--tap", "0.25,0.75", *self.paths])
 
+    def test_swipe_requires_frame(self):
+        with mock.patch("sys.stderr", new_callable=io.StringIO) as errors:
+            result = launcher.main([*self.cli, "--swipe", ".2,.5,.8,.5", self.identifier])
+            self.assertEqual(result, 125)
+            self.assertIn("--swipe requires --frame", errors.getvalue())
+            self.start.assert_not_called()
+
     def test_invalid_frame_wait(self):
         for count in ("0", "-1", "1.5", "4294967296", "1x"):
             with self.subTest(count=count), mock.patch("sys.stderr", new_callable=io.StringIO) as errors:
@@ -72,6 +80,7 @@ class Launcher(unittest.TestCase):
 
     def test_window_conflicts(self):
         for option, value in (("--frame", "out.bmp"), ("--tap", "0.5,0.5"), ("--wait-frames", "1"),
+                              ("--swipe", ".2,.5,.8,.5"),
                               ("--type-text", "example"),
                               ("--key", "copy"), ("--pick-file", "sample.txt")):
             with self.subTest(option=option), mock.patch("sys.stderr", new_callable=io.StringIO) as errors:

@@ -10,6 +10,7 @@
 #include <cstdio>
 #include <fstream>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 #include <utility>
@@ -78,7 +79,11 @@ int wmain(int argc, wchar_t** argv) {
     const wchar_t* runtime = nullptr;
     std::u16string text;
     std::vector<uint32_t> keys;
-    struct FrameStep { iuwp::PointerPosition point; uint32_t wait; };
+    struct FrameStep {
+        iuwp::PointerPosition point;
+        uint32_t wait;
+        std::optional<iuwp::PointerPosition> destination{};
+    };
     std::vector<FrameStep> steps;
     uint64_t instructions = 0;
     uint32_t timeout = 0;
@@ -122,18 +127,25 @@ int wmain(int argc, wchar_t** argv) {
             first += 2;
             continue;
         }
-        if (arg == L"--tap" && first + 1 < argc) {
-            wchar_t* end = nullptr;
-            const auto input = argv[first + 1];
-            auto x = std::wcstof(input, &end);
-            const auto second = end != input && *end == L',' ? end + 1 : nullptr;
-            auto y = second ? std::wcstof(second, &end) : -1.f;
-            if (end == second || *end ||
-                !(x >= 0 && x < 1 && y >= 0 && y < 1)) {
-                std::fprintf(stderr, "expected --tap X,Y with image fractions in [0,1)\n");
+        if (arg == L"--tap" || arg == L"--swipe") {
+            bool swipe = arg == L"--swipe";
+            const wchar_t* input = first + 1 < argc ? argv[first + 1] : L"";
+            auto coordinate = [&](float& value, wchar_t delimiter) {
+                wchar_t* end = nullptr;
+                value = std::wcstof(input, &end);
+                if (end == input || *end != delimiter || !(value >= 0 && value < 1)) return false;
+                input = end + (delimiter != 0);
+                return true;
+            };
+            iuwp::PointerPosition from{}, to{};
+            if (!coordinate(from.x, L',') || !coordinate(from.y, swipe ? L',' : 0) ||
+                (swipe && (!coordinate(to.x, L',') || !coordinate(to.y, 0) ||
+                           (from.x == to.x && from.y == to.y)))) {
+                std::fprintf(stderr, "expected %s with image fractions in [0,1)\n",
+                             swipe ? "--swipe X1,Y1,X2,Y2" : "--tap X,Y");
                 return 125;
             }
-            steps.push_back({{x, y}, 0});
+            steps.push_back({from, 0, swipe ? std::optional{to} : std::nullopt});
             first += 2;
             continue;
         }
@@ -226,7 +238,7 @@ int wmain(int argc, wchar_t** argv) {
         else cache = argv[first++];
     }
     if (window && (framePath || !steps.empty())) {
-        std::fprintf(stderr, "--window cannot be used with --frame, --tap or --wait-frames\n");
+        std::fprintf(stderr, "--window cannot be used with --frame, --tap, --swipe or --wait-frames\n");
         return 125;
     }
     if (!text.empty() && (!runtime || !framePath)) {
@@ -243,7 +255,7 @@ int wmain(int argc, wchar_t** argv) {
         return 125;
     }
     if (argc <= first || (framePath && !display.available()) || (!steps.empty() && !framePath)) {
-        std::fprintf(stderr, "usage: iuwp [--trace] [--timeout-ms N] [--instruction-limit N] [--window] [--display WIDTHxHEIGHT[@SCALE] [--frame FILE.bmp [--tap X,Y | --wait-frames N]... [--type-text TEXT] [--key ACTION]... [--pick-file FILE | --cancel-picker]]] [--guest-env NAME=VALUE]... [--bundle-id ID] [--sysroot <dir>] [--uikit-runtime <dir>] [--dyld <MH_DYLINKER>] [--cache <dyld_shared_cache>] [--home <dir>] <ARM64 Mach-O> [args...]\n");
+        std::fprintf(stderr, "usage: iuwp [--trace] [--timeout-ms N] [--instruction-limit N] [--window] [--display WIDTHxHEIGHT[@SCALE] [--frame FILE.bmp [--tap X,Y | --swipe X1,Y1,X2,Y2 | --wait-frames N]... [--type-text TEXT] [--key ACTION]... [--pick-file FILE | --cancel-picker]]] [--guest-env NAME=VALUE]... [--bundle-id ID] [--sysroot <dir>] [--uikit-runtime <dir>] [--dyld <MH_DYLINKER>] [--cache <dyld_shared_cache>] [--home <dir>] <ARM64 Mach-O> [args...]\n");
         return 125;
     }
     try {
@@ -286,7 +298,8 @@ int wmain(int argc, wchar_t** argv) {
         }
         bool done = false;
         // A standalone guest may consume a single tap and exit without redrawing.
-        const bool requireFinalFrame = runtime || steps.size() > 1 || (!steps.empty() && steps.front().wait);
+        const bool requireFinalFrame = runtime || steps.size() > 1 ||
+            (!steps.empty() && (steps.front().wait || steps.front().destination));
         if (framePath) {
             auto queue = std::make_shared<iuwp::PointerQueue>();
             paths.present = [framePath, queue, &steps, next = size_t{0}, text = std::move(text), keys = std::move(keys),
@@ -300,9 +313,12 @@ int wmain(int argc, wchar_t** argv) {
                         if (!--step.wait) ++next;
                         return;
                     }
-                    // A tap may push a controller or change the active tab.
-                    // Wait for its next rendered frame before hitting the next target.
                     ++next;
+                    if (step.destination) {
+                        if (!queue->swipe(step.point, *step.destination))
+                            throw std::runtime_error("cannot enqueue swipe");
+                        return;
+                    }
                     queue->push(IUWP_POINTER_DOWN, 1, step.point);
                     queue->push(IUWP_POINTER_UP, 1, step.point);
                 } else if (!text.empty()) {

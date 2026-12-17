@@ -99,6 +99,20 @@ class Runtime(unittest.TestCase):
             self.assertEqual(p.returncode, 125)
             self.assertIn(b"--window", p.stderr)
 
+    def test_swipe_arguments(self):
+        for value in ("0,0,1,0", "0,-.1,.1,.5", "0,0,nan,.5", "0,0,.1,inf", "0,0,,.5",
+                      "0,0,.1", "0,0,.1,.5,0", ".5,.5,.5,.5", ""):
+            with self.subTest(value=value):
+                p = subprocess.run([HOST, "--swipe", value, BUILD / "hello"],
+                                   capture_output=True, timeout=5)
+                self.assertEqual(p.returncode, 125)
+                self.assertIn(b"expected --swipe", p.stderr)
+        for flags in ([], ["--window"]):
+            p = subprocess.run([HOST, *flags, "--swipe", "0,.5,.8,.5", BUILD / "hello"],
+                               capture_output=True, timeout=5)
+            self.assertEqual(p.returncode, 125)
+            self.assertIn(b"--frame", p.stderr)
+
     def test_frame_wait_arguments(self):
         for value in ("0", "-1", "4294967296", "1.5", "1x", "+2", " 1"):
             with self.subTest(value=value):

@@ -35,6 +35,12 @@ class PointerQueue {
     std::array<PendingInput, capacity> events{};
     size_t head = 0, count = 0;
     std::optional<IuwpPointer> active;
+    uint64_t lastPointerTime = 0;
+
+    static uint64_t timestamp() {
+        using namespace std::chrono;
+        return duration_cast<nanoseconds>(steady_clock::now().time_since_epoch()).count();
+    }
 
     PendingInput& append() {
         return events[(head + count++) % capacity];
@@ -60,8 +66,8 @@ public:
         return active->id;
     }
 
-    bool push(uint32_t phase, uint32_t id, PointerPosition position = {}) {
-        std::lock_guard lock(mutex);
+private:
+    bool pushAt(uint32_t phase, uint32_t id, PointerPosition position, uint64_t time) {
         // Reserve a slot for UP or CANCEL from the moment DOWN is accepted.
         // Under backpressure skip whole new gestures, never orphan a contact.
         if (phase == IUWP_POINTER_DOWN) {
@@ -71,21 +77,54 @@ public:
             if (phase == IUWP_POINTER_CANCEL) position = {active->x, active->y};
             else if (phase != IUWP_POINTER_MOVE && phase != IUWP_POINTER_UP) return false;
         }
-        using namespace std::chrono;
-        auto now = duration_cast<nanoseconds>(steady_clock::now().time_since_epoch()).count();
-        IuwpPointer event{phase, id, position.x, position.y, uint64_t(now)};
+        lastPointerTime = std::max(time, lastPointerTime + 1);
+        IuwpPointer event{phase, id, position.x, position.y, lastPointerTime};
         if (phase == IUWP_POINTER_UP || phase == IUWP_POINTER_CANCEL) active.reset();
         else active = event;
-        if (phase == IUWP_POINTER_MOVE && count) {
-            auto& last = events[(head + count - 1) % events.size()].pointer;
-            if (last.phase == IUWP_POINTER_MOVE) {
-                last = event;
+        if (phase == IUWP_POINTER_MOVE) {
+            // ioswine touch.c keeps the first pair for the pan threshold
+            // and the last pair for velocity. Never compact across a key.
+            auto prior = [&](size_t back) -> IuwpPointer& {
+                return events[(head + count - back) % capacity].pointer;
+            };
+            size_t moves = 0;
+            while (moves < count && moves < IUWP_MOVE_HISTORY && prior(moves + 1).phase == phase &&
+                   prior(moves + 1).id == id) ++moves;
+            if (moves == IUWP_MOVE_HISTORY) {
+                prior(2) = prior(1);
+                prior(1) = event;
                 return true;
             }
-            if (count + 2 > events.size()) return true;
+            if (count + 2 > capacity) {
+                if (moves) prior(1) = event;
+                return true;
+            }
         }
         append().pointer = event;
         return true;
+    }
+
+public:
+    bool push(uint32_t phase, uint32_t id, PointerPosition position = {}) {
+        std::lock_guard lock(mutex);
+        return pushAt(phase, id, position, timestamp());
+    }
+
+    // Replay a complete, already sampled 350 ms gesture. Capture scripts
+    // start it only on an empty queue. A slow render cannot stretch it.
+    bool swipe(PointerPosition from, PointerPosition to) {
+        std::lock_guard lock(mutex);
+        if (active || count) return false;
+        constexpr uint64_t ms = 1'000'000, duration = 350 * ms;
+        auto now = timestamp();
+        auto start = std::max(lastPointerTime + 1, now > duration ? now - duration : uint64_t{1});
+        pushAt(IUWP_POINTER_DOWN, 1, from, start);
+        for (unsigned i = 1; i < 10; ++i) {
+            auto f = i / 10.f;
+            pushAt(IUWP_POINTER_MOVE, 1, {from.x + (to.x - from.x) * f,
+                   from.y + (to.y - from.y) * f}, start + i * duration / 10);
+        }
+        return pushAt(IUWP_POINTER_UP, 1, to, start + duration);
     }
 
     bool pushKey(uint32_t key, std::u16string_view text = {}, ClipboardAction clipboard = {}) {

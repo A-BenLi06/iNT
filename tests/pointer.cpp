@@ -37,15 +37,43 @@ int main() {
     CHECK(q.push(IUWP_POINTER_DOWN, 1, *origin));
     CHECK(!q.push(IUWP_POINTER_DOWN, 2, *origin));
     CHECK(!q.push(IUWP_POINTER_CANCEL, 2) && q.contact() == 1);
-    for (unsigned i = 0; i < 1000; ++i) CHECK(q.push(IUWP_POINTER_MOVE, 1, *origin));
-    CHECK(q.push(IUWP_POINTER_MOVE, 1, *point));
+    for (unsigned i = 1; i <= 1000; ++i)
+        CHECK(q.push(IUWP_POINTER_MOVE, 1, {i / 1000.f, .5f}));
     CHECK(q.push(IUWP_POINTER_UP, 1, *edge));
     CHECK(!q.contact() && !q.push(IUWP_POINTER_CANCEL, 1));
-    auto down = q.poll(), move = q.poll(), up = q.poll();
+    auto down = q.poll();
     CHECK(down && down->phase == IUWP_POINTER_DOWN && down->id == 1);
-    CHECK(move && move->phase == IUWP_POINTER_MOVE && move->x == point->x && move->y == point->y);
+    auto previous = down->time_ns;
+    for (unsigned i : {1, 2, 999, 1000}) {
+        auto move = q.poll();
+        CHECK(move && move->phase == IUWP_POINTER_MOVE && move->id == 1);
+        CHECK(move->x == i / 1000.f && move->y == .5f && move->time_ns > previous);
+        previous = move->time_ns;
+    }
+    auto up = q.poll();
     CHECK(up && up->phase == IUWP_POINTER_UP && up->x == 0 && up->y == 1);
-    CHECK(down->time_ns <= move->time_ns && move->time_ns <= up->time_ns && !q.poll());
+    CHECK(previous < up->time_ns && !q.poll());
+
+    // Scripted gestures use the same history and never interleave with
+    // an existing contact. Check timestamps even with no rendering delay.
+    CHECK(q.swipe({0, 1}, {1, 0}) && !q.swipe(*origin, *point));
+    down = q.poll();
+    CHECK(down && down->time_ns > up->time_ns && down->phase == IUWP_POINTER_DOWN);
+    previous = down->time_ns;
+    float x = 0;
+    for (int i = 0; i < 4; ++i) {
+        auto move = q.poll();
+        CHECK(move && move->phase == IUWP_POINTER_MOVE && move->id == down->id);
+        CHECK(move->x > x && move->x < 1 && move->y == 1 - move->x && move->time_ns > previous);
+        previous = move->time_ns;
+        x = move->x;
+    }
+    up = q.poll();
+    CHECK(up && up->phase == IUWP_POINTER_UP && up->x == 1 && up->y == 0);
+    CHECK(up->time_ns - down->time_ns == 350000000 && previous < up->time_ns && !q.poll());
+    CHECK(q.push(IUWP_POINTER_DOWN, 2, *point) && q.poll()->time_ns > up->time_ns);
+    CHECK(!q.swipe(*origin, *point));
+    CHECK(q.push(IUWP_POINTER_CANCEL, 2) && q.poll()->phase == IUWP_POINTER_CANCEL);
 
     // Fill the queue with complete taps. Free just enough space for another
     // press and its cancellation, then move before the consumer catches up.

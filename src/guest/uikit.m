@@ -63,6 +63,8 @@ static void tick(CFRunLoopTimerRef timer, void *context) {
     // touch.m retains the original window from DOWN through UP or CANCEL.
     static UIWindow *contact;
     static _Bool moved;
+    static IuwpInput event;
+    static _Bool pending;
     static double nextRefresh;
     @autoreleasepool {
         UIWindow *window = contact ? contact : iuwp_key_window();
@@ -72,11 +74,10 @@ static void tick(CFRunLoopTimerRef timer, void *context) {
         }
         // A visible scene can draw before any window becomes key. Leave
         // input queued until the scene has a target for it.
-        // Give UIKit a run-loop turn between samples. Some controls commit
-        // their action after sendEvent: returns, when the transaction closes.
-        IuwpInput event;
-        int status = window ? iuwp_poll_input(&event) : 0;
+        // Keep DOWN, UP and keyboard events on separate run-loop turns.
+        int status = window ? (pending ? 1 : iuwp_poll_input(&event)) : 0;
         if (status > 0) {
+            pending = 0;
             if (event.key) {
                 if (!iuwp_deliver_key(contact ? iuwp_key_window() : window, &event))
                     TRACE("input ignored");
@@ -84,7 +85,27 @@ static void tick(CFRunLoopTimerRef timer, void *context) {
                 return;
             }
             if (event.pointer.phase == IUWP_POINTER_DOWN) moved = 0;
-            if (event.pointer.phase == IUWP_POINTER_MOVE) moved = 1;
+            if (event.pointer.phase == IUWP_POINTER_MOVE) {
+                // Like ioswine touch.c, dispatch the queued history together.
+                // A slow bitmap capture between the first two moves can turn
+                // a pan into a long press. Keep the first non-move for later.
+                moved = 1;
+                uint32_t finger = event.pointer.id;
+                for (unsigned i = 0; i < IUWP_MOVE_HISTORY; ++i) {
+                    if (iuwp_deliver_pointer(window, &event.pointer)) {
+                        contact = 0;
+                        TRACE("move delivery failed");
+                        return;
+                    }
+                    needsFrame = 1;
+                    if (i + 1 == IUWP_MOVE_HISTORY || iuwp_poll_input(&event) <= 0) break;
+                    if (event.key || event.pointer.phase != IUWP_POINTER_MOVE || event.pointer.id != finger) {
+                        pending = 1;
+                        break;
+                    }
+                }
+                return;
+            }
             void *candidate = !moved && event.pointer.phase == IUWP_POINTER_UP
                 ? iuwp_selection_candidate(iuwp_touched_view()) : 0;
             if (iuwp_deliver_pointer(window, &event.pointer)) {

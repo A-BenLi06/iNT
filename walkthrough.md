@@ -528,3 +528,11 @@ Windows x64 上新版宿主和原始 IPA 验证通过。独立运行设置回归
 读取快捷方式参数经实际 IPA 启动器解析，验证选中正确的安装、窗口模式和阅读选项。前两次临时检查脚本分别没有正确指定桌面、日志重定向，均按 PID 关闭自己的窗口。修正 CreateProcessW 的 STARTUPINFOW 布局后，在独立 Win32 桌面启动相同命令并加 trace，确认进程对应的 Aidoku 窗口、48.2 秒后首帧提交，发送 WM_CLOSE 后退出码 0。README 命令另做透传检查。
 
 对照 ioswine 6abc931 的 ca_layer_capture.c，临时构建通过 Objective-C 元数据读取 _SwiftUIProxyImage 内的弱引用，不写死偏移。独立客体把绿色 CGImage 交给系统代理，原始与实验路径抓取的 BMP 哈希相同。真实阅读器列表可以显示 64×64 的样本封面，详情页连续七次观测到的都是 200×300 占位图。未证实 SwiftUI 状态更新延迟的原因。额外替换图层内容没有改善，因此不并入运行时。
+
+## 2026-12-18 03:01:52 UTC+08:00
+
+把 ioswine touch.c 的移动历史压缩和同一手指连续移动批处理移到桌面宿主和 UIKit 桥。保留移动起始和结束各两次采样，给按下、结束、按键留各自的主循环。脚本新增 --swipe X1,Y1,X2,Y2，按 ioswine 的 AidokuLocal 实验重放 350 毫秒直线手势，经过与实际鼠标相同的队列。支持混合点按和等待帧。测试跨队列边界、抬起预留、时间单调、错误参数和提前退出。
+
+PowerShell 7 重建双架构宿主与应用库，97 项常规 Python 测试通过，Win32 私有剪贴板站不可用（183）跳过。x64 五例离线包校验及执行通过，ARM64 只验 PE。iOS 27.3 固件 37 项通过。未改动的 ioswine ControlProbe 收到 UIButton 按下、四次移动和抬起，时间差为 0、35、70、280、315、350 毫秒，拖到按钮外没有触发点击。
+
+真实 Aidoku 阅读器和独立 UIScrollView 都在拖动后抛异常。滚动代理实测偏移从 720 变成 506，Objective-C 诊断捕获 Failed to create work interval，两个程序都调用了未实现的 work_interval_ctl(499) CREATE2，接着补调度兼容。
