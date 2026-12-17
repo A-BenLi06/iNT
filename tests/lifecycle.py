@@ -7,11 +7,14 @@ from contextlib import contextmanager
 import msvcrt
 import os
 from pathlib import Path
+import struct
 import subprocess
 import tempfile
 import time
 import unittest
 import uuid
+
+from PIL import Image
 
 from ipa import BUILD, HOST, launcher
 
@@ -41,8 +44,22 @@ user.EnumDesktopWindows.argtypes = [wt.HDESK, enum_proc, wt.LPARAM]
 user.GetWindowThreadProcessId.argtypes = [wt.HWND, ct.POINTER(wt.DWORD)]
 user.GetClassNameW.argtypes = [wt.HWND, wt.LPWSTR, ct.c_int]
 user.GetClientRect.argtypes = [wt.HWND, ct.POINTER(wt.RECT)]
+user.GetWindowRect.argtypes = [wt.HWND, ct.POINTER(wt.RECT)]
+user.SetWindowPos.argtypes = [wt.HWND, wt.HWND, ct.c_int, ct.c_int, ct.c_int, ct.c_int, wt.UINT]
 user.IsIconic.argtypes = [wt.HWND]
 user.PostMessageW.argtypes = [wt.HWND, wt.UINT, wt.WPARAM, wt.LPARAM]
+user.PrintWindow.argtypes = [wt.HWND, wt.HDC, wt.UINT]
+user.SetThreadDpiAwarenessContext.argtypes = [wt.HANDLE]
+user.SetThreadDpiAwarenessContext.restype = wt.HANDLE
+gdi = ct.WinDLL("gdi32", use_last_error=True)
+gdi.CreateCompatibleDC.argtypes = [wt.HDC]
+gdi.CreateCompatibleDC.restype = wt.HDC
+gdi.CreateDIBSection.argtypes = [wt.HDC, wt.LPVOID, wt.UINT, ct.POINTER(wt.LPVOID), wt.HANDLE, wt.DWORD]
+gdi.CreateDIBSection.restype = wt.HBITMAP
+gdi.SelectObject.argtypes = [wt.HDC, wt.HGDIOBJ]
+gdi.SelectObject.restype = wt.HGDIOBJ
+gdi.DeleteObject.argtypes = [wt.HGDIOBJ]
+gdi.DeleteDC.argtypes = [wt.HDC]
 
 
 def spawn(command, desktop_name, output, errors):
@@ -112,11 +129,46 @@ class Window:
         if not user.PostMessageW(self.hwnd, message, wparam, lparam):
             raise ct.WinError(ct.get_last_error())
 
-    def point(self, x, y):
+    def client_size(self):
         rect = wt.RECT()
-        if not user.GetClientRect(self.hwnd, ct.byref(rect)) or not rect.right or not rect.bottom:
+        if not self.owns(self.hwnd) or not user.GetClientRect(self.hwnd, ct.byref(rect)):
+            raise AssertionError("lost the test window")
+        if not rect.right or not rect.bottom:
             raise AssertionError("missing client area")
-        return (int(y * rect.bottom) << 16) | int(x * rect.right)
+        return rect.right, rect.bottom
+
+    def client_image(self):
+        """Ask only the test window to paint its entire client area, including letterboxing."""
+        width, height = self.client_size()
+        # A top-down, 32-bit BI_RGB DIB needs no palette or row padding.
+        header = struct.pack("<IiiHH6I", 40, width, -height, 1, 32, 0, 0, 0, 0, 0, 0)
+        pixels = wt.LPVOID()
+        dc = gdi.CreateCompatibleDC(None)
+        if not dc:
+            raise ct.WinError(ct.get_last_error())
+        bitmap = old = None
+        try:
+            bitmap = gdi.CreateDIBSection(dc, header, 0, ct.byref(pixels), None, 0)
+            if not bitmap or not pixels:
+                raise ct.WinError(ct.get_last_error())
+            old = gdi.SelectObject(dc, bitmap)
+            # PW_RENDERFULLCONTENT avoids an all-black result on an inactive desktop.
+            flags = 1 | 2  # PW_CLIENTONLY | PW_RENDERFULLCONTENT
+            if not old or not self.owns(self.hwnd) or not user.PrintWindow(self.hwnd, dc, flags):
+                raise AssertionError("cannot print the test window")
+            gdi.GdiFlush()
+            raw = ct.string_at(pixels, width * height * 4)
+            return Image.frombytes("RGB", (width, height), raw, "raw", "BGRX")
+        finally:
+            if old:
+                gdi.SelectObject(dc, old)
+            if bitmap:
+                gdi.DeleteObject(bitmap)
+            gdi.DeleteDC(dc)
+
+    def point(self, x, y):
+        width, height = self.client_size()
+        return (int(y * height) << 16) | int(x * width)
 
     def click(self, x=0.5, y=0.5):
         point = self.point(x, y)
@@ -151,7 +203,12 @@ def desktop_window(command, folder):
     if not desktop:
         raise ct.WinError(ct.get_last_error())
     output, errors = folder / "stdout.log", folder / "stderr.log"
+    # Use the host's per-monitor awareness so input coordinates and printed
+    # pixels both use physical client units on a scaled display.
+    previous_dpi = user.SetThreadDpiAwarenessContext(-4)  # PER_MONITOR_AWARE_V2
     try:
+        if not previous_dpi:
+            raise ct.WinError(ct.get_last_error())
         process = spawn(command, name, output, errors)
         try:
             with errors.open("rb") as trace:
@@ -168,6 +225,8 @@ def desktop_window(command, folder):
                 _winapi.WaitForSingleObject(process.handle, 10000)
             _winapi.CloseHandle(process.handle)
     finally:
+        if previous_dpi:
+            user.SetThreadDpiAwarenessContext(previous_dpi)
         user.CloseDesktop(desktop)
 
 
@@ -186,6 +245,33 @@ class Lifecycle(unittest.TestCase):
         cmd = [args.host, "--window", "--trace", "--bundle-id", identifier, "--display", display,
                "--sysroot", args.sysroot, "--home", data, "--uikit-runtime", runtime, bundle / record["executable"]]
         return root, data, cmd
+
+    def test_print_client(self):
+        root, _, cmd = self.installed("TapLamp", "320x480")
+        with desktop_window(cmd, root) as app:
+            app.marker(b"frame submitted")
+            # Match the guest's height and leave exactly 80 pixels on each
+            # side. Measure any DPI-dependent non-client borders separately.
+            frame = wt.RECT()
+            width, height = app.client_size()
+            self.assertTrue(user.GetWindowRect(app.hwnd, ct.byref(frame)))
+            flags = 0x16  # SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE
+            self.assertTrue(user.SetWindowPos(app.hwnd, None, 0, 0, 480 + frame.right - frame.left - width,
+                                              480 + frame.bottom - frame.top - height, flags))
+            app.wait(lambda: app.client_size() == (480, 480), "resize", 10)
+
+            def check_lamp(color):
+                app.wait(lambda: app.client_image().getpixel((120, 120)) == color, "lamp color", 10)
+                self.assertEqual(app.client_image().getbbox(), (80, 0, 400, 480))
+
+            check_lamp((0, 0, 255))
+            app.click(.05, .4)  # The black margin must not trigger the lamp.
+            app.click(.5, .4)
+            app.marker(b"frame submitted")
+            check_lamp((255, 255, 0))
+            output = app.close()
+        self.assertEqual(output.count("touchUpInside"), 1)
+        self.assertIn("TapLamp: touchUpInside -> ON", output)
 
     def test_window_typing(self):
         root, _, cmd = self.installed("EditProbe", "360x780")

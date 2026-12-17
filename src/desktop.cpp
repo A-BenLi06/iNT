@@ -74,15 +74,13 @@ struct Desktop {
         return {x, y, x + w, y + h};
     }
 
-    void paint() {
-        PAINTSTRUCT ps{};
-        HDC dc = BeginPaint(window, &ps);
+    void drawClient(HDC dc, const RECT& area) const {
         if (image.bgra.empty()) {
             // A cold dyld launch can take several seconds. Keep the client
             // responsive and show activity until the first guest frame.
             RECT client{};
             GetClientRect(window, &client);
-            FillRect(dc, &ps.rcPaint, GetSysColorBrush(COLOR_WINDOW));
+            FillRect(dc, &area, GetSysColorBrush(COLOR_WINDOW));
             auto dpi = GetDpiForWindow(window);
             LONG width = std::min(client.right / 2, LONG(MulDiv(160, dpi, USER_DEFAULT_SCREEN_DPI)));
             LONG height = MulDiv(3, dpi, USER_DEFAULT_SCREEN_DPI);
@@ -93,7 +91,6 @@ struct Desktop {
             track.left += MulDiv(width * 3 / 4, std::min(phase, 2000 - phase), 1000);
             track.right = track.left + width / 4;
             FillRect(dc, &track, GetSysColorBrush(COLOR_HIGHLIGHT));
-            EndPaint(window, &ps);
             return;
         }
         auto r = viewport();
@@ -113,8 +110,26 @@ struct Desktop {
                           &info, DIB_RGB_COLORS, SRCCOPY);
             ExcludeClipRect(dc, r.left, r.top, r.right, r.bottom);
         }
-        FillRect(dc, &ps.rcPaint, static_cast<HBRUSH>(GetStockObject(BLACK_BRUSH)));
+        FillRect(dc, &area, static_cast<HBRUSH>(GetStockObject(BLACK_BRUSH)));
+    }
+
+    void paint() {
+        PAINTSTRUCT ps{};
+        HDC dc = BeginPaint(window, &ps);
+        if (dc) drawClient(dc, ps.rcPaint);
         EndPaint(window, &ps);
+    }
+
+    void printClient(HDC dc) const {
+        // Keep the caller's clip region, brush origin and stretch mode intact.
+        // Printing a complete snapshot must not validate a pending WM_PAINT.
+        RECT client{};
+        if (!dc || !GetClientRect(window, &client)) return;
+        int saved = SaveDC(dc);
+        if (saved) {
+            drawClient(dc, client);
+            RestoreDC(dc, saved);
+        }
     }
 
     void cancelContact() {
@@ -234,6 +249,10 @@ struct Desktop {
                 if (self->image.bgra.empty()) InvalidateRect(hwnd, nullptr, FALSE);
                 return 0;
             case WM_PAINT: self->paint(); return 0;
+            case WM_PRINTCLIENT:
+                if (!(l & PRF_CHECKVISIBLE) || IsWindowVisible(hwnd))
+                    self->printClient(reinterpret_cast<HDC>(w));
+                return 0;
             case WM_KEYDOWN:
                 if (self->shortcut(w, l)) return 0;
                 break;

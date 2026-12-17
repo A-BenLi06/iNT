@@ -789,3 +789,8 @@ PowerShell 7 下 ./build.ps1 -Test -Arm64 -Library 成功。常规 Python 测试
 
 - 直接沿用 ioswine 的 DialogProbe、ModalProbe（6abc931e），校验 main.m、Info.plist 哈希，沿用 TapLamp 共享声明与导入桩。保留应用原有的动作、颜色和转场计时，避免专门为运行库重写探针。
 - Windows x64 上已构建八个 IPA。用本机 iOS 27.3 用户态实测，原版弹窗缺少底色，模态页会跳到终点。将两者作为后续渲染修复的基线。
+
+## 2026-12-18 07:55:20 UTC+08:00
+
+- Win32 的 WM_PAINT 与 WM_PRINTCLIENT 共享客户区绘制路径，输出完整窗口时保护调用方的 DC 状态。独立桌面测试按 PID 和窗口类定位测试窗口，使用 PrintWindow 读取本进程启动的客户区，避免依赖前台屏幕。
+- Windows x64 实测三项窗口回归通过。把 TapLamp 客户区从 320×480 改到 480×480，确认左右各 80 像素黑边，点黑边无效，点中间只触发一次切换。系统缩放为 100%，高 DPI 尚待实机验证。
