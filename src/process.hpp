@@ -118,7 +118,7 @@ class Process {
         return maxMapped - (mediaPages - replaced) * kPage;
     }
     uint64_t privateAvailable(size_t replaced = 0) const {
-        return maxMapped - (pages.size() - cachePages - mediaPages - replaced) * kPage;
+        return ports.kernel.memorySize - (pages.size() - cachePages - mediaPages - replaced) * kPage;
     }
     // dyld changes permissions for entire cache segments during dlopen.
     // Keep overrides private to this process, outside the resident page set.
@@ -961,12 +961,15 @@ public:
         cache = image.cache;
         loadDynamicRegion(paths);
         ports.kernel = {image.allImages, bool(image.auth), ports.selfPid};
+        // A system application holds framework resources while allocating
+        // its own arenas. Keep the per-image and per-request limits separate.
+        if (image.viaDyld && cache) ports.kernel.memorySize = 1ull << 30;
         ports.setDisplay(paths.display, paths.bundleIdentifier, paths.present, paths.pollPointer, paths.pollInput,
                          paths.pickDocument);
         for (auto address : {kCommpage, kCommpageRo}) {
             if (cache && cache->overlaps(address, kPage))
                 throw std::runtime_error("shared cache overlaps commpage");
-            auto data = idroid::commpage::page(address == kCommpage, maxMapped,
+            auto data = idroid::commpage::page(address == kCommpage, ports.kernel.memorySize,
                                                 bool(image.auth), memory.hasThreadPointer());
             if (address == kCommpage) sysctls.configure(data, bool(image.auth));
             reserve(address, kPage, 1, data, false);

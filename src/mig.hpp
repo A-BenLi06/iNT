@@ -201,6 +201,7 @@ public:
     // The iOS mobile account inside the guest. No Windows privileges are
     // inferred from these virtual credentials.
     uint32_t uid = 501, gid = 501, pid = 0;
+    uint64_t memorySize = maxMapped;
     KernelMessages() = default;
     KernelMessages(Image::Code images, bool pac, uint32_t process)
         : allImages(images), arm64e(pac), pid(process) {}
@@ -397,9 +398,9 @@ public:
         if (m.id == MIG_host_info && m.remote == kHostName && flavor == 1) {
             // HOST_BASIC_INFO reflects the same virtual CPU and budget as commpage.
             auto count = std::min(capacity, 12u);
-            uint32_t info[] = {count, 1, 1, uint32_t(maxMapped), idroid::macho::kCpuTypeArm64,
+            uint32_t info[] = {count, 1, 1, uint32_t(memorySize), idroid::macho::kCpuTypeArm64,
                                arm64e ? ioswine::CPU_SUBTYPE_ARM64E : ioswine::CPU_SUBTYPE_ARM64_ALL,
-                               0, 1, 1, 1, 1, uint32_t(maxMapped), uint32_t(maxMapped >> 32)};
+                               0, 1, 1, 1, 1, uint32_t(memorySize), uint32_t(memorySize >> 32)};
             return response(m, 0, std::span(info).first(1 + count));
         }
         if (m.id == MIG_host_info && m.remote == kHostName && flavor == 5) {

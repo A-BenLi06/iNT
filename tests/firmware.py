@@ -496,6 +496,10 @@ class Firmware(unittest.TestCase):
                            capture_output=True, timeout=20)
         self.assertEqual((p.returncode, p.stdout, p.stderr), (0, "STRASSE 你好\n".encode(), b""))
 
+    def test_system_arenas(self):
+        p = subprocess.run([HOST, "--sysroot", SYSROOT, BUILD / "arenas"], capture_output=True, timeout=30)
+        self.assertEqual((p.returncode, p.stdout, p.stderr), (0, b"", b""))
+
     def test_system_libraries(self):
         runner = [HOST, "--sysroot", SYSROOT]
         p = subprocess.run([*runner, BUILD / "system"], capture_output=True, timeout=15)
