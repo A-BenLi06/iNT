@@ -4,6 +4,7 @@
 #include "runloop.h"
 
 extern int iuwp_present_windows(void);
+extern void *iuwp_key_window(void);
 extern int iuwp_deliver_pointer(void *, const IuwpPointer *);
 extern char *getenv(const char *);
 extern int strcmp(const char *, const char *);
@@ -13,31 +14,13 @@ extern id const UIApplicationDidBecomeActiveNotification;
 __attribute__((objc_root_class))
 @interface NSObject
 + (Class)class;
-- (_Bool)respondsToSelector:(SEL)selector;
 @end
 @interface NSNotificationCenter : NSObject
 + (instancetype)defaultCenter;
 - (void)addObserver:(id)observer selector:(SEL)method name:(id)name object:(id)sender;
 @end
-@interface NSArray : NSObject
-- (unsigned long)count;
-- (id)objectAtIndex:(unsigned long)index;
-@end
-@interface NSSet : NSObject
-- (NSArray *)allObjects;
-@end
-@interface UIWindow : NSObject
-- (_Bool)isKeyWindow;
-- (_Bool)isHidden;
-- (double)alpha;
-@end
-@interface UIWindowScene : NSObject
-- (NSArray *)windows;
-@end
+@class UIWindow;
 @interface UIApplication : NSObject
-+ (instancetype)sharedApplication;
-- (NSSet *)connectedScenes;
-- (NSArray *)windows;
 @end
 
 // Opt in through the application's principal class, leaving UIKit unchanged.
@@ -50,49 +33,29 @@ __attribute__((objc_root_class))
 static _Bool trace, needsFrame;
 #define TRACE(s) do { if (trace) write(2, "iUWPUIKit " s "\n", sizeof("iUWPUIKit " s)); } while (0)
 
-static UIWindow *keyWindow(NSArray *windows) {
-    unsigned long count = [windows count];
-    for (unsigned long i = 0; i < count; ++i) {
-        UIWindow *window = [windows objectAtIndex:i];
-        if ([window isKeyWindow] && ![window isHidden] && [window alpha] > 0) return window;
-    }
-    return 0;
-}
-
-static UIWindow *inputWindow(void) {
-    UIApplication *app = [UIApplication sharedApplication];
-    NSArray *scenes = [[app connectedScenes] allObjects];
-    unsigned long count = [scenes count];
-    for (unsigned long i = 0; i < count; ++i) {
-        UIWindowScene *scene = [scenes objectAtIndex:i];
-        if (![scene respondsToSelector:@selector(windows)]) continue;
-        UIWindow *window = keyWindow([scene windows]);
-        if (window) return window;
-    }
-    return keyWindow([app windows]);
-}
-
 static void tick(CFRunLoopTimerRef timer, void *context) {
     // touch.m retains the original window from DOWN through UP or CANCEL.
     static UIWindow *contact;
     static double nextRefresh;
     @autoreleasepool {
-        UIWindow *window = contact ? contact : inputWindow();
-        if (!window) {
-            needsFrame = 1;
-            return;
-        }
-        // The host coalesces motion. Deliver one sample per turn so UIKit can
-        // process deferred actions and paint each edge of a short tap.
+        UIWindow *window = contact ? contact : iuwp_key_window();
+        // A visible scene can draw before any window becomes key. Leave
+        // input queued until the scene has a target for it.
+        // Give UIKit a run-loop turn between samples. Some controls commit
+        // their action after sendEvent: returns, when the transaction closes.
         IuwpPointer pointer;
-        int status = iuwp_poll_pointer(&pointer);
+        int status = window ? iuwp_poll_pointer(&pointer) : 0;
         if (status > 0) {
             if (iuwp_deliver_pointer(window, &pointer)) {
                 contact = 0;
-                TRACE("pointer delivery failed");
+                static const char failure[] = "iUWPUIKit pointer delivery failed\n";
+                write(2, failure, sizeof failure - 1);
+            } else if (pointer.phase == IUWP_POINTER_UP || pointer.phase == IUWP_POINTER_CANCEL) {
+                contact = 0;
+                needsFrame = 1;
+                return;
             } else {
-                contact = pointer.phase == IUWP_POINTER_DOWN || pointer.phase == IUWP_POINTER_MOVE
-                    ? window : 0;
+                contact = window;
             }
         }
         double start = CFAbsoluteTimeGetCurrent();

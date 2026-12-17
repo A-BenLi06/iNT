@@ -27,6 +27,9 @@ __attribute__((objc_root_class))
 - (_Bool)respondsToSelector:(SEL)selector;
 @end
 @interface NSArray : NSObject
++ (instancetype)arrayWithObject:(id)object;
+- (NSArray *)arrayByAddingObject:(id)object;
+- (_Bool)containsObject:(id)object;
 - (unsigned long)count;
 - (id)objectAtIndex:(unsigned long)index;
 @end
@@ -62,6 +65,10 @@ __attribute__((objc_root_class))
 @interface UIWindowScene : NSObject
 - (UIScreen *)screen;
 - (NSArray *)windows;
+- (id)delegate;
+@end
+@interface NSObject (WindowProvider)
+- (UIWindow *)window;
 @end
 @interface UIApplication : NSObject
 + (instancetype)sharedApplication;
@@ -77,6 +84,44 @@ enum {
 };
 typedef struct { UIView *view; double level; } Entry;
 
+// In local rendering mode UIKit can omit a custom UIWindow subclass from
+// both window lists. Use its scene delegate's public window property as an
+// additional source, while keeping the usual visibility and screen checks.
+static NSArray *sceneWindows(UIWindowScene *scene) {
+    if (![scene respondsToSelector:@selector(windows)]) return 0;
+    NSArray *windows = [scene windows];
+    id delegate = [scene delegate];
+    if (![delegate respondsToSelector:@selector(window)]) return windows;
+    UIWindow *window = [delegate window];
+    if (![window respondsToSelector:@selector(windowScene)] ||
+        [window windowScene] != scene || [windows containsObject:window]) return windows;
+    return windows ? [windows arrayByAddingObject:window] :
+                     [objc_getClass("NSArray") arrayWithObject:window];
+}
+
+static UIWindow *keyWindow(NSArray *windows) {
+    unsigned long count = [windows count];
+    for (unsigned long i = 0; i < count; ++i) {
+        UIWindow *window = [windows objectAtIndex:i];
+        if ([window isKeyWindow] && ![window isHidden] && [window alpha] > 0) return window;
+    }
+    return 0;
+}
+
+// Borrowed until the caller's autorelease pool is drained. The touch
+// dispatcher retains the initial target for the lifetime of the gesture.
+void *iuwp_key_window(void) {
+    if (!pthread_main_np()) return 0;
+    UIApplication *app = [UIApplication sharedApplication];
+    NSArray *scenes = [[app connectedScenes] allObjects];
+    unsigned long count = [scenes count];
+    for (unsigned long i = 0; i < count; ++i) {
+        UIWindow *window = keyWindow(sceneWindows([scenes objectAtIndex:i]));
+        if (window) return window;
+    }
+    return keyWindow([app windows]);
+}
+
 // A scene can already have its own display while UIScreen.mainScreen still
 // describes an unattached screen with zero bounds. Prefer the key window's
 // scene, or the first scene with a visible window before a key is assigned.
@@ -87,7 +132,7 @@ static UIScreen *sceneScreen(NSArray *scenes) {
         UIWindowScene *scene = [scenes objectAtIndex:i];
         if (![scene respondsToSelector:@selector(windows)] ||
             ![scene respondsToSelector:@selector(screen)]) continue;
-        NSArray *windows = [scene windows];
+        NSArray *windows = sceneWindows(scene);
         unsigned long n = [windows count];
         for (unsigned long j = 0; j < n; ++j) {
             UIWindow *win = [windows objectAtIndex:j];
@@ -185,8 +230,7 @@ int iuwp_present_windows(void) {
         unsigned long total = [scenes count];
         for (unsigned long i = 0; i < total && count < maxWindows; ++i) {
             UIWindowScene *scene = [scenes objectAtIndex:i];
-            if ([scene respondsToSelector:@selector(windows)])
-                count = collect([scene windows], screen, entries, count);
+            count = collect(sceneWindows(scene), screen, entries, count);
         }
         count = collect([app windows], screen, entries, count);
         return render(entries, count, screen, [screen scale]);

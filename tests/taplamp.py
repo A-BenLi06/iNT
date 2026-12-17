@@ -1,4 +1,4 @@
-"""Build the unchanged ioswine TapLamp app with Zig Clang and Darwin LLD."""
+"""Build the unchanged ioswine TapLamp and ControlProbe apps with Zig Clang and Darwin LLD."""
 import hashlib
 from pathlib import Path
 import plistlib
@@ -9,15 +9,27 @@ import zipfile
 
 from ld64 import ROOT, linker
 
-SOURCE = ROOT / "third_party/ioswine/TapLamp"
+SOURCE = ROOT / "third_party/ioswine"
 BUILD = ROOT / "build"
 ZIG = ROOT / ".venv/Lib/site-packages/ziglang/zig.exe"
 
 # Pin the app inputs independently of the compiler and linker versions.
 UPSTREAM = {
-    "main.m": "46667022d03bf397fb3bf2da3470bcea9bc620ade6a6d1c022169439234867e8",
-    "UIKitAPI.h": "2b7c965368b4fce4ced9a6e66f26290f6d72b0e08a4548c872622c92d68bde4d",
-    "Info.plist": "73038de7641c07405cb3dfe7e75b7d9bd0f928a96cbb50b1b4681964b082a9ae",
+    "TapLamp": {
+        "main.m": "46667022d03bf397fb3bf2da3470bcea9bc620ade6a6d1c022169439234867e8",
+        "UIKitAPI.h": "2b7c965368b4fce4ced9a6e66f26290f6d72b0e08a4548c872622c92d68bde4d",
+        "Info.plist": "73038de7641c07405cb3dfe7e75b7d9bd0f928a96cbb50b1b4681964b082a9ae",
+        "UIKit.tbd": "bc126fb9adba74c776dfe05c6872efc194195b8f7de621ff1370241f5f291ed8",
+        "libobjc.tbd": "cdbe81caa0a4e4a0816438234a3623983746918b49b503d06afc869ef4af6122",
+        "CoreFoundation.tbd": "36b58138e28e99b140825409aa5a4bfdb1a2a03f33c1ae0df6c40ed9c178c53e",
+        "libSystem.tbd": "7e453e22668953703ec656e4c34a0a0073ea5bf3c5d398670c3a4402f91fb964",
+    },
+    "ControlProbe": {
+        "main.m": "cf682c37f537ac6524419238d4a8199d99b30deba53323eb1e9b2aa917e76c48",
+        "Info.plist": "13a53fe0742dedf8d77062959e8db2cd09dc9a9ea1ecd94d1786956981c30e02",
+        "UIKit.tbd": "5601feabb0b5c70c20b44c18a3670eebcb7d70db23b853909c0e3cb42898db42",
+        "libobjc.tbd": "8d34fae7d688491e762b8804a22cf198acc1a72ddbd7f6f93a0cc064fcc780b4",
+    },
 }
 
 
@@ -43,23 +55,20 @@ def check_image(image):
         raise ValueError(f"unexpected linked libraries {sorted(libraries)}")
 
 
-def build():
-    for name, digest in UPSTREAM.items():
-        if hashlib.sha256((SOURCE / name).read_bytes()).hexdigest() != digest:
-            raise ValueError(f"{name} differs from the upstream TapLamp fixture")
-    info = (SOURCE / "Info.plist").read_bytes()
+def build_app(source):
+    shared = SOURCE / "TapLamp"
+    info = (source / "Info.plist").read_bytes()
     name = plistlib.loads(info)["CFBundleExecutable"]
-    BUILD.mkdir(exist_ok=True)
     output = BUILD / f"{name}.ipa"
     with tempfile.TemporaryDirectory(dir=BUILD) as tmp:
         obj = Path(tmp) / f"{name}.o"
         exe = Path(tmp) / name
         subprocess.run([ZIG, "clang", "-target", "arm64-apple-ios17.0", "-ffreestanding", "-nostdlib",
                         "-fno-stack-protector", "-fblocks", "-O2", "-fobjc-arc", "-c",
-                        "main.m", "-o", obj], cwd=SOURCE, check=True)
+                        "main.m", "-o", obj], cwd=source, check=True)
         subprocess.run([*linker(), "-arch", "arm64", "-platform_version", "ios", "17.0", "17.0",
                         "-fixup_chains", "-e", "_main", "-o", exe, obj, "UIKit.tbd", "libobjc.tbd",
-                        "CoreFoundation.tbd", "libSystem.tbd"], cwd=SOURCE, check=True)
+                        shared / "CoreFoundation.tbd", shared / "libSystem.tbd"], cwd=source, check=True)
         image = exe.read_bytes()
         check_image(image)
         ipa = Path(tmp) / output.name
@@ -73,8 +82,18 @@ def build():
     print(f"Built {output}")
 
 
+def build():
+    for app, files in UPSTREAM.items():
+        for name, digest in files.items():
+            if hashlib.sha256((SOURCE / app / name).read_bytes()).hexdigest() != digest:
+                raise ValueError(f"{app}/{name} differs from the upstream fixture")
+    BUILD.mkdir(exist_ok=True)
+    for app in UPSTREAM:
+        build_app(SOURCE / app)
+
+
 if __name__ == "__main__":
     try:
         build()
     except (OSError, ValueError, struct.error, subprocess.CalledProcessError) as error:
-        raise SystemExit(f"TapLamp build failed: {error}") from error
+        raise SystemExit(f"ioswine fixture build failed: {error}") from error

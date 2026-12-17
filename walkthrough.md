@@ -309,3 +309,11 @@ Windows 10 x64 桌面实测，UIKit 样例点击第三根柱条，从第二根�
 首次画面能切换蓝黄，但按钮文字全是问号。跟踪发现 CoreText 用 0x44002 映射 SFUI.ttf 时得到 EINVAL。对照 XNU 的 kern_mman.c 与 mman.h 增加只读私有 MAP_RESILIENT_MEDIA，媒体故障按页处理，超出文件尾的数据清零，文件描述符与权限错误仍返回。按需从同一份 iOS 27.3（24C69）恢复镜像提取 SFUI.ttf、Helvetica.ttc、LastResort.otf 至本地系统目录，未加入 Git。
 
 Windows 10 x64 从 build/TapLamp.lnk 实测点击两次，蓝色 OFF、黄色 ON、蓝色 OFF，真实英文标题可读。运行 ./build.ps1 -Test -Arm64 -Sysroot .cache/sysroot 完成 19 项运行时、16 项 IPA、23 项共享缓存和 19 项本地固件测试，另通过快捷方式、签名检查和 ARM64 PE 检查。TapLamp 测试核对上游程序输出、像素、字形和运行前后 IPA、安装文件逐字节一致性。两幅无窗口实测图保存在 build/taplamp-off.png 和 build/taplamp-on.png。ARM64 仍待真机运行。
+
+## 2026-12-17 21:29:54 UTC+08:00
+
+复用 ioswine 同一版本的 ControlProbe 开源测试应用。构建时逐字节校验两套样例共 11 个输入文件，TapLamp 的 IPA 哈希保持不变。ControlProbe 的窗口由场景委托持有，处于可见且关键的状态，却未出现在系统的两个窗口列表里。绘制与输入现在共同查询场景委托，验证归属并去重。允许先显示可见窗口，待关键窗口就绪后再投递排队的输入。抬起后推迟到下一轮主循环采集图像，让 UIKit 先发出开关回调。
+
+图层检查确认两个分段标题的文字和位置正确，但系统标签颜色解析成全透明。使用同版本 CoreUI.framework 和 DesignLibrary-iOS.bundle 的清单及 iOSRepositories 颜色表后，原版程序显示出 Left 和 Right，未给控件替换颜色。去掉其他诊断用的 UIKit 框架资源后，分段控件截图与完整目录逐字节一致。文档记录了所需资源和启动方法，Apple 文件未加入仓库。
+
+Windows x64 窗口实测开关开、选择右侧、点击按钮、开关关四次回调及状态改变。16 项安装测试通过。使用精简系统目录复测了两款原版应用、内置柱状图和视图，4 项通过，核对按钮标题、开关滑块、分段标题、选择状态及回调次数。带额外框架文件的完整目录运行旧柱状图时偶发 libpthread 和 libdispatch 断言。跟踪发现 psynch 互斥锁与 workloop 同步等待尚未实现，留到下一次提交处理。

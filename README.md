@@ -6,7 +6,7 @@
 
 在 Windows 10 x64 上已用 [ioswine 的 TapLamp](third_party/ioswine/TapLamp/README.md) 验证。运行原始应用入口、场景委托与按钮回调。打开蓝底白字的 OFF 画面后，点击窗口中央，按钮切换到黄底黑字的 ON 状态，再次点击恢复。
 
-需要 PowerShell 7、uv 和下文的本地 iOS 系统目录，包括 SFUI 字体。先构建一次，安装后只需重复运行最后一行。
+需要 PowerShell 7、uv 和下文的本地 iOS 系统目录，包括 SFUI 字体和 CoreUI 颜色资源。先构建一次，安装后只需重复运行最后一行。
 
 ```powershell
 ./build.ps1 -Test -Sysroot .cache/sysroot
@@ -20,14 +20,22 @@
 ./tools/desktop-shortcut.ps1 -UIKit -Identifier org.ioswine.fixture.taplamp -Library .cache/desktop-apps -Sysroot .cache/sysroot -Display 360x540 -Output build/TapLamp.lnk
 ```
 
+同一次构建还会生成 [ioswine 的 ControlProbe](third_party/ioswine/ControlProbe/README.md)。点击蓝色按钮，标题变为 **Button tapped**。打开开关，背景由白色变为绿色，再次点击恢复。点击下方的 **Right**，选中标记移到右侧。控件通过 UIKit 自身的命中测试和事件回调工作。
+
+```powershell
+.venv/Scripts/python.exe tools/ipa.py --library .cache/desktop-apps install build/ControlProbe.ipa
+./tools/desktop-shortcut.ps1 -UIKit -Identifier org.ioswine.fixture.controlprobe -Library .cache/desktop-apps -Sysroot .cache/sysroot -Display 360x480 -Output build/ControlProbe.lnk
+Start-Process ./build/ControlProbe.lnk
+```
+
 `--uikit` 适用于可信、未加密的 UIKit 开发应用。启动器将独立签名的 ARM64 动态库放入本次进程的只读 `/Runtime`，由客体 dyld 加载。使用默认主应用类时，启动器为缺少 `NSPrincipalClass` 的程序生成临时 Info.plist 视图，选择本地绘制。IPA、安装目录和系统框架保持原样。应用自定义主类与显式传给 `UIApplicationMain` 的类仍优先，依赖远程合成器的程序可能无法启动。
 
 运行库在应用激活后，从主线程收集可见窗口，借助 UIKit 和 QuartzCore 呈现内容，投递单指输入。目前采用 CPU 绘制，空闲时降低刷新频率。尚未支持通用的远程 Core Animation 合成或多点触摸。需要跟踪加载与触摸时，可附加 `--trace`。
 
-如需无窗口测试，用 `--frame` 保存首帧。加上 `--tap` 后，宿主等到抬起事件投递后的画面再结束，默认总限时 180 秒和 6 亿条指令。下面的命令验证按钮回调、两幅画面和安装文件的一致性。
+如需无窗口测试，用 `--frame` 保存首帧。加上 `--tap` 后，运行库在抬起事件后的下一轮主循环提交画面，让 UIKit 先处理延迟回调。默认总限时 180 秒和 6 亿条指令。下面的命令验证两款应用的画面、控件回调和 TapLamp 安装文件的一致性。
 
 ```powershell
-.venv/Scripts/python.exe tests/firmware.py .cache/sysroot Firmware.test_unmodified_taplamp
+.venv/Scripts/python.exe tests/firmware.py .cache/sysroot Firmware.test_unmodified_taplamp Firmware.test_scene_delegate_window
 ```
 
 ## 运行内置显示接口的桌面样例
@@ -101,13 +109,20 @@ foreach ($font in 'SFUI.ttf', 'Helvetica.ttc', 'LastResort.otf') {
     $file = "System/Library/Fonts/Core/$font"
     ./build/iuwp-firmware.exe -out ".cache/sysroot/$file" $ipsw $file
 }
+$core = 'System/Library/PrivateFrameworks/CoreUI.framework'
+$design = "$core/DesignLibrary-iOS.bundle"
+foreach ($file in "$core/Info.plist", "$design/Info.plist") {
+    ./build/iuwp-firmware.exe -out ".cache/sysroot/$file" $ipsw $file
+}
+$colors = "$design/iOSRepositories"
+./build/iuwp-firmware.exe -files -out ".cache/sysroot/$colors" $ipsw $colors
 ```
 
 工具复用 iDroid 的 fwprep 和 blacktop 的 go-apfs，按 BuildManifest 选择卷。多机型镜像可用 `-device` 指定 DeviceClass。省略 `-out` 和 `-cache-set` 可列出目录。支持 ZIP 内直接存储的可寻址卷。处理 AEA 时会联网访问 Apple 公开恢复服务，包括使用本地 IPSW 时。远程读取检查 HTTP 范围并缓存到 `.cache/ipsw`，不会验证完整 IPSW 或 APFS 系统卷签名。重复提取会逐文件比对 SHA-256，遇到内容不同的文件会报错。不同版本应使用不同输出目录。
 
 实测 iPhone14,7 的 iOS 27.3（24C69）提取 dyld 和 87 个共享缓存文件，共约 6 GiB，网络读取约 2 GiB，另需预留分段缓存空间。这些文件仅供本地测试，仓库不含 Apple 固件。
 
-`-files` 仅提取指定目录顶层的普通文件。上例为 UIKit 启动探针准备了 CoreEmoji 的清单和 8 个数据文件，不递归复制语言目录或符号链接。字体从匹配的 OS 卷按文件提取，CoreText 实测使用 SFUI.ttf 绘制英文按钮。独立的 Objective-C 和 CoreGraphics 测试无需这一步。
+`-files` 仅提取指定目录顶层的普通文件。上例为 UIKit 启动探针准备了 CoreEmoji 的清单和 8 个数据文件，不递归复制语言目录或符号链接。CoreText 使用 SFUI.ttf 绘制英文按钮。CoreUI 从同一系统版本的 DesignLibrary 读取系统颜色。缺少这些资源时，使用默认标签颜色的文字可能变成全透明，例如 ControlProbe 的两个分段标题。独立的 Objective-C 和 CoreGraphics 测试无需这一步。
 
 `--sysroot` 把所选目录以只读方式提供给客体的绝对路径访问，应用包和数据目录仍单独挂载。路径中的 Windows 重解析点会被拒绝。只应选择可信的系统目录和开发应用。已在 Windows x64 上用 iOS 27.3 的原版 dyld、libSystem 和 libobjc 完成下列测试。
 

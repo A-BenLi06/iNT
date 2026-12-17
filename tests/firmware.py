@@ -61,6 +61,56 @@ class Firmware(unittest.TestCase):
             self.assertNotEqual(titles[0], titles[1])
             self.assertEqual(ipa.read_bytes(), archive)
 
+    def test_scene_delegate_window(self):
+        # ControlProbe owns a custom UIWindow through its scene delegate.
+        # Verify real UIKit callbacks as well as the frame after dispatch.
+        ipa = BUILD / "ControlProbe.ipa"
+        with tempfile.TemporaryDirectory() as tmp:
+            cli = [sys.executable, ROOT / "tools/ipa.py", "--library", Path(tmp) / "apps"]
+            subprocess.run([*cli, "install", ipa], capture_output=True, check=True)
+            for control, x, y, action in (
+                ("button", 120, 150, b"button touchUpInside"),
+                ("switch", 303, 253, b"switch valueChanged=1"),
+                ("segment", 195, 340, b"segment valueChanged=1"),
+            ):
+                with self.subTest(control=control):
+                    frame = Path(tmp) / f"{control}.bmp"
+                    p = subprocess.run([*cli, "run", "--uikit", "--sysroot", SYSROOT,
+                                        "--display", "360x480", "--frame", frame, "--tap",
+                                        f"{x / 360},{y / 480}", "org.ioswine.fixture.controlprobe"],
+                                       capture_output=True, timeout=190)
+                    self.assertEqual((p.returncode, p.stderr), (0, b""), p.stdout)
+                    events = p.stdout.splitlines()
+                    self.assertEqual(len(events), 3, events)
+                    self.assertTrue(events[0].startswith(b"ControlProbe: phase=0 "), events)
+                    self.assertTrue(events[1].startswith(b"ControlProbe: phase=3 "), events)
+                    self.assertEqual(events[2], b"ControlProbe: " + action)
+                    with Image.open(frame, formats=["BMP"]) as image:
+                        self.assertEqual(image.size, (360, 480))
+                        bg = (0, 255, 0) if control == "switch" else (255, 255, 255)
+                        self.assertEqual(image.getpixel((10, 10)), bg)
+                        self.assertEqual(image.getpixel((45, 135)), (0, 0, 255))
+                        # The updated title is wider than the original "Button".
+                        title = image.crop((32, 128, 212, 172)).getchannel("R").getbbox()
+                        self.assertIsNotNone(title)
+                        width = title[2] - title[0]
+                        self.assertTrue(90 < width < 160 if control == "button" else 35 < width < 80)
+                        knob, track = (315, 290) if control == "switch" else (290, 315)
+                        self.assertEqual(image.getpixel((knob, 253)), (255, 255, 255))
+                        self.assertNotIn(image.getpixel((track, 253)), (bg, (255, 255, 255)))
+                        left, right = image.getpixel((55, 340)), image.getpixel((230, 340))
+                        selected, other = (right, left) if control == "segment" else (left, right)
+                        self.assertEqual(selected, (255, 255, 255))
+                        self.assertNotEqual(other, selected)
+                        # System label colors come from CoreUI. Missing catalogs
+                        # leave the correct frames and text with zero opacity.
+                        for center in (86, 197):
+                            label = image.crop((center - 23, 330, center + 23, 350))
+                            ink = label.getchannel("G").point(lambda v: 255 if v < 128 else 0)
+                            self.assertGreater(ink.histogram()[255], 15,
+                                               "check CoreUI DesignLibrary color catalogs")
+                        image.save(BUILD / f"control-{control}.png")
+
     def test_reject_invalid_ui_library(self):
         valid = (BUILD / "Runtime/iUWPUIKit.dylib").read_bytes()
         damaged = bytearray(valid)
