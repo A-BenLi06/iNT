@@ -89,6 +89,8 @@ try {
         Invoke-BuildTool ./build/mutations.exe
         Invoke-BuildTool $zig c++ -std=c++20 -O2 -Wall -Wextra -Ithird_party/idroid tests/volume.cpp -lntdll -o build/volume.exe
         Invoke-BuildTool ./build/volume.exe
+        Invoke-BuildTool $zig c++ -std=c++20 -O2 -Wall -Wextra -Ithird_party/idroid tests/flock.cpp -o build/test-flock.exe
+        Invoke-BuildTool ./build/test-flock.exe
         Invoke-BuildTool $zig c++ -std=c++20 -O2 -Wall -Wextra -Isrc -Ithird_party/idroid tests/native_memory.cpp -lbcrypt -o build/native-memory.exe
         Invoke-BuildTool ./build/native-memory.exe
         Invoke-BuildTool $zig c++ -std=c++20 -O2 -Wall -Wextra -municode -Ithird_party/idroid tests/codesign.cpp -lbcrypt -o build/codesign.exe

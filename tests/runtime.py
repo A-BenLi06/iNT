@@ -20,6 +20,13 @@ def run(image, *args):
 
 
 class Runtime(unittest.TestCase):
+    def test_data_operations(self):
+        for guest, expected in (("dataops", b"data operations ok\n"), ("guarded", b"guarded file ok\n")):
+            with self.subTest(guest=guest), tempfile.TemporaryDirectory() as home:
+                p = subprocess.run([HOST, "--home", home, BUILD / guest], capture_output=True, timeout=10)
+                self.assertEqual((p.returncode, p.stdout, p.stderr), (0, expected, b""))
+                self.assertEqual(list(Path(home).iterdir()), [])
+
     def test_guest_environment_arguments(self):
         for options in (["--guest-env", "NO_VALUE"], ["--guest-env", "=missing"],
                         ["--guest-env", "HOME=/App"], ["--guest-env", "DYLD_INSERT_LIBRARIES=other"],

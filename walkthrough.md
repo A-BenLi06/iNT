@@ -418,3 +418,7 @@ Windows 10 x64 实测从 build/EditProbe.lnk 启动，Windows 拼音输入“你
 ## 2026-12-18 00:32:59 UTC+08:00
 
 参考 iDroid 的目录操作和 XNU ABI，为 /Data 接入 mkdir、rename、unlink、rmdir 及相对目录描述符的变体，区分 O_SEARCH 与可读目录。逐层固定父目录句柄，先验证目标再截断，拒绝重解析点及多重硬链接。用 NT 相对句柄重命名完成原子替换，保留已打开的旧文件。补齐位置写入、截短、真实刷盘及基于 Windows 卷信息的 statfs64 和 fstatfs64，卷名只展示客体挂载点。同步 WSM 的链接依赖。实测 Windows x64 目录及卷测试、21 个 IPA 用例通过，真实 iOS Foundation 在三个独立进程中用中文路径创建、原子替换、重启读回，宿主逐次比对内容并检查无残留。未实现独立 POSIX 权限模型，卷的固定 inode 数量未知。
+
+## 2026-12-18 00:35:50 UTC+08:00
+
+按 XNU guarded_open_np 的参数和 flags 验证客体文件凭证，拒绝错误凭证写入、关闭与清除 close-on-exec。参考 iDroid 与 ioswine 的 fcntl 实现 POSIX 和 OFD 文件区间锁，用同一 Windows 会话内按文件 ID 共享的区间表保留普通 I/O 语义，支持超时、冲突查询、进程退出清理，每文件最多 512 条区间。为 SQLite 分配可回收内存，逐对象记录状态，在主动清空时抹除仍映射的页。Windows x64 跨进程锁测试和 Mach-O 目录、凭证、VM 回归通过。原版 ioswine SQLite 探针已通过 10 ms 锁等待、建表和切换 WAL，开始事务尚缺可写共享映射。

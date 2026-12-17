@@ -10,6 +10,7 @@
 #include <windows.h>
 #include "mutations.hpp"
 #include "volume.hpp"
+#include "flock.hpp"
 #include <filesystem>
 #include <map>
 #include <memory>
@@ -89,6 +90,8 @@ class Files {
         uint32_t flags = 0;
         uint64_t signedStart = 0, signedLength = 0;
         Directory directory{};
+        uint64_t guard = 0;
+        uint32_t guardFlags = 0;
         bool virtualDirectory() const { return !handle && (flags & idroid::darwin::O_DIRECTORY_); }
     };
     std::map<uint64_t, File> files{
@@ -97,6 +100,7 @@ class Files {
         {2, {nullptr, false, true, false, true, "/dev/console", idroid::darwin::O_WRONLY_}}
     };
     Mounts mounts;
+    FileLocks fileLocks;
     using FileId = std::pair<uint32_t, uint64_t>;
     std::map<FileId, std::string> known;
     static constexpr FileId appDirectory{0, 3}; // device 0 also holds null and console
@@ -243,7 +247,7 @@ public:
         auto mode = flags & O_ACCMODE_;
         if (mode == O_ACCMODE_ || (flags & ~(O_ACCMODE_ | O_CREAT_ | O_EXCL_ | O_TRUNC_ |
             O_APPEND_ | O_NONBLOCK_ | O_CLOEXEC_ | O_NOCTTY_ | O_NOFOLLOW_ | O_NOFOLLOW_ANY_ |
-            O_DIRECTORY_ | executeOnly))) return {EINVAL_, true};
+            O_DIRECTORY_ | O_CLOFORK_ | executeOnly))) return {EINVAL_, true};
         bool search = flags & executeOnly;
         if (search && (!(flags & O_DIRECTORY_) || mode || (flags & (O_CREAT_ | O_TRUNC_ | O_APPEND_))))
             return {EINVAL_, true};
@@ -349,6 +353,28 @@ public:
         return {fd};
     }
 
+    void setGuard(uint64_t fd, uint64_t guard, uint32_t flags) {
+        auto& file = files.at(fd);
+        file.guard = guard;
+        file.guardFlags = flags;
+    }
+    Result checkGuard(uint64_t fd, bool writing, const uint64_t* guard) const {
+        using namespace idroid::darwin;
+        if (!files.contains(fd)) return {EBADF_, true};
+        const auto& file = files.at(fd);
+        // XNU GUARD_CLOSE and GUARD_WRITE. Reject a mismatch before
+        // touching the handle, even if the requested write has length zero.
+        if (guard ? (!file.guard || file.guard != *guard) : (file.guardFlags & (writing ? 16u : 1u)))
+            return {EPERM_, true};
+        return {0};
+    }
+    bool contains(uint64_t fd) const { return files.contains(fd); }
+    Result lock(uint64_t fd, uint32_t command, FileLock& request) {
+        auto& file = files.at(fd);
+        int error = fileLocks.control(file.handle, file.readable, file.writable, command, request, mounts.cancelled);
+        return {uint32_t(error), error != 0};
+    }
+
     Result control(uint64_t fd, uint32_t cmd, uint64_t arg, std::string& path) {
         using namespace idroid::darwin;
         if (!files.contains(fd)) return {EBADF_, true};
@@ -356,6 +382,7 @@ public:
         switch (cmd) {
         case 1: return {bool(f.flags & O_CLOEXEC_)}; // F_GETFD
         case 2: // F_SETFD
+            if (f.guard && !(arg & 1)) return {EPERM_, true};
             f.flags = (f.flags & ~O_CLOEXEC_) | (arg & 1 ? O_CLOEXEC_ : 0);
             return {0};
         case 3: return {f.flags & (O_ACCMODE_ | O_APPEND_ | O_NONBLOCK_ | executeOnly | O_DIRECTORY_)}; // F_GETFL
@@ -684,9 +711,11 @@ public:
         return transferAt(fd, false, offset, dest, count);
     }
 
-    Result close(uint64_t fd) {
+    Result close(uint64_t fd, bool guest = false) {
         if (!files.contains(fd)) return {idroid::darwin::EBADF_, true};
         auto file = files.extract(fd);
+        // Internal metadata probes never count as a guest close(2).
+        if (guest) fileLocks.close(file.mapped().handle);
         return !file.mapped().handle || CloseHandle(file.mapped().handle) ? Result{0} : failure();
     }
 };

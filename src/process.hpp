@@ -47,6 +47,7 @@ class Process {
         unsigned prot, maximum;
         bool releasable, media = false;
         std::shared_ptr<Files::Media> source{};
+        std::shared_ptr<uint32_t> purgeState{};
     };
     Memory& memory;
     Workqueue work;
@@ -401,9 +402,13 @@ class Process {
     }
 
     Result transfer(uint64_t fd, uint64_t addr, uint64_t length, bool writing,
-                    const uint64_t* offset = nullptr) {
+                    const uint64_t* offset = nullptr, const uint64_t* guard = nullptr) {
         using namespace idroid::darwin;
         if (!files.allowed(fd, writing)) return {EBADF_, true};
+        if (writing) {
+            auto valid = files.checkGuard(fd, true, guard);
+            if (valid.error) return valid;
+        }
         bool console = writing && files.console(fd);
         if (offset && (*offset > INT64_MAX || length > INT64_MAX - *offset)) return {EINVAL_, true};
         if (!length) return {0};
@@ -475,8 +480,42 @@ class Process {
         if (prot > 3 || maximum > 7 || (prot & ~maximum)) return krProtection;
         if (!length || length > UINT64_MAX - (kPage - 1)) return krArgument;
         auto size = round_up(length);
-        if (auto error = prepareMapping(address, size, mask, flags)) return error;
+        constexpr uint32_t purgeable = 2; // VM_FLAGS_PURGABLE in XNU vm_statistics.h
+        if (auto error = prepareMapping(address, size, mask, flags & ~purgeable)) return error;
         reserve(address, size, prot, {}, true, maximum & 3);
+        if (flags & purgeable) {
+            auto state = std::make_shared<uint32_t>(0);
+            for (auto p = address; p < address + size; p += kPage) pages.at(p).purgeState = state;
+        }
+        return krSuccess;
+    }
+
+    uint32_t purgeControl(const Args& a) {
+        if (a[0] != idroid::ipc::kTaskName || a[2] > 1) return krArgument;
+        auto it = pages.find(round_down(a[1]));
+        if (it == pages.end()) return krAddress;
+        auto state = it->second.purgeState;
+        if (!state) return krArgument;
+        auto previous = *state;
+        if (!accessible(a[3], sizeof previous, 2)) return krAddress;
+        if (!a[2]) {
+            // XNU vm_purgable.h. A volatile object may retain its contents
+            // indefinitely. Explicit EMPTY discards all remaining pages.
+            uint32_t requested;
+            if (!copyIn(a[3], &requested, sizeof requested)) return krAddress;
+            constexpr uint32_t mode = 3, empty = 2, options = 0x13770;
+            if ((requested & ~(mode | options)) || (requested & mode) == mode) return krArgument;
+            requested &= mode;
+            if (requested == empty) {
+                for (const auto& [addr, page] : pages)
+                    if (page.purgeState == state && !(page.prot & 2)) return krProtection;
+                std::array<uint8_t, kPage> zero{};
+                for (const auto& [addr, page] : pages)
+                    if (page.purgeState == state) memory.write(addr, zero.data(), zero.size());
+            }
+            if (!requested || previous != empty) *state = requested;
+        }
+        memory.write(a[3], &previous, sizeof previous);
         return krSuccess;
     }
 
@@ -958,6 +997,7 @@ public:
         ports.fireTimers();
         if (number == -3 || number == -4) return {absolute_time()};
         if (number == -M__kernelrpc_mach_vm_allocate_trap) return {machAllocate(a, false)};
+        if (number == -M__kernelrpc_mach_vm_purgable_control_trap) return {purgeControl(a)};
         if (number == -M__kernelrpc_mach_vm_map_trap) return {machAllocate(a, true)};
         if (number == -M__kernelrpc_mach_vm_deallocate_trap) return {machChange(a, true)};
         if (number == -M__kernelrpc_mach_vm_protect_trap) return {machChange(a, false)};
@@ -998,6 +1038,17 @@ public:
             status = int(a[0] & 255);
             return {0};
         case B_open: case B_open_nocancel: return openFile(a[0], uint32_t(a[1]));
+        case B_guarded_open_np: {
+            // XNU guarded_open_np requires GUARD_DUP and immutable O_CLOEXEC.
+            auto guardFlags = uint32_t(a[2]), flags = uint32_t(a[3]);
+            if (!(flags & O_CLOEXEC_) || !(guardFlags & 2) || (guardFlags & ~31u)) return {EINVAL_, true};
+            uint64_t guard;
+            if (!copyIn(a[1], &guard, sizeof guard)) return {EFAULT_, true};
+            if (!guard) return {EINVAL_, true};
+            auto fd = openFile(a[0], flags | O_CLOFORK_);
+            if (!fd.error) files.setGuard(fd.value, guard, guardFlags);
+            return fd;
+        }
         case B_access: return accessFile(a[0], uint32_t(a[1]));
         case B_faccessat:
             if (a[3] & ~uint64_t(AT_EACCESS_ | AT_SYMLINK_NOFOLLOW_)) return {EINVAL_, true};
@@ -1040,6 +1091,16 @@ public:
         }
         case B_fcntl: case B_fcntl_nocancel: {
             if (a[1] == 97 || a[1] == 98) return validateLibrary(a[0], uint32_t(a[1]), a[2]);
+            auto command = uint32_t(a[1]);
+            if (auto length = FileLocks::size(command)) {
+                if (!files.contains(a[0])) return {EBADF_, true};
+                FileLock request{};
+                if (!copyIn(a[2], &request, length)) return {EFAULT_, true};
+                auto result = files.lock(a[0], command, request);
+                if (!result.error && (command == 7 || command == 92) && !copyOut(a[2], &request, length))
+                    return {EFAULT_, true};
+                return result;
+            }
             std::string path;
             auto result = files.control(a[0], uint32_t(a[1]), a[2], path);
             if (!path.empty() && !copyOut(a[2], path.c_str(), path.size() + 1)) return {EFAULT_, true};
@@ -1054,7 +1115,18 @@ public:
         case B_getattrlist: return pathAttributes(a[0], a[1], a[2], a[3], a[4]);
         case B_fstat64: return statFile(a[0], a[1], false);
         case B_write: case B_write_nocancel: return transfer(a[0], a[1], a[2], true);
-        case B_close: case B_close_nocancel: return files.close(a[0]);
+        case B_guarded_write_np: case B_guarded_pwrite_np: {
+            uint64_t guard;
+            if (!copyIn(a[1], &guard, sizeof guard)) return {EFAULT_, true};
+            return transfer(a[0], a[2], a[3], true, number == B_guarded_pwrite_np ? &a[4] : nullptr, &guard);
+        }
+        case B_close: case B_close_nocancel: case B_guarded_close_np: {
+            uint64_t guard;
+            bool guarded = number == B_guarded_close_np;
+            if (guarded && !copyIn(a[1], &guard, sizeof guard)) return {EFAULT_, true};
+            auto valid = files.checkGuard(a[0], false, guarded ? &guard : nullptr);
+            return valid.error ? valid : files.close(a[0], true);
+        }
         case B_lseek: return files.seek(a[0], int64_t(a[1]), a[2]);
         case B_getpid: return {ports.selfPid};
         case B_getuid: case B_geteuid: return {ports.kernel.uid};

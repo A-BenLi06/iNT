@@ -31,5 +31,19 @@ int main(int argc, char **argv) {
     if (call(-15, task, (word)&fixed, page, -1, 1, 3) != 3 || fixed != base) return 17;
     if (call(-15, task, (word)&fixed, page, 65535, (2ul << 24) | 1, 0) || fixed % 65536) return 18;
     if (call(74, fixed, page, 3, 0, 0, 0) || call(-12, task, fixed, page, 0, 0, 0)) return 19;
+    unsigned state = 1;
+    if (call(-11, task, base, 1, (word)&state, 0, 0) != 4) return 20;
+    word buffer = 0;
+    if (call(-10, task, (word)&buffer, 2 * page, 3, 0, 0)) return 21;
+    volatile char *bytes = (volatile char *)buffer;
+    bytes[0] = 'a';
+    bytes[page] = 'b';
+    if (call(-11, task, buffer, 0, (word)&state, 0, 0) || state != 0) return 22;
+    if (call(-11, task, buffer + page, 1, (word)&state, 0, 0) || state != 1 || bytes[0] != 'a') return 23;
+    state = 2;
+    if (call(-11, task, buffer, 0, (word)&state, 0, 0) || state != 1 || bytes[0] || bytes[page]) return 24;
+    state = 0;
+    if (call(-11, task, buffer, 0, (word)&state, 0, 0) || state != 2) return 25;
+    if (call(-12, task, buffer, 2 * page, 0, 0, 0)) return 26;
     return 0;
 }
