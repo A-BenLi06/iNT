@@ -31,7 +31,13 @@ $apps = '.cache/aidoku-local/desktop'
 - 书库与设置检查核对原始主程序、Info.plist 和 AsyncDisplayKit。三个进程依次打开书库、开启 Incognito Mode、重启后回到设置。检查偏好文件、开关颜色、SQLite WAL、数据库完整性与存储标识。截图写入 `build/aidoku-check-{library,toggle,settings}.png`。
 - 阅读检查由客体 UIKit 画出两张不同的 PNG，组成一个两页 CBZ。第一次启动在界面中添加本地书源，第二次进入章节并点击左侧翻页。测试比较解包文件和原始字节，将第二页屏幕区域与预期缩放图比较，检查章节完成标记和阅读时间。截图写入 `build/aidoku-check-{sources,page2}.png`。
 
-Aidoku 默认关闭点按翻页。阅读检查在启动参数中临时选择从右向左阅读和左右点按区域，并关闭双击及翻页动画。尚未验证默认滑动手势、长篇连续阅读或中途退出后的进度恢复。列表封面是异步加载的，可能比书名晚几帧出现。当前详情页的 SwiftUI 封面仍可能显示占位图。
+Aidoku 默认关闭点按翻页。要在窗口里用鼠标点按翻页，可将下面的阅读参数放在应用标识符后面。它们只在本次启动生效。打开两页章节后，点击正文左侧三分之一区域进入第二页，点击中央可切换工具栏。
+
+```powershell
+.venv/Scripts/python.exe tools/ipa.py --library $apps run --window --uikit --sysroot .cache/sysroot --display 390x844 app.aidoku.Aidoku -Reader.readingMode rtl -Reader.tapZones left-right -Reader.disableDoubleTap YES -Reader.animatePageTransitions NO
+```
+
+阅读检查还在临时库中关闭隐身模式，以核对已读标记。尚未验证默认滑动手势、长篇连续阅读或中途退出后的进度恢复。列表封面是异步加载的，可能比书名晚几帧出现。当前详情页的 SwiftUI 封面仍可能显示占位图。
 
 ## 从桌面应用库打开 IPA
 
