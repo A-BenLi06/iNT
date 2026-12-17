@@ -768,3 +768,9 @@ Windows x64 完成双架构构建、离线回归和解包复测。ioswine EditPr
 在独立不可见的 Windows 桌面运行原版 SceneLifecycleProbe 和 EditProbe，两项测试通过。短按期间没有插入截图，补帧两次后恢复空闲采样。还原窗口后按住鼠标能在松开前收到帧，重新打开保留 C 页。Win32 会把连续字符合并到一次编辑中，测试先等 Mango 上屏，再发送 UTF-16 表情和退格，UIKit 实际回调的长度为 5、7、5，最终文本匹配。另跑 WebKit 标识、滚动分页、页面控制器、TapLamp、交错编辑、按钮拖动共六项固件回归，均通过。
 
 原版 Aidoku v0.9-4 的 test_close_window_cbz 完成三次独立启动，耗时 376 秒。真实窗口打开三页样本，右拖翻页后直接关窗，重新启动时数据库和正文像素确认恢复第 2 页。正式构建的 TapLamp 点亮和 Aidoku 三次切换标签后的 PNG 均与旧版完全一致。新增计时脚本的 --tabs 模式也已复测，最终 RGB 一致。
+
+## 2026-12-18 07:40:27 UTC+08:00
+
+引入 ioswine 的 PhotoPickerProbe 作为 Windows 选图对照，固定 6abc931e 修订。复用仓库现有 TapLamp 的头文件、链接桩以及 EditProbe 的 Foundation 桩。五个新输入保留原始字节和 MIT 来源说明，构建时逐一核对 SHA-256。检查客体 Mach-O 依赖，原版应用只调用系统 UIKit、PhotosUI 和 Foundation 等接口，不依赖宿主专用符号。
+
+PowerShell 7 运行 tests/taplamp.py，六个原版探针均成功生成 IPA。Windows x64、iOS 27.3 上全新安装 PhotoPickerProbe，首帧 360×780，顶部蓝色 PhotosUI 按钮、底部黑色 UIImagePicker 按钮。样本 pixel.inc 提供 69 字节的 1×1 PNG，可用来核对单张选择的完整字节和关闭选择器后的异步读取。

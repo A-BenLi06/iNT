@@ -49,6 +49,13 @@ UPSTREAM = {
         "UIKit.tbd": "9fd0d73f39216e472e85452b1b81ae1da7705c0ebc4d54184020e5bb61dd74cd",
         "UniformTypeIdentifiers.tbd": "613ff78f65f92396876bd9f7d29914412ad536d09b9635a28b00c7077098e4e6",
     },
+    "PhotoPickerProbe": {
+        "main.m": "13c2f0a5dff32766d18d09106382be2b779e24eda89d408fbed5e4bf95121616",
+        "Info.plist": "c33df251c959e01f9b2d9059e5ee3a8c7b906b85e454110f65508b24eafba4a6",
+        "pixel.inc": "006156f89c123a1cd0c6395dd90e41d9ff10e368d492b2fb03ba8b35f5adad56",
+        "UIKit.tbd": "7cb98e06888dfbb2245b7e09f96e615578715bedc17a9f0057a92c5f6112e5fe",
+        "PhotosUI.tbd": "07e467706111d222278bf496462a700d78e2eadf0473cf483c63e9c6044f9f2c",
+    },
 }
 
 
@@ -83,9 +90,10 @@ def build_app(source):
     frameworks = []
     if "Foundation.tbd" in inputs:
         frameworks.append(source / "Foundation.tbd")
-    if source.name == "DocumentPickerProbe":
-        frameworks.append(source / "UniformTypeIdentifiers.tbd")
-    if source.name == "DocumentPickerProbe":
+    for stub in ("UniformTypeIdentifiers.tbd", "PhotosUI.tbd"):
+        if stub in inputs:
+            frameworks.append(source / stub)
+    if source.name in ("DocumentPickerProbe", "PhotoPickerProbe"):
         frameworks.append(SOURCE / "EditProbe/Foundation.tbd")
     uikit = (source if "UIKit.tbd" in inputs else shared) / "UIKit.tbd"
     objc = (source if "libobjc.tbd" in inputs else shared) / "libobjc.tbd"
