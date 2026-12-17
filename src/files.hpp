@@ -8,6 +8,8 @@
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
+#include "mutations.hpp"
+#include "volume.hpp"
 #include <filesystem>
 #include <map>
 #include <memory>
@@ -151,11 +153,12 @@ public:
         return it == known.end() ? nullptr : &it->second;
     }
 
-    Result open(std::string_view path, uint32_t flags, bool metadata = false,
-                int32_t dir = idroid::darwin::AT_FDCWD_) {
+private:
+    static constexpr uint32_t executeOnly = 0x40000000; // XNU O_EXEC, part of O_SEARCH
+
+    Result normalize(std::string_view path, int32_t dir, std::string& name) const {
         using namespace idroid::darwin;
         if (path.empty()) return {ENOENT_, true};
-        std::string name;
         if (!path.starts_with('/')) {
             if (dir != AT_FDCWD_) {
                 if (dir < 0 || !files.contains(dir)) return {EBADF_, true};
@@ -175,7 +178,63 @@ public:
         for (auto ch : name)
             if (ch != '/' || !used || name[used - 1] != '/') name[used++] = ch;
         name.resize(used);
-        if (used > 1 && name.back() == '/') {
+        return {0};
+    }
+
+    Result dataPath(std::string_view path, int32_t dir, std::string& name, bool directory) const {
+        using namespace idroid::darwin;
+        auto result = normalize(path, dir, name);
+        if (result.error) return result;
+        if (name == "/Data" || name == Mounts::data) return {EBUSY_, true};
+        if (!name.starts_with(Mounts::data)) return {EROFS_, true};
+        if (!hasHome()) return {ENOENT_, true};
+        if (name.back() == '/') {
+            if (!directory) return {ENOTDIR_, true};
+            name.pop_back();
+        }
+        return {0};
+    }
+
+public:
+    enum class Change { mkdir, unlink, rmdir };
+    Result change(Change operation, std::string_view path, int32_t dir) {
+        std::string name;
+        auto result = dataPath(path, dir, name, operation != Change::unlink);
+        if (result.error) return result;
+        auto relative = std::string_view(name).substr(Mounts::data.size());
+        auto action = operation == Change::mkdir ? dataMkdir : operation == Change::rmdir ? dataRmdir : dataUnlink;
+        auto error = action(mounts.home, relative);
+        return {uint32_t(error), error != 0};
+    }
+
+    Result rename(std::string_view from, int32_t source, std::string_view to, int32_t target, uint32_t flags) {
+        using namespace idroid::darwin;
+        constexpr uint32_t exclusive = 4, noFollowAny = 0x10;
+        if (flags & ~(exclusive | noFollowAny)) return {ENOTSUP_, true};
+        std::string oldName, newName;
+        auto first = dataPath(from, source, oldName, false);
+        if (first.error) return first;
+        auto second = dataPath(to, target, newName, false);
+        if (second.error) return second;
+        auto error = dataRename(mounts.home, std::string_view(oldName).substr(Mounts::data.size()),
+                                std::string_view(newName).substr(Mounts::data.size()), flags & exclusive);
+        if (error) return {uint32_t(error), true};
+        // Relative operations on a directory descriptor follow that directory
+        // after it (or one of its parents) has been renamed.
+        auto prefix = oldName + "/";
+        for (auto& [fd, file] : files)
+            if (file.name == oldName || file.name.starts_with(prefix))
+                file.name.replace(0, oldName.size(), newName);
+        return {0};
+    }
+
+    Result open(std::string_view path, uint32_t flags, bool metadata = false,
+                int32_t dir = idroid::darwin::AT_FDCWD_) {
+        using namespace idroid::darwin;
+        std::string name;
+        auto result = normalize(path, dir, name);
+        if (result.error) return result;
+        if (name.size() > 1 && name.back() == '/') {
             flags |= O_DIRECTORY_;
             name.pop_back();
         }
@@ -183,8 +242,12 @@ public:
         if (files.size() >= 256) return {EMFILE_, true};
         auto mode = flags & O_ACCMODE_;
         if (mode == O_ACCMODE_ || (flags & ~(O_ACCMODE_ | O_CREAT_ | O_EXCL_ | O_TRUNC_ |
-            O_APPEND_ | O_NONBLOCK_ | O_CLOEXEC_ | O_NOCTTY_ | O_NOFOLLOW_ | O_NOFOLLOW_ANY_ | O_DIRECTORY_))) return {EINVAL_, true};
-        bool writable = mode != O_RDONLY_, readable = mode != O_WRONLY_;
+            O_APPEND_ | O_NONBLOCK_ | O_CLOEXEC_ | O_NOCTTY_ | O_NOFOLLOW_ | O_NOFOLLOW_ANY_ |
+            O_DIRECTORY_ | executeOnly))) return {EINVAL_, true};
+        bool search = flags & executeOnly;
+        if (search && (!(flags & O_DIRECTORY_) || mode || (flags & (O_CREAT_ | O_TRUNC_ | O_APPEND_))))
+            return {EINVAL_, true};
+        bool writable = mode != O_RDONLY_, readable = !search && mode != O_WRONLY_;
         if (!writable && (flags & O_TRUNC_)) return {EINVAL_, true};
         uint64_t fd = 0;
         while (files.contains(fd)) ++fd;
@@ -204,7 +267,7 @@ public:
                 // A standalone image has a guest bundle directory, but the
                 // host directory containing the image is never mounted.
                 if (path == "/App") {
-                    files.emplace(fd, File{nullptr, true, false, true, false, name, flags | O_DIRECTORY_});
+                    files.emplace(fd, File{nullptr, readable, false, true, false, name, flags | O_DIRECTORY_});
                     return {fd};
                 }
                 if (path != mounts.executableName) return {ENOENT_, true};
@@ -236,11 +299,35 @@ public:
             if (writable || (flags & O_CREAT_)) return {EISDIR_, true};
             flags |= O_DIRECTORY_;
             host = base.native();
-        } else if (auto error = Mounts::resolve(base, path, host)) return {error, true};
+        } else if (readOnlyMount) {
+            if (auto error = Mounts::resolve(base, path, host)) return {error, true};
+        }
         DWORD access = readable ? GENERIC_READ : 0;
+        if (search) access = FILE_TRAVERSE | FILE_READ_ATTRIBUTES;
         if (writable) access |= flags & O_APPEND_ ? FILE_APPEND_DATA : GENERIC_WRITE;
         if (metadata) access = FILE_READ_ATTRIBUTES;
         if ((flags & O_DIRECTORY_) && (writable || (flags & O_CREAT_))) return {EISDIR_, true};
+        if (!readOnlyMount && !path.empty()) {
+            mutations::Path item;
+            if (int e = item.resolve(base, path)) return {uint32_t(e), true};
+            ULONG disposition = !(flags & O_CREAT_) ? FILE_OPEN : flags & O_EXCL_ ? FILE_CREATE : FILE_OPEN_IF;
+            ULONG options = (flags & O_DIRECTORY_) ? FILE_DIRECTORY_FILE : metadata ? 0 : FILE_NON_DIRECTORY_FILE;
+            HANDLE h = nullptr;
+            BY_HANDLE_FILE_INFORMATION info{};
+            if (int e = mutations::open(item.parent, item.leaf, access, disposition, options,
+                                       FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, h, info))
+                return {uint32_t(e), true};
+            if (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) flags |= O_DIRECTORY_;
+            // Defer destructive operations until the final handle has been
+            // checked for links, including a hard link to a file outside home.
+            if ((flags & O_TRUNC_) && !SetEndOfFile(h)) {
+                auto failed = failure();
+                CloseHandle(h);
+                return failed;
+            }
+            files.emplace(fd, File{h, readable, writable, false, false, name, flags});
+            return {fd};
+        }
         DWORD disposition = flags & O_TRUNC_ ? TRUNCATE_EXISTING : OPEN_EXISTING;
         if (flags & O_CREAT_) disposition = flags & O_EXCL_ ? CREATE_NEW :
                                           flags & O_TRUNC_ ? CREATE_ALWAYS : OPEN_ALWAYS;
@@ -271,7 +358,8 @@ public:
         case 2: // F_SETFD
             f.flags = (f.flags & ~O_CLOEXEC_) | (arg & 1 ? O_CLOEXEC_ : 0);
             return {0};
-        case 3: return {f.flags & (O_ACCMODE_ | O_APPEND_ | O_NONBLOCK_)}; // F_GETFL
+        case 3: return {f.flags & (O_ACCMODE_ | O_APPEND_ | O_NONBLOCK_ | executeOnly | O_DIRECTORY_)}; // F_GETFL
+        case 51: case 85: return sync(fd); // F_FULLFSYNC, F_BARRIERFSYNC
         case 50: case 102: // F_GETPATH / F_GETPATH_NOFIRMLINK
             if (f.name.size() >= 1024) return {ENAMETOOLONG_, true};
             path = f.name;
@@ -349,6 +437,28 @@ public:
     bool device(uint64_t fd) const {
         const auto& file = files.at(fd);
         return !file.handle && !file.virtualDirectory();
+    }
+
+    Result volume(uint64_t fd, uint32_t uid, VolumeInfo& out) const {
+        using namespace idroid::darwin;
+        if (!files.contains(fd)) return {EBADF_, true};
+        const auto& file = files.at(fd);
+        if (device(fd)) return {ENOTSUP_, true};
+        std::string_view root = "/";
+        for (auto prefix : {Mounts::app, Mounts::data, Mounts::runtimeRoot}) {
+            auto name = prefix.substr(0, prefix.size() - 1);
+            if (file.name == name || file.name.starts_with(prefix)) root = name;
+        }
+        HANDLE h = file.handle;
+        if (file.virtualDirectory()) {
+            // A standalone executable represents the virtual /App directory.
+            h = CreateFileW(mounts.executable.c_str(), FILE_READ_ATTRIBUTES,
+                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, 0, nullptr);
+            if (h == INVALID_HANDLE_VALUE) return failure();
+        }
+        auto error = volumeInfo(h, root, file.readOnlyMount, file.readOnlyMount ? 0 : uid, out);
+        if (file.virtualDirectory()) CloseHandle(h);
+        return {uint32_t(error), error != 0};
     }
 
     Result stat(uint64_t fd, idroid::darwin::stat64_& out) {
@@ -535,19 +645,43 @@ public:
         return {uint64_t(pos.QuadPart)};
     }
 
-    // Guest syscalls run serially. Preserve the file position even on a short
-    // read or a Windows error.
-    Result readAt(uint64_t fd, uint64_t offset, void* dest, DWORD count) {
+    Result sync(uint64_t fd) {
         using namespace idroid::darwin;
-        if (!allowed(fd, false)) return {EBADF_, true};
+        if (!files.contains(fd)) return {EBADF_, true};
+        auto& file = files.at(fd);
+        if (!file.handle || (file.flags & O_DIRECTORY_)) return {EINVAL_, true};
+        if (!file.writable) return {EBADF_, true};
+        return FlushFileBuffers(file.handle) ? Result{0} : failure();
+    }
+
+    Result truncate(uint64_t fd, uint64_t length) {
+        using namespace idroid::darwin;
+        if (!allowed(fd, true)) return {EBADF_, true};
+        auto& file = files.at(fd);
+        if (!file.handle || length > INT64_MAX) return {EINVAL_, true};
+        FILE_END_OF_FILE_INFO end{};
+        end.EndOfFile.QuadPart = int64_t(length);
+        return SetFileInformationByHandle(file.handle, FileEndOfFileInfo, &end, sizeof end)
+            ? Result{0} : failure();
+    }
+
+    // Guest syscalls run serially. Preserve the cursor across positional
+    // reads and writes, even after a short transfer or a Windows error.
+    Result transferAt(uint64_t fd, bool writing, uint64_t offset, void* data, DWORD count) {
+        using namespace idroid::darwin;
+        if (!allowed(fd, writing)) return {EBADF_, true};
         if (offset > INT64_MAX || count > INT64_MAX - offset) return {EINVAL_, true};
         auto saved = seek(fd, 0, FILE_CURRENT);
         if (saved.error) return saved;
         auto start = seek(fd, int64_t(offset), FILE_BEGIN);
         if (start.error) return start;
-        auto result = transfer(fd, false, dest, count);
+        auto result = transfer(fd, writing, data, count);
         auto restore = seek(fd, int64_t(saved.value), FILE_BEGIN);
         return restore.error ? restore : result;
+    }
+
+    Result readAt(uint64_t fd, uint64_t offset, void* dest, DWORD count) {
+        return transferAt(fd, false, offset, dest, count);
     }
 
     Result close(uint64_t fd) {

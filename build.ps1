@@ -57,7 +57,7 @@ try {
         foreach ($sample in 'dispatch', 'mutex', 'after', 'runloop', 'graphics', 'display', 'cas', 'frontboard', 'present') {
             Invoke-BuildTool $zig cc -target aarch64-ios -c -O2 -ffreestanding -mno-red-zone -fno-stack-protector "tests/system/$sample.c" -o "build/$sample.o"
         }
-        foreach ($sample in 'foundation', 'bundle', 'uikit', 'offscreen', 'views') {
+        foreach ($sample in 'foundation', 'bundle', 'persistence', 'uikit', 'offscreen', 'views') {
             Invoke-BuildTool $zig clang -target arm64-apple-ios17.0 -isystem "$packages/ziglang/lib/include" -c -O2 -ffreestanding -mno-red-zone -fno-stack-protector "tests/system/$sample.m" -o "build/$sample.o"
         }
         Invoke-BuildTool $zig clang -target arm64-apple-ios17.0 -c -O2 -ffreestanding -fblocks -mno-red-zone -fno-stack-protector tests/system/trampoline.m -o build/trampoline.o
@@ -85,6 +85,10 @@ try {
         Invoke-BuildTool ./build/input.exe
         Invoke-BuildTool $zig c++ -std=c++20 -O2 -Wall -Wextra -Ithird_party/idroid tests/inbox.cpp -lntdll -lbcrypt -o build/inbox.exe
         Invoke-BuildTool ./build/inbox.exe
+        Invoke-BuildTool $zig c++ -std=c++20 -O2 -Wall -Wextra -Ithird_party/idroid tests/mutations.cpp -lntdll -lbcrypt -o build/mutations.exe
+        Invoke-BuildTool ./build/mutations.exe
+        Invoke-BuildTool $zig c++ -std=c++20 -O2 -Wall -Wextra -Ithird_party/idroid tests/volume.cpp -lntdll -o build/volume.exe
+        Invoke-BuildTool ./build/volume.exe
         Invoke-BuildTool $zig c++ -std=c++20 -O2 -Wall -Wextra -Isrc -Ithird_party/idroid tests/native_memory.cpp -lbcrypt -o build/native-memory.exe
         Invoke-BuildTool ./build/native-memory.exe
         Invoke-BuildTool $zig c++ -std=c++20 -O2 -Wall -Wextra -municode -Ithird_party/idroid tests/codesign.cpp -lbcrypt -o build/codesign.exe
@@ -99,6 +103,7 @@ try {
         Invoke-BuildTool .venv/Scripts/python.exe tests/cache.py
         if ($Sysroot) {
             Invoke-BuildTool .venv/Scripts/python.exe tests/frameworks.py $Sysroot
+            Invoke-BuildTool .venv/Scripts/python.exe tests/persistence.py $Sysroot
             Invoke-BuildTool .venv/Scripts/python.exe tests/firmware.py $Sysroot
         }
         if ($Arm64) {

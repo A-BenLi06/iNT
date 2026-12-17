@@ -414,3 +414,7 @@ Windows 10 x64 实测从 build/EditProbe.lnk 启动，Windows 拼音输入“你
 ## 2026-12-18 00:00:17 UTC+08:00
 
 复用 ioswine tools/qrun 的应用容器布局，安装和启动时按需补齐 Library 下的 Application Support、Caches、Preferences 和 SharedResources，保留已有文档及设置，列出应用时不写入。逐层检查库和目录，拒绝联接、链接和文件冲突。客体 HOME、CFFIXED_USER_HOME 与 TMPDIR 统一指向 /Data 的对应路径并保留变量名。Windows x64 上 21 个 IPA 用例、环境参数测试、应用目录测试和 4 个动态依赖用例通过。Aidoku 已创建两个 SQLite 文件，打开数据库尚缺文件系统信息查询。
+
+## 2026-12-18 00:32:59 UTC+08:00
+
+参考 iDroid 的目录操作和 XNU ABI，为 /Data 接入 mkdir、rename、unlink、rmdir 及相对目录描述符的变体，区分 O_SEARCH 与可读目录。逐层固定父目录句柄，先验证目标再截断，拒绝重解析点及多重硬链接。用 NT 相对句柄重命名完成原子替换，保留已打开的旧文件。补齐位置写入、截短、真实刷盘及基于 Windows 卷信息的 statfs64 和 fstatfs64，卷名只展示客体挂载点。同步 WSM 的链接依赖。实测 Windows x64 目录及卷测试、21 个 IPA 用例通过，真实 iOS Foundation 在三个独立进程中用中文路径创建、原子替换、重启读回，宿主逐次比对内容并检查无残留。未实现独立 POSIX 权限模型，卷的固定 inode 数量未知。

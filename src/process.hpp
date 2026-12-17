@@ -269,10 +269,8 @@ class Process {
         return copyOut(args[2], path.c_str(), path.size() + 1) ? Result{0} : Result{EFAULT_, true};
     }
 
-    Result openFile(uint64_t addr, uint32_t flags, bool metadata = false,
-                    int32_t dir = idroid::darwin::AT_FDCWD_) {
+    Result copyPath(uint64_t addr, std::string& path) {
         using namespace idroid::darwin;
-        std::string path;
         // Stop at each page boundary so a terminator in the final readable
         // byte never requires access to the following page.
         char chunk[256];
@@ -287,11 +285,32 @@ class Process {
                     for (auto& c : label) if (static_cast<unsigned char>(c) < 32 || c == 127) c = '?';
                     std::fprintf(stderr, " path=%s", label.c_str());
                 }
-                return files.open(path, flags, metadata, dir);
+                return {0};
             }
             addr += count;
         }
         return {ENAMETOOLONG_, true};
+    }
+
+    Result openFile(uint64_t addr, uint32_t flags, bool metadata = false,
+                    int32_t dir = idroid::darwin::AT_FDCWD_) {
+        std::string path;
+        auto read = copyPath(addr, path);
+        return read.error ? read : files.open(path, flags, metadata, dir);
+    }
+
+    Result changePath(Files::Change operation, uint64_t addr, int32_t dir = idroid::darwin::AT_FDCWD_) {
+        std::string path;
+        auto read = copyPath(addr, path);
+        return read.error ? read : files.change(operation, path, dir);
+    }
+
+    Result renamePath(int32_t src, uint64_t from, int32_t dst, uint64_t to, uint32_t flags = 0) {
+        std::string oldPath, newPath;
+        auto first = copyPath(from, oldPath);
+        if (first.error) return first;
+        auto second = copyPath(to, newPath);
+        return second.error ? second : files.rename(oldPath, src, newPath, dst, flags);
     }
 
     Result statFile(uint64_t source, uint64_t buffer, bool byPath, int32_t dir = idroid::darwin::AT_FDCWD_) {
@@ -398,7 +417,7 @@ class Process {
             if (console) {
                 result.value = std::fwrite(chunk, 1, count, fd == 1 ? stdout : stderr);
                 if (!result.value) result = {EIO_, true};
-            } else if (offset) result = files.readAt(fd, *offset + done, chunk, DWORD(count));
+            } else if (offset) result = files.transferAt(fd, writing, *offset + done, chunk, DWORD(count));
             else result = files.transfer(fd, writing, chunk, DWORD(count));
             if (result.error) return done ? Result{done} : result;
             if (!writing && result.value) memory.write(addr + done, chunk, result.value);
@@ -984,7 +1003,27 @@ public:
             if (a[3] & ~uint64_t(AT_EACCESS_ | AT_SYMLINK_NOFOLLOW_)) return {EINVAL_, true};
             return accessFile(a[1], uint32_t(a[2]), int32_t(a[0]));
         case B_openat: case B_openat_nocancel: return openFile(a[1], uint32_t(a[2]), false, int32_t(a[0]));
+        case B_mkdir: return changePath(Files::Change::mkdir, a[0]);
+        case B_mkdirat: return changePath(Files::Change::mkdir, a[1], int32_t(a[0]));
+        case B_unlink: return changePath(Files::Change::unlink, a[0]);
+        case B_rmdir: return changePath(Files::Change::rmdir, a[0]);
+        case B_unlinkat:
+            if (uint32_t(a[2]) & ~AT_REMOVEDIR_) return {EINVAL_, true};
+            return changePath((a[2] & AT_REMOVEDIR_) ? Files::Change::rmdir : Files::Change::unlink,
+                              a[1], int32_t(a[0]));
+        case B_rename: return renamePath(AT_FDCWD_, a[0], AT_FDCWD_, a[1]);
+        case B_renameat: case B_renameatx_np:
+            return renamePath(int32_t(a[0]), a[1], int32_t(a[2]), a[3], number == B_renameatx_np ? uint32_t(a[4]) : 0);
         case B_fstatat64: return statFile(a[1], a[2], true, int32_t(a[0]));
+        case B_statfs64: case B_fstatfs64: {
+            auto fd = number == B_statfs64 ? openFile(a[0], 0, true) : Result{a[0]};
+            if (fd.error) return fd;
+            VolumeInfo info{};
+            auto status = files.volume(fd.value, ports.kernel.uid, info);
+            if (number == B_statfs64) files.close(fd.value);
+            if (status.error) return status;
+            return copyOut(a[1], &info, sizeof info) ? Result{0} : Result{EFAULT_, true};
+        }
         case B_getdirentries64: {
             if (a[2] > maxMapped) return {EINVAL_, true};
             uint64_t base = 0;
@@ -1008,6 +1047,9 @@ public:
         }
         case B_read: case B_read_nocancel: return transfer(a[0], a[1], a[2], false);
         case B_pread: case B_pread_nocancel: return transfer(a[0], a[1], a[2], false, &a[3]);
+        case B_pwrite: case B_pwrite_nocancel: return transfer(a[0], a[1], a[2], true, &a[3]);
+        case B_fsync: case B_fsync_nocancel: return files.sync(a[0]);
+        case B_ftruncate: return files.truncate(a[0], a[1]);
         case B_stat64: case B_lstat64: return statFile(a[0], a[1], true);
         case B_getattrlist: return pathAttributes(a[0], a[1], a[2], a[3], a[4]);
         case B_fstat64: return statFile(a[0], a[1], false);
