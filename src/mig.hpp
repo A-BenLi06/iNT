@@ -6,6 +6,7 @@
 #include "guest/present.h"
 #include <bit>
 #include "../third_party/ioswine/xpcwire.hpp"
+#include "../third_party/ioswine/scene.hpp"
 #include "kernel/gen/mig_names.inc"
 #include "kernel/ipc_types.h"
 #include "kernel/commpage.h"
@@ -93,6 +94,7 @@ public:
     bool boardEndpoint(uint32_t name) const { return name && (name == frontBoardPort || name == hidPort); }
     Present present;
     PollPointer pollPointer;
+    PollInput pollInput;
     // The display bridge is local to this task. Never expose a guest
     // pointer to the UI thread, or copy the unused end of a padded row.
     template<class Read>
@@ -103,6 +105,12 @@ public:
             auto event = pollPointer ? pollPointer() : std::nullopt;
             auto words = std::bit_cast<std::array<uint32_t, 6>>(event.value_or(IuwpPointer{}));
             return response(m, 0, words);
+        }
+        if (m.id == IUWP_POLL_INPUT) {
+            if (request.size() != 24) return response(m, badArguments);
+            static_assert(sizeof(IuwpInput) == 160 && offsetof(IuwpInput, text) == 32);
+            auto event = pollInput ? pollInput() : std::nullopt;
+            return response(m, 0, std::bit_cast<std::array<uint32_t, 40>>(event.value_or(IuwpInput{})));
         }
         if (m.id != IUWP_PRESENT_FRAME) return response(m, badId);
         if (request.size() != 56 || request[28] != 1) return response(m, badArguments);
@@ -186,19 +194,18 @@ public:
             return response(m, 0, payload);
         }
         if (renderPort && m.remote == renderPort) {
-            // ioswine bks.c, CASGetDisplays. No compositor-owned displays
-            // are attached. The local view's bounds come from BackBoard.
+            // CASGetDisplays. QuartzCore needs the same display identity as
+            // FrontBoard when it creates a display link for the active scene.
             if (m.id != 40232) return response(m, badId);
             if (request.size() != 36 || (m.bits & 0x80000000u)) return response(m, badArguments);
             if (field<uint32_t>(request.data() + 32)) return response(m, 5);
-            // Binary plist containing one empty array at offset 8, with
-            // single-byte object references and an offset table at byte 9.
-            outOfLine.resize(42);
-            std::memcpy(outOfLine.data(), "bplist00", 8);
-            outOfLine[8] = 0xa0;
-            outOfLine[9] = 8;
-            outOfLine[16] = outOfLine[17] = outOfLine[25] = 1;
-            outOfLine[41] = 9;
+            using namespace ioswine::scene;
+            const std::string plist = std::string("<plist version=\"1.0\"><array><dict>")
+                + "<key>kCADisplayName</key><string>" + mainDisplayName + "</string>"
+                  "<key>kCADisplayDeviceName</key><string>" + mainDisplayName + "</string>"
+                  "<key>kCADisplayId</key><integer>" + std::to_string(mainDisplayID) + "</integer>"
+                  "</dict></array></plist>";
+            outOfLine.assign(plist.begin(), plist.end());
             auto count = uint32_t(outOfLine.size());
             // The receiver acquires the mapping only at successful copyout.
             uint32_t words[] = {0x80001200, 56, 0, m.local, 0, m.id + 100, 1,

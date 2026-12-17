@@ -47,14 +47,23 @@ ARM64 机器使用 `build/Library-arm64/iUWP.Library.exe`。只构建 x64 时可
 Start-Process ./build/ControlProbe.lnk
 ```
 
+[ioswine 的 EditProbe](third_party/ioswine/EditProbe/README.md) 用于验证文本编辑。打开后点击 **Destination**，用 Windows 键盘输入文字、按退格，观察下方选区起点随光标移动。首次聚焦会加载额外的系统框架，在 x64 翻译模式下可能需要数十秒。
+
+```powershell
+.venv/Scripts/python.exe tools/ipa.py --library .cache/desktop-apps install build/EditProbe.ipa
+.venv/Scripts/python.exe tools/ipa.py --library .cache/desktop-apps run --uikit --window --sysroot .cache/sysroot --display 360x780 org.ioswine.fixture.editprobe
+```
+
+键盘事件与点击按顺序送到 UIKit 主线程，当前取得焦点的控件处理文字、退格、回车和 Esc。Windows 输入法负责选词，提交后才把文字送入应用。暂不支持在 UIKit 控件内预览输入法组合文本或同步系统剪贴板。
+
 `--uikit` 适用于可信、未加密的 UIKit 开发应用。启动器将独立签名的 ARM64 动态库放入本次进程的只读 `/Runtime`，由客体 dyld 加载。使用默认主应用类时，启动器为缺少 `NSPrincipalClass` 的程序生成临时 Info.plist 视图，选择本地绘制。IPA、安装目录和系统框架保持原样。应用自定义主类与显式传给 `UIApplicationMain` 的类仍优先，依赖远程合成器的程序可能无法启动。
 
 运行库在应用激活后，从主线程收集可见窗口，借助 UIKit 和 QuartzCore 呈现内容，投递单指输入。目前采用 CPU 绘制，空闲时降低刷新频率。尚未支持通用的远程 Core Animation 合成或多点触摸。需要跟踪加载与触摸时，可附加 `--trace`。
 
-如需无窗口测试，用 `--frame` 保存首帧。加上 `--tap` 后，运行库在抬起事件后的下一轮主循环提交画面，让 UIKit 先处理延迟回调。默认总限时 180 秒和 6 亿条指令。下面的命令验证两款应用的画面、控件回调和 TapLamp 安装文件的一致性。
+如需无窗口测试，用 `--frame` 保存首帧。加上 `--tap` 后，运行库在抬起事件后的下一轮主循环提交画面，让 UIKit 先处理延迟回调。还可以加 `--type-text Mango` 在点击后输入测试文字。命令行参数可见，请勿输入隐私内容。默认总限时 180 秒和 6 亿条指令，EditProbe 测试将指令上限单独提高到 15 亿。下面的命令验证三款应用的画面、控件回调和 TapLamp 安装文件的一致性。
 
 ```powershell
-.venv/Scripts/python.exe tests/firmware.py .cache/sysroot Firmware.test_unmodified_taplamp Firmware.test_scene_delegate_window
+.venv/Scripts/python.exe tests/firmware.py .cache/sysroot Firmware.test_unmodified_taplamp Firmware.test_scene_delegate_window Firmware.test_text_field
 ```
 
 ## 运行内置显示接口的桌面样例
@@ -109,7 +118,7 @@ $LASTEXITCODE
 
 动态加载器的 Apple 参数包括启动路径、栈范围、主程序与加载器的文件标识、主线程端口和随机种子。Windows 系统随机数生成器同时为客体 getentropy 和 ARM64e 模拟密钥提供随机数据。当前任务、宿主和主线程端口支持查询发送权及释放引用。
 
-x64 命令行可加 `--cache <主缓存路径>`，子缓存按主文件声明的后缀从同一目录读取。客体可用 shared_region_check_np 查询起始地址，按需访问 16 KiB 页。已用合成的 ARM64 dyld_v1 双文件样本验证映射、slide v5 普通指针与带认证的代码和数据指针。真实共享缓存的动态配置区使用原文件的标识和客体路径，权限变化仅应用到进程私有页。
+x64 命令行可加 `--cache <主缓存路径>`，子缓存按主文件声明的后缀从同一目录读取。客体可用 shared_region_check_np 查询起始地址，按需访问 16 KiB 页。已用合成的 ARM64 dyld_v1 双文件样本验证映射、slide v5 普通指针与带认证的代码和数据指针。真实共享缓存的动态配置区使用原文件的标识和客体路径。dyld 修改整个数据段的权限时，宿主先验证完整范围，只为尚未载入的页面记录进程私有权限，首次访问时再读取并重定位页面。
 
 如已有自行解包的系统目录，可运行 `./build/iuwp.exe --sysroot <目录> <Mach-O>` 或 `.venv/Scripts/python tools/ipa.py run --sysroot <目录> <包标识>`。目录应含程序 LC_LOAD_DYLINKER 指向的加载器（通常为 `usr/lib/dyld`），以及原始 dyld 共享缓存和对应子文件。按 iDroid 的目录顺序查找 Cryptex、Preboot 和 System/Library 中的 ARM64e 或 ARM64 缓存，可以用 `--dyld` 和 `--cache` 分别指定文件。这里需要保留重定位数据和原始指令的文件。不要使用已为其他宿主重写过的缓存。
 
@@ -132,6 +141,12 @@ $dir = 'System/Library/Caches/com.apple.dyld'
 `-paths` 只打开一次指定的卷，按[资源清单](tools/firmware/uikit.paths)保留每个文件和目录的相对路径。目录与单独使用 `-files` 时相同，仅复制顶层普通文件，跳过子目录和符号链接。清单可随固件版本调整。仅需加载器时可用 `./build/iuwp-firmware.exe -out .cache/sysroot/usr/lib/dyld $ipsw usr/lib/dyld`。
 
 上例同时准备了 CoreEmoji 数据、字体和 CoreUI 颜色表。CoreText 使用 SFUI.ttf 绘制英文按钮。CoreUI 从同一系统版本的 DesignLibrary 读取系统颜色。缺少这些资源时，使用默认标签颜色的文字可能变成全透明，例如 ControlProbe 的两个分段标题。独立的 Objective-C 和 CoreGraphics 测试无需这些界面资源。
+
+文本编辑还需要 ICU、语言识别数据与相应字体。已经按旧清单准备好系统目录时，可从相同版本的恢复镜像补齐以下资源。
+
+```powershell
+./build/iuwp-firmware.exe -paths -out .cache/sysroot $ipsw usr/share/icu usr/share/langid/langid.inv System/Library/PrivateFrameworks/FontServices.framework/CorePrivate/PingFangUI.ttc
+```
 
 `--sysroot` 把所选目录以只读方式提供给客体的绝对路径访问，应用包和数据目录仍单独挂载。路径中的 Windows 重解析点会被拒绝。只应选择可信的系统目录和开发应用。已在 Windows x64 上用 iOS 27.3 的原版 dyld、libSystem 和 libobjc 完成下列测试。
 
@@ -164,7 +179,7 @@ $dir = 'System/Library/Caches/com.apple.dyld'
 
 Windows 宿主预先分配应用的 HOME，客体以 `/Data` 访问。没有启动 Apple 的 launchd、MobileContainerManager 或其他系统守护进程。已支持部分 Mach 时钟、信号量、voucher、线程注册及内存接口。只读挂载中的文件支持只读 `MAP_SHARED`，包括 CoreEmoji 的位图资源。尚不支持写回共享映射。同进程 Mach 消息支持向量、辅助数据、一次性回复权、阻塞接收和内联端口描述符，可传递接收权和普通发送权。已覆盖无发送者、端口销毁、死亡名称、队列恢复可写和未用发送一次权的通知。应用间消息外部缓冲区、跨进程转移和完整 XPC 服务仍待实现。
 
-`--window` 默认提供 390 × 844 逻辑点的屏幕，按系统 DPI 设置像素比例。可用 `--display 390x844@3` 指定宽、高及缩放比例，省略 `@比例` 时为 1，两个参数都未提供时无屏幕。测试程序 `build/display` 通过 iOS 27.3 的 BackBoardServices 客户端发起 XPC 查询。启用屏幕后，QuartzCore 还能查询渲染服务管理的显示器列表。目前没有接入合成器，列表为空。`build/cas` 验证接收缓冲区过小时可以重试，每份列表有独立的客体内存，释放后不能再读取。
+`--window` 默认提供 390 × 844 逻辑点的屏幕，按系统 DPI 设置像素比例。可用 `--display 390x844@3` 指定宽、高及缩放比例，省略 `@比例` 时为 1，两个参数都未提供时无屏幕。测试程序 `build/display` 通过 iOS 27.3 的 BackBoardServices 客户端发起 XPC 查询。启用屏幕后，QuartzCore 的 CASGetDisplays 和 FrontBoard 场景返回同一主屏标识，供 UIKit 创建显示链接。尚未实现完整合成器或硬件垂直同步。`build/cas` 验证主屏标识、接收缓冲区过小时的重试，以及每份列表独立的内存和释放行为。
 
 同一程序带 `views` 参数时，用 `UIView` 创建父视图和圆角子视图，完成布局后通过 `CALayer renderInContext:` 离屏绘制图层树。测试检查子视图的覆盖范围、圆角和背景，保存为 `build/views.png`。
 

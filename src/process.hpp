@@ -93,10 +93,31 @@ class Process {
     std::shared_ptr<SharedCache> cache;
     uint64_t stackBottom = 0;
     std::map<uint64_t, Page> pages;
+    // Framework pages faulted in from dyld have their own bounded backing
+    // store. Loading a framework must not consume the application's heap
+    // allowance. Cache mappings are non-releasable for this process.
+    static constexpr size_t maxCachePages = maxMapped / kPage;
+    size_t cachePages = 0;
+    uint64_t privateAvailable(size_t replaced = 0) const {
+        return maxMapped - (pages.size() - cachePages - replaced) * kPage;
+    }
+    // dyld changes permissions for entire cache segments during dlopen.
+    // Keep overrides private to this process, outside the resident page set.
+    std::map<uint64_t, Page> pendingCache;
+
+    bool cachePage(uint64_t base, Page& page) const {
+        if (!cache) return false;
+        if (auto it = pendingCache.find(base); it != pendingCache.end()) {
+            page = it->second;
+            return true;
+        }
+        page.releasable = false;
+        return cache->permissions(base, page.prot, page.maximum);
+    }
 
     void reserve(uint64_t base, uint64_t size, unsigned prot, Bytes data, bool releasable,
                  unsigned maximum = 0) {
-        if (size > maxMapped - pages.size() * kPage)
+        if (size > privateAvailable())
             throw std::runtime_error("process exceeds memory budget");
         auto next = pages.lower_bound(base);
         if (next != pages.end() && next->first < base + size)
@@ -341,7 +362,7 @@ class Process {
         constexpr uint32_t overwrite = 0x4000;
         if (flags & ~(0xff000001u | overwrite)) return krUnsupported;
         if ((flags & overwrite) && (flags & 1)) return krArgument;
-        if (size > maxMapped || (!(flags & overwrite) && size > maxMapped - pages.size() * kPage))
+        if (size > maxMapped || (!(flags & overwrite) && size > privateAvailable()))
             return krSpace;
         if (mask >= guest_hi()) return krSpace;
         auto alignment = std::max(kPage, std::bit_ceil(mask + 1));
@@ -358,7 +379,7 @@ class Process {
                     if (!it->second.releasable) return krProtection;
                     ++replaced;
                 }
-                if (size > maxMapped - (pages.size() - replaced) * kPage) return krSpace;
+                if (size > privateAvailable(replaced)) return krSpace;
                 if (replaced) {
                     auto result = machChange({idroid::ipc::kTaskName, address, size}, true);
                     if (result) return result;
@@ -408,19 +429,27 @@ class Process {
     }
 
     uint32_t protectPages(uint64_t base, uint64_t size, unsigned prot, bool maximum) {
-        // Validate all pages before changing any, including maximum permissions.
+        // Validate the entire range without faulting in or signing its pages.
         for (auto p = base; p < base + size; p += kPage) {
-            if (!pages.contains(p) && !pageIn(p, 0)) return krAddress;
-            if (prot & ~pages.at(p).maximum) return krProtection;
+            Page page;
+            if (auto it = pages.find(p); it != pages.end()) page = it->second;
+            else if (!cachePage(p, page)) return krAddress;
+            if (prot & ~page.maximum) return krProtection;
         }
         if (!maximum) memory.protect(base, size, prot);
         for (auto p = base; p < base + size; p += kPage) {
-            auto& page = pages.at(p);
+            auto it = pages.find(p);
+            const bool resident = it != pages.end();
+            Page original{};
+            if (!resident) cache->permissions(p, original.prot, original.maximum);
+            auto& page = resident ? it->second : pendingCache.try_emplace(p, original).first->second;
             if (maximum) {
                 page.maximum = prot;
-                if (page.prot & ~prot) memory.protect(p, kPage, page.prot & prot);
+                if (resident && (page.prot & ~prot)) memory.protect(p, kPage, page.prot & prot);
                 page.prot &= prot;
             } else page.prot = prot;
+            if (!resident && page.maximum == original.maximum && page.prot == original.prot)
+                pendingCache.erase(p);
         }
         return krSuccess;
     }
@@ -521,7 +550,7 @@ class Process {
                 ++replaced;
             }
         }
-        if (size + (pages.size() - replaced) * kPage > maxMapped) return {ENOMEM_, true};
+        if (size > privateAvailable(replaced)) return {ENOMEM_, true};
         // Stage the replacement first. A failed read must leave dyld's
         // reservation and its contents intact. Ordinary mappings allow only
         // the final page to be padded.
@@ -608,7 +637,7 @@ public:
         if (!reuse) {
             auto size = round_up(kPage + stackSize + pthreadOffset + thread.size);
             auto base = freeRange(size, 0, kPage, false);
-            if (!base || size > maxMapped - pages.size() * kPage)
+            if (!base || size > privateAvailable())
                 throw std::runtime_error("worker stack exceeds memory budget");
             reserve(base, kPage, 0, {}, false);
             state.stack = base + kPage;
@@ -661,11 +690,18 @@ public:
     }
     bool pageIn(uint64_t addr, unsigned access) {
         auto base = round_down(addr);
-        if (!cache || pages.contains(base) || pages.size() >= maxMapped / kPage) return false;
+        if (!cache || pages.contains(base)) return false;
         std::array<uint8_t, kPage> page;
-        unsigned prot, maximum;
-        if (!cache->readPage(base, access, page, prot, false, &maximum)) return false;
-        reserve(base, kPage, prot, page, false, maximum);
+        Page rights;
+        if (!cachePage(base, rights) || (rights.prot & access) != access) return false;
+        if (cachePages >= maxCachePages) throw std::runtime_error("shared cache exceeds resident memory budget");
+        if (!cache->readPage(base, page)) return false;
+        memory.map(base, kPage, rights.prot, page);
+        pages.emplace(base, rights);
+        ++cachePages;
+        if (ports.trace && !(cachePages % 1024))
+            std::fprintf(stderr, " resident_pages=%zu cache_pages=%zu\n", pages.size(), cachePages);
+        pendingCache.erase(base);
         return true;
     }
     bool exited = false;
@@ -682,7 +718,7 @@ public:
         cache = image.cache;
         loadDynamicRegion(paths);
         ports.kernel = {image.allImages, bool(image.auth), ports.selfPid};
-        ports.setDisplay(paths.display, paths.bundleIdentifier, paths.present, paths.pollPointer);
+        ports.setDisplay(paths.display, paths.bundleIdentifier, paths.present, paths.pollPointer, paths.pollInput);
         for (auto address : {kCommpage, kCommpageRo}) {
             if (cache && cache->overlaps(address, kPage))
                 throw std::runtime_error("shared cache overlaps commpage");
@@ -715,6 +751,12 @@ public:
             pointers.push_back(push(home.c_str(), home.size() + 1));
         }
         if (files.hasRuntime()) {
+            // ioswine's local keyboard path. The out-of-process keyboard
+            // manager is absent in the per-application bootstrap namespace.
+            constexpr char localKeyboard[] = "FEATUREFLAGS_DISABLED=UIKit/keyboard_oop";
+            constexpr char uiPreferences[] = "FEATUREFLAGS_ENABLED=UIKit/UIPreferences";
+            pointers.push_back(push(localKeyboard, sizeof localKeyboard));
+            pointers.push_back(push(uiPreferences, sizeof uiPreferences));
             auto library = "DYLD_INSERT_LIBRARIES=" + std::string(Mounts::runtimeRoot)
                          + std::string(Mounts::uiLibrary);
             pointers.push_back(push(library.c_str(), library.size() + 1));

@@ -346,6 +346,10 @@ class Engine final : public Memory {
             entry->perms = uc_prot(tagged ? *permissions & ~UC_PROT_EXEC : *permissions);
             return true;
         } catch (...) {
+            if (self->trace)
+                std::fprintf(stderr, "translation fault address=%llx access=%s\n",
+                    (unsigned long long)address, type == UC_MEM_WRITE ? "write" :
+                    type == UC_MEM_FETCH ? "fetch" : "read");
             self->failure = std::current_exception();
             uc_emu_stop(uc);
             return false;
@@ -436,12 +440,9 @@ public:
                 if (steady_clock::now() >= deadline) throw std::runtime_error("guest exceeded execution budget");
                 auto result = uc_emu_start(uc, pc, returnPC, 0, 0);
                 if (closing()) return 0;
-                if (failure) {
-                    if (trace) std::fputc('\n', stderr);
-                    std::rethrow_exception(failure);
-                }
-                if (trace && result != UC_ERR_OK) std::fprintf(stderr, "stop pc=%llx lr=%llx\n",
+                if (trace && (failure || result != UC_ERR_OK)) std::fprintf(stderr, "stop pc=%llx lr=%llx\n",
                     (unsigned long long)reg(UC_ARM64_REG_PC), (unsigned long long)reg(UC_ARM64_REG_LR));
+                if (failure) std::rethrow_exception(failure);
                 check(result);
                 if (steady_clock::now() >= deadline) throw std::runtime_error("guest exceeded execution budget");
                 if (process.exited || action == Switch::none) break;

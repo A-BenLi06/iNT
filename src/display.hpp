@@ -13,6 +13,7 @@ struct Frame {
 };
 using Present = std::function<void(Frame)>;
 using PollPointer = std::function<std::optional<IuwpPointer>()>;
+using PollInput = std::function<std::optional<IuwpInput>()>;
 
 // Logical window bounds in points and the corresponding pixel scale.
 // A command-line launch has no window unless a display is explicitly supplied.

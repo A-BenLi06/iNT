@@ -5,6 +5,7 @@
 #define IUWP_DISPLAY_SERVICE "org.iuwp.display"
 #define IUWP_PRESENT_FRAME 1u
 #define IUWP_POLL_POINTER 2u
+#define IUWP_POLL_INPUT 3u
 #define IUWP_BGRA_PREMULTIPLIED 1u
 
 #define IUWP_POINTER_DOWN 1u
@@ -20,6 +21,19 @@ typedef struct {
     uint64_t time_ns;
 } IuwpPointer;
 
+#define IUWP_KEY_TEXT 1u
+#define IUWP_KEY_DELETE 2u
+#define IUWP_KEY_RETURN 3u
+#define IUWP_KEY_ESCAPE 4u
+
+// Exactly one of pointer.phase and key is nonzero for a queued event.
+// A text event contains length UTF-16 code units, without a terminator.
+typedef struct {
+    IuwpPointer pointer;
+    uint32_t key, length;
+    uint16_t text[64];
+} IuwpInput;
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -30,6 +44,7 @@ int iuwp_submit_frame(const void *bgra, unsigned width, unsigned height, unsigne
 
 // Nonblocking. Returns 1 for an event, 0 for an empty queue, -1 on error.
 int iuwp_poll_pointer(IuwpPointer *event);
+int iuwp_poll_input(IuwpInput *event);
 
 #ifdef __cplusplus
 }

@@ -12,6 +12,8 @@
 #include <vector>
 
 namespace ioswine::scene {
+inline constexpr uint32_t mainDisplayID = 1;
+inline constexpr char mainDisplayName[] = "LCD";
 namespace detail {
 namespace wire = ioswine::xpc::detail;
 
@@ -157,7 +159,7 @@ inline void display(Writer& objects, Geometry g) {
                 i.integer("type", 0);
                 i.integer("connectionType", 0);
                 i.boolean("mainLike", true);
-                i.unsignedInteger("displayID", 1);
+                i.unsignedInteger("displayID", mainDisplayID);
                 i.unsignedInteger("connectionSeed", 1);
                 i.integer("pid", 0);
                 i.boolean("external", false);
@@ -172,8 +174,8 @@ inline void display(Writer& objects, Geometry g) {
             d.reals("safeOverscanRatio", {1, 1});
             d.real("latency", 0);
             d.text("hardwareIdentifier", "MainDisplay");
-            d.text("name", "LCD");
-            d.text("deviceName", "LCD");
+            d.text("name", mainDisplayName);
+            d.text("deviceName", mainDisplayName);
             d.unsignedInteger("seed", 1);
             d.boolean("notComparable", false);
             d.integer("tags", 0);
@@ -228,6 +230,21 @@ inline void settings(Writer& diff, Geometry g) {
     });
 }
 } // namespace detail
+
+// The Windows window forwards committed text. No HID keyboard devices
+// are attached to the guest, so the synchronous device snapshot is empty.
+inline std::vector<uint8_t> keyboardDevices(uint64_t cid) {
+    std::vector<uint8_t> body;
+    detail::Writer writer{body};
+    writer.word(detail::wire::magic);
+    writer.word(detail::wire::version);
+    writer.container({}, detail::wire::dictionary, [&](detail::Writer& root) {
+        root.unsignedInteger("bsxpc_CID", cid);
+        root.boolean("bsxpc_CIDr", true);
+        root.array("BSXPCReturnValue", [](detail::Writer&) {});
+    });
+    return body;
+}
 
 inline std::vector<uint8_t> invalidate(uint64_t cid) {
     std::vector<uint8_t> body;

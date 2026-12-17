@@ -319,7 +319,7 @@ def stage_uikit(folder, runtime):
 
 def run(library, identifier, args, dyld, cache=None, sysroot=None, *, host=None, window=False,
         display=None, frame=None, trace=False, timeout_ms=None, instruction_limit=None, tap=None,
-        uikit=False, auto_uikit=False):
+        uikit=False, auto_uikit=False, type_text=None):
     home = location(library, identifier)
     checked(library)
     record, folder = installation(home, identifier)
@@ -329,13 +329,15 @@ def run(library, identifier, args, dyld, cache=None, sysroot=None, *, host=None,
         checked(folder)
         checked(home / "data")
         uikit = not embedded_display(folder / record["executable"])
+    if type_text is not None and (not uikit or not frame or not type_text):
+        raise ValueError("--type-text requires nonempty text, a UIKit runtime and --frame")
     command = [host or default_host(), "--bundle-id", identifier]
     if window:
         command.append("--window")
     if trace:
         command.append("--trace")
     for option, value in (("--display", display), ("--frame", frame), ("--timeout-ms", timeout_ms),
-                          ("--instruction-limit", instruction_limit), ("--tap", tap)):
+                          ("--instruction-limit", instruction_limit), ("--tap", tap), ("--type-text", type_text)):
         if value is not None:
             command.extend([option, str(value)])
     if sysroot:
@@ -390,6 +392,7 @@ def main(argv=None):
     launch.add_argument("--display")
     launch.add_argument("--frame", type=Path)
     launch.add_argument("--tap", help="send one tap after the first frame using X,Y image fractions")
+    launch.add_argument("--type-text", help="send test text after the first frame or optional tap (UIKit only)")
     launch.add_argument("--trace", action="store_true")
     launch.add_argument("--timeout-ms", type=int)
     launch.add_argument("--instruction-limit", type=int)
@@ -402,15 +405,15 @@ def main(argv=None):
         if cli.action == "list":
             print(json.dumps(catalog(cli.library, cli.locale), ensure_ascii=True))
             return 0
-        if cli.window and (cli.frame is not None or cli.tap is not None):
-            launch.error("--window cannot be combined with --frame or --tap")
+        if cli.window and (cli.frame is not None or cli.tap is not None or cli.type_text is not None):
+            launch.error("--window cannot be combined with --frame, --tap or --type-text")
         if (cli.uikit or cli.auto_uikit) and (not cli.sysroot or not (cli.window or (cli.display and cli.frame))):
             option = "--uikit" if cli.uikit else "--auto-uikit"
             launch.error(f"{option} requires --sysroot and either --window or --display with --frame")
         return run(cli.library, cli.identifier, cli.args, cli.dyld, cli.cache, cli.sysroot,
                    host=cli.host, window=cli.window, uikit=cli.uikit, auto_uikit=cli.auto_uikit,
                    display=cli.display, frame=cli.frame, trace=cli.trace, timeout_ms=cli.timeout_ms,
-                   instruction_limit=cli.instruction_limit, tap=cli.tap)
+                   instruction_limit=cli.instruction_limit, tap=cli.tap, type_text=cli.type_text)
     except (OSError, ValueError, EOFError, RuntimeError, KeyError, TypeError, plistlib.InvalidFileException,
             zipfile.BadZipFile, xml.parsers.expat.ExpatError, struct.error, zlib.error, OverflowError) as error:
         if getattr(cli, "window", False) and sys.stderr is None:

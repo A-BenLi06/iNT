@@ -5,6 +5,7 @@
 #include "pointer.hpp"
 #include "desktop.hpp"
 #include "codesign.hpp"
+#include <algorithm>
 #include <cstdio>
 #include <fstream>
 #include <memory>
@@ -58,6 +59,7 @@ int wmain(int argc, wchar_t** argv) {
     std::string bundleIdentifier;
     const wchar_t* framePath = nullptr;
     const wchar_t* runtime = nullptr;
+    std::u16string text;
     std::optional<iuwp::PointerPosition> tap;
     uint64_t instructions = 0;
     uint32_t timeout = 0;
@@ -88,6 +90,16 @@ int wmain(int argc, wchar_t** argv) {
         }
         if (arg == L"--frame" && first + 1 < argc) {
             framePath = argv[first + 1];
+            first += 2;
+            continue;
+        }
+        if (arg == L"--type-text" && first + 1 < argc) {
+            std::wstring_view value(argv[first + 1]);
+            if (value.empty() || !text.empty()) {
+                std::fprintf(stderr, "expected one nonempty --type-text argument\n");
+                return 125;
+            }
+            text.assign(value.begin(), value.end());
             first += 2;
             continue;
         }
@@ -145,8 +157,12 @@ int wmain(int argc, wchar_t** argv) {
         std::fprintf(stderr, "--window cannot be used with --frame or --tap\n");
         return 125;
     }
+    if (!text.empty() && (!runtime || !framePath)) {
+        std::fprintf(stderr, "--type-text requires --uikit-runtime and --frame\n");
+        return 125;
+    }
     if (argc <= first || (framePath && !display.available()) || (tap && !framePath)) {
-        std::fprintf(stderr, "usage: iuwp [--trace] [--timeout-ms N] [--instruction-limit N] [--window] [--display WIDTHxHEIGHT[@SCALE] [--frame FILE.bmp [--tap X,Y]]] [--bundle-id ID] [--sysroot <dir>] [--uikit-runtime <dir>] [--dyld <MH_DYLINKER>] [--cache <dyld_shared_cache>] [--home <dir>] <ARM64 Mach-O> [args...]\n");
+        std::fprintf(stderr, "usage: iuwp [--trace] [--timeout-ms N] [--instruction-limit N] [--window] [--display WIDTHxHEIGHT[@SCALE] [--frame FILE.bmp [--tap X,Y] [--type-text TEXT]]] [--bundle-id ID] [--sysroot <dir>] [--uikit-runtime <dir>] [--dyld <MH_DYLINKER>] [--cache <dyld_shared_cache>] [--home <dir>] <ARM64 Mach-O> [args...]\n");
         return 125;
     }
     try {
@@ -178,23 +194,27 @@ int wmain(int argc, wchar_t** argv) {
                 throw std::runtime_error("invalid UIKit metadata path");
             paths.localInfo = std::filesystem::is_regular_file(file);
         }
-        bool awaitRelease = tap.has_value(), done = false;
+        bool done = false;
         if (framePath) {
             auto queue = std::make_shared<iuwp::PointerQueue>();
-            paths.present = [framePath, queue, tap, &done, &awaitRelease](iuwp::Frame frame) mutable {
+            paths.present = [framePath, queue, tap, text = std::move(text), &done](iuwp::Frame frame) mutable {
                 saveFrame(framePath, frame);
-                done = !awaitRelease;
+                if (!queue->empty()) return;
                 if (tap) {
                     queue->push(IUWP_POINTER_DOWN, 1, *tap);
                     queue->push(IUWP_POINTER_UP, 1, *tap);
                     tap.reset();
+                } else if (!text.empty()) {
+                    // Let UIKit commit the tap and focus before posting text.
+                    if (!queue->pushKey(IUWP_KEY_TEXT, text))
+                        throw std::runtime_error("invalid or oversized --type-text argument");
+                    text.clear();
+                } else {
+                    done = true;
                 }
             };
-            paths.pollPointer = [queue, &awaitRelease] {
-                auto event = queue->poll();
-                if (event && event->phase == IUWP_POINTER_UP) awaitRelease = false;
-                return event;
-            };
+            paths.pollPointer = [queue] { return queue->poll(); };
+            paths.pollInput = [queue] { return queue->pollInput(); };
             // Ordinary apps continue their main run loop after presenting.
             // A host-driven capture ends after the requested frame.
             if (runtime) paths.cancelled = [&done] { return done; };
@@ -213,6 +233,10 @@ int wmain(int argc, wchar_t** argv) {
         iuwp::prepareSystem(image, bytes, paths);
         std::vector<std::string> args;
         for (auto i = first; i < argc; ++i) args.push_back(utf8(argv[i]));
+        if (runtime && std::find(args.begin() + 1, args.end(), "-_UIRemoteKeyboardsEnabled") == args.end()) {
+            // Standard NSArgumentDomain preference used by ioswine's qrun.
+            args.insert(args.begin() + 1, {"-_UIRemoteKeyboardsEnabled", "NO"});
+        }
         if (!image.viaDyld && (home || cache || !image.initSections.empty()))
             iuwp::BundleLinker{}.resolve(std::filesystem::canonical(argv[first]), image, bytes);
         if (home || image.viaDyld) {

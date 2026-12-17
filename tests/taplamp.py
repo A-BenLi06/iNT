@@ -1,4 +1,4 @@
-"""Build the unchanged ioswine TapLamp and ControlProbe apps with Zig Clang and Darwin LLD."""
+"""Build the unchanged ioswine UIKit fixtures with Zig Clang and Darwin LLD."""
 import hashlib
 from pathlib import Path
 import plistlib
@@ -30,10 +30,17 @@ UPSTREAM = {
         "UIKit.tbd": "5601feabb0b5c70c20b44c18a3670eebcb7d70db23b853909c0e3cb42898db42",
         "libobjc.tbd": "8d34fae7d688491e762b8804a22cf198acc1a72ddbd7f6f93a0cc064fcc780b4",
     },
+    "EditProbe": {
+        "main.m": "6082029f65451a73d77c4b6a07cd3871201998502fc0dd673228a98c2a2cf29f",
+        "EditAPI.h": "46c2270b5640841d0e880eb95d84f8b527cddb10639cd63954ebc25e77e03ff0",
+        "Info.plist": "8c27998aac24eaff41cec7f7cccbd68b4c17ae39810d7210538352b8baff629c",
+        "UIKit.tbd": "33da6c9466526369b0957b2265c3be915149cc300a36c33fa0fbd7c9a4c55f50",
+        "Foundation.tbd": "8c45ab0c44c918ce20c2fe0fac8df19611055d61973f0a28b1537390fc821455",
+    },
 }
 
 
-def check_image(image):
+def check_image(image, foundation):
     magic, cpu, subtype, kind, count = struct.unpack_from("<5I", image)
     if (magic, cpu, subtype, kind) != (0xfeedfacf, 0x100000c, 0, 2):
         raise ValueError("expected an ARM64 Mach-O executable")
@@ -49,14 +56,23 @@ def check_image(image):
             start = offset + struct.unpack_from("<I", image, offset + 8)[0]
             libraries.add(image[start:image.index(b"\0", start, offset + size)].decode())
         offset += size
-    if libraries != {"/System/Library/Frameworks/UIKit.framework/UIKit",
-                     "/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation",
-                     "/usr/lib/libobjc.A.dylib", "/usr/lib/libSystem.B.dylib"}:
+    expected = {"/System/Library/Frameworks/UIKit.framework/UIKit",
+                "/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation",
+                "/usr/lib/libobjc.A.dylib", "/usr/lib/libSystem.B.dylib"}
+    if foundation:
+        expected.add("/System/Library/Frameworks/Foundation.framework/Foundation")
+    if libraries != expected:
         raise ValueError(f"unexpected linked libraries {sorted(libraries)}")
 
 
 def build_app(source):
     shared = SOURCE / "TapLamp"
+    inputs = UPSTREAM[source.name]
+    foundation = "Foundation.tbd" in inputs
+    stubs = ["UIKit.tbd"]
+    if foundation:
+        stubs.append("Foundation.tbd")
+    stubs.append("libobjc.tbd" if "libobjc.tbd" in inputs else shared / "libobjc.tbd")
     info = (source / "Info.plist").read_bytes()
     name = plistlib.loads(info)["CFBundleExecutable"]
     output = BUILD / f"{name}.ipa"
@@ -67,10 +83,10 @@ def build_app(source):
                         "-fno-stack-protector", "-fblocks", "-O2", "-fobjc-arc", "-c",
                         "main.m", "-o", obj], cwd=source, check=True)
         subprocess.run([*linker(), "-arch", "arm64", "-platform_version", "ios", "17.0", "17.0",
-                        "-fixup_chains", "-e", "_main", "-o", exe, obj, "UIKit.tbd", "libobjc.tbd",
+                        "-fixup_chains", "-e", "_main", "-o", exe, obj, *stubs,
                         shared / "CoreFoundation.tbd", shared / "libSystem.tbd"], cwd=source, check=True)
         image = exe.read_bytes()
-        check_image(image)
+        check_image(image, foundation)
         ipa = Path(tmp) / output.name
         with zipfile.ZipFile(ipa, "w") as archive:
             for filename, data, mode in ((name, image, 0o100755), ("Info.plist", info, 0o100644)):

@@ -55,7 +55,7 @@ class Launcher(unittest.TestCase):
         self.start.assert_called_once_with([host, "--bundle-id", self.identifier, *options, *self.paths])
 
     def test_window_conflicts(self):
-        for option, value in (("--frame", "out.bmp"), ("--tap", "0.5,0.5")):
+        for option, value in (("--frame", "out.bmp"), ("--tap", "0.5,0.5"), ("--type-text", "example")):
             with self.subTest(option=option), mock.patch("sys.stderr", new_callable=io.StringIO) as errors:
                 with self.assertRaises(SystemExit) as caught:
                     launcher.main([*self.cli, "--window", option, value, self.identifier])
@@ -115,7 +115,8 @@ class Launcher(unittest.TestCase):
                         info["NSPrincipalClass"] = "App.CustomApplication"
                     original = plistlib.dumps(info, fmt=fmt)
                     plist.write_bytes(original)
-                    options = ["--window"] if custom else ["--display", "320x480", "--frame", "out.bmp"]
+                    options = ["--window"] if custom else ["--display", "320x480", "--frame", "out.bmp",
+                                                           "--tap", "0.25,0.5", "--type-text", "示例🙂"]
 
                     def inspect(command):
                         runtime = command[command.index("--uikit-runtime") + 1]

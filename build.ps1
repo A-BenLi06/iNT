@@ -47,7 +47,7 @@ try {
     }
     if ($Test -or $Sysroot -or $Library) {
         Invoke-BuildTool $zig cc -target aarch64-ios -c -O2 -ffreestanding -mno-red-zone -fno-stack-protector src/guest/present.c -o build/submit.o
-        foreach ($unit in 'snapshot', 'touch') {
+        foreach ($unit in 'snapshot', 'touch', 'keyboard') {
             Invoke-BuildTool $zig clang -target arm64-apple-ios17.0 -isystem "$packages/ziglang/lib/include" -c -O2 -ffreestanding -mno-red-zone -fno-stack-protector "third_party/ioswine/$unit.m" -o "build/$unit.o"
         }
         Invoke-BuildTool .venv/Scripts/python.exe tests/bridge.py

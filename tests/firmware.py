@@ -61,6 +61,23 @@ class Firmware(unittest.TestCase):
             self.assertNotEqual(titles[0], titles[1])
             self.assertEqual(ipa.read_bytes(), archive)
 
+    def test_text_field(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cli = [sys.executable, ROOT / "tools/ipa.py", "--library", Path(tmp) / "apps"]
+            install = subprocess.run([*cli, "install", BUILD / "EditProbe.ipa"], capture_output=True, check=True)
+            frame = Path(tmp) / "edit.bmp"
+            p = subprocess.run([*cli, "run", "--auto-uikit", "--sysroot", SYSROOT, "--display", "360x780",
+                                "--instruction-limit", "1500000000", "--frame", frame, "--tap", "0.2,0.4",
+                                "--type-text", "Mango",
+                                install.stdout.strip().decode("ascii")], capture_output=True, timeout=190)
+            self.assertEqual((p.returncode, p.stderr), (0, b""), p.stdout)
+            self.assertIn(b"focus field=destination start=0 length=0 textLength=0", p.stdout)
+            self.assertIn(b"field=destination firstResponder=1 keyWindow=1", p.stdout)
+            self.assertIn(b"edit field=destination start=5 length=0 textLength=5 matchesFixture=1", p.stdout)
+            with Image.open(frame) as image:
+                self.assertEqual(image.size, (360, 780))
+                image.save(BUILD / "EditProbe.png")
+
     def test_scene_delegate_window(self):
         # ControlProbe owns a custom UIWindow through its scene delegate.
         # Verify real UIKit callbacks as well as the frame after dispatch.
@@ -270,7 +287,9 @@ class Firmware(unittest.TestCase):
         args = [*runner, "--display", "393x852@3", BUILD / "cas"]
         p = subprocess.run(args, capture_output=True, timeout=20)
         self.assertEqual((p.returncode, p.stderr), (0, b""))
-        self.assertEqual(plistlib.loads(p.stdout), [])
+        self.assertEqual(plistlib.loads(p.stdout), [
+            {"kCADisplayName": "LCD", "kCADisplayDeviceName": "LCD", "kCADisplayId": 1}
+        ])
         p = subprocess.run([*args, "unmap"], capture_output=True, timeout=20)
         self.assertEqual(p.returncode, 125)
         self.assertIn(b"UC_ERR_READ_UNMAPPED", p.stderr)

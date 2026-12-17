@@ -186,6 +186,25 @@ static int observe(const Connection *hid, u64 cid, _Bool enabled) {
     return matches(root);
 }
 
+static int keyboards(const Connection *hid, u64 cid, _Bool enabled) {
+    begin(hid->port, request, hid->reply_port);
+    u32 *root = body(4);
+    number("bsxpc_CIDr", boolean, 0);
+    number("bsxpc_CID", unsigned_int, cid);
+    number("1", boolean, enabled);
+    field("bsxpc_SEL", "setObservingUsableKeyboardConnections:");
+    if (send(root) || !receive(hid->reply_port, reply)) return 0;
+    begin(0, reply, 0);
+    root = body(3);
+    number("bsxpc_CID", unsigned_int, cid);
+    number("bsxpc_CIDr", boolean, 1);
+    text("BSXPCReturnValue");
+    *next++ = 0xe000; // XPC array
+    *next++ = sizeof(u32);
+    *next++ = 0;
+    return matches(root);
+}
+
 static int invalidated(u32 port, u64 cid) {
     if (!receive(port, oneway)) return 0;
     begin(0, oneway, 0);
@@ -222,6 +241,12 @@ int main(void) {
     if (command(hid.port, support, "bsxpc", "invalidate", 0)) return 28;
     if (channel(hid.port, 3, "BKHIDEventDeliveryObserver", "[C:2-3]") ||
         !observe(&hid, 3, 1) || !empty(hid.callback)) return 29;
+    if (channel(hid.port, 4, "BKKeyboardService", "[C:2-4]") || !empty(hid.callback)) return 30;
+    if (!keyboards(&hid, 4, 1) || !keyboards(&hid, 4, 0)) return 34;
+    if (channel(hid.port, 5, "BKKeyboardService", "[C:2-5]") || !invalidated(hid.callback, 5)) return 31;
+    if (command(hid.port, 4, "bsxpc", "invalidate", 0)) return 32;
+    if (channel(hid.port, 6, "BKKeyboardService", "[C:2-6]") ||
+        !observe(&hid, 3, 0) || !empty(hid.callback)) return 33;
     if (close_connection(&hid)) return 26;
 
     if (channel(board.port, workspace, "com.apple.frontboard.workspace-service", "[C:1-2]")) return 10;

@@ -32,6 +32,7 @@ struct Mounts {
     Display display;
     Present present;
     PollPointer pollPointer;
+    PollInput pollInput;
     std::function<bool()> cancelled;
     bool interactive = false;
     uint64_t instructionLimit = 0;

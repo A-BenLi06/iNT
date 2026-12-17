@@ -6,6 +6,7 @@
 extern int iuwp_present_windows(void);
 extern void *iuwp_key_window(void);
 extern int iuwp_deliver_pointer(void *, const IuwpPointer *);
+extern _Bool iuwp_deliver_key(void *, const IuwpInput *);
 extern char *getenv(const char *);
 extern int strcmp(const char *, const char *);
 extern Class objc_getClass(const char *);
@@ -43,19 +44,31 @@ static void tick(CFRunLoopTimerRef timer, void *context) {
         // input queued until the scene has a target for it.
         // Give UIKit a run-loop turn between samples. Some controls commit
         // their action after sendEvent: returns, when the transaction closes.
-        IuwpPointer pointer;
-        int status = window ? iuwp_poll_pointer(&pointer) : 0;
+        IuwpInput event;
+        int status = window ? iuwp_poll_input(&event) : 0;
         if (status > 0) {
-            if (iuwp_deliver_pointer(window, &pointer)) {
+            if (event.key) {
+                if (!iuwp_deliver_key(contact ? iuwp_key_window() : window, &event))
+                    TRACE("input ignored");
+                needsFrame = 1;
+                return;
+            }
+            if (iuwp_deliver_pointer(window, &event.pointer)) {
                 contact = 0;
                 static const char failure[] = "iUWPUIKit pointer delivery failed\n";
                 write(2, failure, sizeof failure - 1);
-            } else if (pointer.phase == IUWP_POINTER_UP || pointer.phase == IUWP_POINTER_CANCEL) {
+            } else if (event.pointer.phase == IUWP_POINTER_UP || event.pointer.phase == IUWP_POINTER_CANCEL) {
                 contact = 0;
                 needsFrame = 1;
                 return;
             } else {
                 contact = window;
+                // Let a queued UP reach UIKit before an expensive screenshot
+                // turns a quick click into a long press on a slow host.
+                if (event.pointer.phase == IUWP_POINTER_DOWN) {
+                    needsFrame = 1;
+                    return;
+                }
             }
         }
         double start = CFAbsoluteTimeGetCurrent();

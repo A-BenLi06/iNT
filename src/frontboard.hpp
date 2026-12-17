@@ -10,8 +10,8 @@ namespace iuwp {
 struct FrontBoard {
     uint32_t callback;
     bool hid = false;
-    uint64_t observer = 0, manager = 0;
-    bool observesChanges = false;
+    uint64_t observer = 0, manager = 0, keyboard = 0;
+    bool observesChanges = false, observesKeyboards = false;
     enum class Scene { none, creating, foreground };
     Scene scene = Scene::none;
     bool active = false;
@@ -36,9 +36,10 @@ struct FrontBoard {
         if (hid) {
             // BackBoardServices multiplexes the observer and delivery
             // manager on a separate physical connection (ioswine bkshid.c).
-            if (msg.command == "connect" && !reply && cid != observer && cid != manager) {
+            if (msg.command == "connect" && !reply && cid != observer && cid != manager && cid != keyboard) {
                 if (msg.service == "BKHIDEventDeliveryObserver" && !observer) observer = cid;
                 else if (msg.service == "BKHIDEventDeliveryManager" && !manager) manager = cid;
+                else if (msg.service == "BKKeyboardService" && !keyboard) keyboard = cid;
                 else if (!msg.service.empty()) return Delivery{callback, ioswine::scene::invalidate(cid)};
                 else return {};
                 return Delivery{};
@@ -46,11 +47,16 @@ struct FrontBoard {
             if (msg.command == "invalidate" && !reply) {
                 if (cid == observer) { observer = 0; observesChanges = false; }
                 if (cid == manager) manager = 0;
+                if (cid == keyboard) { keyboard = 0; observesKeyboards = false; }
                 return Delivery{};
             }
             if (cid == observer && msg.selector == "setObservesDeferringChanges:" && msg.firstBoolean) {
                 observesChanges = *msg.firstBoolean;
                 return reply ? Delivery{reply, ioswine::xpc::channelReply(cid, std::nullopt)} : Delivery{};
+            }
+            if (cid == keyboard && msg.selector == "setObservingUsableKeyboardConnections:" && msg.firstBoolean) {
+                observesKeyboards = *msg.firstBoolean;
+                return reply ? Delivery{reply, ioswine::scene::keyboardDevices(cid)} : Delivery{};
             }
             if (reply) return Delivery{reply, ioswine::xpc::channelReply(cid, idroid::darwin::ENOTSUP_)};
             return msg.selector.empty() ? std::optional<Delivery>{} : Delivery{};

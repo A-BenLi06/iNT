@@ -103,8 +103,7 @@ class SharedCache {
             size_t count = std::min<uint64_t>(dest.size(), m.size - off);
             if (rebase && m.slideSize) {
                 std::array<uint8_t, kPage> page;
-                unsigned prot;
-                if (!readPage(round_down(address), 1, page, prot, true))
+                if (!readPage(round_down(address), page, true))
                     throw std::runtime_error("cannot load cached initializer");
                 count = std::min(count, page.size() - off % kPage);
                 std::memcpy(dest.data(), page.data() + off % kPage, count);
@@ -235,16 +234,20 @@ public:
     bool overlaps(uint64_t address, uint64_t length) const {
         return address < limit && address + length > first;
     }
-    bool readPage(uint64_t address, unsigned access, std::span<uint8_t, kPage> page,
-                  unsigned& protection, bool initializerCopy = false, unsigned* maximum = nullptr) {
+    bool permissions(uint64_t address, unsigned& protection, unsigned& maximum) const {
         auto mapping = find(address);
         if (!mapping || address % kPage) return false;
         auto& m = mapping->table;
         protection = m.protection;
         // A private copy may toggle write access to constant data. Never
         // promote a cache data page to executable or let code become writable.
-        if (maximum) *maximum = protection & 4 ? protection : m.maxProtection & 3;
-        if ((protection & access) != access) return false;
+        maximum = protection & 4 ? protection : m.maxProtection & 3;
+        return true;
+    }
+    bool readPage(uint64_t address, std::span<uint8_t, kPage> page, bool initializerCopy = false) {
+        auto mapping = find(address);
+        if (!mapping || address % kPage) return false;
+        auto& m = mapping->table;
         auto relative = address - m.address;
         mapping->file->read(m.fileOffset + relative, page.data(), page.size());
         auto index = relative / kPage;

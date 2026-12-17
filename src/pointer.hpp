@@ -4,6 +4,8 @@
 #include <array>
 #include <chrono>
 #include <mutex>
+#include <string_view>
+#include <utility>
 
 namespace iuwp {
 struct PointerPosition { float x, y; };
@@ -28,12 +30,30 @@ inline std::optional<PointerPosition> mapPointer(double width, double height,
 }
 
 class PointerQueue {
+    static constexpr size_t capacity = 64;
     std::mutex mutex;
-    std::array<IuwpPointer, 64> events{};
+    std::array<IuwpInput, capacity> events{};
     size_t head = 0, count = 0;
     std::optional<IuwpPointer> active;
 
+    IuwpInput& append() {
+        return events[(head + count++) % capacity];
+    }
+
+    IuwpInput pop() {
+        // Clear consumed text before reusing a slot for a shorter event.
+        auto event = std::exchange(events[head], IuwpInput{});
+        head = (head + 1) % capacity;
+        --count;
+        return event;
+    }
+
 public:
+    bool empty() {
+        std::lock_guard lock(mutex);
+        return count == 0;
+    }
+
     std::optional<uint32_t> contact() {
         std::lock_guard lock(mutex);
         if (!active) return {};
@@ -57,25 +77,74 @@ public:
         if (phase == IUWP_POINTER_UP || phase == IUWP_POINTER_CANCEL) active.reset();
         else active = event;
         if (phase == IUWP_POINTER_MOVE && count) {
-            auto& last = events[(head + count - 1) % events.size()];
+            auto& last = events[(head + count - 1) % events.size()].pointer;
             if (last.phase == IUWP_POINTER_MOVE) {
                 last = event;
                 return true;
             }
             if (count + 2 > events.size()) return true;
         }
-        events[(head + count) % events.size()] = event;
-        ++count;
+        append().pointer = event;
         return true;
+    }
+
+    bool pushKey(uint32_t key, std::u16string_view text = {}) {
+        std::lock_guard lock(mutex);
+        const auto available = capacity - count - active.has_value();
+        if (key != IUWP_KEY_TEXT) {
+            if (!available || !text.empty() || (key != IUWP_KEY_DELETE &&
+                    key != IUWP_KEY_RETURN && key != IUWP_KEY_ESCAPE)) return false;
+            append().key = key;
+            return true;
+        }
+        if (text.empty()) return false;
+        auto* last = count ? &events[(head + count - 1) % capacity] : nullptr;
+        constexpr size_t limit = std::size(IuwpInput{}.text);
+        // Plan the whole insertion before changing the queue. Chunk zero
+        // extends adjacent text only. Never split a surrogate pair.
+        std::array<size_t, capacity + 1> lengths{};
+        size_t chunk = 0, room = last && last->key == key ? limit - last->length : 0;
+        for (size_t i = 0; i < text.size();) {
+            auto c = text[i++];
+            size_t units = 1;
+            if (c >= 0xd800 && c <= 0xdbff) {
+                if (i == text.size() || text[i] < 0xdc00 || text[i] > 0xdfff) return false;
+                ++i;
+                units = 2;
+            } else if (!c || (c >= 0xdc00 && c <= 0xdfff)) return false;
+            if (units > room) {
+                if (++chunk > available) return false;
+                room = limit;
+            }
+            lengths[chunk] += units;
+            room -= units;
+        }
+        for (size_t i = 0; i <= chunk; ++i) {
+            if (!lengths[i]) continue;
+            auto& event = i ? append() : *last;
+            event.key = key;
+            std::copy_n(text.data(), lengths[i], event.text + event.length);
+            event.length += uint32_t(lengths[i]);
+            text.remove_prefix(lengths[i]);
+        }
+        return true;
+    }
+
+    std::optional<IuwpInput> pollInput() {
+        std::lock_guard lock(mutex);
+        if (!count) return {};
+        return pop();
     }
 
     std::optional<IuwpPointer> poll() {
         std::lock_guard lock(mutex);
-        if (!count) return {};
-        auto event = events[head];
-        head = (head + 1) % events.size();
-        --count;
-        return event;
+        // Older guests never call pollInput. Discard intervening keys to
+        // keep a keyboard event from blocking their next touch indefinitely.
+        while (count) {
+            auto event = pop();
+            if (!event.key) return event.pointer;
+        }
+        return {};
     }
 };
 } // namespace iuwp

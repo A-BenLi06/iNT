@@ -1,7 +1,16 @@
 #include "../src/pointer.hpp"
 #include <limits>
+#include <string>
 
 #define CHECK(expr) do { if (!(expr)) return __LINE__; } while (false)
+
+static bool matches(const std::optional<IuwpInput>& event, uint32_t key, std::u16string_view text = {}) {
+    if (!event || event->key != key || event->length != text.size()) return false;
+    const auto& p = event->pointer;
+    if (key && (p.phase || p.id || p.x || p.y || p.time_ns)) return false;
+    return std::equal(text.begin(), text.end(), event->text) &&
+        std::all_of(event->text + text.size(), std::end(event->text), [](uint16_t c) { return !c; });
+}
 
 int main() {
     using namespace iuwp;
@@ -62,5 +71,59 @@ int main() {
     CHECK(down && down->phase == IUWP_POINTER_DOWN && down->id == taps);
     CHECK(cancel && cancel->phase == IUWP_POINTER_CANCEL && cancel->id == taps);
     CHECK(cancel->x == point->x && cancel->y == point->y && !q.poll());
+
+    // Adjacent input of one type may coalesce, never across a different type.
+    CHECK(q.pushKey(IUWP_KEY_TEXT, u"中文"));
+    CHECK(q.pushKey(IUWP_KEY_TEXT, u"\U0001f600"));
+    CHECK(q.push(IUWP_POINTER_DOWN, 7, *origin));
+    CHECK(q.push(IUWP_POINTER_MOVE, 7, *point));
+    CHECK(q.pushKey(IUWP_KEY_DELETE));
+    CHECK(q.push(IUWP_POINTER_MOVE, 7, *edge));
+    CHECK(q.pushKey(IUWP_KEY_RETURN));
+    CHECK(q.push(IUWP_POINTER_UP, 7, *edge));
+    CHECK(q.pushKey(IUWP_KEY_ESCAPE));
+    CHECK(matches(q.pollInput(), IUWP_KEY_TEXT, u"中文\U0001f600"));
+    auto event = q.pollInput();
+    CHECK(matches(event, 0) && event->pointer.phase == IUWP_POINTER_DOWN);
+    event = q.pollInput();
+    CHECK(matches(event, 0) && event->pointer.phase == IUWP_POINTER_MOVE && event->pointer.x == point->x);
+    CHECK(matches(q.pollInput(), IUWP_KEY_DELETE));
+    event = q.pollInput();
+    CHECK(matches(event, 0) && event->pointer.phase == IUWP_POINTER_MOVE && event->pointer.x == edge->x);
+    CHECK(matches(q.pollInput(), IUWP_KEY_RETURN));
+    event = q.pollInput();
+    CHECK(matches(event, 0) && event->pointer.phase == IUWP_POINTER_UP);
+    CHECK(matches(q.pollInput(), IUWP_KEY_ESCAPE) && !q.pollInput());
+
+    constexpr size_t limit = std::size(IuwpInput{}.text);
+    std::u16string prefix(limit - 1, u'a'), block(limit, u'b');
+    CHECK(q.pushKey(IUWP_KEY_TEXT, prefix));
+    CHECK(!q.pushKey(0) && !q.pushKey(IUWP_KEY_TEXT) && !q.pushKey(IUWP_KEY_RETURN, u"x"));
+    CHECK(!q.pushKey(IUWP_KEY_TEXT, u"x\xd800") && !q.pushKey(IUWP_KEY_TEXT, u"\xdc00"));
+    CHECK(q.pushKey(IUWP_KEY_TEXT, u"\U0001f642" + block));
+    CHECK(matches(q.pollInput(), IUWP_KEY_TEXT, prefix));
+    CHECK(matches(q.pollInput(), IUWP_KEY_TEXT, u"\U0001f642" + block.substr(2)));
+    CHECK(matches(q.pollInput(), IUWP_KEY_TEXT, u"bb") && !q.pollInput());
+
+    // A failed multi-event insert cannot write a partial prefix or steal UP.
+    CHECK(q.push(IUWP_POINTER_DOWN, 8, *origin));
+    CHECK(q.pushKey(IUWP_KEY_TEXT, u"1"));
+    CHECK(!q.pushKey(IUWP_KEY_TEXT, std::u16string(limit * taps * 2, u'z')));
+    for (unsigned i = 0; i < taps * 2 - 3; ++i) CHECK(q.pushKey(IUWP_KEY_TEXT, block));
+    CHECK(q.pushKey(IUWP_KEY_TEXT, prefix));
+    CHECK(!q.pushKey(IUWP_KEY_DELETE) && !q.pushKey(IUWP_KEY_TEXT, u"z"));
+    CHECK(q.push(IUWP_POINTER_UP, 8, *point));
+    CHECK(!q.pushKey(IUWP_KEY_RETURN));
+    down = q.poll();
+    CHECK(down && down->phase == IUWP_POINTER_DOWN);
+    CHECK(matches(q.pollInput(), IUWP_KEY_TEXT, u"1" + block.substr(1)));
+    // Legacy polling discards keyboard events and still delivers the release.
+    up = q.poll();
+    CHECK(up && up->phase == IUWP_POINTER_UP && up->id == 8);
+    CHECK(!q.pollInput() && !q.contact());
+    CHECK(q.pushKey(IUWP_KEY_ESCAPE) && q.pushKey(IUWP_KEY_TEXT, u"x"));
+    CHECK(matches(q.pollInput(), IUWP_KEY_ESCAPE));
+    CHECK(matches(q.pollInput(), IUWP_KEY_TEXT, u"x"));
+    CHECK(q.pushKey(IUWP_KEY_DELETE) && !q.poll() && !q.pollInput());
     return 0;
 }

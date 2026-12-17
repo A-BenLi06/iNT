@@ -1,4 +1,6 @@
-"""Exercise demand paging against a small dyld_v1 mapping fixture."""
+"""Exercise demand paging against synthetic dyld_v1 mappings."""
+import ctypes
+import msvcrt
 import struct
 import subprocess
 import sys
@@ -73,6 +75,34 @@ class Cache(unittest.TestCase):
         p = self.launch("dynamic")
         self.assertEqual((p.returncode, p.stderr), (0, b""))
         self.assertEqual(Path(str(self.path) + ".01.data").read_bytes(), self.sub)
+
+    def test_lazy_protection(self):
+        # Leave almost all of this read-only data mapping sparse. Its logical
+        # length alone exceeds the 256 MiB shared-cache residency budget.
+        pages = (256 << 20) // PAGE + 4
+        size = (1 + pages) * PAGE
+        main = header(1, [(BASE, 1, 0, 0, 1), (BASE + PAGE, pages, 1, 0, 1)], bytes(16))
+        struct.pack_into("<Q", main, 0xe8, size)
+        for offset in (0x200 + 32 + 24, 0x400 + 56 + 48):
+            struct.pack_into("<I", main, offset, 3)  # data maxProt = READ | WRITE
+        marker = b"lastpage"
+        with self.path.open("wb") as stream:
+            handle = ctypes.c_void_p(msvcrt.get_osfhandle(stream.fileno()))
+            returned = ctypes.c_uint32()
+            # FSCTL_SET_SPARSE, before extending the file.
+            if not ctypes.windll.kernel32.DeviceIoControl(handle, 0x900c4, None, 0, None, 0,
+                                                         ctypes.byref(returned), None):
+                raise ctypes.WinError()
+            stream.write(main)
+            stream.seek(size - PAGE)
+            stream.write(marker)
+            stream.truncate(size)
+        p = subprocess.run([HOST, "--cache", self.path, BUILD / "cacheprotect"],
+                           capture_output=True, timeout=10)
+        self.assertEqual((p.returncode, p.stdout, p.stderr), (0, b"", b""))
+        with self.path.open("rb") as stream:
+            stream.seek(size - PAGE)
+            self.assertEqual(stream.read(len(marker)), marker)
 
     def test_bad_dynamic_region(self):
         for offset, length in [(PAGE, PAGE), (63 * PAGE, PAGE + 1), (5 * PAGE, 40)]:

@@ -26,6 +26,7 @@ struct Desktop {
     DPI_AWARENESS_CONTEXT previousDpi = nullptr;
     HANDLE changed = nullptr;
     PointerQueue pointers;
+    char16_t highSurrogate = 0;
     Frame image{};
     std::mutex mutex;
     Frame pending{};
@@ -99,6 +100,7 @@ struct Desktop {
     }
 
     void cancelContact() {
+        highSurrogate = 0;
         if (auto id = pointers.contact()) pointers.push(IUWP_POINTER_CANCEL, *id);
         if (GetCapture() == window) ReleaseCapture();
     }
@@ -108,6 +110,7 @@ struct Desktop {
         bool press = message == WM_LBUTTONDOWN;
         bool active = pointers.contact().has_value();
         if ((press && active) || (!press && !active)) return;
+        highSurrogate = 0;
         if (message == WM_MOUSEMOVE && !(buttons & MK_LBUTTON)) return cancelContact();
         auto r = viewport();
         LONG w = r.right - r.left, h = r.bottom - r.top;
@@ -120,6 +123,41 @@ struct Desktop {
         }
         auto phase = press ? IUWP_POINTER_DOWN : message == WM_LBUTTONUP ? IUWP_POINTER_UP : IUWP_POINTER_MOVE;
         if (!pointers.push(phase, 1, *p) || phase == IUWP_POINTER_UP) ReleaseCapture();
+    }
+
+    void character(UINT message, WPARAM value, LPARAM flags) {
+        auto high = std::exchange(highSurrogate, char16_t{});
+        if (finished || image.bgra.empty()) return;
+        uint32_t key = IUWP_KEY_TEXT;
+        char16_t units[2]{};
+        size_t length = 0;
+        if (value == VK_BACK) key = IUWP_KEY_DELETE;
+        else if (value == VK_RETURN || value == '\n') key = IUWP_KEY_RETURN;
+        else if (value == VK_ESCAPE) key = IUWP_KEY_ESCAPE;
+        else if (value < 0x20 || (value >= 0x7f && value <= 0x9f)) return;
+        else if (message == WM_UNICHAR) {
+            if (value > 0x10ffff || IS_HIGH_SURROGATE(value) || IS_LOW_SURROGATE(value)) return;
+            if (value <= 0xffff) units[length++] = char16_t(value);
+            else {
+                value -= 0x10000;
+                units[length++] = char16_t(HIGH_SURROGATE_START + (value >> 10));
+                units[length++] = char16_t(LOW_SURROGATE_START + (value & 0x3ff));
+            }
+        } else {
+            if (value > 0xffff) return;
+            if (IS_HIGH_SURROGATE(value)) {
+                highSurrogate = char16_t(value);
+                return;
+            }
+            if (IS_LOW_SURROGATE(value)) {
+                if (!high) return;
+                units[length++] = high;
+            }
+            units[length++] = char16_t(value);
+        }
+        auto repeats = std::max(1u, unsigned(LOWORD(flags)));
+        for (unsigned i = 0; i < repeats; ++i)
+            if (!pointers.pushKey(key, {units, length})) break;
     }
 
     static LRESULT CALLBACK procedure(HWND hwnd, UINT message, WPARAM w, LPARAM l) noexcept {
@@ -136,6 +174,12 @@ struct Desktop {
                 if (self->image.bgra.empty()) InvalidateRect(hwnd, nullptr, FALSE);
                 return 0;
             case WM_PAINT: self->paint(); return 0;
+            // Let the default IME window manage composition. WM_IME_CHAR
+            // delivers committed UTF-16 to this Unicode window exactly once.
+            case WM_CHAR: case WM_IME_CHAR: case WM_UNICHAR:
+                if (message == WM_UNICHAR && w == UNICODE_NOCHAR) return TRUE;
+                self->character(message, w, l);
+                return 0;
             // DefWindowProc also promotes the primary touchscreen contact to
             // these mouse messages, avoiding a second copy of the same gesture.
             case WM_LBUTTONDOWN: case WM_LBUTTONUP: case WM_MOUSEMOVE:
@@ -217,6 +261,7 @@ struct Desktop {
     int run(Mounts paths, std::function<int(const Mounts&)> guest) {
         paths.present = [this](Frame frame) { submit(std::move(frame)); };
         paths.pollPointer = [this] { return pointers.poll(); };
+        paths.pollInput = [this] { return pointers.pollInput(); };
         paths.cancelled = [this] { return closing.load(); };
         paths.interactive = true;
         worker = std::thread([this, paths = std::move(paths), guest = std::move(guest)] {

@@ -24,7 +24,7 @@ def build():
         subprocess.run([*linker(), "-arch", "arm64", "-platform_version", "ios", "17.0", "17.0",
                         "-dylib", "-install_name", "/Runtime/iUWPUIKit.dylib", "-fixup_chains",
                         "-adhoc_codesign", "-o", dylib, obj, "build/submit.o", "build/snapshot.o",
-                        "build/touch.o", *(f"tests/system/{name}.tbd" for name in frameworks)],
+                        "build/touch.o", "build/keyboard.o", *(f"tests/system/{name}.tbd" for name in frameworks)],
                        cwd=ROOT, check=True)
         dylib.replace(output)
     print(f"Built {output}")

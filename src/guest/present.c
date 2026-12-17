@@ -25,16 +25,20 @@ typedef struct {
 // MIG packs the event at byte 36 rather than its native eight-byte alignment.
 #pragma pack(push, 4)
 typedef struct { Reply base; IuwpPointer event; } PointerReply;
+typedef struct { Reply base; IuwpInput event; } InputReply;
 #pragma pack(pop)
 typedef union {
     Request request;
     Reply reply;
     PointerReply pointer;
-    unsigned char receive[sizeof(PointerReply) + 8]; // Include the default Mach trailer.
+    InputReply input;
+    unsigned char receive[sizeof(InputReply) + 8]; // Include the default Mach trailer.
 } Message;
 _Static_assert(sizeof(Header) == 24 && sizeof(Request) == 56 && offsetof(Request, address) == 32 &&
                offsetof(Request, width) == 40 && offsetof(Request, format) == 52, "display request ABI");
 _Static_assert(sizeof(Reply) == 36 && offsetof(Reply, result) == 32, "display reply ABI");
+_Static_assert(sizeof(IuwpInput) == 160 && offsetof(IuwpInput, text) == 32 &&
+               sizeof(InputReply) == 196 && offsetof(InputReply, event) == 36, "input reply ABI");
 _Static_assert(sizeof(IuwpPointer) == 24 && offsetof(IuwpPointer, time_ns) == 16 &&
                sizeof(PointerReply) == 60 && offsetof(PointerReply, event) == 36, "pointer reply ABI");
 
@@ -79,13 +83,29 @@ int iuwp_submit_frame(const void *bgra, unsigned width, unsigned height, unsigne
     return exchange(&message, IUWP_PRESENT_FRAME, sizeof(Request), sizeof(Reply));
 }
 
+static int valid_pointer(IuwpPointer value) {
+    return value.phase <= IUWP_POINTER_CANCEL &&
+           value.x >= 0 && value.x <= 1 && value.y >= 0 && value.y <= 1;
+}
+
 int iuwp_poll_pointer(IuwpPointer *event) {
     Message message;
     if (!event || exchange(&message, IUWP_POLL_POINTER, sizeof(Header), sizeof(PointerReply))) return -1;
     IuwpPointer value = message.pointer.event;
     if (!value.phase) return 0;
-    if (value.phase > IUWP_POINTER_CANCEL ||
-        !(value.x >= 0 && value.x <= 1 && value.y >= 0 && value.y <= 1)) return -1;
+    if (!valid_pointer(value)) return -1;
+    *event = value;
+    return 1;
+}
+
+int iuwp_poll_input(IuwpInput *event) {
+    Message message;
+    if (!event || exchange(&message, IUWP_POLL_INPUT, sizeof(Header), sizeof(InputReply))) return -1;
+    IuwpInput value = message.input.event;
+    if (!value.key && !value.pointer.phase) return 0;
+    if (value.key > IUWP_KEY_ESCAPE || (value.key && value.pointer.phase) ||
+        !valid_pointer(value.pointer) || value.length > sizeof(value.text) / sizeof(value.text[0]) ||
+        ((value.key == IUWP_KEY_TEXT) != (value.length != 0))) return -1;
     *event = value;
     return 1;
 }
