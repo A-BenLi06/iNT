@@ -627,6 +627,11 @@ public:
         return {thread.workqueueStart, top & ~15ull,
                 {self, port, state.stack, list, flags, events.size()}};
     }
+    std::optional<unsigned> pageProtection(uint64_t addr) const {
+        auto it = pages.find(round_down(addr));
+        if (it == pages.end()) return {};
+        return it->second.prot;
+    }
     bool pageIn(uint64_t addr, unsigned access) {
         auto base = round_down(addr);
         if (!cache || pages.contains(base) || pages.size() >= maxMapped / kPage) return false;

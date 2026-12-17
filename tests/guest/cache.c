@@ -14,6 +14,23 @@ int main(int argc, char **argv) {
     volatile word sample = 0;
     *(volatile word *)((word)&sample | tag) = 23;
     if (sample != 23) return 16;
+    if (argc > 1 && (argv[1][0] == 'a' || argv[1][0] == 'u')) {
+        long allocation = call(197, 0, page, 3, 0x1002, -1, 0);
+        if (allocation <= 0) return 18;
+        volatile word *normal = (volatile word *)allocation;
+        volatile word *tagged = (volatile word *)((word)allocation | tag);
+        *normal = 42;
+        *tagged += 1;
+        if (*normal != 43 || *tagged != 43) return 19;
+        if (argv[1][0] == 'a') {
+            if (call(74, allocation, page, 1, 0, 0, 0)) return 20;
+            if (*normal != 43) return 21;
+            *tagged = 44;
+        } else {
+            if (call(73, allocation, page, 0, 0, 0, 0)) return 22;
+            return *tagged;
+        }
+    }
     if (argc > 1 && argv[1][0] == 'h') return *(volatile char *)(base + 11 * page);
     if (argc > 1 && argv[1][0] == 't') *(volatile char *)(base | tag) = 0;
     if (argc > 1 && argv[1][0] == 'r') {

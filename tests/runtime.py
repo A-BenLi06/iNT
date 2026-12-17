@@ -26,6 +26,11 @@ class Runtime(unittest.TestCase):
                            capture_output=True, timeout=10)
         self.assertEqual((p.returncode, p.stdout), (125, b""))
         self.assertIn(b"execution budget", p.stderr)
+        # An unbroken guest loop must still reach the wall-clock limit.
+        p = subprocess.run([BUILD / "iuwp.exe", "--timeout-ms", "30", "--instruction-limit",
+                            "1000000000000", BUILD / "traps", "loop"], capture_output=True, timeout=5)
+        self.assertEqual(p.returncode, 125)
+        self.assertIn(b"execution budget", p.stderr)
 
     def test_invalid_display(self):
         for spec in ("0x800", "10x-2", "800x600@", "30x40junk", "800x600@inf"):
