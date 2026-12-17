@@ -4,6 +4,7 @@
 #include "kernel/path.h"
 #include "kernel/vm.h"
 #include <algorithm>
+#include <array>
 #include <cstring>
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
@@ -19,6 +20,9 @@
 #include <vector>
 
 namespace iuwp {
+class TcpSocket;
+enum class NetworkMode { off, loopback, client };
+
 struct Result {
     uint64_t value;
     bool error = false;
@@ -42,6 +46,7 @@ struct Mounts {
     std::vector<std::string> environment;
     std::function<bool()> cancelled;
     bool interactive = false;
+    NetworkMode network = NetworkMode::off;
     uint64_t instructionLimit = 0;
     uint32_t timeoutMs = 0;
 
@@ -90,6 +95,8 @@ class Files {
     struct Description {
         uint64_t signedStart = 0, signedLength = 0, cursor = 0;
         Directory directory{};
+        std::shared_ptr<TcpSocket> socket;
+        bool nonblocking = false;
     };
     struct File {
         HANDLE handle;
@@ -224,6 +231,10 @@ private:
 
 public:
     static constexpr uint64_t descriptorLimit = 256;
+private:
+    std::array<uint64_t, descriptorLimit> generations{};
+public:
+    uint64_t generation(uint64_t fd) const { return fd < descriptorLimit ? generations[fd] : 0; }
     enum class Change { mkdir, unlink, rmdir };
     Result setTimes(std::string_view path, const FILETIME& accessed, const FILETIME& modified) {
         using namespace idroid::darwin;
@@ -408,6 +419,22 @@ public:
         return {fd};
     }
 
+    Result addSocket(std::shared_ptr<TcpSocket> socket) {
+        using namespace idroid::darwin;
+        if (files.size() >= descriptorLimit) return {EMFILE_, true};
+        uint64_t fd = 0;
+        while (files.contains(fd)) ++fd;
+        File file{nullptr, true, true, false, 0, {}, O_RDWR_};
+        file.description->socket = std::move(socket);
+        files.emplace(fd, std::move(file));
+        return {fd};
+    }
+    std::shared_ptr<TcpSocket> socket(uint64_t fd) const {
+        auto it = files.find(fd);
+        return it == files.end() ? nullptr : it->second.description->socket;
+    }
+    bool nonblocking(uint64_t fd) const { return files.at(fd).description->nonblocking; }
+
     Result duplicate(int fd) {
         using namespace idroid::darwin;
         if (fd < 0 || !files.contains(fd)) return {EBADF_, true};
@@ -458,9 +485,16 @@ public:
             if (f.guard && !(arg & 1)) return {EPERM_, true};
             f.flags = (f.flags & ~O_CLOEXEC_) | (arg & 1 ? O_CLOEXEC_ : 0);
             return {0};
-        case 3: return {f.flags & (O_ACCMODE_ | O_APPEND_ | O_NONBLOCK_ | O_EVTONLY_ | executeOnly | O_DIRECTORY_)}; // F_GETFL
+        case 3: // F_GETFL
+            if (f.description->socket) return {O_RDWR_ | (nonblocking(fd) ? O_NONBLOCK_ : 0u)};
+            return {f.flags & (O_ACCMODE_ | O_APPEND_ | O_NONBLOCK_ | O_EVTONLY_ | executeOnly | O_DIRECTORY_)};
+        case 4: // F_SETFL
+            if (!f.description->socket || (arg & ~(O_ACCMODE_ | O_NONBLOCK_))) return {EINVAL_, true};
+            f.description->nonblocking = (arg & O_NONBLOCK_) != 0;
+            return {0};
         case 51: case 85: return sync(fd); // F_FULLFSYNC, F_BARRIERFSYNC
         case 50: case 102: // F_GETPATH / F_GETPATH_NOFIRMLINK
+            if (f.description->socket) return {EBADF_, true};
             if (f.name.size() >= 1024) return {ENAMETOOLONG_, true};
             path = f.name;
             return {0};
@@ -576,14 +610,14 @@ public:
     }
     bool device(uint64_t fd) const {
         const auto& file = files.at(fd);
-        return !file.handle && !file.virtualDirectory() && file.contents.empty();
+        return !file.handle && !file.virtualDirectory() && file.contents.empty() && !file.description->socket;
     }
 
     Result volume(uint64_t fd, uint32_t uid, VolumeInfo& out) const {
         using namespace idroid::darwin;
         if (!files.contains(fd)) return {EBADF_, true};
         const auto& file = files.at(fd);
-        if (device(fd) || !file.contents.empty()) return {ENOTSUP_, true};
+        if (device(fd) || file.description->socket || !file.contents.empty()) return {ENOTSUP_, true};
         std::string_view root = "/";
         for (auto prefix : {Mounts::app, Mounts::data, Mounts::runtimeRoot}) {
             auto name = prefix.substr(0, prefix.size() - 1);
@@ -607,7 +641,10 @@ public:
         auto h = files.at(fd).handle;
         if (!h) {
             out = {};
-            if (!files.at(fd).contents.empty()) {
+            if (files.at(fd).description->socket) {
+                out.mode = 0140666;
+                out.nlink = 1;
+            } else if (!files.at(fd).contents.empty()) {
                 out.mode = 0100444;
                 out.ino = passwdId.second;
                 out.nlink = 1;
@@ -805,6 +842,7 @@ public:
         using namespace idroid::darwin;
         if (!files.contains(fd)) return {EBADF_, true};
         if (origin > 2) return {EINVAL_, true};
+        if (socket(fd)) return {ESPIPE_, true};
         if (device(fd)) return {0};
         auto& file = files.at(fd);
         if (!file.contents.empty()) {
@@ -874,6 +912,7 @@ public:
     Result close(uint64_t fd, bool guest = false) {
         if (!files.contains(fd)) return {idroid::darwin::EBADF_, true};
         auto file = files.extract(fd);
+        ++generations.at(fd);
         // Internal metadata probes never count as a guest close(2).
         bool last = file.mapped().description.use_count() == 1;
         if (guest) fileLocks.close(file.mapped().handle, last);

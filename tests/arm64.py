@@ -85,6 +85,7 @@ def package():
     # captures and diagnostics that do not belong in a test kit.
     files = [X64, TRANSLATED, NATIVE, Path(__file__).resolve(), ROOT / "tests/arm64e.py",
              BUILD / "pac-template", BUILD / "libadd.dylib",
+             ROOT / "tests/network.py", BUILD / "internet", BUILD / "netcheck",
              ROOT / "tools/ipa.py", ROOT / "third_party/idroid/scripts/ipa_preflight.py"]
     files.extend(BUILD / guest for guest, _, _ in TRANSLATED_CASES)
     for project in ("idroid", "ioswine", "x86sim"):
@@ -104,6 +105,7 @@ def package():
                          "Extract the whole archive and run python tests/arm64.py from its root.\r\n"
                          "Only Python 3 and its standard library are needed. No Apple firmware is included.\r\n"
                          "The translated host also checks three ARM64e authenticated calls.\r\n"
+                         "Run python tests/network.py for TCP checks using only local loopback servers.\r\n"
                          "Use the bundled test binaries only. The desktop hosts are not sandboxed.\r\n")
         archive.replace(target)
     print(f"Packaged {target}")

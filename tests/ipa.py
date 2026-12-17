@@ -46,6 +46,29 @@ class Launcher(unittest.TestCase):
                 self.start.assert_called_once_with([BUILD / executable, "--bundle-id", self.identifier,
                                                     *options, *self.paths, "--guest", "two words"])
 
+    def test_network_modes(self):
+        for mode in ("off", "loopback", "client"):
+            with self.subTest(mode=mode):
+                self.start.reset_mock()
+                options = ["--window", "--network", mode]
+                code = launcher.main([*self.cli, *options, self.identifier])
+                self.assertEqual(code, 42)
+                self.start.assert_called_once_with([HOST, "--bundle-id", self.identifier, *options, *self.paths])
+
+    def test_network_guest_argument(self):
+        launcher.main([*self.cli, self.identifier, "--network", "client"])
+        self.start.assert_called_once_with([HOST, "--bundle-id", self.identifier, *self.paths, "--network", "client"])
+
+    def test_invalid_network(self):
+        with mock.patch("sys.stderr", new_callable=io.StringIO) as errors:
+            with self.assertRaises(SystemExit) as caught:
+                launcher.main([*self.cli, "--network", "all", self.identifier])
+            self.assertEqual(caught.exception.code, 2)
+            self.assertIn("--network", errors.getvalue())
+        with self.assertRaisesRegex(ValueError, "--network"):
+            launcher.run(Path(self.cli[1]), self.identifier, [], None, network="all")
+        self.start.assert_not_called()
+
     def test_manual_host_headless(self):
         host = Path("custom build") / "host.exe"
         options = ["--frame", "画面.bmp", "--wait-frames", "1", "--tap", "0.25,0.75",

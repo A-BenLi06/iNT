@@ -6,6 +6,7 @@
 #include "ulock.hpp"
 #include "sysctl.hpp"
 #include "files.hpp"
+#include "network.hpp"
 #include "codesign.hpp"
 #include "kernel/commpage.h"
 #include <bcrypt.h>
@@ -45,9 +46,11 @@ class Process {
     friend class Ulocks;
     friend class Ports;
     friend class Sysctls;
+    friend class Network;
     Sysctls sysctls;
     Ports ports;
     Files files;
+    Network network;
     struct Page {
         unsigned prot, maximum;
         bool releasable, media = false;
@@ -653,6 +656,10 @@ class Process {
             if (valid.error) return valid;
         }
         bool console = writing && files.console(fd);
+        if (files.socket(fd)) {
+            if (offset) return {ESPIPE_, true};
+            return network.transfer(*this, fd, {{addr, length}}, writing);
+        }
         if (offset && (*offset > INT64_MAX || length > INT64_MAX - *offset)) return {EINVAL_, true};
         if (!length) return {0};
         if (!accessible(addr, length, writing ? 1 : 2)) return {EFAULT_, true};
@@ -679,10 +686,11 @@ class Process {
         using namespace idroid::darwin;
         // XNU sys_generic.c and uio_calculateresid_user. Snapshot the entire
         // ARM64 user_iovec array first: a read may overwrite a later entry.
-        struct IoVec { uint64_t base, length; };
+        using IoVec = Network::IoVec;
         if (count <= 0 || count > 1024) return {EINVAL_, true}; // UIO_MAXIOV
         std::vector<IoVec> vectors(count);
         if (!copyIn(address, vectors.data(), vectors.size() * sizeof(IoVec))) return {EFAULT_, true};
+        if (files.socket(fd)) return network.transfer(*this, fd, std::move(vectors), writing);
         uint64_t total = 0;
         for (auto& v : vectors) {
             if (v.length > INT64_MAX - total) return {EINVAL_, true};
@@ -1026,7 +1034,7 @@ class Process {
         if ((fixed && (a[0] % kPage || !range_in_guest(a[0], a[1]))) ||
             (file ? a[5] % kPage : a[5])) return {EINVAL_, true};
         if (file && !files.allowed(a[4], false)) return {EBADF_, true};
-        if (file && files.device(a[4])) return {ENXIO_, true};
+        if (file && (files.device(a[4]) || files.socket(a[4]))) return {ENXIO_, true};
         // XNU kern_mman.c accepts VM tags and allocation flags in the
         // 32-bit fd for MAP_ANON. ImageIO requests tagged purgeable pages.
         uint32_t vmFlags = file || uint32_t(a[4]) == UINT32_MAX ? 0 : uint32_t(a[4]);
@@ -1144,7 +1152,7 @@ class Process {
 public:
     // One Windows app process hosts one guest. PID 1 is reserved for launchd.
     explicit Process(Memory& mem) : ports(GetCurrentProcessId()), memory(mem) {}
-    bool waiting() const { return locks.blocking || ports.blocking; }
+    bool waiting() const { return locks.blocking || ports.blocking || network.blocking; }
     bool wakePending() const { return !locks.completed.empty() || ports.receiverReady(); }
     template<class Notify>
     auto pollWaits(Notify notify) {
@@ -1153,7 +1161,7 @@ public:
         auto next = ports.pollReceivers(*this, [&](size_t thread, uint32_t value) {
             notify(thread, Result{value});
         });
-        next = std::min({next, locks.expire(), ports.nextTimer()});
+        next = std::min({next, locks.expire(), ports.nextTimer(), network.pollWaits(notify)});
         while (!locks.completed.empty()) {
             auto [index, result] = locks.completed.front();
             locks.completed.pop_front();
@@ -1260,6 +1268,7 @@ public:
 
     void load(const Image& image, Bytes file, std::span<const std::string> args, const Mounts& paths = {}) {
         files.mount(paths);
+        network.mode = paths.network;
         uniqueInfo.uuid = image.uuid;
         if (!randomBytes(&uniqueInfo.unique, sizeof uniqueInfo.unique))
             throw std::runtime_error("cannot initialize process identifier");
@@ -1415,6 +1424,12 @@ public:
             exited = true;
             status = int(a[0] & 255);
             return {0};
+        case B_socket: case B_connect: case B_connect_nocancel: case B_connectx:
+        case B_getsockname: case B_getpeername: case B_getsockopt: case B_setsockopt:
+        case B_poll: case B_poll_nocancel: case B_shutdown:
+        case B_recvfrom: case B_recvfrom_nocancel: case B_sendto: case B_sendto_nocancel:
+        case B_recvmsg: case B_recvmsg_nocancel: case B_sendmsg: case B_sendmsg_nocancel:
+            return network.syscall(*this, number, a);
         case B_open: case B_open_nocancel: return openFile(a[0], uint32_t(a[1]));
         case B_guarded_open_np: {
             // XNU guarded_open_np requires GUARD_DUP and immutable O_CLOEXEC.

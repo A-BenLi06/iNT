@@ -608,3 +608,13 @@ PowerShell 7 执行 ./build.ps1 -Test -Arm64 -Library 成功。常规 Python 用
 首轮独立验证记录了关窗前测试库无历史、关窗后出现第 2 页和阅读时间、客体 exit(0)。重建后的正式版本在 Windows 10 x64、iOS 27.3 下单独执行 tests/aidoku.py 的 Aidoku.test_close_window_cbz 新用例，共 474.053 秒，含三次启动。重启画面底栏为 2 of 3，390×390 正文与点按测试样本逐像素一致，完整 PNG 与此前使用阅读器内退出按钮后的续读图 SHA-256 同为 1476e37c7094dc738ec5997fed30c1ed1456a2639414438130a7080253f36e8d。两种退出路径均由应用自行保存。此结果不外推到其他版本、强制关闭或超时。
 
 补充核对 eb352b9 提交中 SceneLifecycleProbe 的五个上游文件，Git blob 与 ioswine 固定版本相同。新宿主与桥完成 39 项固件回归，4 项动态库、原子写入、偏好隔离和 SQLite WAL 均通过。另用 WSM 实验后端对照 13 个直接执行的 ARM64 程序，输出和退出码一致。
+
+## 2026-12-18 04:43:00 UTC+08:00
+
+### 接通 Windows 上的 Darwin TCP 客户端
+
+复用固定版本 iDroid 的 bsd_net.cpp、network.c 和 ioswine 的 bsd_sock.c、bsd_io.c、NetProbe，按 Darwin ARM64 的地址和消息布局适配 Winsock。来宾套接字与文件共用描述符，dup 共享状态。记录描述符的关闭次数，防止等待期间的旧操作误用新对象。宿主套接字一直非阻塞，阻塞的来宾让出 CPU，继续处理其他线程、超时和窗口关闭。支持 IPv4、IPv6、简单 connectx、poll、消息与向量收发以及半关闭。
+
+网络默认关闭。宿主、IPA 启动器和快捷方式可选仅回环或任意数字 IP 的 TCP 客户端，原生实验后端不开放。补充回环 HTTP、拒绝连接、权限、超时、文件描述符、错误读取和调度回归，直接测试加入双架构离线包。
+
+Windows x64 下使用本地 iOS 27.3 系统目录，tests/network.py 的 7 组测试通过。日志确认主线程等待 read 后，真实 libdispatch 工作线程在同一连接发送，主线程恢复。另用本地 ioswine NetProbe 验证数字地址 getaddrinfo 及 Apple Foundation 解析本地 HTTP 200 JSON。只测试了回环，CFStream 的普通 pthread 创建还未接通。WSM 重新链接后 2 个 Rust 测试及 13 个 Mach-O 对照通过。两个 ARM64 宿主已交叉编译，未实机执行。

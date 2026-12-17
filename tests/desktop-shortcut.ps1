@@ -10,6 +10,7 @@ $folder = Join-Path ([IO.Path]::GetTempPath()) "iuwp $([guid]::NewGuid())"
 try {
     $file = Join-Path $folder '测试 应用.lnk'
     $default = Join-Path $folder 'default.lnk'
+    $networkFile = Join-Path $folder 'network.lnk'
     $invalidUIKit = Join-Path $folder 'missing-sysroot.lnk'
     $library = Join-Path $folder '应用 数据'
     $sysroot = Join-Path $folder '系统 镜像'
@@ -27,6 +28,21 @@ try {
             throw "Unexpected shortcut at $path with arguments $($link.Arguments)"
         }
     }
+    foreach ($mode in 'off', 'loopback', 'client') {
+        & $tool -Identifier $identifier -Output $networkFile -Network $mode
+        $arguments = $shell.CreateShortcut($networkFile).Arguments
+        if ($arguments -cne $defaultArgs.Replace('--window', "--window --network $mode")) {
+            throw "Unexpected network arguments $arguments"
+        }
+        [IO.File]::Delete($networkFile)
+    }
+    try {
+        & $tool -Identifier $identifier -Output $networkFile -Network 'all'
+        throw 'Unexpectedly accepted invalid -Network'
+    } catch [System.Management.Automation.ParameterBindingException] {
+        if ($_.Exception.ParameterName -ne 'Network') { throw }
+    }
+    if (Test-Path -LiteralPath $networkFile) { throw 'Created a shortcut with invalid network mode' }
     $hash = (Get-FileHash -LiteralPath $file).Hash
     foreach ($invalid in $file, (Join-Path $folder 'bad.url')) {
         $rejected = $false
@@ -45,6 +61,7 @@ try {
 } finally {
     [IO.File]::Delete($file)
     [IO.File]::Delete($default)
+    [IO.File]::Delete($networkFile)
     [IO.File]::Delete($invalidUIKit)
     [IO.Directory]::Delete($folder)
 }

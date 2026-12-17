@@ -329,13 +329,26 @@ BackBoard 的 HID 服务使用独立的连接，能接受事件投递管理器�
 
 [WSM 实验后端](tools/wsm/README.md) 把 Dynarmic 和写时复制内存接入同一套 Mach-O 解析器和 Darwin 接口。已在 x64 上用 12 个通用 ARM64 程序和 1 个写时复制样本与 Unicorn 比较退出码、标准输出和错误输出。写时复制测试另核对运行前后 Mach-O 文件的字节完全一致。实验范围限于直接执行模式。使用 dyld、共享缓存或 UIKit 的应用仍由默认的 Unicorn 后端运行。
 
+### TCP 客户端
+
+翻译宿主、`tools/ipa.py run` 和桌面快捷方式默认关闭来宾网络。启动单个应用时可在程序名或应用标识前加 `--network loopback`，仅允许 IPv4 的 127.0.0.0/8 和 IPv6 的 ::1。快捷方式脚本使用 `-Network loopback`。本机其他服务也可能监听这些地址。对需要连接其他数字 IP 的可信程序可显式选 `client`，该选项允许访问局域网和公网。桌面应用库的默认启动方式保持关闭。
+
+已接入 Darwin TCP 客户端的连接、地址查询、部分套接字选项、阻塞与非阻塞收发、`poll`、半关闭和 `dup`。等待数据时会让出虚拟 CPU。以下测试只在本机创建临时服务，不需要外部站点。
+
+```powershell
+.venv/Scripts/python.exe tests/network.py
+.venv/Scripts/python.exe tests/network.py --sysroot .cache/sysroot
+```
+
+第二条命令另用 iOS 27.3 的 libSystem 发出 HTTP 请求，并检查主线程阻塞读取期间 libdispatch 工作线程能否在同一连接上写入。尚未支持通用域名解析、UDP、监听服务和完整的 Network.framework，尚未验证 URLSession、HTTPS 和联网书源。实验性原生宿主不能启用网络。
+
 ### Windows ARM64
 
 在 Windows x64 构建机上执行 `./build.ps1 -Test -Arm64` 可额外交叉编译两个桌面宿主。默认的 `build/iuwp-arm64.exe` 与 x64 共用 Unicorn 翻译后端，支持相同的系统目录和窗口参数。上游在 Windows 上为按需分配翻译缓存生成 x86 异常回调。构建 ARM64 版时，[补丁](tools/unicorn/veh-arm64.patch)改用 [ARM64 指令](tools/unicorn/veh-arm64.S)传递引擎指针，保留上游的内存分配与释放逻辑。离线检查会核对回调指令，完整执行仍需真机验证。
 
 ### 双架构离线验证
 
-在完成 `./build.ps1 -Test -Arm64` 的构建机上运行下面的命令，生成 `build/iUWP-desktop-check.zip`。它包含测试宿主、七个自编译的 ARM64 Mach-O 程序、一个 ARM64e 测试模板及配套动态库、验证脚本和第三方说明。验证无需 IPA 或 Apple 固件。
+在完成 `./build.ps1 -Test -Arm64` 的构建机上运行下面的命令，生成 `build/iUWP-desktop-check.zip`。它包含测试宿主、九个自编译的 ARM64 Mach-O 程序、一个 ARM64e 测试模板及配套动态库、验证脚本和第三方说明。验证无需 IPA 或 Apple 固件。解压后可另行运行 `python tests/network.py` 做 TCP 回环测试。
 
 ```powershell
 .venv/Scripts/python.exe tests/arm64.py --pack

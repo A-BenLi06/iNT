@@ -31,7 +31,7 @@ try {
     }
     Build-TranslatedHost x64 x86_64-windows-gnu build/iuwp.exe
     if ($Arm64) {
-        Invoke-BuildTool $zig c++ -target aarch64-windows-gnu @desktop -DIUWP_NATIVE_BACKEND src/native.cpp -o build/iuwp-native-arm64.exe
+        Invoke-BuildTool $zig c++ -target aarch64-windows-gnu @desktop -DIUWP_NATIVE_BACKEND src/native.cpp -lws2_32 -o build/iuwp-native-arm64.exe
         Build-TranslatedHost arm64 aarch64-windows-gnu build/iuwp-arm64.exe
     }
     foreach ($source in Get-ChildItem tests/guest/*.c) {
@@ -48,7 +48,7 @@ try {
     }
     if ($Test -or $Sysroot) {
         Invoke-BuildTool $zig cc -target aarch64-ios -c -O2 -ffreestanding -mno-red-zone -fno-stack-protector tests/system/guest.c -o build/system.o
-        foreach ($sample in 'dispatch', 'mutex', 'condition', 'exclusive', 'after', 'runloop', 'graphics', 'display', 'cas', 'frontboard', 'present', 'arenas', 'account') {
+        foreach ($sample in 'dispatch', 'mutex', 'condition', 'exclusive', 'after', 'runloop', 'graphics', 'display', 'cas', 'frontboard', 'present', 'arenas', 'account', 'network', 'netwait') {
             Invoke-BuildTool $zig cc -target aarch64-ios -c -O2 -ffreestanding -mno-red-zone -fno-stack-protector "tests/system/$sample.c" -o "build/$sample.o"
         }
         foreach ($sample in 'foundation', 'bundle', 'persistence', 'defaults', 'listing', 'uikit', 'offscreen', 'views', 'symbol') {
@@ -90,6 +90,11 @@ try {
         Invoke-BuildTool $zig c++ -std=c++20 -O2 -Wall -Wextra -municode -Ithird_party/idroid tests/codesign.cpp -lbcrypt -o build/codesign.exe
         Invoke-BuildTool ./build/codesign.exe build/signed-probe
         Invoke-BuildTool .venv/Scripts/python.exe tests/runtime.py
+        if ($Sysroot) {
+            Invoke-BuildTool .venv/Scripts/python.exe tests/network.py --sysroot $Sysroot
+        } else {
+            Invoke-BuildTool .venv/Scripts/python.exe tests/network.py
+        }
         Invoke-BuildTool .venv/Scripts/python.exe tests/ipa.py
         if ($Test) {
             Invoke-BuildTool .venv/Scripts/python.exe tests/catalog.py

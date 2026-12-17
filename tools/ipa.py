@@ -33,6 +33,7 @@ LOCALE_NAME_MAX_LENGTH = 85
 PLIST_ERRORS = (ValueError, LookupError, AttributeError, TypeError, OverflowError, RuntimeError,
                 plistlib.InvalidFileException, xml.parsers.expat.ExpatError, struct.error)
 HOSTS = {0x8664: "iuwp.exe", 0xAA64: "iuwp-arm64.exe"}  # IMAGE_FILE_MACHINE_AMD64, ARM64
+NETWORK_MODES = ("off", "loopback", "client")
 
 
 def native_machine():
@@ -356,8 +357,10 @@ def frame_count(value):
 
 
 def run(library, identifier, args, dyld, cache=None, sysroot=None, *, host=None, window=False,
-        display=None, frame=None, trace=False, timeout_ms=None, instruction_limit=None, tap=None,
+        network=None, display=None, frame=None, trace=False, timeout_ms=None, instruction_limit=None, tap=None,
         uikit=False, auto_uikit=False, type_text=None, keys=(), pick_file=None, guest_env=(), cancel_picker=False):
+    if network is not None and network not in NETWORK_MODES:
+        raise ValueError(f"--network must be one of {', '.join(NETWORK_MODES)}")
     home = location(library, identifier)
     check_library(library)
     record, folder = installation(home, identifier)
@@ -377,8 +380,8 @@ def run(library, identifier, args, dyld, cache=None, sysroot=None, *, host=None,
         command.append("--window")
     if trace:
         command.append("--trace")
-    for option, value in (("--display", display), ("--frame", frame), ("--timeout-ms", timeout_ms),
-                          ("--instruction-limit", instruction_limit)):
+    for option, value in (("--network", network), ("--display", display), ("--frame", frame),
+                          ("--timeout-ms", timeout_ms), ("--instruction-limit", instruction_limit)):
         if value is not None:
             command.extend([option, str(value)])
     # Script options append to one sequence. A single coordinate string is
@@ -444,6 +447,8 @@ def main(argv=None):
     launch = actions.add_parser("run")
     launch.add_argument("--host", type=Path, help="override the native Windows runtime executable")
     launch.add_argument("--window", action="store_true", help="open an interactive desktop window")
+    launch.add_argument("--network", choices=NETWORK_MODES,
+                        help="guest TCP connections to loopback or any numeric IP (client), default off")
     presenter = launch.add_mutually_exclusive_group()
     presenter.add_argument("--uikit", action="store_true", help="load the local UIKit display and input runtime")
     presenter.add_argument("--auto-uikit", action="store_true", help="use UIKit unless the app provides a presenter")
@@ -485,7 +490,7 @@ def main(argv=None):
             option = "--uikit" if cli.uikit else "--auto-uikit"
             launch.error(f"{option} requires --sysroot and either --window or --display with --frame")
         return run(cli.library, cli.identifier, cli.args, cli.dyld, cli.cache, cli.sysroot,
-                   host=cli.host, window=cli.window, uikit=cli.uikit, auto_uikit=cli.auto_uikit,
+                   host=cli.host, window=cli.window, network=cli.network, uikit=cli.uikit, auto_uikit=cli.auto_uikit,
                    display=cli.display, frame=cli.frame, trace=cli.trace, timeout_ms=cli.timeout_ms,
                    instruction_limit=cli.instruction_limit, tap=cli.tap, type_text=cli.type_text, keys=cli.key,
                    pick_file=cli.pick_file, guest_env=cli.guest_env, cancel_picker=cli.cancel_picker)

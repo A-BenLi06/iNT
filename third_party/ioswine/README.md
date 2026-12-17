@@ -1,6 +1,7 @@
 Adapted from [dipa-studio/ioswine](https://github.com/dipa-studio/ioswine/tree/6abc931e37d9c687ef03eb7d73f2ecf081ef236a/loader), revision 6abc931e37d9c687ef03eb7d73f2ecf081ef236a. See [LICENSE](LICENSE).
 
 - slice.hpp extracts the thin/fat slice selector and required declarations from macho.c and macho.h into a C++ namespace.
+- src/network.hpp follows the LP64 message layout, endpoint lengths, connectx arguments and Darwin socket option values in libsystem_kernel/src/bsd_sock.c and bsd_io.c. tests/system/network.c also follows the numeric-address check from tests/apps/NetProbe/main.m.
 - fixups.hpp adapts the classic bind and rebase opcode loops to bounded spans and a callback. It does not dereference guest addresses on the host.
 - chains.hpp adapts macho_chained_fixup and fixup_chain for file-backed PTR_64, PTR_64_OFFSET, ARM64E, ARM64E_USERLAND and ARM64E_USERLAND24 pages. The runtime supplies the symbol resolver and fixup budget.
 - dsc.hpp adapts loader/dsc.c cache structures and slide v5 pointer decoding to private guest pages. pac.hpp follows pac_discriminator in loader/macho.h. The runtime executes PAC and AUT in Unicorn with per-process guest keys.

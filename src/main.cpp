@@ -70,6 +70,7 @@ static uint32_t editingKey(std::wstring_view name) {
 int wmain(int argc, wchar_t** argv) {
     int first = 1;
     bool trace = false, window = false;
+    auto network = iuwp::NetworkMode::off;
     iuwp::Display display;
     std::string bundleIdentifier;
     const wchar_t* framePath = nullptr;
@@ -91,6 +92,23 @@ int wmain(int argc, wchar_t** argv) {
     while (first < argc) {
         auto arg = std::wstring_view(argv[first]);
         if (arg == L"--trace") { trace = true; ++first; continue; }
+        if (arg == L"--network") {
+            auto mode = ++first < argc ? std::wstring_view(argv[first++]) : std::wstring_view{};
+            if (mode == L"off") network = iuwp::NetworkMode::off;
+            else if (mode == L"loopback") network = iuwp::NetworkMode::loopback;
+            else if (mode == L"client") network = iuwp::NetworkMode::client;
+            else {
+                std::fprintf(stderr, "expected --network off|loopback|client\n");
+                return 125;
+            }
+#ifdef IUWP_NATIVE_BACKEND
+            if (network != iuwp::NetworkMode::off) {
+                std::fprintf(stderr, "guest networking requires the translated runtime\n");
+                return 125;
+            }
+#endif
+            continue;
+        }
         if (arg == L"--window") { window = true; ++first; continue; }
         if (arg == L"--cancel-picker") { cancelPicker = true; ++first; continue; }
         if (arg == L"--pick-file" && first + 1 < argc) {
@@ -255,7 +273,7 @@ int wmain(int argc, wchar_t** argv) {
         return 125;
     }
     if (argc <= first || (framePath && !display.available()) || (!steps.empty() && !framePath)) {
-        std::fprintf(stderr, "usage: iuwp [--trace] [--timeout-ms N] [--instruction-limit N] [--window] [--display WIDTHxHEIGHT[@SCALE] [--frame FILE.bmp [--tap X,Y | --swipe X1,Y1,X2,Y2 | --wait-frames N]... [--type-text TEXT] [--key ACTION]... [--pick-file FILE | --cancel-picker]]] [--guest-env NAME=VALUE]... [--bundle-id ID] [--sysroot <dir>] [--uikit-runtime <dir>] [--dyld <MH_DYLINKER>] [--cache <dyld_shared_cache>] [--home <dir>] <ARM64 Mach-O> [args...]\n");
+        std::fprintf(stderr, "usage: iuwp [--trace] [--network off|loopback|client] [--timeout-ms N] [--instruction-limit N] [--window] [--display WIDTHxHEIGHT[@SCALE] [--frame FILE.bmp [--tap X,Y | --swipe X1,Y1,X2,Y2 | --wait-frames N]... [--type-text TEXT] [--key ACTION]... [--pick-file FILE | --cancel-picker]]] [--guest-env NAME=VALUE]... [--bundle-id ID] [--sysroot <dir>] [--uikit-runtime <dir>] [--dyld <MH_DYLINKER>] [--cache <dyld_shared_cache>] [--home <dir>] <ARM64 Mach-O> [args...]\n");
         return 125;
     }
     try {
@@ -277,6 +295,7 @@ int wmain(int argc, wchar_t** argv) {
         auto image = iuwp::parse(bytes, mode);
         image.trace = trace;
         iuwp::Mounts paths;
+        paths.network = network;
         paths.display = display;
         paths.environment = std::move(environment);
         if (runtime) {

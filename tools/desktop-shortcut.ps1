@@ -6,7 +6,8 @@ param(
     [string]$Sysroot,
     [switch]$UIKit,
     [ValidatePattern('^\d+(\.\d+)?x\d+(\.\d+)?(@\d+(\.\d+)?)?$')][string]$Display,
-    [string]$HostPath
+    [string]$HostPath,
+    [ValidateSet('off', 'loopback', 'client', IgnoreCase = $false)][string]$Network
 )
 $ErrorActionPreference = 'Stop'
 if ($UIKit -and !$Sysroot) { throw 'UIKit requires -Sysroot' }
@@ -30,6 +31,7 @@ $arguments = @(
     Get-ShortcutArgumentPath $Library
     'run'
     '--window'
+    if ($Network) { '--network'; $Network }
     if ($UIKit) { '--uikit' }
     if ($Sysroot) { '--sysroot'; Get-ShortcutArgumentPath $Sysroot }
     if ($Display) { '--display'; $Display }
