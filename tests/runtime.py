@@ -198,8 +198,26 @@ class Runtime(unittest.TestCase):
         self.assertRegex(p.stderr, rb"stop pc=[0-9a-f]+ lr=[0-9a-f]+ thread=1 sp=[0-9a-f]+ fp=[0-9a-f]+")
         self.assertIn(b"UC_ERR_WRITE_PROT", p.stderr)
 
+    def test_lower_maximum_protection(self):
+        for case in ("large", "mixed"):
+            with self.subTest(case=case):
+                p = run("machvm", case)
+                self.assertEqual((p.returncode, p.stdout, p.stderr), (0, b"", b""))
+        # CPU accesses check the actual backend mappings independently of
+        # the permission checks used for guest syscalls.
+        for case, error in (("tail", b"UC_ERR_WRITE_PROT"), ("second-run", b"UC_ERR_WRITE_PROT"),
+                            ("no-access", b"UC_ERR_READ_PROT"), ("guard", b"UC_ERR_READ_PROT")):
+            with self.subTest(case=case):
+                p = run("machvm", case)
+                self.assertEqual(p.returncode, 125)
+                self.assertIn(error, p.stderr)
+
     def test_remap(self):
         p = run("remap")
+        self.assertEqual((p.returncode, p.stdout, p.stderr), (0, b"", b""))
+
+    def test_executable_remap(self):
+        p = run("remap", "x")
         self.assertEqual((p.returncode, p.stdout, p.stderr), (0, b"", b""))
 
     def test_mach_ports(self):

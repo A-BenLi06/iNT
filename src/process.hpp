@@ -302,7 +302,7 @@ class Process {
     // The VM can contain holes and unpopulated resource pages. Only pass
     // contiguous ranges with physical backing to the memory backend.
     template<class F>
-    void residentRuns(uint64_t base, uint64_t end, F apply) {
+    void residentRuns(uint64_t base, uint64_t end, F apply, bool splitByProtection = false) {
         auto it = pages.lower_bound(base), last = pages.lower_bound(end);
         while (it != last) {
             if (it->second.source) {
@@ -310,11 +310,13 @@ class Process {
                 continue;
             }
             auto start = it->first, stop = start;
+            auto prot = it->second.prot;
             do {
                 stop += kPage;
                 ++it;
-            } while (it != last && it->first == stop && !it->second.source);
-            apply(start, stop - start);
+            } while (it != last && it->first == stop && !it->second.source &&
+                     (!splitByProtection || it->second.prot == prot));
+            apply(start, stop - start, prot);
         }
     }
 
@@ -1037,9 +1039,13 @@ class Process {
             else if (!cachePage(p, page)) return krAddress;
             if (prot & ~page.maximum) return krProtection;
         }
-        if (!maximum) residentRuns(base, base + size, [&](uint64_t start, uint64_t length) {
-            memory.protect(start, length, prot);
-        });
+        // Downgrading the maximum also clamps current rights. Protect whole
+        // runs of like pages: splitting a large bitmap page by page makes
+        // Unicorn repeatedly copy its tail and rebuild the address space.
+        residentRuns(base, base + size, [&](uint64_t start, uint64_t length, unsigned current) {
+            if (!maximum || (current & ~prot))
+                memory.protect(start, length, maximum ? current & prot : prot);
+        }, maximum);
         for (auto p = base; p < base + size; p += kPage) {
             auto it = pages.find(p);
             const bool resident = it != pages.end();
@@ -1048,7 +1054,6 @@ class Process {
             auto& page = resident ? it->second : pendingCache.try_emplace(p, original).first->second;
             if (maximum) {
                 page.maximum = prot;
-                if (resident && !page.source && (page.prot & ~prot)) memory.protect(p, kPage, page.prot & prot);
                 page.prot &= prot;
             } else page.prot = prot;
             if (!resident && page.maximum == original.maximum && page.prot == original.prot)
@@ -1086,7 +1091,7 @@ class Process {
         if (cache && cache->overlaps(base, end - base)) return krProtection;
         for (auto it = first; it != last; ++it)
             if (!it->second.releasable) return krProtection;
-        residentRuns(base, end, [&](uint64_t start, uint64_t length) { memory.unmap(start, length); });
+        residentRuns(base, end, [&](uint64_t start, uint64_t length, unsigned) { memory.unmap(start, length); });
         for (auto it = first; it != last; ++it) {
             if (!it->second.media) continue;
             --mediaPages;

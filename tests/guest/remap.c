@@ -92,9 +92,45 @@ static int shared_pages(void) {
     return 0;
 }
 
-int main(void) {
+// Each function starts at the last instruction of a page and returns
+// the sum of two consecutive page numbers. Both fetches must see the
+// replacement code when we slide the source by one page.
+extern const char stubs[] __attribute__((visibility("hidden")));
+__asm__(".text\n"
+        ".p2align 14\n"
+        "_stubs:\n"
+        ".set n, 1\n"
+        ".rept 258\n"
+        "add w0, w0, #n\n"
+        "ret\n"
+        ".space 16372\n"
+        "mov w0, #n\n"
+        ".set n, n + 1\n"
+        ".endr\n");
+
+static int executable_pages(void) {
+    const word size = 257 * page;
+    word target = 0;
+    for (u32 pass = 0; pass < 3; ++pass) {
+        word slide = pass & 1;
+        if (remap(remap_old, target, (word)stubs + slide * page, size,
+                  pass ? overwrite : anywhere, 0, 0)) return 29;
+        if (!pass) target = message.reply.target;
+        if (!target || message.reply.target != target || message.reply.current != 5) return 30;
+        for (u32 lap = 0; lap < 2; ++lap) {
+            for (word i = 1; i <= 256; ++i) {
+                u32 (*fn)(void) = (void *)(target + i * page - 4);
+                if (fn() != 2 * (i + slide) + 1) return 31 + pass;
+            }
+        }
+    }
+    return 0;
+}
+
+int main(int argc, char **argv) {
     task = call(-28, 0, 0, 0, 0, 0, 0);
     port = call(-26, 0, 0, 0, 0, 0, 0);
+    if (argc > 1 && argv[1][0] == 'x') return executable_pages();
     word base = 0;
     if (!task || !port || call(-10, task, (word)&base, 2 * page, anywhere, 0, 0)) return 1;
     volatile unsigned char *src = (volatile unsigned char *)base;

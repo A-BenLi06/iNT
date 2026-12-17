@@ -1,8 +1,54 @@
 #include "calls.h"
 
+enum { page = 16384 };
+
+static int large_maximum(word task, int write_tail) {
+    // A tagged, purgeable image buffer. Both ends of the requested range
+    // are unaligned, but lowering the maximum must cover all 230 pages.
+    const word size = 230 * page;
+    long base = call(197, 0, size, 3, 0x41002, 0x36000000, 0);
+    if (base <= 0) return 27;
+    volatile unsigned char *p = (volatile unsigned char *)base;
+    for (word i = 0; i < 230; ++i) p[i * page] = i + 1;
+    p[size - 1] = 42;
+    if (call(-14, task, base + 32, 0x396c00, 1, 1, 0)) return 28;
+    if (write_tail) p[size - 1] = 0;
+    for (word i = 0; i < 230; ++i) {
+        if (p[i * page] != i + 1 || call(74, base + i * page, page, 3, 0, 0, 0) != -13) return 29;
+    }
+    if (p[size - 1] != 42 || call(73, base, size, 0, 0, 0, 0)) return 30;
+    return 0;
+}
+
+static int mixed_maximum(word task, char action) {
+    word base = 0;
+    if (call(-10, task, (word)&base, 6 * page, 1, 0, 0)) return 31;
+    volatile unsigned char *p = (volatile unsigned char *)base;
+    for (word i = 0; i < 6; ++i) p[i * page] = i + 1;
+    // RW, W, none, R, RW, RW becomes R, none, none, R, R, R.
+    if (call(74, base + page, page, 2, 0, 0, 0) ||
+        call(74, base + 2 * page, page, 0, 0, 0, 0) ||
+        call(74, base + 3 * page, page, 1, 0, 0, 0) ||
+        call(-14, task, base, 6 * page, 1, 1, 0)) return 32;
+    if (action == 'n') return p[page];
+    if (action == 'g') return p[2 * page];
+    if (action == 's') p[4 * page] = 0;
+    if (output(1, (void *)(base + page), 1) != -14 ||
+        output(1, (void *)(base + 2 * page), 1) != -14) return 33;
+    if (call(74, base + page, 2 * page, 1, 0, 0, 0)) return 34;
+    for (word i = 0; i < 6; ++i) {
+        if (p[i * page] != i + 1 || call(74, base + i * page, page, 3, 0, 0, 0) != -13) return 35;
+    }
+    return 0;
+}
+
 int main(int argc, char **argv) {
-    const word page = 16384;
     word task = call(-28, 0, 0, 0, 0, 0, 0);
+    if (argc > 1 && argv[1][0] != 'w') {
+        char action = argv[1][0];
+        if (action == 'l' || action == 't') return large_maximum(task, action == 't');
+        return mixed_maximum(task, action);
+    }
     word base = 1ul << 32;
     // Same starting hint, size alignment and VM tag as dyld's allocator.
     if (call(-15, task, (word)&base, page * 2 + 1, page - 1, (60ul << 24) | 1, 3)) return 1;
