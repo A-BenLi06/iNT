@@ -1450,6 +1450,10 @@ public:
             auto library = "DYLD_INSERT_LIBRARIES=" + std::string(Mounts::runtimeRoot)
                          + std::string(Mounts::uiLibrary);
             pointers.push_back(push(library.c_str(), library.size() + 1));
+            if (paths.interactive) {
+                constexpr char interactive[] = "IUWP_INTERACTIVE=1";
+                pointers.push_back(push(interactive, sizeof interactive));
+            }
             if (image.trace) {
                 constexpr char diagnostics[] = "IUWP_TRACE=1";
                 pointers.push_back(push(diagnostics, sizeof diagnostics));

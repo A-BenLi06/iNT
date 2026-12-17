@@ -1,9 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+// Input timing based on ioswine libsystem_kernel/src/{touch,snapshot}.c (MIT,
+// Copyright (c) 2026 ioswine contributors, see third_party/ioswine/LICENSE).
 // ARM64 guest bridge. UIKit owns the application, its delegates and its run loop.
 #include "present.h"
 #include "runloop.h"
 
 extern int iuwp_present_windows(void);
+extern double CACurrentMediaTime(void);
 extern void iuwp_install_scroll_clock(void);
 extern void iuwp_install_webkit(_Bool trace);
 extern void *iuwp_key_window(void);
@@ -61,9 +64,16 @@ __attribute__((objc_root_class))
 - (void)endBackgroundTask:(unsigned long)identifier {}
 @end
 
-static _Bool trace, needsFrame, background;
-static double terminateAfter;
+static _Bool trace, interactive, needsFrame, background;
+static double terminateAfter, scrollQuietAt;
+static unsigned followups;
 #define TRACE(s) do { if (trace) write(2, "iUWPUIKit " s "\n", sizeof("iUWPUIKit " s)); } while (0)
+
+// A synchronous bitmap can take longer than an entire swipe. Coalesce
+// the main-thread scroll clock's pulses and sample the settled position.
+void iuwp_scroll_step(void) {
+    if (followups) scrollQuietAt = CACurrentMediaTime() + 3. / 60;
+}
 
 static void tick(CFRunLoopTimerRef timer, void *context) {
     // touch.m retains the original window from DOWN through UP or CANCEL.
@@ -71,7 +81,7 @@ static void tick(CFRunLoopTimerRef timer, void *context) {
     static _Bool moved;
     static IuwpInput event;
     static _Bool pending;
-    static double nextRefresh;
+    static double nextRefresh, holdUntil;
     @autoreleasepool {
         if (background) {
             // Allow asynchronous writes scheduled by the scene delegates and
@@ -103,6 +113,7 @@ static void tick(CFRunLoopTimerRef timer, void *context) {
             if (event.key) {
                 if (!iuwp_deliver_key(contact ? iuwp_key_window() : window, &event))
                     TRACE("input ignored");
+                else if (interactive) followups = 2;
                 needsFrame = 1;
                 return;
             }
@@ -136,6 +147,10 @@ static void tick(CFRunLoopTimerRef timer, void *context) {
                 write(2, failure, sizeof failure - 1);
             } else if (event.pointer.phase == IUWP_POINTER_UP || event.pointer.phase == IUWP_POINTER_CANCEL) {
                 if (candidate) iuwp_focus_selection(window, candidate);
+                if (interactive && event.pointer.phase == IUWP_POINTER_UP) {
+                    TRACE("pointer up");
+                    followups = 2;
+                }
                 contact = 0;
                 needsFrame = 1;
                 return;
@@ -144,20 +159,39 @@ static void tick(CFRunLoopTimerRef timer, void *context) {
                 // Let a queued UP reach UIKit before an expensive screenshot
                 // turns a quick click into a long press on a slow host.
                 if (event.pointer.phase == IUWP_POINTER_DOWN) {
+                    if (interactive) {
+                        // Match ioswine touch.c's 300 ms tap hold threshold.
+                        // Keep polling for release even when a real mouse
+                        // press spans multiple turns of the UIKit run loop.
+                        holdUntil = CACurrentMediaTime() + .3;
+                        TRACE("pointer down");
+                    }
                     needsFrame = 1;
                     return;
                 }
             }
         }
-        double start = CFAbsoluteTimeGetCurrent();
-        if (!needsFrame && status <= 0 && start < nextRefresh) return;
+        double start = interactive ? CACurrentMediaTime() : CFAbsoluteTimeGetCurrent();
+        if (interactive && contact && !moved && start < holdUntil) return;
+        if (!needsFrame && status <= 0) {
+            if (start < nextRefresh) return;
+            // A long deceleration must not postpone feedback indefinitely.
+            if (start < scrollQuietAt && start < nextRefresh + .5) return;
+        }
+        scrollQuietAt = 0;
         if (iuwp_present_windows()) return; // The scene may still be attaching.
         if (needsFrame) TRACE("frame submitted");
-        else TRACE("idle frame submitted");
+        else if (followups) {
+            TRACE("idle frame submitted after input");
+            --followups;
+        } else TRACE("idle frame submitted");
         needsFrame = 0;
-        // Keep sampling independent app changes, backing off on slow CPU renders.
-        double finish = CFAbsoluteTimeGetCurrent();
-        nextRefresh = finish + 0.5 + 4 * (finish - start);
+        // Like ioswine's snapshot.c, sample briefly after a user action.
+        // Bound that tail by frame count even on slow hosts. Scripted
+        // --wait-frames retains the original idle cadence.
+        double finish = interactive ? CACurrentMediaTime() : CFAbsoluteTimeGetCurrent();
+        double delay = followups == 2 ? .1 : followups ? .35 : .5 + 4 * (finish - start);
+        nextRefresh = finish + delay;
     }
 }
 
@@ -169,6 +203,8 @@ static void tick(CFRunLoopTimerRef timer, void *context) {
 + (void)enteredBackground:(id)notification {
     TRACE("background");
     background = 1;
+    followups = 0;
+    scrollQuietAt = 0;
 }
 + (void)activated:(id)notification {
     static CFRunLoopTimerRef timer;
@@ -194,6 +230,8 @@ __attribute__((constructor))
 static void observeApplication(void) {
     const char *value = getenv("IUWP_TRACE");
     trace = value && !strcmp(value, "1");
+    value = getenv("IUWP_INTERACTIVE");
+    interactive = value && !strcmp(value, "1");
     TRACE("loaded");
     @autoreleasepool {
         iuwp_install_scroll_clock();

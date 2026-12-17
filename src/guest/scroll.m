@@ -13,6 +13,7 @@ extern void *method_setImplementation(void *, void *);
 extern id objc_getAssociatedObject(id, const void *);
 extern void objc_setAssociatedObject(id, const void *, id, unsigned long);
 extern double CACurrentMediaTime(void);
+extern void iuwp_scroll_step(void);
 
 __attribute__((objc_root_class))
 @interface NSObject { Class isa; }
@@ -75,6 +76,7 @@ static void pulse(CFRunLoopTimerRef timer, void *context) {
         double limit = clock->time + 2 * period;
         clock->time = now < limit ? now : limit;
         [clock->view _smoothScrollWithUpdateTime:clock->time];
+        iuwp_scroll_step();
         [clock release];
         [link release];
     }

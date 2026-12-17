@@ -102,11 +102,13 @@ ARM64 机器使用 `build/Library-arm64/iUWP.Library.exe`。只构建 x64 时可
 
 使用 `IUWPLocalApplication` 的桌面应用随窗口运行。最小化时，宿主通过已连接的 FrontBoard 会话移除当前场景的前台标记，UIKit 负责通知应用退到后台。还原窗口会恢复前台标记，普通切换焦点不会触发退后台。最小化期间停止抓帧，客体主循环仍可处理状态变化。
 
+窗口把鼠标按下事件立即交给 UIKit。若鼠标保持静止且 300 毫秒后仍未松开，窗口开始绘制按压状态。这样正常点击可以在两次整屏绘制之间完成，拖动仍会进入手势识别。松开或输入文字后，窗口会在首帧之后再采样两次，捕捉延迟生效的变化。滑动减速期间每次最多额外等 500 毫秒。无窗口的 `--frame` 与 `--wait-frames` 保持原有节奏。
+
 已有画面时点击 Windows 关闭按钮，窗口先关闭。UIKit 进入后台后，桥继续运行主循环约一秒，给应用处理保存任务的时间，再请求 UIKit 正常终止。如果应用无响应，宿主在约 12 秒后请求停止执行。启动时还没有画面可直接取消。无窗口的 `--frame` 仍在完成指定抓帧后结束。强制终止、超时或应用本身不保存时，进度可能丢失。
 
 目前没有 RunningBoard 提供后台执行时长，因此应用对象对后台任务接口的能力查询返回否，直接申请也会得到 UIKit 的 `UIBackgroundTaskInvalid`。可用 `Firmware.test_desktop_foreground` 验证此行为。
 
-构建后运行以下命令可独立检查窗口行为。脚本在独立的不可见 Win32 桌面上运行 [ioswine 的 SceneLifecycleProbe](third_party/ioswine/SceneLifecycleProbe/README.md)，验证启动中取消、点击、最小化保存 B、恢复后改为 C、直接关窗保存 C、重新启动读回 C 和从最小化状态退出。只检查应用主动写入的文件，未验证系统归档的 `NSUserActivity` 恢复。
+构建后运行以下命令可独立检查窗口行为。脚本在不可见的独立 Win32 桌面上运行 [ioswine 的 SceneLifecycleProbe](third_party/ioswine/SceneLifecycleProbe/README.md)，验证启动中取消、短按、最小化保存 B、恢复后按住再松开改为 C、直接关窗保存 C、重新启动读回 C 和从最小化状态退出。只检查应用主动写入的文件，未验证系统归档的 `NSUserActivity` 恢复。脚本还会在 [EditProbe](third_party/ioswine/EditProbe/README.md) 中用 Windows 字符消息输入 Mango 和一个表情，然后退格，通过 UIKit 编辑回调确认表情被完整删除。
 
 ```powershell
 .venv/Scripts/python.exe -B tests/lifecycle.py .cache/sysroot -v

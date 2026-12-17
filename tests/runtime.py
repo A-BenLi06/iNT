@@ -50,6 +50,7 @@ class Runtime(unittest.TestCase):
         for options in (["--guest-env", "NO_VALUE"], ["--guest-env", "=missing"],
                         ["--guest-env", "HOME=/App"], ["--guest-env", "DYLD_INSERT_LIBRARIES=other"],
                         ["--guest-env", "TMPDIR=/tmp"], ["--guest-env", "CFFIXED_USER_HOME=/App"],
+                        ["--guest-env", "IUWP_INTERACTIVE=1"],
                         ["--guest-env", "NAME=a", "--guest-env", "NAME=b"]):
             with self.subTest(options=options):
                 guest = subprocess.run([HOST, *options, BUILD / "hello"], capture_output=True, timeout=10)

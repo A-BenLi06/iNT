@@ -180,6 +180,7 @@ int wmain(int argc, wchar_t** argv) {
             if (!pos || pos == std::string::npos || key == "HOME" || key == "CFFIXED_USER_HOME" ||
                 key == "TMPDIR" || key.starts_with("DYLD_") ||
                 key == "FEATUREFLAGS_ENABLED" || key == "FEATUREFLAGS_DISABLED" || key == "IUWP_TRACE" ||
+                key == "IUWP_INTERACTIVE" ||
                 std::any_of(environment.begin(), environment.end(), [&](auto& e) { return e.starts_with(key + "="); })) {
                 std::fprintf(stderr, "expected --guest-env NAME=VALUE with a unique, non-reserved name\n");
                 return 2;

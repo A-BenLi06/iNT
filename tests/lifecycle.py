@@ -1,4 +1,4 @@
-"""Run ioswine's unmodified SceneLifecycleProbe on an isolated Win32 desktop."""
+"""Run ioswine's unmodified window and input fixtures on an isolated Win32 desktop."""
 import _winapi
 import argparse
 import ctypes as ct
@@ -172,20 +172,49 @@ def desktop_window(command, folder):
 
 
 class Lifecycle(unittest.TestCase):
-    def test_minimize_restore_close(self):
+    def installed(self, name, display):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         library, runtime = root / "apps", root / "runtime"
-        identifier = "org.ioswine.fixture.scenelifecycleprobe"
-        self.assertEqual(launcher.install(library, BUILD / "SceneLifecycleProbe.ipa",
+        identifier = "org.ioswine.fixture." + name.lower()
+        self.assertEqual(launcher.install(library, BUILD / (name + ".ipa"),
                                           new_only=True, expected_id=identifier), 0)
         home = launcher.location(library, identifier)
         record, bundle = launcher.installation(home, identifier)
         data = launcher.prepare_data(home)
-        checkpoint = data / "Documents/SceneLifecycleProbe-page.txt"
         runtime.mkdir()
         launcher.stage_uikit(bundle, runtime)
-        cmd = [args.host, "--window", "--trace", "--bundle-id", identifier, "--display", "320x480",
+        cmd = [args.host, "--window", "--trace", "--bundle-id", identifier, "--display", display,
                "--sysroot", args.sysroot, "--home", data, "--uikit-runtime", runtime, bundle / record["executable"]]
+        return root, data, cmd
+
+    def test_window_typing(self):
+        root, _, cmd = self.installed("EditProbe", "360x780")
+        with desktop_window(cmd, root) as app:
+            app.marker(b"frame submitted")
+            app.click(.2, .4)
+            app.marker(b"pointer up")
+            app.marker(b"frame submitted")
+            for _ in range(2):
+                app.marker(b"idle frame submitted after input")
+            # Adjacent WM_CHAR messages may be combined into a single edit.
+            # Flush the word before testing the UTF-16 pair and backspace.
+            for letter in "Mango":
+                app.post(0x102, ord(letter), 1)
+            app.marker(b"frame submitted")
+            app.marker(b"idle frame submitted after input")
+            for unit in (0xd83d, 0xde42, 8):
+                app.post(0x102, unit, 1)
+            app.marker(b"frame submitted")
+            app.marker(b"idle frame submitted after input")
+            output = app.close()
+        edits = [line.split("textLength=")[1] for line in output.splitlines()
+                 if line.startswith("EditProbe: edit field=destination ")]
+        self.assertEqual(edits[-3:], ["5 matchesFixture=1", "7 matchesFixture=0",
+                                     "5 matchesFixture=1"], output)
+
+    def test_minimize_restore_close(self):
+        root, data, cmd = self.installed("SceneLifecycleProbe", "320x480")
+        checkpoint = data / "Documents/SceneLifecycleProbe-page.txt"
         frame = b"frame submitted"
         # A close during cold launch cannot rely on a scene or input timer.
         with desktop_window(cmd, root) as app:
@@ -193,8 +222,21 @@ class Lifecycle(unittest.TestCase):
         self.assertFalse(checkpoint.exists())
         with desktop_window(cmd, root) as app:
             app.marker(frame)
-            app.click()
+            # Unlike a scripted tap, a real click spans several input polls.
+            point = app.point(.5, .5)
+            app.post(0x201, 1, point)
+            app.marker(b"pointer down")
+            time.sleep(.1)
+            app.post(0x202, 0, point)
+            app.marker(b"pointer up")
             app.marker(frame)
+            # Check that the short burst ends and normal idle sampling resumes.
+            for _ in range(3):
+                app.marker(b"idle frame submitted")
+            trace = (root / "stderr.log").read_bytes()
+            press = trace.split(b"iUWPUIKit pointer down", 1)[1].split(b"iUWPUIKit pointer up", 1)[0]
+            self.assertNotIn(b"frame submitted", press)
+            self.assertEqual(trace.count(b"iUWPUIKit idle frame submitted after input"), 2)
             self.assertFalse(checkpoint.exists())
             app.minimize(True)
             app.marker(b"background")
@@ -202,7 +244,13 @@ class Lifecycle(unittest.TestCase):
             app.minimize(False)
             app.marker(b"active")
             app.marker(frame)
-            app.click()
+            # Holding the mouse still must eventually show the pressed state
+            # before release, even though quick clicks coalesce.
+            app.post(0x201, 1, point)
+            app.marker(b"pointer down")
+            app.marker(frame)
+            app.post(0x202, 0, point)
+            app.marker(b"pointer up")
             app.marker(frame)
             self.assertEqual(checkpoint.read_bytes(), b"B")
             first = app.close()
