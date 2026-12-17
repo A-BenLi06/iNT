@@ -1,13 +1,15 @@
-"""Import an unencrypted development IPA and launch it on Windows x64 or ARM64."""
+"""Install, list and launch unencrypted development IPAs on Windows x64 or ARM64."""
 import argparse
 import ctypes
 import hashlib
 import json
+import mmap
 import os
 from pathlib import Path
 import plistlib
 import re
 import shutil
+import stat
 import struct
 import subprocess
 import sys
@@ -23,6 +25,13 @@ import ipa_preflight as upstream
 
 MAX_INSTALL = 2 << 30
 MAX_IMAGE = 256 << 20
+MAX_PLIST = 16 << 20
+ALREADY_INSTALLED = 80  # ERROR_FILE_EXISTS, distinct from upstream preflight errors
+LOCALE_NAME_MAX_LENGTH = 85
+# plistlib can also raise LookupError for unknown XML encodings or malformed
+# dictionaries, and AttributeError for malformed dates.
+PLIST_ERRORS = (ValueError, LookupError, AttributeError, TypeError, OverflowError, RuntimeError,
+                plistlib.InvalidFileException, xml.parsers.expat.ExpatError, struct.error)
 HOSTS = {0x8664: "iuwp.exe", 0xAA64: "iuwp-arm64.exe"}  # IMAGE_FILE_MACHINE_AMD64, ARM64
 
 
@@ -59,15 +68,49 @@ def location(library, identifier):
     return library / hashlib.sha256(identifier.encode()).hexdigest()
 
 
-def install(library, path):
+def checked(path):
+    """Reject junctions and symlinks before descending into installed content."""
+    entry = path.lstat()
+    if (stat.S_ISLNK(entry.st_mode) or getattr(entry, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+            or (stat.S_ISREG(entry.st_mode) and entry.st_nlink != 1)):
+        raise ValueError(f"unexpected link at {path.name}")
+    return entry
+
+
+def installation(home, identifier=None):
+    checked(home)
+    manifest = home / "current.json"
+    if checked(manifest).st_size > 65536:
+        raise ValueError("oversized installation record")
+    record = json.loads(manifest.read_text(encoding="utf-8"))
+    if (not isinstance(record, dict) or not isinstance(record.get("identifier"), str)
+            or (identifier is not None and record["identifier"] != identifier)
+            or location(home.parent, record["identifier"]) != home
+            or not isinstance(record.get("version"), str)
+            or not re.fullmatch("[0-9a-f]{32}", record["version"])):
+        raise ValueError("invalid installation record")
+    component(record.get("executable"))
+    return record, home / record["version"]
+
+
+def install(library, path, *, new_only=False, expected_id=None):
     with zipfile.ZipFile(path) as archive:
         if sum(i.file_size for i in archive.infolist()) > MAX_INSTALL:
             raise ValueError("uncompressed IPA exceeds installation budget")
         root, members, info, executable, slices = upstream.preflight(archive)
         bundle = info["CFBundleIdentifier"]
+        if expected_id is not None and bundle != expected_id:
+            raise ValueError("the selected IPA no longer matches the confirmed application")
         name = component(info["CFBundleExecutable"])
         home = location(library, bundle)
-        home.mkdir(parents=True, exist_ok=True)
+        library.mkdir(parents=True, exist_ok=True)
+        checked(library)
+        home.mkdir(exist_ok=True)
+        checked(home)
+        current = home / "current.json"
+        if new_only and os.path.lexists(current):
+            print(bundle)
+            return ALREADY_INSTALLED
         with tempfile.TemporaryDirectory(dir=home) as tmp:
             stage = Path(tmp) / "bundle"
             stage.mkdir()
@@ -102,11 +145,154 @@ def install(library, path):
             record = dict(identifier=bundle, executable=name, version=version)
             manifest = Path(tmp) / "current.json"
             manifest.write_text(json.dumps(record), encoding="utf-8")
+            data = home / "data"
+            data.mkdir(exist_ok=True)
+            checked(data)
             for subdir in ("Documents", "Library", "tmp"):
-                (home / "data" / subdir).mkdir(parents=True, exist_ok=True)
+                (data / subdir).mkdir(exist_ok=True)
             stage.rename(home / version)
-            manifest.replace(home / "current.json")
+            if new_only:
+                try:
+                    # On Windows rename fails if another installer published first.
+                    manifest.rename(current)
+                except FileExistsError:
+                    (home / version).rename(stage)
+                    print(bundle)
+                    return ALREADY_INSTALLED
+            else:
+                manifest.replace(current)
         print(bundle)
+        return 0
+
+
+def embedded_display(path):
+    # install() extracts a single ARM64 slice. Only a defined N_SECT symbol
+    # identifies the embedded presenter, not an import or a string literal.
+    if not 32 <= checked(path).st_size <= MAX_IMAGE:
+        raise ValueError("invalid executable size")
+    with path.open("rb") as stream, mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ) as image:
+        magic, cpu, _, _, count, size = struct.unpack_from("<6I", image)
+        end = 32 + size
+        if (magic, cpu) != (upstream.MH_MAGIC_64, upstream.ARM64) or end > len(image) or count > size // 8:
+            raise ValueError("invalid ARM64 executable")
+        offset, table = 32, None
+        for _ in range(count):
+            cmd, length = struct.unpack_from("<II", image, offset)
+            if length < 8 or offset + length > end:
+                raise ValueError("invalid Mach-O load command")
+            if cmd == 2:  # LC_SYMTAB
+                if length < 24 or table is not None:
+                    raise ValueError("invalid LC_SYMTAB")
+                table = struct.unpack_from("<4I", image, offset + 8)
+            offset += length
+        if table is None:
+            return False
+        symbols, count, strings, size = table
+        if symbols + count * 16 > len(image) or strings + size > len(image):
+            raise ValueError("truncated Mach-O symbol table")
+        target = b"_iuwp_submit_frame\0"
+        for index in range(symbols, symbols + count * 16, 16):  # nlist_64
+            name, kind, section = struct.unpack_from("<IBB", image, index)
+            if kind & 0xe0 or (kind & 0x0e) != 0x0e or not section:
+                continue
+            start = strings + name
+            if name + len(target) <= size and image[start:start + len(target)] == target:
+                return True
+        return False
+
+
+def language_tags(tag):
+    if not isinstance(tag, str) or len(tag) >= LOCALE_NAME_MAX_LENGTH:
+        return
+    tag = tag.replace("_", "-").lower()
+    parent = ctypes.create_unicode_buffer(LOCALE_NAME_MAX_LENGTH)
+    while tag:
+        yield tag
+        # LOCALE_SPARENT includes script fallbacks such as zh-CN -> zh-Hans.
+        if ctypes.windll.kernel32.GetLocaleInfoEx(tag, 0x6d, parent, len(parent)):
+            tag = parent.value.lower()
+        else:
+            tag = tag.rpartition("-")[0]
+
+
+def bundle_strings(raw):
+    try:
+        strings = plistlib.loads(raw)
+        return strings if isinstance(strings, dict) else {}
+    except plistlib.InvalidFileException:
+        pass
+    encoding = "utf-16" if raw.startswith((b"\xff\xfe", b"\xfe\xff")) else "utf-8-sig"
+    # Traditional .strings files also allow comments and unquoted keys.
+    entries = re.finditer(r'//[^\r\n]*|/\*.*?\*/|"?\b(CFBundleDisplayName|CFBundleName)"?\s*=\s*'
+                          r'("(?:[^"\\]|\\.)*")\s*;', raw.decode(encoding), re.DOTALL)
+    return {match[1]: json.loads(match[2].replace(r"\U", r"\u")) for match in entries if match[1]}
+
+
+def display_name(folder, info, preferred):
+    def name(fields):
+        for key in ("CFBundleDisplayName", "CFBundleName"):
+            value = fields.get(key)
+            if isinstance(value, str) and value.strip():
+                return value.strip()
+
+    locales = {path.stem.replace("_", "-").lower(): path for path in folder.glob("*.lproj")}
+    tags = [*language_tags(preferred), *language_tags(info.get("CFBundleDevelopmentRegion")), "base"]
+    for tag in dict.fromkeys(tags):
+        if tag not in locales:
+            continue
+        directory = locales[tag]
+        checked(directory)
+        path = directory / "InfoPlist.strings"
+        try:
+            if checked(path).st_size <= MAX_PLIST:
+                localized = name(bundle_strings(path.read_bytes()))
+                if localized:
+                    return localized
+        except (FileNotFoundError, *PLIST_ERRORS):
+            continue
+    return name(info) or info["CFBundleExecutable"]
+
+
+def catalog(library, preferred=None):
+    if __package__:
+        from .ipa_icons import read_icon
+    else:
+        from ipa_icons import read_icon
+
+    apps, issues = [], []
+    if not preferred:
+        default = ctypes.create_unicode_buffer(LOCALE_NAME_MAX_LENGTH)
+        ctypes.windll.kernel32.GetUserDefaultLocaleName(default, len(default))
+        preferred = default.value
+    try:
+        checked(library)
+        homes = sorted(library.iterdir())
+    except FileNotFoundError:
+        homes = []
+    for home in homes:
+        if not re.fullmatch("[0-9a-f]{64}", home.name):
+            continue
+        try:
+            record, folder = installation(home)
+            checked(folder)
+            data = home / "data"
+            if not stat.S_ISDIR(checked(data).st_mode):
+                raise ValueError("invalid data directory")
+            plist = folder / "Info.plist"
+            if checked(plist).st_size > MAX_PLIST:
+                raise ValueError("oversized Info.plist")
+            info = plistlib.loads(plist.read_bytes())
+            if (not isinstance(info, dict) or info.get("CFBundleIdentifier") != record["identifier"]
+                    or info.get("CFBundleExecutable") != record["executable"]):
+                raise ValueError("Info.plist does not match installation record")
+            apps.append(dict(identifier=record["identifier"], name=display_name(folder, info, preferred),
+                             version=str(info.get("CFBundleShortVersionString", "")),
+                             build=str(info.get("CFBundleVersion", "")), data=str(data.resolve(strict=True)),
+                             embedded=embedded_display(folder / record["executable"]), icon=read_icon(folder, info)))
+        except (OSError, *PLIST_ERRORS) as error:
+            issues.append(f"{home.name}: {error}")
+    apps.sort(key=lambda app: (app["name"].casefold(), app["identifier"]))
+    return dict(apps=apps, issues=issues)
 
 
 def show_error(message):
@@ -132,12 +318,17 @@ def stage_uikit(folder, runtime):
 
 
 def run(library, identifier, args, dyld, cache=None, sysroot=None, *, host=None, window=False,
-        display=None, frame=None, trace=False, timeout_ms=None, instruction_limit=None, tap=None, uikit=False):
+        display=None, frame=None, trace=False, timeout_ms=None, instruction_limit=None, tap=None,
+        uikit=False, auto_uikit=False):
     home = location(library, identifier)
-    record = json.loads((home / "current.json").read_text(encoding="utf-8"))
-    if record["identifier"] != identifier or not re.fullmatch("[0-9a-f]{32}", record["version"]):
-        raise ValueError("invalid installation record")
-    folder = home / record["version"]
+    checked(library)
+    record, folder = installation(home, identifier)
+    if auto_uikit:
+        # Decide using the exact version selected for this launch, even when
+        # another instance has installed an update since the library was read.
+        checked(folder)
+        checked(home / "data")
+        uikit = not embedded_display(folder / record["executable"])
     command = [host or default_host(), "--bundle-id", identifier]
     if window:
         command.append("--window")
@@ -153,7 +344,7 @@ def run(library, identifier, args, dyld, cache=None, sysroot=None, *, host=None,
         command.extend(["--dyld", dyld])
     if cache:
         command.extend(["--cache", cache])
-    tail = ["--home", home / "data", folder / component(record["executable"]), *args]
+    tail = ["--home", home / "data", folder / record["executable"], *args]
     if uikit:
         with tempfile.TemporaryDirectory(prefix="iuwp-ui-") as tmp:
             runtime = Path(tmp)
@@ -180,11 +371,19 @@ def main(argv=None):
     parser.add_argument("--library", type=Path, default=Path(os.environ["LOCALAPPDATA"]) / "iUWP" / "Apps")
     actions = parser.add_subparsers(dest="action", required=True)
     add = actions.add_parser("install")
+    mode = add.add_mutually_exclusive_group()
+    mode.add_argument("--new-only", action="store_true",
+                      help=f"return {ALREADY_INSTALLED} if the app is already installed")
+    mode.add_argument("--expected-id", help="only install the confirmed application")
     add.add_argument("ipa", type=Path)
+    listing = actions.add_parser("list")
+    listing.add_argument("--locale", help="preferred language tag for application names")
     launch = actions.add_parser("run")
     launch.add_argument("--host", type=Path, help="override the native Windows runtime executable")
     launch.add_argument("--window", action="store_true", help="open an interactive desktop window")
-    launch.add_argument("--uikit", action="store_true", help="load the local UIKit display and input runtime")
+    presenter = launch.add_mutually_exclusive_group()
+    presenter.add_argument("--uikit", action="store_true", help="load the local UIKit display and input runtime")
+    presenter.add_argument("--auto-uikit", action="store_true", help="use UIKit unless the app provides a presenter")
     launch.add_argument("--dyld", type=Path)
     launch.add_argument("--cache", type=Path)
     launch.add_argument("--sysroot", type=Path)
@@ -199,14 +398,17 @@ def main(argv=None):
     cli = parser.parse_args(argv)
     try:
         if cli.action == "install":
-            install(cli.library, cli.ipa)
+            return install(cli.library, cli.ipa, new_only=cli.new_only, expected_id=cli.expected_id)
+        if cli.action == "list":
+            print(json.dumps(catalog(cli.library, cli.locale), ensure_ascii=True))
             return 0
         if cli.window and (cli.frame is not None or cli.tap is not None):
             launch.error("--window cannot be combined with --frame or --tap")
-        if cli.uikit and (not cli.sysroot or not (cli.window or (cli.display and cli.frame))):
-            launch.error("--uikit requires --sysroot and either --window or --display with --frame")
+        if (cli.uikit or cli.auto_uikit) and (not cli.sysroot or not (cli.window or (cli.display and cli.frame))):
+            option = "--uikit" if cli.uikit else "--auto-uikit"
+            launch.error(f"{option} requires --sysroot and either --window or --display with --frame")
         return run(cli.library, cli.identifier, cli.args, cli.dyld, cli.cache, cli.sysroot,
-                   host=cli.host, window=cli.window, uikit=cli.uikit,
+                   host=cli.host, window=cli.window, uikit=cli.uikit, auto_uikit=cli.auto_uikit,
                    display=cli.display, frame=cli.frame, trace=cli.trace, timeout_ms=cli.timeout_ms,
                    instruction_limit=cli.instruction_limit, tap=cli.tap)
     except (OSError, ValueError, EOFError, RuntimeError, KeyError, TypeError, plistlib.InvalidFileException,

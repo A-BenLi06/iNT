@@ -2,6 +2,25 @@
 
 我们要让用户把 IPA 导入一次，之后从 Windows 直接打开应用，在独立窗口中操作，重启或更新后保留数据。宿主只面向 **Windows 桌面 x64 和 ARM64**。iUWP 沿用项目名。原 UWP、AppX 和 AppContainer 实验保存在本地分支 `codex/uwp-research`（`e6216e7`），可用 `git show codex/uwp-research:README.md` 查阅原部署流程。
 
+## 从桌面应用库打开 IPA
+
+在 Windows 上准备 PowerShell 7、uv、.NET 10 SDK 和下文的 iOS 系统目录。桌面宿主没有系统级沙箱，请只导入来源可信的未加密开发包。
+
+```powershell
+./build.ps1 -Library -Arm64
+./build/Library/iUWP.Library.exe
+```
+
+ARM64 机器使用 `build/Library-arm64/iUWP.Library.exe`。只构建 x64 时可省略 `-Arm64`。应用库依赖相应架构的 .NET 10 Windows Desktop 运行时、项目内的 Python 环境和桌面宿主。只改动 WPF 界面时可用 `./tools/build-library.ps1 -Arm64` 重新发布。
+
+1. 在「目录设置」中选应用库和系统目录。默认使用 `%LOCALAPPDATA%\iUWP\Apps` 和项目内的 `.cache/sysroot`。设置保存在 `%LOCALAPPDATA%\iUWP\library.json`。应用库请选择普通目录，避免目录联接和符号链接。
+2. 点击「导入 IPA」或把文件拖到窗口中。也可以把 IPA 路径作为程序参数。导入后选中应用，双击或点击「打开」。按 Ctrl+F 搜索名称或标识，按 F5 刷新。
+3. 在详情中选窗口尺寸，点击「创建快捷方式」。再次导入相同标识的包需要确认，更新后保留数据目录。快捷方式记录库路径、系统目录、应用标识和尺寸，每次打开读取当前版本。
+
+要复用下文的样例库，可执行 `./build/Library/iUWP.Library.exe --library .cache/desktop-apps --sysroot .cache/sysroot`。这两个参数只覆盖本次启动。加上 `--open` 和应用标识可直接启动应用。
+
+图标支持独立 PNG 和 Apple CgBI 文件。仅有 Assets.car 或找不到图标时会显示名称首字符。界面使用命令行的 `run --auto-uikit`，根据当前可执行文件是否定义 `_iuwp_submit_frame` 选择显示方式。移除了该符号的自带显示程序可以用下文的命令行显式选择模式。导入成功只表示安装完成，应用依赖的系统服务仍可能缺失。
+
 ## 启动未链接显示代码的 IPA
 
 在 Windows 10 x64 上已用 [ioswine 的 TapLamp](third_party/ioswine/TapLamp/README.md) 验证。运行原始应用入口、场景委托与按钮回调。打开蓝底白字的 OFF 画面后，点击窗口中央，按钮切换到黄底黑字的 ON 状态，再次点击恢复。

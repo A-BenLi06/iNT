@@ -333,3 +333,11 @@ Windows x64 本地 iOS 27.3 完整目录的柱状图连续五次启动并提交�
 为复用 iDroid fwprep 的固件工具加入 -paths 模式。把 dyld、CoreEmoji 顶层文件、三份字体和 CoreUI 颜色资源列在 tools/firmware/uikit.paths，按卷一次打开并保留原始相对路径。目录仍只取顶层普通文件，先校验整个路径列表再查询 APFS，拒绝越界路径、保留名、重复目标和直接引用的符号链接。复用原有 Windows 目录句柄、校验摘要和安全发布逻辑，固件内容留在本地。
 
 执行 ./tools/build-firmware.ps1，通过 fwprep 和 AEA 两组 Go 测试。用同一份 iPhone14,7 iOS 27.3（24C69）恢复镜像批量提取八条路径，共 21 个文件，SHA-256 与原来逐项提取的文件一一相同，第二次运行逐项验证通过。另在新目录复用同一版本的 88 个 Cryptex 文件，启动 ControlProbe 并点击右侧分段，收到一次 valueChanged=1，输出与之前的位图逐字节一致。
+
+## 2026-12-17 22:02:10 UTC+08:00
+
+增加 Windows x64 和 ARM64 的 WPF 桌面应用库。复用 iDroid 的 IPA 预检和现有 Python 安装、运行流程，界面支持导入、搜索、窗口尺寸、访问数据目录和创建快捷方式。界面文字使用中英文资源，应用名按 Windows 语言回退查找 InfoPlist.strings。参考 ioswine 的 ApplePng 和 AppIconsTest 处理 CgBI 图标，普通 PNG 交给 Pillow，暂未读取 Assets.car。
+
+应用库按应用标识更新，确认时重新核对安装包标识，预检错误和已存在应用使用不同退出码。统一拒绝库根目录联接。应用窗口和快捷方式启动时仅解析目标记录，按同一版本的 Mach-O 符号定义决定是否加载 UIKit，避免其他窗口更新后沿用旧显示方式。构建入口增加可选 -Library，使用 .NET 10 SDK 发布两种桌面架构。
+
+执行 ./build.ps1 -Test -Library -Arm64 -Sysroot .cache/sysroot 通过 92 项 Python 测试以及宿主单测、签名、快捷方式和 PE 检查。复查后补三项测试，重跑 tests/catalog.py 的 10 项和 tests/ipa.py 的 16 项全部通过，重新发布两套界面。x64 实机在含中文及空格的临时库中导入 ControlProbe 和 TapLamp，验证窗口点击、快捷方式、更新到测试版本 1.1 后的数据保留和旧快捷方式启动新版本。原始样例保持不变。另在本机 build/iUWP.lnk 打开已有四个样例，验证搜索、目录设置、自动尺寸和 TapLamp 从 OFF 切换至 ON，实测画面见 build/AppLibrary.jpg 和 build/Library-TapLamp.jpg。当前主机未执行 ARM64 版。

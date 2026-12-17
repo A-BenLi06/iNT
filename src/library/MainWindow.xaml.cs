@@ -1,0 +1,249 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+using Microsoft.Win32;
+using System.Diagnostics;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Input;
+using static Iuwp.Library.App;
+
+namespace Iuwp.Library;
+
+public partial class MainWindow : Window
+{
+    private LibraryClient client;
+    private Catalog catalog = new([], []);
+    private readonly HashSet<string> running = new(StringComparer.OrdinalIgnoreCase);
+    private bool busy;
+    private InstalledApp? Selection => Apps.SelectedItem as InstalledApp;
+    private string? SizeOption => Display.SelectedValue as string;
+    private string? LastId;
+
+    public MainWindow(LibraryClient client, string? initialFile)
+    {
+        this.client = client;
+        InitializeComponent();
+        Title = "iUWP · " + Text("LibraryTitle");
+        Architecture.Text = RuntimeInformation.OSArchitecture.ToString().ToLowerInvariant();
+        Display.DisplayMemberPath = "Key";
+        Display.SelectedValuePath = "Value";
+        var dimensions = new[] { "360x480", "360x540", "390x844", "520x340", "844x390" };
+        Display.ItemsSource = new[] { KeyValuePair.Create(Text("Automatic"), "") }
+            .Concat(dimensions.Select(x => KeyValuePair.Create(x.Replace("x", " × "), x))).ToArray();
+        Display.SelectedIndex = 0;
+        Loaded += async (_, _) => {
+            await Reload();
+            if (initialFile != null) await Import(initialFile);
+        };
+    }
+
+    private void ShowError(Exception error)
+    {
+        if (!IsVisible) return;
+        Status.Text = Text("Problem");
+        MessageBox.Show(this, error.Message, Text("Problem"), MessageBoxButton.OK, MessageBoxImage.Warning);
+    }
+
+    private async Task WithLibrary(string message, Func<Task> operation)
+    {
+        if (busy) return;
+        busy = true;
+        Status.Text = message;
+        Tools.IsEnabled = Details.IsEnabled = EmptyImport.IsEnabled = false;
+        try { await operation(); }
+        catch (Exception error) { ShowError(error); }
+        finally
+        {
+            Tools.IsEnabled = Details.IsEnabled = EmptyImport.IsEnabled = true;
+            busy = false;
+            UpdateLaunch();
+        }
+    }
+
+    private async Task ReadCatalog(string? identifier)
+    {
+        catalog = await client.List();
+        Warnings.Visibility = catalog.Issues.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+        Filter(identifier);
+    }
+
+    private Task Reload() => WithLibrary(Text("Loading"), async () => {
+        await ReadCatalog(Selection?.Identifier);
+        Status.Text = Text(Directory.Exists(client.Paths.Sysroot) ? "Ready" : "MissingSystem");
+    });
+
+    private void Filter(string? identifier)
+    {
+        var query = Search.Text.Trim();
+        SearchHint.Visibility = Search.Text.Length == 0 ? Visibility.Visible : Visibility.Hidden;
+        var visible = catalog.Apps.Where(a => a.Name.Contains(query, StringComparison.CurrentCultureIgnoreCase)
+            || a.Identifier.Contains(query, StringComparison.OrdinalIgnoreCase)).ToArray();
+        Count.Text = visible.Length.ToString();
+        Apps.ItemsSource = visible;
+        Apps.SelectedItem = visible.FirstOrDefault(a => a.Identifier == identifier) ?? visible.FirstOrDefault();
+        if (Selection != null) Apps.ScrollIntoView(Selection);
+        EmptyPanel.Visibility = visible.Length > 0 ? Visibility.Collapsed : Visibility.Visible;
+        EmptyLabel.Text = Text(catalog.Apps.Length == 0 ? "Empty" : "NoMatches");
+        EmptyHint.Visibility = EmptyImport.Visibility = catalog.Apps.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private void Selected(object sender, SelectionChangedEventArgs e)
+    {
+        Details.DataContext = Selection;
+        Details.Visibility = Selection == null ? Visibility.Collapsed : Visibility.Visible;
+        if (Selection != null && LastId != Selection.Identifier)
+        {
+            Display.SelectedIndex = 0;
+            LastId = Selection.Identifier;
+        }
+        UpdateLaunch();
+    }
+
+    private void UpdateLaunch()
+    {
+        var active = Selection != null && running.Contains(Selection.Data);
+        Launch.IsEnabled = !busy && !active && Selection != null;
+        LaunchLabel.Text = Text(active ? "Running" : "OpenApp");
+    }
+
+    private void SearchChanged(object sender, TextChangedEventArgs e) => Filter(Selection?.Identifier);
+    private async void RefreshClick(object sender, RoutedEventArgs e) => await Reload();
+    private void IssuesClick(object sender, RoutedEventArgs e) =>
+        MessageBox.Show(this, string.Join(Environment.NewLine, catalog.Issues.Take(12)), Text("Damaged"));
+
+    private async void ImportClick(object sender, RoutedEventArgs e)
+    {
+        if (busy) return;
+        var dialog = new OpenFileDialog { Filter = Text("IpaFile") + " (*.ipa)|*.ipa", Title = Text("Import") };
+        if (dialog.ShowDialog(this) == true) await Import(dialog.FileName);
+    }
+
+    private Task Import(string file) => WithLibrary(Text("Importing", Path.GetFileName(file)), async () => {
+        var (code, id) = await client.Install(file);
+        var existing = code == LibraryClient.AlreadyInstalled;
+        if (existing)
+        {
+            var name = catalog.Apps.FirstOrDefault(a => a.Identifier == id)?.Name ?? id;
+            if (MessageBox.Show(this, Text("Update", name, Path.GetFileName(file)), Text("Import"),
+                MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes)
+            {
+                Status.Text = Text("Ready");
+                return;
+            }
+            (_, id) = await client.Install(file, id);
+        }
+        Search.Clear();
+        await ReadCatalog(id);
+        var imported = catalog.Apps.FirstOrDefault(a => a.Identifier == id)
+            ?? throw new InvalidDataException(Text("MissingApp", id));
+        Status.Text = Text(existing ? "Updated" : "Imported", imported.Name);
+    });
+
+    private static string? DroppedFile(DragEventArgs e) =>
+        e.Data.GetData(DataFormats.FileDrop) is string[] { Length: 1 } paths &&
+        Path.GetExtension(paths[0]).Equals(".ipa", StringComparison.OrdinalIgnoreCase) ? paths[0] : null;
+
+    private void OnDragOver(object sender, DragEventArgs e)
+    {
+        var allowed = !busy && DroppedFile(e) != null;
+        e.Effects = allowed ? DragDropEffects.Copy : DragDropEffects.None;
+        Overlay.Visibility = allowed ? Visibility.Visible : Visibility.Collapsed;
+        e.Handled = true;
+    }
+
+    private void OnDragLeave(object sender, DragEventArgs e) => Overlay.Visibility = Visibility.Collapsed;
+
+    private async void OnDrop(object sender, DragEventArgs e)
+    {
+        e.Handled = true;
+        Overlay.Visibility = Visibility.Collapsed;
+        if (busy) return;
+        if (DroppedFile(e) is string file) await Import(file);
+        else Status.Text = Text("InvalidDrop");
+    }
+
+    private void AppDoubleClick(object sender, MouseButtonEventArgs e)
+    {
+        if (e.ChangedButton == MouseButton.Left && e.OriginalSource is DependencyObject node &&
+            ItemsControl.ContainerFromElement(Apps, node) is ListBoxItem)
+            LaunchClick(sender, e);
+    }
+
+    private async void LaunchClick(object sender, RoutedEventArgs e)
+    {
+        if (busy || Selection is not { } app || !running.Add(app.Data)) return;
+        UpdateLaunch();
+        Status.Text = Text("Started", app.Name);
+        try
+        {
+            await client.Run(app.Identifier, SizeOption);
+            Status.Text = Text("Closed", app.Name);
+        }
+        catch (Exception error) { ShowError(error); }
+        finally { running.Remove(app.Data); UpdateLaunch(); }
+    }
+
+    private void DataClick(object sender, RoutedEventArgs e)
+    {
+        if (Selection is not { } app) return;
+        try
+        {
+            if (!Directory.Exists(app.Data)) throw new DirectoryNotFoundException(app.Data);
+            Process.Start(new ProcessStartInfo(app.Data) { UseShellExecute = true });
+        }
+        catch (Exception error) { ShowError(error); }
+    }
+
+    private void ShortcutClick(object sender, RoutedEventArgs e)
+    {
+        if (Selection is not { } app) return;
+        var stem = string.Concat(app.Name.Split(Path.GetInvalidFileNameChars())).Trim().TrimEnd('.');
+        var dialog = new SaveFileDialog {
+            Title = Text("Shortcut"), Filter = Text("LinkFile") + " (*.lnk)|*.lnk",
+            DefaultExt = ".lnk", AddExtension = true, DereferenceLinks = false, OverwritePrompt = false,
+            FileName = string.IsNullOrWhiteSpace(stem) ? app.Identifier : stem
+        };
+        try
+        {
+            if (dialog.ShowDialog(this) != true) return;
+            var path = dialog.FileName;
+            if (!path.EndsWith(".lnk", StringComparison.OrdinalIgnoreCase)) path += ".lnk";
+            client.Shortcut(path, app, SizeOption);
+            Status.Text = Text("ShortcutSaved", path);
+        }
+        catch (Exception error) { ShowError(error); }
+    }
+
+    private async void SettingsClick(object sender, RoutedEventArgs e)
+    {
+        var dialog = new SettingsWindow(client.Paths) { Owner = this };
+        if (dialog.ShowDialog() != true) return;
+        client = new LibraryClient(dialog.Result);
+        catalog = new([], []);
+        Search.Clear();
+        Filter(null);
+        await Reload();
+    }
+
+    private async void OnKey(object sender, KeyEventArgs e)
+    {
+        if (e.Key == Key.F5) { e.Handled = true; await Reload(); }
+        else if (e.Key == Key.F && Keyboard.Modifiers == ModifierKeys.Control)
+        {
+            e.Handled = true;
+            Search.Focus();
+            Search.SelectAll();
+        }
+        else if (e.Key == Key.O && Keyboard.Modifiers == ModifierKeys.Control)
+        {
+            e.Handled = true;
+            ImportClick(sender, e);
+        }
+        else if (e.Key == Key.Enter && (Apps.IsKeyboardFocusWithin || Search.IsKeyboardFocusWithin))
+        {
+            e.Handled = true;
+            LaunchClick(sender, e);
+        }
+    }
+}

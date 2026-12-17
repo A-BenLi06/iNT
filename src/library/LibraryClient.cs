@@ -1,0 +1,187 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+using System.Diagnostics;
+using System.Globalization;
+using System.IO;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using System.Windows;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
+
+namespace Iuwp.Library;
+
+public record Folders(string Library, string Sysroot)
+{
+    static readonly string Profile = Path.Combine(Environment.GetFolderPath(
+        Environment.SpecialFolder.LocalApplicationData), "iUWP");
+    static readonly string Config = Path.Combine(Profile, "library.json");
+
+    public static Folders Load()
+    {
+        if (File.Exists(Config))
+        {
+            try
+            {
+                var saved = JsonSerializer.Deserialize<Folders>(File.ReadAllText(Config));
+                if (saved != null && Path.IsPathFullyQualified(saved.Library) && Path.IsPathFullyQualified(saved.Sysroot))
+                    return saved;
+                throw new InvalidDataException();
+            }
+            catch (Exception ex) when (ex is JsonException or IOException or UnauthorizedAccessException or ArgumentException)
+            {
+                MessageBox.Show(App.Text("InvalidSettings"), "iUWP");
+            }
+        }
+        return new(Path.Combine(Profile, "Apps"), Path.Combine(LibraryClient.Root, ".cache", "sysroot"));
+    }
+
+    public void Save()
+    {
+        if (string.IsNullOrWhiteSpace(Library) || string.IsNullOrWhiteSpace(Sysroot)
+            || !Path.IsPathFullyQualified(Library) || !Path.IsPathFullyQualified(Sysroot)
+            || string.Equals(Path.TrimEndingDirectorySeparator(Path.GetFullPath(Library)),
+                             Path.TrimEndingDirectorySeparator(Path.GetFullPath(Sysroot)), StringComparison.OrdinalIgnoreCase))
+            throw new ArgumentException(App.Text("InvalidFolder"));
+        Directory.CreateDirectory(Profile);
+        var tmp = Path.Combine(Profile, Path.GetRandomFileName());
+        try
+        {
+            File.WriteAllText(tmp, JsonSerializer.Serialize(this));
+            File.Move(tmp, Config, true);
+        }
+        finally { File.Delete(tmp); }
+    }
+}
+
+public sealed record Catalog(InstalledApp[] Apps, string[] Issues);
+
+public sealed record InstalledApp(string Identifier, string Name, string Version, string Build,
+    string? Icon, bool Embedded, string Data)
+{
+    // WPF uses this for the default accessible name of a list item.
+    public override string ToString() => Name;
+    public string Label => string.IsNullOrEmpty(Version) ? (string.IsNullOrEmpty(Build) ? App.Text("Unknown") : Build)
+        : string.IsNullOrEmpty(Build) || Build == Version ? Version : $"{Version} ({Build})";
+    public string Mode => App.Text(Embedded ? "BuiltInMode" : "UIKitMode");
+    public string Initial => StringInfo.GetNextTextElement(string.IsNullOrEmpty(Name) ? Identifier : Name).ToUpper();
+    static readonly (string Start, string End)[] Palette = [
+        ("#3489FF", "#2051CA"), ("#8C62F8", "#5232BB"), ("#02BCA6", "#007B7A"),
+        ("#FF9462", "#DC472A"), ("#4685A5", "#1F445C"), ("#E75D96", "#B52165")];
+    public Brush Tile
+    {
+        get
+        {
+            var colors = Palette[SHA256.HashData(Encoding.UTF8.GetBytes(Identifier))[0] % Palette.Length];
+            return new LinearGradientBrush((Color)ColorConverter.ConvertFromString(colors.Start),
+                (Color)ColorConverter.ConvertFromString(colors.End), 65);
+        }
+    }
+
+    private BitmapImage? image;
+    public BitmapImage? Image
+    {
+        get
+        {
+            if (Icon == null || image != null) return image;
+            using var stream = new MemoryStream(Convert.FromBase64String(Icon));
+            var bitmap = new BitmapImage();
+            bitmap.BeginInit();
+            bitmap.CacheOption = BitmapCacheOption.OnLoad;
+            bitmap.StreamSource = stream;
+            bitmap.EndInit();
+            bitmap.Freeze();
+            return image = bitmap;
+        }
+    }
+}
+
+public sealed class LibraryClient(Folders paths)
+{
+    public const int AlreadyInstalled = 80; // ERROR_FILE_EXISTS from ipa.py install --new-only
+    // Published to build/Library or build/Library-arm64 beside the host binaries.
+    public static readonly string Root = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", ".."));
+    public Folders Paths { get; } = paths;
+
+    static async Task<string> ReadPipe(StreamReader reader, int limit)
+    {
+        // Drain both pipes throughout the app's lifetime, including output we
+        // don't display. Guest logs must not grow the library's working set.
+        var kept = new StringBuilder();
+        var buffer = new char[4096];
+        int n;
+        while ((n = await reader.ReadAsync(buffer).ConfigureAwait(false)) != 0)
+            kept.Append(buffer, 0, Math.Min(n, limit - kept.Length));
+        return kept.ToString().Trim();
+    }
+
+    async Task<(int Code, string Output)> Invoke(string[] arguments, bool allowExisting = false)
+    {
+        var python = Path.Combine(Root, ".venv", "Scripts", "python.exe");
+        var tool = Path.Combine(Root, "tools", "ipa.py");
+        foreach (var file in new[] { python, tool })
+            if (!File.Exists(file)) throw new FileNotFoundException(App.Text("MissingTools", file));
+        var start = new ProcessStartInfo(python) {
+            UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = Root,
+            RedirectStandardOutput = true, RedirectStandardError = true,
+            StandardOutputEncoding = Encoding.UTF8, StandardErrorEncoding = Encoding.UTF8,
+        };
+        foreach (var arg in new[] { "-X", "utf8", tool, "--library", Paths.Library }.Concat(arguments))
+            start.ArgumentList.Add(arg);
+        using var child = Process.Start(start)!;
+        var stdout = ReadPipe(child.StandardOutput, arguments[0] == "run" ? 0 : int.MaxValue);
+        var stderr = ReadPipe(child.StandardError, 2048);
+        await child.WaitForExitAsync();
+        var output = await stdout;
+        var details = (await stderr).Trim();
+        if (child.ExitCode != 0 && !(allowExisting && child.ExitCode == AlreadyInstalled && output.Length > 0))
+            throw new InvalidOperationException(string.IsNullOrEmpty(details)
+                ? App.Text("UnexpectedExit", "iUWP", child.ExitCode) : details);
+        return (child.ExitCode, output);
+    }
+
+    public async Task<Catalog> List()
+    {
+        var result = await Invoke(["list", "--locale", CultureInfo.CurrentUICulture.Name]);
+        return JsonSerializer.Deserialize<Catalog>(result.Output, JsonSerializerOptions.Web)!;
+    }
+
+    public Task<(int Code, string Output)> Install(string file, string? confirmedId = null) => confirmedId != null
+        ? Invoke(["install", "--expected-id=" + confirmedId, file])
+        : Invoke(["install", "--new-only", file], allowExisting: true);
+
+    public async Task Run(string identifier, string? display)
+    {
+        if (!Directory.Exists(Paths.Sysroot)) throw new DirectoryNotFoundException(App.Text("MissingSystem"));
+        List<string> arguments = ["run", "--window", "--sysroot", Paths.Sysroot, "--auto-uikit"];
+        if (!string.IsNullOrEmpty(display)) arguments.AddRange(["--display", display]);
+        arguments.AddRange(["--", identifier]);
+        await Invoke(arguments.ToArray());
+    }
+
+    public void Shortcut(string filename, InstalledApp app, string? display)
+    {
+        // Paths and identifiers cannot contain quotes. Escape trailing slashes
+        // before the closing quote, including a volume root selected as a folder.
+        static string Quote(string value)
+        {
+            if (value.Contains('"')) throw new ArgumentException(App.Text("BadArguments", value));
+            return "\"" + value + new string('\\', value.Length - value.TrimEnd('\\').Length) + "\"";
+        }
+        List<string> args = ["--library", Paths.Library, "--sysroot", Paths.Sysroot, "--open", app.Identifier];
+        if (!string.IsNullOrEmpty(display)) args.AddRange(["--display", display]);
+        string tmp = Path.Combine(Path.GetDirectoryName(filename)!, Guid.NewGuid() + ".lnk");
+        try
+        {
+            dynamic shell = Activator.CreateInstance(Type.GetTypeFromProgID("WScript.Shell", true)!)!;
+            dynamic link = shell.CreateShortcut(tmp);
+            link.TargetPath = Environment.ProcessPath!;
+            link.Arguments = string.Join(" ", args.Select(Quote));
+            link.WorkingDirectory = Root;
+            link.Description = app.Name;
+            link.Save();
+            File.Move(tmp, filename, false);
+        }
+        finally { File.Delete(tmp); }
+    }
+}

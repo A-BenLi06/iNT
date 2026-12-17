@@ -1,0 +1,199 @@
+"""Exercise the desktop library CLI using disposable, unlaunched ARM64 IPAs."""
+import base64
+import io
+import json
+from pathlib import Path
+import plistlib
+import struct
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest import mock
+import zipfile
+
+from PIL import Image
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+from tools import ipa
+
+
+def executable(kind=0x0f, symbol=b"_iuwp_submit_frame"):
+    # One LC_SYMTAB, one nlist_64, then the string table.
+    names = b"\0" + symbol + b"\0"
+    header = struct.pack("<8I", 0xfeedfacf, 0x100000c, 0, 2, 1, 24, 0, 0)
+    table = struct.pack("<6I", 2, 24, 56, 1, 72, len(names))
+    entry = struct.pack("<IBBHQ", 1, kind, int(kind != 1), 0, 0x100000000)
+    return header + table + entry + names
+
+
+class Catalog(unittest.TestCase):
+    def setUp(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.library = root / "应用 库"
+        self.archive = root / "临时.ipa"
+
+    def cli(self, *args, code=0):
+        process = subprocess.run([sys.executable, "-B", ROOT / "tools/ipa.py", "--library", self.library,
+                                  *args], capture_output=True, timeout=20)
+        self.assertEqual(process.returncode, code, process.stderr)
+        return process.stdout.decode("ascii").strip()
+
+    def listing(self, *args):
+        return json.loads(self.cli("list", *args))
+
+    def package(self, identifier, files=None, **info):
+        info.update(CFBundleExecutable="程序", CFBundleIdentifier=identifier)
+        payload = {"Info.plist": plistlib.dumps(info, fmt=plistlib.FMT_BINARY), "程序": executable()}
+        with zipfile.ZipFile(self.archive, "w") as archive:
+            for filename, content in (payload | (files or {})).items():
+                archive.writestr("Payload/Fixture.app/" + filename, content)
+
+    def fixture(self, identifier, image=None, **fields):
+        home = ipa.location(self.library, identifier)
+        record = dict(identifier=identifier, executable="App", version="a" * 32)
+        folder = home / record["version"]
+        folder.mkdir(parents=True)
+        (home / "data").mkdir()
+        (home / "current.json").write_text(json.dumps(record), encoding="utf-8")
+        fields.update(CFBundleIdentifier=identifier, CFBundleExecutable=record["executable"])
+        (folder / "Info.plist").write_bytes(plistlib.dumps(fields))
+        (folder / record["executable"]).write_bytes(image or executable())
+        return folder
+
+    def test_missing_library(self):
+        self.assertEqual(self.listing(), dict(apps=[], issues=[]))
+        self.assertFalse(self.library.exists())
+
+    def test_confirmed_update(self):
+        identifier = "org.example.demo"
+        self.package(identifier, CFBundleVersion="1")
+        self.cli("install", "--new-only", self.archive)
+        data = ipa.location(self.library, identifier) / "data" / "Documents" / "saved"
+        data.write_bytes(b"previous data")
+        self.package("org.example.other")
+        self.cli("install", "--expected-id", identifier, self.archive, code=125)
+        self.assertFalse(ipa.location(self.library, "org.example.other").exists())
+        self.assertEqual(self.listing()["apps"][0]["build"], "1")
+        self.package(identifier, CFBundleVersion="2")
+        self.cli("install", "--expected-id", identifier, self.archive)
+        self.assertEqual(self.listing()["apps"][0]["build"], "2")
+        self.assertEqual(data.read_bytes(), b"previous data")
+
+    def test_new_only_and_metadata(self):
+        identifier = "org.example.demo"
+        icon = io.BytesIO()
+        Image.new("RGBA", (12, 12), "red").save(icon, format="PNG")
+        self.package(identifier, {"Icon@2x.png": icon.getvalue()}, CFBundleIconFile="Icon.png",
+                     CFBundleDisplayName="原始", CFBundleName="备用", CFBundleVersion="42",
+                     CFBundleShortVersionString="2.1")
+        self.assertEqual(self.cli("install", "--new-only", self.archive), identifier)
+        home = ipa.location(self.library, identifier)
+        before = {path: path.stat().st_mtime_ns for path in home.rglob("*")}
+        self.package(identifier, CFBundleName="更新")
+        self.assertEqual(self.cli("install", "--new-only", self.archive, code=ipa.ALREADY_INSTALLED), identifier)
+        result = self.listing()
+        self.assertEqual(result["issues"], [])
+        app, = result["apps"]
+        png = base64.b64decode(app.pop("icon"), validate=True)
+        with Image.open(io.BytesIO(png)) as image:
+            self.assertEqual(image.getpixel((0, 0)), (255, 0, 0, 255))
+        self.assertEqual(app, dict(identifier=identifier, name="原始", version="2.1", build="42",
+                                   embedded=True, data=str((home / "data").resolve())))
+        self.assertEqual({path: path.stat().st_mtime_ns for path in home.rglob("*")}, before)
+        self.assertEqual(self.cli("install", self.archive), identifier)
+        updated, = self.listing()["apps"]
+        self.assertEqual(updated["name"], "更新")
+        self.assertIsNone(updated["icon"])
+        self.assertEqual(updated["data"], app["data"])
+
+    def test_invalid_executable_is_not_an_update(self):
+        self.package("org.example.empty", {"程序": b""})
+        self.assertEqual(self.cli("install", "--new-only", self.archive, code=3), "")
+        self.assertFalse(self.library.exists())
+
+    def test_launch_after_update(self):
+        identifier = "org.example.presenter"
+        command = ["--library", str(self.library), "run", "--window", "--sysroot", "system",
+                   "--auto-uikit", "--", identifier]
+        for kind, bridge in ((0x0f, False), (1, True), (0x0f, False)):
+            self.package(identifier, {"程序": executable(kind)})
+            self.cli("install", self.archive)
+            _, current = ipa.installation(ipa.location(self.library, identifier))
+            with mock.patch.object(ipa, "stage_uikit") as stage, mock.patch.object(ipa, "launch_host") as launch:
+                ipa.main(command)
+                argv = launch.call_args.args[0]
+                self.assertEqual(argv[-1], current / "程序")
+                self.assertEqual("--uikit-runtime" in argv, bridge)
+                self.assertEqual(stage.called, bridge)
+
+    def test_library_junction_is_rejected_before_install(self):
+        import _winapi
+        target = self.library.parent / "target"
+        target.mkdir()
+        _winapi.CreateJunction(str(target), str(self.library))
+        self.package("org.example.link")
+        self.cli("install", self.archive, code=125)
+        self.assertEqual(list(target.iterdir()), [])
+        self.cli("list", code=125)
+        with self.assertRaisesRegex(ValueError, "unexpected link"):
+            ipa.run(self.library, "org.example.link", [], None)
+
+    def test_localized_names(self):
+        files = {
+            "zh_CN.lproj/InfoPlist.strings": plistlib.dumps({"CFBundleDisplayName": "中国"}, fmt=plistlib.FMT_BINARY),
+            "zh-Hans.lproj/InfoPlist.strings": ('/* CFBundleName = "注释"; */\n'
+                                                'CFBundleName = "简体";').encode("utf-16"),
+            "fr.lproj/InfoPlist.strings": b'// CFBundleName = "unused";\n"CFBundleName" = "fran\\U00e7ais";',
+            "de.lproj/InfoPlist.strings": plistlib.dumps({"CFBundleDisplayName": "Deutsch"}),
+        }
+        self.package("org.example.localized", files, CFBundleDisplayName="Default", CFBundleDevelopmentRegion="de")
+        self.cli("install", self.archive)
+        for tag, name in (("zh-CN", "中国"), ("zh-SG", "简体"), ("fr_CA", "français"), ("it", "Deutsch")):
+            with self.subTest(locale=tag):
+                self.assertEqual(self.listing("--locale", tag)["apps"][0]["name"], name)
+
+    def test_embedded_definition(self):
+        self.fixture("defined", executable(0x0e))
+        self.fixture("imported", executable(1))
+        self.fixture("debug", executable(0xee))
+        self.fixture("prefix", executable(symbol=b"_iuwp_submit_frame_extra"))
+        self.fixture("stripped", struct.pack("<8I", 0xfeedfacf, 0x100000c, 0, 2, 0, 0, 0, 0)
+                     + b"_iuwp_submit_frame\0")
+        result = self.listing()
+        self.assertEqual(result["issues"], [])
+        self.assertEqual([app["name"] for app in result["apps"]], ["App"] * 5)
+        self.assertEqual({app["identifier"]: app["embedded"] for app in result["apps"]},
+                         dict(defined=True, imported=False, debug=False, prefix=False, stripped=False))
+
+    def test_corrupt_records_are_isolated(self):
+        self.fixture("valid")
+        for identifier, changes in (("identity", dict(identifier="valid")), ("version", dict(version="../valid")),
+                                    ("path", dict(executable="..\\outside")), ("schema", dict(version=1))):
+            manifest = self.fixture(identifier).parent / "current.json"
+            manifest.write_text(json.dumps(json.loads(manifest.read_bytes()) | changes), encoding="utf-8")
+        (self.fixture("json").parent / "current.json").write_bytes(b"{")
+        (self.fixture("plist") / "Info.plist").write_bytes(b"broken")
+        (self.fixture("date") / "Info.plist").write_bytes(b"<plist><date>bad</date></plist>")
+        (self.fixture("empty") / "Info.plist").write_bytes(b"<plist><key>unpaired</key></plist>")
+        self.fixture("truncated", executable()[:-4])
+        result = self.listing()
+        self.assertEqual([app["identifier"] for app in result["apps"]], ["valid"])
+        self.assertEqual(len(result["issues"]), 9)
+
+    def test_reject_junctions(self):
+        import _winapi
+        outside = self.fixture("valid")
+        data = self.fixture("linked-data").parent / "data"
+        data.rmdir()
+        _winapi.CreateJunction(str(outside), str(data))
+        localized = self.fixture("linked-strings") / "fr.lproj"
+        _winapi.CreateJunction(str(outside), str(localized))
+        result = self.listing("--locale", "fr")
+        self.assertEqual([app["identifier"] for app in result["apps"]], ["valid"])
+        self.assertEqual(len(result["issues"]), 2)
+
+
+if __name__ == "__main__":
+    unittest.main()
