@@ -192,6 +192,25 @@ class Ports {
     }
 
     static constexpr uint32_t maxQueueLimit = 1024;
+    uint32_t receiveRight(uint32_t name) const {
+        auto it = ports.find(name);
+        if (it == ports.end()) return sets.contains(name) || kernelSends.contains(name) ||
+            sendOnce.contains(name) || deadNames.contains(name) ? invalidRight : invalidName;
+        if (it->second.transit) return it->second.sends ? invalidRight : invalidName;
+        return success;
+    }
+    uint32_t portContext(uint32_t name, uint64_t& value, bool set) {
+        // XNU osfmk/ipc/mach_port.c. Strict guards are not disclosed by
+        // mach_port_get_context and cannot be overwritten with set_context.
+        if (!name || name == UINT32_MAX) return invalidRight;
+        if (auto kr = receiveRight(name)) return kr;
+        auto& port = ports.at(name);
+        if (set) {
+            if (port.strict) return invalidArgument;
+            port.context = value;
+        } else value = port.strict ? 0 : port.context;
+        return success;
+    }
     uint32_t attributes(uint32_t name, uint32_t flavor, KernelMessages::PortInfo& info,
                         uint32_t& count, bool set) {
         // XNU mach_port_get_attributes and mach_port_set_attributes share
@@ -210,11 +229,8 @@ class Ports {
             count = flavor == limits ? 0 : 1;
             return success;
         }
-        auto it = ports.find(name);
-        if (it == ports.end()) return sets.contains(name) || kernelSends.contains(name) ||
-            sendOnce.contains(name) || deadNames.contains(name) ? invalidRight : invalidName;
-        auto& port = it->second;
-        if (port.transit) return port.sends ? invalidRight : invalidName;
+        if (auto kr = receiveRight(name)) return kr;
+        auto& port = ports.at(name);
         count = needed;
         if (set) {
             if (flavor == limits) {
@@ -339,7 +355,7 @@ class Ports {
             if (delta.receive) {
                 leaveSets(name);
                 port.transit = remote;
-                port.guarded = false;
+                port.guarded = port.strict = false;
                 port.context = 0;
                 port.sequence = port.makeCount = 0;
             }
@@ -366,7 +382,7 @@ class Ports {
             auto backup = std::exchange(port.backup, 0u);
             if (backup != it->first && canReceive(backup) && notify(backup, 69, it->first)) {
                 port.transit = backup;
-                port.guarded = false;
+                port.guarded = port.strict = false;
                 port.context = 0;
                 port.sequence = port.makeCount = 0;
                 if (!port.sends) nameGone(it->first, false);
@@ -534,6 +550,8 @@ class Ports {
                 return guest.remap(args...);
             }, [&](auto&&... args) {
                 return attributes(args...);
+            }, [&](auto&&... args) {
+                return portContext(args...);
             });
             if (trace && m.remote == KernelMessages::bootstrap && request.size() >= 24) {
                 auto name = ioswine::xpc::lookupName(Bytes(request).subspan(24));
@@ -933,6 +951,24 @@ public:
             return success;
         }
         case M__kernelrpc_mach_port_request_notification_trap: return requestNotification(guest, a);
+        case M__kernelrpc_mach_port_guard_trap:
+        case M__kernelrpc_mach_port_unguard_trap: {
+            if (a[0] != kTaskName || !kernelSends.contains(kTaskName)) return MACH_SEND_INVALID_DEST;
+            auto name = uint32_t(a[1]);
+            if (auto kr = receiveRight(name)) return kr;
+            auto& port = ports.at(name);
+            if (number == M__kernelrpc_mach_port_guard_trap) {
+                if (port.context) return invalidArgument;
+                port.context = a[2];
+                port.guarded = true;
+                port.strict = a[3] != 0;
+            } else {
+                if (!port.guarded || port.context != a[2]) return invalidArgument;
+                port.context = 0;
+                port.guarded = port.strict = false;
+            }
+            return success;
+        }
         case M__kernelrpc_mach_port_get_attributes_trap: {
             if (uint32_t(a[0]) != kTaskName || !kernelSends.contains(kTaskName)) return MACH_SEND_INVALID_DEST;
             uint32_t count;

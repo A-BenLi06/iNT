@@ -99,12 +99,22 @@ public:
     // XNU mach_types.defs: mach_port_info_t is a variable length array of
     // at most 17 natural_t values, including mach_port_info_ext_t's padding.
     using PortInfo = std::array<uint32_t, 17>;
-    template<class Create, class Destroy, class Map, class Remap, class Attributes>
+    template<class Create, class Destroy, class Map, class Remap, class Attributes, class Context>
     std::vector<uint8_t> reply(const idroid::ipc::MsgArgs& m, Bytes request, std::vector<uint8_t>& outOfLine,
                                Create createSemaphore, Destroy destroySemaphore, Map map, Remap remap,
-                               Attributes attributes) {
+                               Attributes attributes, Context context) {
         using namespace idroid::ipc;
         using namespace idroid::gen;
+        if (m.remote == kTaskName && (m.id == MIG_mach_port_get_context_from_user ||
+                                     m.id == MIG_mach_port_set_context)) {
+            bool set = m.id == MIG_mach_port_set_context;
+            if (request.size() != (set ? 44u : 36u) || request[28] != 1) return response(m, badArguments);
+            uint64_t value = set ? field<uint64_t>(request.data() + 36) : 0;
+            auto kr = context(field<uint32_t>(request.data() + 32), value, set);
+            if (kr || set) return response(m, kr);
+            uint32_t words[] = {uint32_t(value), uint32_t(value >> 32)};
+            return response(m, 0, words);
+        }
         if (m.remote == kTaskName && (m.id == MIG_mach_port_get_attributes_from_user ||
                                      m.id == MIG_mach_port_set_attributes)) {
             if (request.size() < 44 || request[28] != 1) return response(m, badArguments);

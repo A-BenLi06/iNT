@@ -247,3 +247,7 @@ UIKit 创建 IOHID 队列端口时已正确设置容量，queuePort 断言消失
 ## 2026-12-17 19:30:39 UTC+08:00
 
 单个动态可执行文件启动时，CoreFoundation 需要访问应用目录本身。新增只读虚拟 /App 目录，允许 stat、open、目录枚举和回绕，只暴露主程序，与宿主父目录隔离。临时目录的中文文件名、同目录私有文件访问、inode 和短缓冲回归通过。5 个 SystemRoot 测试通过。去掉视图测试的 HOME 依赖后 PNG 与有 HOME 时的 SHA-256 相同。
+
+## 2026-12-17 19:32:15 UTC+08:00
+
+按 XNU mach_port.c 实现 Mach 端口 guard 和 unguard 陷阱，以及 MIG 3228、3229 对 64 位上下文的读写。严格保护的端口对 get_context 返回零，禁止 set_context；解除保护要求完整的密钥匹配。转交接收权时清除旧保护状态。注册错误按内核返回码处理，尚未分派 EXC_GUARD 异常。新 portattrs 覆盖 29 条检查，在 x64 客体实跑退出 0。

@@ -2,13 +2,13 @@
 
 typedef unsigned u32;
 enum { limits = 1, status = 2, dnrequests = 3, extended = 7, get = 3217, set = 3218 };
+enum { get_context = 3228, set_context = 3229, guarded = 2, strict_guard = 4 };
 static u32 task, port, reply, message[32];
 
 static long attrs(u32 name, u32 flavor, u32 *values, u32 *count) {
     return call(-40, task, name, flavor, (word)values, (word)count, 0);
 }
-static long request(u32 id, u32 flavor, u32 count, u32 value) {
-    u32 size = id == set && count ? 48 : 44;
+static long rpc(u32 id, u32 name, u32 size) {
     message[0] = 19 | (21 << 8);
     message[1] = size;
     message[2] = task;
@@ -17,13 +17,34 @@ static long request(u32 id, u32 flavor, u32 count, u32 value) {
     message[5] = id;
     message[6] = 0;
     message[7] = 1;
-    message[8] = port;
-    message[9] = flavor;
-    message[10] = count;
-    message[11] = value;
+    message[8] = name;
     if (call(-31, (word)message, 3, size, sizeof message, reply, 0) ||
         message[5] != id + 100 || message[1] < 36) return -1;
     return (int)message[8];
+}
+static long request(u32 id, u32 flavor, u32 count, u32 value) {
+    message[9] = flavor;
+    message[10] = count;
+    message[11] = value;
+    return rpc(id, port, id == set && count ? 48 : 44);
+}
+
+// The 64-bit context starts at byte 36, with MIG's four-byte alignment.
+static long set_value(word value) {
+    message[9] = (u32)value;
+    message[10] = (u32)(value >> 32);
+    long result = rpc(set_context, port, 44);
+    return message[1] == 36 ? result : -1;
+}
+static int has_value(word expected) {
+    return !rpc(get_context, port, 36) && message[1] == 44 &&
+           (message[9] | ((word)message[10] << 32)) == expected;
+}
+static long guard(word value, int strict) {
+    return call(-41, task, port, value, strict, 0, 0);
+}
+static long unguard(word value) {
+    return call(-42, task, port, value, 0, 0, 0);
 }
 
 int main(void) {
@@ -69,5 +90,30 @@ int main(void) {
     word opts[] = {(7ul << 32) | 0xb3, 0};
     if (call(-24, task, (word)opts, 42, (word)&port, 0, 0) ||
         attrs(port, status, info, &count) || count != 10 || info[3] != 7 || info[9] != 0x46) return 19;
+    if (!has_value(0) || set_value(9) != 4 || unguard(42)) return 20;
+
+    // XNU mach_port_guard_locked refuses an occupied context. Values share
+    // the low 32 bits so that a truncated comparison cannot pass this test.
+    const word first = 0xfedcba9876543210ul, second = 0x1234567876543210ul;
+    if (call(-16, task, 1, (word)&port, 0, 0, 0) || !has_value(0)) return 21;
+    if (rpc(get_context, port, 40) != -304 || rpc(set_context, port, 40) != -304 ||
+        rpc(get_context, group, 36) != 17 || rpc(set_context, group, 44) != 17) return 22;
+    if (call(-41, task, group, first, 0, 0, 0) != 17 ||
+        call(-42, task, 0, first, 0, 0, 0) != 15 || unguard(0) != 4) return 23;
+    if (set_value(first) || !has_value(first) || guard(second, 0) != 4 ||
+        !has_value(first) || set_value(0)) return 24;
+
+    // A non-strict guard follows updates to the receive right's context.
+    if (guard(first, 0) || !has_value(first) || attrs(port, status, info, &count) ||
+        info[9] != guarded) return 25;
+    if (set_value(second) || !has_value(second) || unguard(first) != 4 ||
+        !has_value(second) || unguard(second) || !has_value(0)) return 26;
+
+    // Strict guards hide their value and reject both writes and incorrect keys.
+    if (guard(first, 1) || !has_value(0) || set_value(second) != 4 ||
+        unguard(second) != 4 || !has_value(0)) return 27;
+    if (attrs(port, status, info, &count) || info[9] != (guarded | strict_guard)) return 28;
+    if (unguard(first) || !has_value(0) || attrs(port, status, info, &count) ||
+        info[9] || set_value(second) || !has_value(second)) return 29;
     return 0;
 }
