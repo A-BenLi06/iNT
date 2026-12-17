@@ -7,6 +7,8 @@
 #include "deadline.hpp"
 #include <chrono>
 #include <list>
+#include <map>
+#include <vector>
 
 namespace iuwp {
 class Ulocks {
@@ -21,6 +23,24 @@ class Ulocks {
         Time expires;
     };
     std::list<Wait> waits;
+    struct Mutex {
+        struct Ticket { size_t thread; uint32_t generation; };
+        std::vector<Ticket> queue;
+        bool firstFit;
+        uint32_t grants = 0, reserved = 0;
+
+        explicit Mutex(bool policy) : firstFit(policy) {}
+        uint32_t update(uint32_t incoming) const {
+            // Generations occupy the upper 24 bits and wrap through zero.
+            uint32_t highest = queue.empty() ? incoming : queue.front().generation;
+            for (auto& entry : queue) {
+                uint32_t distance = entry.generation - highest;
+                if (distance < 0x80000000u) highest = entry.generation;
+            }
+            return highest | 3u; // PTH_RWL_KBIT | PTH_RWL_EBIT
+        }
+    };
+    std::map<uint64_t, Mutex> mutexes;
     static Result failure(uint32_t op, uint32_t error) {
         return op & noErrno ? Result{0ull - error} : Result{error, true};
     }
@@ -36,6 +56,53 @@ public:
     struct Completion { size_t thread; Result result; };
     std::deque<Completion> completed;
     bool blocking = false;
+
+    // Private Darwin psynch mutexes. Like iDroid's MutexGrant, remember a
+    // drop that raced ahead of the waiter. Darwin fairshare also requires
+    // the exact ticket (libpthread kern/kern_synch.c). The guest performs
+    // the ownership CAS, including retries when another first-fit locker wins.
+    Result mutex(size_t thread, bool drop, const Args& a) {
+        using namespace idroid::darwin;
+        constexpr uint32_t mask = 0xffffff00u, increment = 0x100;
+        constexpr size_t maxMutexes = 4096; // iDroid's per-process slot budget.
+        uint64_t address = a[0];
+        uint32_t generation = uint32_t(a[1]) & mask, flags = uint32_t(a[4]);
+        bool firstFit = (flags & 0x1c0) == 0x80;
+        if (!address) return {EINVAL_, true};
+        if ((flags & 0x30) == 0x10) return {ENOTSUP_, true}; // Process-shared.
+        if (mutexes.size() >= maxMutexes && !mutexes.contains(address)) return {ENOMEM_, true};
+        auto it = mutexes.try_emplace(address, firstFit).first;
+        auto& state = it->second;
+        if (state.firstFit != firstFit) return {EINVAL_, true};
+        auto& queue = state.queue;
+        uint32_t result = 0;
+        if (drop) {
+            uint32_t next = (uint32_t(a[2]) + increment) & mask;
+            auto waiter = queue.begin();
+            if (!firstFit) {
+                while (waiter != queue.end() && waiter->generation != next) ++waiter;
+            }
+            if (waiter != queue.end()) {
+                completed.push_back({waiter->thread, {state.update(generation)}});
+                queue.erase(waiter);
+            } else {
+                if ((!firstFit && state.grants) || state.grants == UINT32_MAX)
+                    return {EINVAL_, true};
+                ++state.grants;
+                state.reserved = next;
+            }
+        } else if (state.grants && (firstFit || state.reserved == generation)) {
+            --state.grants;
+            result = state.update(generation);
+        } else {
+            for (auto& entry : queue)
+                if (!firstFit && entry.generation == generation) return {EBUSY_, true};
+            queue.push_back({thread, generation});
+            blocking = true;
+        }
+        if (queue.empty() && !state.grants) mutexes.erase(it);
+        return {result};
+    }
 
     Time expire() {
         auto now = Clock::now();

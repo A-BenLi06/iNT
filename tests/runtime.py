@@ -109,7 +109,7 @@ class Runtime(unittest.TestCase):
                 self.assertEqual((p.returncode, p.stdout, p.stderr), (0, b"", b""))
 
     def test_workqueue(self):
-        for name in ("workqueue", "machevent", "ulock", "timer"):
+        for name in ("workqueue", "machevent", "ulock", "psynch", "semawait", "timer", "wlsync"):
             with self.subTest(name=name):
                 p = run(name)
                 self.assertEqual((p.returncode, p.stdout, p.stderr), (0, b"", b""))

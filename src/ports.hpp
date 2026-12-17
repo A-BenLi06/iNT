@@ -66,14 +66,23 @@ class Ports {
     struct NameRequest { uint32_t target = 0; bool sendPossible = false; };
     std::map<uint32_t, NameRequest> deathNotices;
     std::map<uint32_t, uint32_t> kernelSends;
-    std::map<uint32_t, uint32_t> semaphores;
+    struct Semaphore { uint32_t count; bool lifo; };
+    struct SemaphoreWait {
+        size_t thread;
+        uint32_t name;
+        Clock::time_point deadline;
+        bool signalled = false;
+    };
+    std::map<uint32_t, Semaphore> semaphores;
+    std::deque<SemaphoreWait> semaphoreWaiters;
     uint32_t threadName = 0, restrictedName = 0;
     uint32_t next = KernelMessages::taskVoucher + 0x100;
     size_t queued = 0;
     uint64_t nextActivity = 1;
     enum : uint32_t {
         success = 0, invalidAddress = 1, invalidArgument = 4, shortage = 6,
-        invalidName = 15, invalidRight = 17, unsupported = 46,
+        invalidName = 15, invalidRight = 17, invalidValue = 18, terminated = 37,
+        unsupported = 46, timedOut = 49,
         moveReceive = 16, moveSend = 17, copySend = 19, makeSend = 20,
         complexMessage = 0x80000000u
     };
@@ -544,9 +553,9 @@ class Ports {
             std::vector<uint8_t> outOfLine;
             auto read = [&](auto... args) { return guest.copyIn(args...); };
             auto bytes = m.remote == kernel.presentPort ? kernel.submit(m, request, read) :
-                kernel.reply(m, request, outOfLine, [&](uint32_t count) {
+                kernel.reply(m, request, outOfLine, [&](uint32_t count, uint32_t policy) {
                 auto name = semaphores.size() < 4096 ? newName() : 0;
-                if (name) semaphores.emplace(name, count);
+                if (name) semaphores.emplace(name, Semaphore{count, (policy & 2u) != 0});
                 return name;
             }, [&](uint32_t name) {
                 if (!kernelSends.contains(name) || !semaphores.erase(name)) return invalidArgument;
@@ -822,6 +831,8 @@ public:
         }
     }
     bool receiverReady() const {
+        for (auto& w : semaphoreWaiters)
+            if (w.signalled || !semaphores.contains(w.name) || w.deadline <= Clock::now()) return true;
         for (auto& w : receivers) {
             auto name = w.message.rcv_name;
             if (!receivable(name) || messageSize(name) || w.deadline <= Clock::now()) return true;
@@ -832,6 +843,19 @@ public:
     Clock::time_point pollReceivers(Guest& guest, Notify notify) {
         using namespace idroid::ipc;
         auto next = Clock::time_point::max();
+        for (auto it = semaphoreWaiters.begin(); it != semaphoreWaiters.end();) {
+            uint32_t result;
+            if (it->signalled) result = success;
+            else if (!semaphores.contains(it->name)) result = terminated;
+            else if (it->deadline <= Clock::now()) result = timedOut;
+            else {
+                next = std::min(next, it->deadline);
+                ++it;
+                continue;
+            }
+            notify(it->thread, result);
+            it = semaphoreWaiters.erase(it);
+        }
         for (auto it = receivers.begin(); it != receivers.end();) {
             auto name = it->message.rcv_name;
             uint32_t result;
@@ -1033,16 +1057,38 @@ public:
         case M_semaphore_wait_trap: case M_semaphore_timedwait_trap: {
             auto name = uint32_t(a[0]);
             if (!kernelSends.contains(name) || !semaphores.contains(name)) return invalidArgument;
-            auto& count = semaphores.at(name);
-            if (number == M_semaphore_signal_all_trap) return success; // no blocked peer threads
-            if (number == M_semaphore_signal_trap) {
-                if (count == INT32_MAX) return shortage;
-                ++count;
-            } else {
-                if (!count) return number == M_semaphore_timedwait_trap && !a[1] && !a[2]
-                    ? 49u : unsupported; // KERN_OPERATION_TIMED_OUT for a poll
-                --count;
+            auto& sem = semaphores.at(name);
+            // Only a single signal without a waiter creates a future permit.
+            // Reserve each grant immediately so another wait cannot steal it.
+            if (number == M_semaphore_signal_trap || number == M_semaphore_signal_all_trap) {
+                bool all = number == M_semaphore_signal_all_trap;
+                auto now = Clock::now();
+                SemaphoreWait* chosen = nullptr;
+                for (auto& waiter : semaphoreWaiters) {
+                    if (waiter.name != name || waiter.signalled || waiter.deadline <= now) continue;
+                    if (all) waiter.signalled = true;
+                    else {
+                        chosen = &waiter;
+                        if (!sem.lifo) break;
+                    }
+                }
+                if (chosen) chosen->signalled = true;
+                else if (!all) {
+                    if (sem.count == INT32_MAX) return shortage;
+                    ++sem.count;
+                }
+                return success;
             }
+            bool timed = number == M_semaphore_timedwait_trap;
+            auto sec = uint32_t(a[1]), nsec = uint32_t(a[2]);
+            if (timed && nsec >= 1000000000) return invalidValue;
+            if (sem.count) { --sem.count; return success; }
+            if (timed && !sec && !nsec) return timedOut;
+            if (!guest.memory.hasThreadPointer()) return unsupported;
+            auto deadline = Clock::time_point::max();
+            if (timed) deadline = Clock::now() + std::chrono::seconds(sec) + std::chrono::nanoseconds(nsec);
+            semaphoreWaiters.push_back({guest.current, name, deadline});
+            blocking = true;
             return success;
         }
         case M_host_self_trap: return copySendRight(kHostName);

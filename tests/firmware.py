@@ -329,6 +329,18 @@ class Firmware(unittest.TestCase):
                            capture_output=True, timeout=20)
         self.assertEqual((p.returncode, p.stdout, p.stderr), (0, b"dispatch ok\n", b""))
 
+    def test_firstfit_mutex(self):
+        p = subprocess.run([HOST, "--sysroot", SYSROOT, "--trace", BUILD / "mutex"],
+                           capture_output=True, timeout=20)
+        self.assertEqual((p.returncode, p.stdout), (0, b""), p.stderr[-1024:])
+        # A successful lock alone could use ulock or avoid contention entirely.
+        # The first waiter resumes with generation 0x100 and the E and K bits.
+        events = b"\n".join(line for line in p.stderr.splitlines()
+                            if b"psynch_mutex" in line or line.startswith(b"resumed thread="))
+        self.assertRegex(events, rb"(?s)psynch_mutexwait\[301\] (\w+) [^\n]* -> waiting thread=(\d+)\n"
+                                 rb".*?psynch_mutexdrop\[302\] \1 [^\n]* -> 0\n"
+                                 rb".*?resumed thread=\2 -> 103(?:\n|$)")
+
     def test_dispatch_after(self):
         p = subprocess.run([HOST, "--sysroot", SYSROOT, BUILD / "after"],
                            capture_output=True, timeout=20)

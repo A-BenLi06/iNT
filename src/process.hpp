@@ -870,6 +870,9 @@ public:
             return {ENOTSUP_, true};
         }
         case B_bsdthread_register: return registerThread(a);
+        case B_psynch_mutexwait: case B_psynch_mutexdrop:
+            if (!memory.hasThreadPointer()) return {ENOSYS_, true};
+            return locks.mutex(current, number == B_psynch_mutexdrop, a);
         case B_ulock_wait: case B_ulock_wait2: case B_ulock_wake:
             if (!memory.hasThreadPointer()) return {ENOSYS_, true};
             return locks.syscall(*this, number, a);

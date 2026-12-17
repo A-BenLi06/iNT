@@ -317,3 +317,13 @@ Windows 10 x64 从 build/TapLamp.lnk 实测点击两次，蓝色 OFF、黄色 ON
 图层检查确认两个分段标题的文字和位置正确，但系统标签颜色解析成全透明。使用同版本 CoreUI.framework 和 DesignLibrary-iOS.bundle 的清单及 iOSRepositories 颜色表后，原版程序显示出 Left 和 Right，未给控件替换颜色。去掉其他诊断用的 UIKit 框架资源后，分段控件截图与完整目录逐字节一致。文档记录了所需资源和启动方法，Apple 文件未加入仓库。
 
 Windows x64 窗口实测开关开、选择右侧、点击按钮、开关关四次回调及状态改变。16 项安装测试通过。使用精简系统目录复测了两款原版应用、内置柱状图和视图，4 项通过，核对按钮标题、开关滑块、分段标题、选择状态及回调次数。带额外框架文件的完整目录运行旧柱状图时偶发 libpthread 和 libdispatch 断言。跟踪发现 psynch 互斥锁与 workloop 同步等待尚未实现，留到下一次提交处理。
+
+## 2026-12-17 21:40:34 UTC+08:00
+
+在带有额外框架资源的本地系统目录复现旧柱状图启动中止。跟踪确认 301 和 302 返回 ENOSYS 导致 libpthread 在 __psynch_mutexdrop failed 处中止，另一条 libdispatch 路径等待工作循环时收到无效参数。保留固件里的断言处理，在宿主实现等待和唤醒。
+
+参考 iDroid 的 kernel/bsd.cpp、kernel/kevent.cpp 和 Darwin libpthread 的 kern_synch.c。私有 psynch 互斥锁按地址保存等待者，FIRSTFIT 按到达顺序完成，FAIRSHARE 按代数匹配，处理提前唤醒与票号回绕。工作循环按等待者端口处理同步等待、指定唤醒和删除回执，区分中间持有者提示。真实 libdispatch 测试又暴露出 Mach 信号量空计数等待直接返回不支持，按 XNU sync_sema.c 补上单次和广播唤醒、限时、销毁以及 FIFO 和 LIFO 顺序。阻塞只挂起对应客体线程。暂未模拟跨进程同步与内核级优先级继承。
+
+Windows x64 本地 iOS 27.3 完整目录的柱状图连续五次启动并提交首帧。原版 pthread 和 dispatch 竞争探针独立通过三次，确认工作线程从 301 恢复得到 0x103，并用信号量唤醒主线程。psynch、semawait、wlsync 三项客体探针各连续通过十二次。重新从 build/ControlProbe.lnk 实测按钮、开关和带标题的分段控件，截图保留在 build/ControlProbe-initial.jpg、ControlProbe-on.jpg 和 ControlProbe-off.jpg。
+
+执行 ./build.ps1 -Test -Arm64 -Sysroot .cache/sysroot 成功，19 项运行时、16 项 IPA、23 项缓存和 21 项固件测试共 79 项通过，另通过宿主单测、快捷方式和签名检查。两个 Windows ARM64 PE 文件通过架构检查，当前 x64 机器无法执行 ARM64 宿主。

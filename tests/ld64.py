@@ -46,7 +46,7 @@ if __name__ == "__main__":
                     "tests/system/libSystem.tbd", "tests/system/objc.tbd"], cwd=ROOT, check=True)
     subprocess.run([*link, "-o", "build/trampoline", "-e", "_main", "build/trampoline.o",
                     "tests/system/libSystem.tbd", "tests/system/objc.tbd"], cwd=ROOT, check=True)
-    for sample in ("dispatch", "after"):
+    for sample in ("dispatch", "after", "mutex"):
         subprocess.run([*link, "-o", f"build/{sample}", "-e", "_main", f"build/{sample}.o",
                         "tests/system/dispatch.tbd"], cwd=ROOT, check=True)
     subprocess.run([*link, "-o", "build/runloop", "-e", "_main", "build/runloop.o",

@@ -45,12 +45,14 @@ private:
     } config{};
     using Clock = std::chrono::steady_clock;
     using Time = Clock::time_point;
+    struct SyncWait { size_t thread; uint64_t output; uint32_t written; };
     struct Note {
         Event event;
         bool enabled, active, deleting;
         uint64_t loop;
         Time deadline = Time::max();
         Clock::duration interval{};
+        std::optional<SyncWait> waiter{};
     };
     struct Worker { uint32_t priority, eventClass; uint64_t loop; };
     std::map<size_t, Worker> running;
@@ -130,8 +132,66 @@ private:
         return 0;
     }
 
+    // Like XNU filt_wlattach/filt_wltouch, these disabled notes are keyed by
+    // the waiter, not the workloop itself. They never request a worker upcall.
     template<class P>
-    uint32_t change(P& p, uint64_t loop, Event e) {
+    uint32_t syncChange(P& p, uint64_t loop, Event e, std::list<Note>::iterator it,
+                        const SyncWait *continuation) {
+        using namespace idroid::darwin;
+        constexpr uint32_t wait = 4, wake = 8, updateQos = 0x10, endOwner = 0x20,
+                           discover = 0x80, ignoreStale = 0x100, intermediate = 0x200;
+        bool dropping = e.flags & remove, waiting = e.fflags & wait;
+        if (e.ident == loop || (e.fflags & updateQos) ||
+            (waiting && (e.fflags & endOwner)) || (dropping && (e.fflags & discover)) ||
+            (!dropping && (e.flags & enable) && !(e.flags & disable))) return EINVAL_;
+        if (it == notes.end()) {
+            if (dropping || !(e.flags & add)) return ENOENT_;
+            if (!(e.flags & disable) || (e.fflags & endOwner)) return EINVAL_;
+        }
+        bool owned = false;
+        if (auto status = inspectQueue(p, e, owned))
+            return status == 70 && (e.fflags & ignoreStale) ? 0 : status;
+        // iDroid apply_workloop: a child queue's intermediate owner is a
+        // priority inheritance hint. It must not signal the owner's waiter.
+        if (e.fflags & intermediate)
+            return !waiting && (e.fflags & discover) ? 0 : EINVAL_;
+        if (waiting && !dropping) {
+            if (it != notes.end() && (it->event.fflags & wake)) return 0;
+            if (it != notes.end() && it->waiter) return EXDEV_;
+            if (!continuation) return ENOTSUP_;
+        }
+        if (it == notes.end()) {
+            if (notes.size() >= 4096) return ENOMEM_;
+            it = notes.insert(it, Note{e, false, false, false, loop});
+        }
+        if (waiting && !dropping) {
+            it->event = e;
+            it->waiter = *continuation;
+            p.locks.blocking = true;
+            return 0;
+        }
+        // A wake can precede its wait. Keep the wake bit until EV_DELETE.
+        // Deleting an unwoken note also completes the blocked registration.
+        if (it->waiter) {
+            auto [thread, output, written] = *it->waiter;
+            Result result{written};
+            if (it->event.flags & receipt) {
+                auto reply = it->event;
+                reply.flags |= eventError;
+                reply.data = 0;
+                result = p.copyOut(output, &reply, sizeof reply) ?
+                    Result{written + 1} : Result{EFAULT_, true};
+            }
+            p.locks.completed.push_back({thread, result});
+            it->waiter.reset();
+        }
+        if (dropping) notes.erase(it);
+        else it->event.fflags |= wake;
+        return 0;
+    }
+
+    template<class P>
+    uint32_t change(P& p, uint64_t loop, Event e, const SyncWait *continuation) {
         using namespace idroid::darwin;
         if (e.filter != -10 && e.filter != -8 && e.filter != -17 && e.filter != -7) return ENOTSUP_;
         auto it = std::find_if(notes.begin(), notes.end(), [&](const Note& n) {
@@ -140,8 +200,11 @@ private:
                 && (!(e.flags & specific) || n.event.udata == e.udata);
         });
         if (e.filter == -17) { // EVFILT_WORKLOOP
-            if (!loop || e.ident != loop) return EINVAL_;
-            if ((e.fflags & 0x8000000f) != 1) return ENOTSUP_; // NOTE_WL_THREAD_REQUEST
+            if (!loop) return EINVAL_;
+            auto command = e.fflags & 0x8000000f;
+            if (command == 4 || command == 8) return syncChange(p, loop, e, it, continuation);
+            if (e.ident != loop) return EINVAL_;
+            if (command != 1) return ENOTSUP_; // NOTE_WL_THREAD_REQUEST
             bool owned = false;
             auto status = inspectQueue(p, e, owned);
             if (status) return status == 70 && (e.fflags & 0x100) ? 0 : status;
@@ -217,17 +280,23 @@ private:
     }
 
     template<class P>
-    Result changes(P& p, uint64_t input, uint32_t count, uint64_t output, uint32_t capacity, uint64_t loop) {
+    Result changes(P& p, uint64_t input, uint32_t count, uint64_t output, uint32_t capacity,
+                   uint64_t loop, bool errorsOnly = false) {
         using namespace idroid::darwin;
         if (count > 4096 || capacity > INT32_MAX) return {EINVAL_, true};
         std::vector<Event> list(count);
         if (count && !p.copyIn(input, list.data(), count * sizeof(Event))) return {EFAULT_, true};
         uint32_t written = 0;
         for (auto& e : list) {
-            auto error = change(p, loop, e);
+            // XNU can suspend registration only at the end of a change list
+            // with KEVENT_FLAG_ERROR_EVENTS and room for one more receipt.
+            SyncWait wait{p.current, output, written};
+            bool canWait = errorsOnly && written < capacity && &e == &list.back();
+            auto error = change(p, loop, e, canWait ? &wait : nullptr);
             if (p.ports.trace) std::fprintf(stderr,
                 " change(id=%llx filter=%d flags=%x fflags=%x qos=%x err=%u)",
                 (unsigned long long)e.ident, int(e.filter), e.flags, e.fflags, e.qos, error);
+            if (p.locks.blocking) return {0};
             if (written < capacity && (error || (e.flags & receipt))) {
                 e.flags |= eventError;
                 e.data = error;
@@ -382,7 +451,7 @@ public:
             } else if (!(flags & workq) || (flags & workloop)) return {EBADF_, true};
             bool poll = uint32_t(a[4]) && !(flags & errorsOnly);
             if (poll && (!loop || !(flags & 1))) return {EINVAL_, true};
-            auto result = changes(p, a[1], uint32_t(a[2]), a[3], uint32_t(a[4]), loop);
+            auto result = changes(p, a[1], uint32_t(a[2]), a[3], uint32_t(a[4]), loop, flags & errorsOnly);
             if (result.error || result.value || !poll) return result;
             for (auto& [id, w] : running)
                 if (id != worker && w.loop == loop) return {0};

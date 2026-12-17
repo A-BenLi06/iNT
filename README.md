@@ -139,7 +139,9 @@ $colors = "$design/iOSRepositories"
 
 第二个程序用 Objective-C 的自动释放池和 Foundation 的 NSString 转换大小写，预期输出 `STRASSE 你好`。翻译后端用 Unicorn 虚拟 TLB 把离散的共享缓存页映射到连续分配的内存，按客体虚拟页检查访问权限。
 
-第三个程序通过 libdispatch 的全局队列提交两次异步回调，用信号量检查结果，并核对工作线程与主线程的身份、端口和线程局部存储。预期输出 `dispatch ok`。x64 宿主在同一颗虚拟 CPU 上轮转主线程和最多 32 个工作线程。已支持工作线程复用、用户事件、部分 Mach 端口与工作循环事件，以及进程内 ulock 的比较等待、唤醒和超时。普通 pthread 创建、跨进程同步和其他事件过滤器仍待实现。
+第三个程序通过 libdispatch 的全局队列提交两次异步回调，用信号量检查结果，并核对工作线程与主线程的身份、端口和线程局部存储。预期输出 `dispatch ok`。翻译后端在同一颗虚拟 CPU 上轮转主线程和最多 32 个工作线程。已支持工作线程复用、用户事件、部分 Mach 端口与工作循环事件、进程内 ulock 和私有 psynch 互斥锁。普通 pthread 创建、跨进程同步和内核级优先级继承仍待实现。
+
+可通过 `.venv/Scripts/python.exe tests/firmware.py .cache/sysroot Firmware.test_firstfit_mutex` 验证真实锁竞争。主线程持锁，把任务提交给 libdispatch 工作线程。工作线程等到主线程解锁后更新共享值，通过 Mach 信号量通知主线程。回归测试还覆盖互斥锁的提前唤醒与公平排队、信号量的超时与销毁，以及工作循环按等待线程端口唤醒。
 
 第四个程序用 `dispatch_after_f` 安排半秒后的回调。主线程通过 ulock 等待，工作线程确认到达截止时间后唤醒主线程，预期输出 `after ok`。工作队列定时器可使用相对间隔、日历时间和 Mach 时钟。当前实现没有模拟设备休眠或节能合并策略。
 

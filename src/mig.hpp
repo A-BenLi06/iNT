@@ -268,7 +268,7 @@ public:
             auto policy = field<uint32_t>(request.data() + 32);
             auto value = field<int32_t>(request.data() + 36);
             if ((policy & ~6u) || value < 0) return response(m, invalidArgument);
-            auto name = createSemaphore(value);
+            auto name = createSemaphore(value, policy);
             return name ? portReply(m, name) : response(m, 6);
         }
         if (m.id == MIG_semaphore_destroy && m.remote == kTaskName) {
