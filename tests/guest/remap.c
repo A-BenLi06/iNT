@@ -103,7 +103,11 @@ __asm__(".text\n"
         ".rept 258\n"
         "add w0, w0, #n\n"
         "ret\n"
-        ".space 16372\n"
+        ".rept 8\n"
+        "mov w0, #n\n"
+        "ret\n"
+        ".endr\n"
+        ".space 16308\n"
         "mov w0, #n\n"
         ".set n, n + 1\n"
         ".endr\n");
@@ -117,6 +121,15 @@ static int executable_pages(void) {
                   pass ? overwrite : anywhere, 0, 0)) return 29;
         if (!pass) target = message.reply.target;
         if (!target || message.reply.target != target || message.reply.current != 5) return 30;
+        // These two pages collide in the initial 256-slot software TLB.
+        // Vary the entry PC so a cached translation cannot mask a stale
+        // victim slot or loss of the offset within the page.
+        for (word offset = 8; offset <= 64; offset += 8) {
+            for (word i = 0; i <= 256; i += 256) {
+                u32 (*fn)(void) = (void *)(target + i * page + offset);
+                if (fn() != i + slide + 1) return 34 + pass;
+            }
+        }
         for (u32 lap = 0; lap < 2; ++lap) {
             for (word i = 1; i <= 256; ++i) {
                 u32 (*fn)(void) = (void *)(target + i * page - 4);

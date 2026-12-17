@@ -15,6 +15,8 @@ $remote = 'https://github.com/unicorn-engine/unicorn.git'
 $version = & $zig version
 if ($LASTEXITCODE) { throw 'Cannot determine Zig version' }
 $key = "$Architecture $revision $version $((Get-FileHash -LiteralPath $PSCommandPath).Hash)"
+$hotpaths = "$PSScriptRoot/unicorn/arm64-hotpaths.patch"
+$key += " $((Get-FileHash -LiteralPath $hotpaths).Hash)"
 if ($Architecture -eq 'arm64') {
     $patch = "$PSScriptRoot/unicorn/veh-arm64.patch"
     $callback = "$PSScriptRoot/unicorn/veh-arm64.S"
@@ -63,6 +65,11 @@ try {
     $env:GIT_INDEX_FILE = "$stage/index"
     git -C $repo -c core.sparseCheckout=false read-tree $revision
     if ($LASTEXITCODE) { throw 'Cannot read Unicorn tree' }
+    # Both hosts use the same ARM64 helpers and software TLB. Keep the
+    # checkout pristine and apply changes only to the temporary index.
+    (Get-Content -LiteralPath $hotpaths -Raw).Replace("`r`n", "`n") |
+        git -C $repo apply --cached --whitespace=error -
+    if ($LASTEXITCODE) { throw 'Cannot adapt Unicorn ARM64 memory lookup and PAC helpers' }
     if ($Architecture -eq 'arm64') {
         # Only modify the temporary index. Upstream emits x86 instructions
         # for both Windows hosts, including _WIN64 on ARM64.

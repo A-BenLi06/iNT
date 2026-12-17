@@ -1,0 +1,62 @@
+diff --git a/qemu/accel/tcg/cputlb.c b/qemu/accel/tcg/cputlb.c
+--- a/qemu/accel/tcg/cputlb.c
++++ b/qemu/accel/tcg/cputlb.c
+@@ -1180,3 +1180,8 @@
+     }
+-    return qemu_ram_addr_from_host_nofail(env->uc, p);
++    /*
++     * tlb_set_page_with_attrs stores ram_addr_t - vaddr_page for RAM.
++     * The victim TLB swaps this entry along with the address translation.
++     * Reuse it after the access checks instead of scanning all RAMBlocks.
++     */
++    return env_tlb(env)->d[mmu_idx].iotlb[index].addr + addr;
+ }
+diff --git a/qemu/target/arm/pauth_helper.c b/qemu/target/arm/pauth_helper.c
+--- a/qemu/target/arm/pauth_helper.c
++++ b/qemu/target/arm/pauth_helper.c
+@@ -111,34 +111,15 @@
+ }
+-
++
+-static int rot_cell(int cell, int n)
+-{
+-    /* 4-bit rotate left by n.  */
+-    cell |= cell << 4;
+-    return extract32(cell, 4 - n, 4);
+-}
+-
+ static uint64_t pac_mult(uint64_t i)
+ {
+-    uint64_t o = 0;
+-    int b;
+-
+-    for (b = 0; b < 4 * 4; b += 4) {
+-        int i0, i4, i8, ic, t0, t1, t2, t3;
+-
+-        i0 = extract64(i, b, 4);
+-        i4 = extract64(i, b + 4 * 4, 4);
+-        i8 = extract64(i, b + 8 * 4, 4);
+-        ic = extract64(i, b + 12 * 4, 4);
+-
+-        t0 = rot_cell(i8, 1) ^ rot_cell(i4, 2) ^ rot_cell(i0, 1);
+-        t1 = rot_cell(ic, 1) ^ rot_cell(i4, 1) ^ rot_cell(i0, 2);
+-        t2 = rot_cell(ic, 2) ^ rot_cell(i8, 1) ^ rot_cell(i0, 1);
+-        t3 = rot_cell(ic, 1) ^ rot_cell(i8, 2) ^ rot_cell(i4, 1);
+-
+-        o |= (uint64_t)t3 << b;
+-        o |= (uint64_t)t2 << (b + 4 * 4);
+-        o |= (uint64_t)t1 << (b + 8 * 4);
+-        o |= (uint64_t)t0 << (b + 12 * 4);
+-    }
+-    return o;
++    /*
++     * Apply QEMU's original cell rotations to all 16 nibbles at once.
++     * Each output row is the XOR of its two neighbours rotated by one
++     * and the opposite row rotated by two. Rows are 16 bits apart.
++     */
++    uint64_t one = ((i & 0x7777777777777777ULL) << 1)
++                 | ((i & 0x8888888888888888ULL) >> 3);
++    uint64_t two = ((i & 0x3333333333333333ULL) << 2)
++                 | ((i & 0xccccccccccccccccULL) >> 2);
++    return rol64(one, 16) ^ rol64(one, 48) ^ rol64(two, 32);
+ }

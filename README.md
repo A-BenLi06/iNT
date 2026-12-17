@@ -6,7 +6,7 @@
 
 ## 用真实 IPA 验证书库、设置和阅读
 
-Windows 10 x64 上已使用 iOS 27.3（24C69）和 [Aidoku v0.9-4](https://github.com/Aidoku/Aidoku/releases/tag/v0.9-4) 验证全新安装、重启后保留设置、添加本地书源、打开 CBZ、滑动翻页、直接关闭 Windows 窗口保存进度和重启续读。内置 Suwayomi 和外部 WebAssembly 书源也已通过[本机 HTTP 阅读检查](#通过本机-http-读取章节)。使用静态链接的翻译引擎，本机两次全新安装后从启动宿主到写出首帧约需 40–42 秒（390×844，无窗口）。公网书源、同步和长时间后台运行尚未验证。
+Windows 10 x64 上已使用 iOS 27.3（24C69）和 [Aidoku v0.9-4](https://github.com/Aidoku/Aidoku/releases/tag/v0.9-4) 验证全新安装、重启后保留设置、添加本地书源、打开 CBZ、滑动翻页、直接关闭 Windows 窗口保存进度和重启续读。内置 Suwayomi 和外部 WebAssembly 书源也已通过[本机 HTTP 阅读检查](#通过本机-http-读取章节)。本机全新安装后，宿主启动到首帧的[三次测量中位数](#测量-aidoku-首帧)为 35.57 秒。公网书源、同步和长时间后台运行尚未验证。
 
 先按下文准备本地系统目录，提取 `tools/firmware/uikit.paths` 列出的字体、CoreGlyphs 和其他显示资源。运行 `./build.ps1 -Test -Library` 后，可以将自行取得的 IPA 导入桌面应用库，或在 PowerShell 7 中运行以下命令。文件名按本地路径替换。
 
@@ -46,6 +46,18 @@ Aidoku 默认关闭点按翻页。要在窗口里用鼠标点按翻页，可将�
 ```
 
 点按检查还在临时库中关闭隐身模式，以核对已读标记。列表封面是异步加载的，可能比书名晚几帧出现。当前详情页的 SwiftUI 封面仍可能显示占位图。
+
+### 测量 Aidoku 首帧
+
+运行以下命令可复测当前宿主。每次用新的临时应用库安装指定版本的 IPA，准备好运行时后才开始计时。脚本以 10 毫秒间隔检查首帧 BMP 是否已有数据，并核对各次运行结束时画面的 RGB 像素。
+
+```powershell
+.venv/Scripts/python.exe -B tests/aidoku_benchmark.py .cache/sysroot $ipa --repeat 3
+```
+
+加上 `--compare 旧版宿主路径` 可按轮次交替先后顺序对比两个版本。加上 `--tabs` 可同时统计从启动到三次标签切换完成并退出的总耗时，此时像素比对针对切换后的画面。
+
+本机 Windows 10 x64，iOS 27.3，无窗口 390×844。与 `55c4688` 的宿主各跑三次，首帧中位数由 44.19 秒降到 35.57 秒，六次画面完全一致。这组数据包含宿主的页面保护和 Unicorn 优化，期间还有其他测试并行运行。临时安装不会清空 Windows 文件缓存，耗时会随机器和负载变化。
 
 ### 通过本机 HTTP 读取章节
 
@@ -457,6 +469,8 @@ Windows x64 上，iOS 27.3 的 [URLSession 测试](tests/system/urlsession.m)对
 内核消息支持宿主页大小、基本信息和 TASK_DYLD_INFO。运行 `.venv/Scripts/python tests/runtime.py Runtime.test_task_dyld_info` 会在客体里查询加载器的 __all_image_info 节，按 iDroid 的 ABI 记录核对旧版与新版回复，以及受限任务名称端口的权限。测试依赖 `./build.ps1 -Test` 生成的加载器探针。
 
 ## ARM64e 指针认证
+
+两个翻译宿主都在构建时应用 [Unicorn 补丁](tools/unicorn/arm64-hotpaths.patch)。取指先完成原有的地址转换与权限检查，再利用软件 TLB 的 RAM 偏移定位代码。指针认证并行处理同一次变换的 16 个四位单元，保留全部轮次。在默认构建目录运行 `.venv/Scripts/python.exe -B tests/unicorn_pauth.py` 可从固定版本源码分别编译原始和修改后的函数，比对 262,144 组单行输入和 65,536 次完整计算。
 
 翻译后端在启用缓存或加载 ARM64e 程序时使用 Unicorn 的 ARM64 MAX CPU 和每次启动生成的密钥。加载器与客体各有独立 CPU 实例，共用密钥和 47 位虚拟地址配置，数据指针保留高字节标记。通过 dyld 启动时，按照主程序的 ARM64 或 ARM64e 子类型选择 A 密钥策略，系统库的 B 密钥保持启用。支持 ARM64E、ARM64E_USERLAND 和 ARM64E_USERLAND24 链式修复。测试使用 Clang 编译的认证调用与返回指令，链表由测试脚本从 LLD 输出的 PTR_64 样本转换。此验证仅覆盖这些 ABI 样本。Windows ARM64 的直接执行后端尚未支持 PAC。
 
