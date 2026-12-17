@@ -14,6 +14,19 @@ def run(image, *args):
 
 
 class Runtime(unittest.TestCase):
+    def test_execution_limits(self):
+        for option, value in (("--timeout-ms", "0"), ("--timeout-ms", "4294967296"),
+                              ("--instruction-limit", "-1"), ("--instruction-limit", "1e8")):
+            with self.subTest(option=option, value=value):
+                p = subprocess.run([BUILD / "iuwp.exe", option, value, BUILD / "hello"],
+                                   capture_output=True, timeout=10)
+                self.assertEqual(p.returncode, 125)
+                self.assertIn(b"invalid execution limit", p.stderr)
+        p = subprocess.run([BUILD / "iuwp.exe", "--instruction-limit", "1", BUILD / "hello"],
+                           capture_output=True, timeout=10)
+        self.assertEqual((p.returncode, p.stdout), (125, b""))
+        self.assertIn(b"execution budget", p.stderr)
+
     def test_invalid_display(self):
         for spec in ("0x800", "10x-2", "800x600@", "30x40junk", "800x600@inf"):
             p = subprocess.run([BUILD / "iuwp.exe", "--display", spec, BUILD / "hello"],

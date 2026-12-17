@@ -104,12 +104,14 @@ Windows 宿主预先分配应用的 HOME，客体以 `/Data` 访问。没有启�
 
 UWP 启动客体时，使用当前窗口的逻辑尺寸和像素比例提供主屏信息。命令行可用 `--display 390x844@3` 指定宽、高及缩放比例，省略 `@比例` 时为 1，不传 `--display` 时无屏幕。测试程序 `build/display` 通过 iOS 27.3 的 BackBoardServices 客户端发起 XPC 查询。宿主的本地 bootstrap 仅向客体提供已注册的服务，当前只实现了主屏信息查询，不含图层合成或触摸输入。
 
-可单独跟踪 UIKit 的启动过程。下面的开发探针已能进入原版 `UIApplicationMain` 并查询屏幕，尚未执行 `UIApplicationDelegate` 的启动回调或显示窗口。它不计入自动回归的通过项目。
+可单独跟踪 UIKit 的启动过程。请安装测试构建生成的 IPA，以便 Foundation 能从应用包的 `Info.plist` 读取实际标识。开发探针已能进入原版 `UIApplicationMain` 并查询屏幕，尚未执行 `UIApplicationDelegate` 的启动回调或显示窗口。它不计入自动回归的通过项目。
 
 ```powershell
-New-Item -ItemType Directory -Force .cache/probe-home
-./build/iuwp.exe --trace --sysroot .cache/sysroot --home .cache/probe-home --display 390x844@3 ./build/uikit
+.venv/Scripts/python tools/ipa.py --library .cache/probes install build/uikit.ipa
+.venv/Scripts/python tools/ipa.py --library .cache/probes run --trace --sysroot .cache/sysroot --display 390x844@3 --timeout-ms 60000 --instruction-limit 400000000 org.iuwp.uikit
 ```
+
+x64 命令行的 `--timeout-ms` 和 `--instruction-limit` 可为本次诊断分别设定总时限和指令数。示例给 UIKit 留出 60 秒和 4 亿条指令。未指定时仍使用默认限制。这些参数不改变 UWP 包的配置。
 
 使用 `./build.ps1 -Test -Arm64` 可额外交叉编译实验性的 `build/iuwp-arm64.exe`。在 Windows ARM64 上可将该文件、`hello`、`memory`、`machvm` 和 `ports` 放在 `build` 目录，执行 `python tests/arm64.py` 验证。脚本在 x64 上只检查 PE 类型。原生后端参考 [Megler 的 ARM64 异常分派](https://github.com/Computershik73/megler-w10m/blob/ad2bdf224ae2675acd364f791052a5f4926804bd/core/src/arm64/mg_patch_arm64.c)，仅用于本项目以 `-mno-red-zone` 构建的可信测试客体，共用宿主地址空间，不具备隔离或指令限额。
 
@@ -140,7 +142,7 @@ x64 翻译后端在启用缓存或加载 ARM64e 程序时使用 Unicorn 的 ARM6
 
 省略 `--library` 时，安装位置为 `%LOCALAPPDATA%\iUWP\Apps`。导入工具复用 iDroid 的 IPA 预检，解析 XML 或二进制 Info.plist，选择未加密的 ARM64 切片。更新时先准备完整的新目录，再切换当前版本记录。旧版本目录暂时保留。导入成功只说明包通过预检，具体应用依赖的框架和系统服务仍需逐项验证。
 
-客体通过 `/App/` 只读访问包内文件，通过 `/Data/` 或相对路径访问按包标识区分的可写目录。支持基本的 open、read、write、lseek、close、pread、stat64、lstat64 和 fstat64。getdirentries64 分批返回 Darwin 格式的目录项，支持 UTF-8 名称、目录定位和结束标志。文件标识、大小和时间取自 Windows，权限按挂载方式与只读标志折算。当前导入工具直接启动桌面 x64 宿主，仅用于可信开发包，不提供系统级安全隔离。
+客体通过 `/App/` 只读访问包内文件，通过 `/Data/` 或相对路径访问按包标识区分的可写目录。支持基本的 open、read、write、lseek、close、pread、stat64、lstat64 和 fstat64。getdirentries64 分批返回 Darwin 格式的目录项，支持 UTF-8 名称、目录定位和结束标志。文件标识、大小和时间取自 Windows，access 和 faccessat 按客体所属用户、挂载方式和文件权限检查访问。当前导入工具直接启动桌面 x64 宿主，仅用于可信开发包，不提供系统级安全隔离。
 
 客体可用 MAP_PRIVATE 读取按页对齐的文件区间，以 MAP_FIXED 替换自己预留的动态映射。文件内容在映射时复制，只有最后一页允许不足一页，写入私有页不改原文件。x64 翻译后端允许从只读应用包和系统目录映射可执行代码。暂不支持共享写回和原生后端动态加载代码。
 

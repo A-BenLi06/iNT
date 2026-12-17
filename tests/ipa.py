@@ -202,10 +202,16 @@ class Installation(unittest.TestCase):
 
 if __name__ == "__main__":
     package(BUILD / "counter.ipa")
-    with zipfile.ZipFile(BUILD / "system.ipa", "w", zipfile.ZIP_DEFLATED) as archive:
-        folder = "Payload/Runtime.app/"
-        info = dict(CFBundleExecutable="Runtime", CFBundleIdentifier="org.iuwp.runtime",
-                    CFBundleDisplayName="Objective-C", CFBundleVersion="1")
-        archive.writestr(folder + "Info.plist", plistlib.dumps(info, fmt=plistlib.FMT_BINARY))
-        archive.write(BUILD / "system", folder + "Runtime")
+    for sample, name, identifier, title in (
+        ("system", "Runtime", "org.iuwp.runtime", "Objective-C"),
+        ("uikit", "UIKitProbe", "org.iuwp.uikit", "UIKit"),
+    ):
+        with zipfile.ZipFile(BUILD / f"{sample}.ipa", "w", zipfile.ZIP_DEFLATED) as archive:
+            folder = f"Payload/{name}.app/"
+            info = dict(CFBundleExecutable=name, CFBundleIdentifier=identifier, CFBundleName=name,
+                        CFBundleDisplayName=title, CFBundleVersion="1", CFBundlePackageType="APPL",
+                        CFBundleShortVersionString="1.0", LSRequiresIPhoneOS=True, UIDeviceFamily=[1, 2],
+                        MinimumOSVersion="17.0")
+            archive.writestr(folder + "Info.plist", plistlib.dumps(info, fmt=plistlib.FMT_BINARY))
+            archive.write(BUILD / sample, folder + name)
     unittest.main(verbosity=2)

@@ -29,6 +29,8 @@ struct Mounts {
     std::filesystem::path cache;
     std::string cacheName, executableName;
     Display display;
+    uint64_t instructionLimit = 0;
+    uint32_t timeoutMs = 0;
 
     static uint32_t resolve(const std::filesystem::path& base, std::string_view path, std::wstring& host) {
         using namespace idroid::darwin;

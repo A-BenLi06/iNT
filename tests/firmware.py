@@ -80,6 +80,19 @@ class Firmware(unittest.TestCase):
             self.assertEqual((p.returncode, p.stdout, p.stderr),
                              (0, "IUWPProbe 42 /Data 你好\n".encode(), b""))
 
+    def test_installed_bundle(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            ipa = folder / "bundle.ipa"
+            cli = [sys.executable, ROOT / "tools/ipa.py", "--library", folder / "apps"]
+            for identifier in ("org.iuwp.first", "org.iuwp.second"):
+                with self.subTest(identifier=identifier):
+                    package(ipa, identifier, image=(BUILD / "bundle").read_bytes())
+                    subprocess.run([*cli, "install", ipa], capture_output=True, check=True)
+                    p = subprocess.run([*cli, "run", "--sysroot", SYSROOT, identifier],
+                                       capture_output=True, timeout=20)
+                    self.assertEqual((p.returncode, p.stdout, p.stderr), (0, f"{identifier}\n/App\n".encode(), b""))
+
     def test_installed_ipa(self):
         with tempfile.TemporaryDirectory() as tmp:
             folder = Path(tmp)

@@ -217,3 +217,9 @@ UIKit 的多线程初始化暴露出同一地址的两个 unfair lock 等待者�
 补齐 CoreFoundation 运行循环实际调用的端口集和 Mach 定时器。参考 iDroid 与 XNU 让端口可加入不同模式的集合，消息仍由成员端口保管，接收和事件投递带回真实端口名。定时器到期经普通端口队列唤醒接收方。统一 Mach 时基转换，覆盖取消、重新设定及销毁。
 
 getdirentries64 从 Windows 目录句柄按批读取并转换成 Darwin 目录项，保留目录定位、UTF-8 文件名和结束标志。IPA 测试验证小缓冲区重读、文件标识和挂载点父目录处理。16 项运行时、9 项 IPA、22 项缓存与目录、8 项固件、17 项 AppContainer 测试全部通过。MSVC 构建 UWP 0.1.0.4 成功，没有替换已安装应用。UIKit 继续到 BackBoardServices 查询主应用包标识。
+
+## 2026-12-17 19:11:02 UTC+08:00
+
+通过原版 Foundation 独立复现 NSBundle.mainBundle 为空。应用包清单已被读取，真正失败的是之后对 /App 的 access(R_OK) 调用。参考 iDroid 的 guest access，按只读挂载、文件模式和客体用户实现 access 与 faccessat。固件测试分别导入两个标识不同的 IPA，原版 NSBundle 各自读出正确标识及 /App 路径。
+
+新增 uikit.ipa 和运行参数转发，x64 命令行可单次显式配置时限和指令数，默认限制保持不变。README 中的导入和诊断命令实测可复现 UIKit 启动，在获取队列端口容量时中断。完整回归通过，含 17 项运行时、9 项 IPA、22 项缓存与目录、9 项固件和 17 项 AppContainer。

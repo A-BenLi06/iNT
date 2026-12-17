@@ -384,7 +384,9 @@ public:
         check(uc_hook_add(uc, &budget, UC_HOOK_BLOCK, reinterpret_cast<void*>(countBlock), this, 1, 0));
         initial.save(uc);
         for (size_t index = 1; index < contexts.size(); ++index) idle.push_back(index);
-        auto deadline = steady_clock::now() + seconds(system ? 15 : 5);
+        auto duration = paths.timeoutMs ? milliseconds(paths.timeoutMs) : seconds(system ? 15 : 5);
+        auto deadline = steady_clock::now() + duration;
+        if (paths.instructionLimit) remainingInstructions = paths.instructionLimit;
         for (size_t i = 0; i <= image.initializers.size(); ++i) {
             set(UC_ARM64_REG_SP, process.sp);
             if (!image.viaDyld) {
@@ -395,7 +397,7 @@ public:
                 set(UC_ARM64_REG_X3, process.apple);
             }
             auto pc = i == image.initializers.size() ? image.entry : image.initializers[i];
-            if (!system) remainingInstructions = 10'000'000;
+            if (!system && !paths.instructionLimit) remainingInstructions = 10'000'000;
             while (true) {
                 auto remaining = duration_cast<microseconds>(deadline - steady_clock::now()).count();
                 if (remaining <= 0) throw std::runtime_error("guest exceeded execution budget");

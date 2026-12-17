@@ -11,6 +11,12 @@ static long close_file(int fd) { return call(6, fd, 0, 0, 0, 0, 0); }
 int main(int argc, char **argv, char **envp) {
     if (argc < 1 || argv[0][0] != '/' || !envp[0] || envp[0][0] != 'H') return 1;
     if (open_file("/App/title.txt", 1) != -30) return 2;
+    if (call(33, (word)"/App", 5, 0, 0, 0, 0) || call(33, (word)"/App/title.txt", 4, 0, 0, 0, 0) ||
+        call(33, (word)"/App/title.txt", 2, 0, 0, 0, 0) != -30 ||
+        call(33, (word)"/App/title.txt", 1, 0, 0, 0, 0) != -13 ||
+        call(33, (word)"/App/missing", 0, 0, 0, 0, 0) != -2) return 15;
+    if (call(466, -2, (word)"Documents", 7, 0x10, 0, 0) ||
+        call(466, -1, (word)"Documents", 0, 0, 0, 0) != -9) return 16;
     if (open_file("../outside", 0x201) != -13) return 3;
     if (open_file("/Data/Documents/../../outside", 0x201) != -13) return 4;
     if (open_file("C:\\outside", 0x201) != -13) return 5;

@@ -226,6 +226,24 @@ class Process {
         return {0};
     }
 
+    Result accessFile(uint64_t address, uint32_t mode, int32_t dir = idroid::darwin::AT_FDCWD_) {
+        using namespace idroid::darwin;
+        if (mode & ~7u) return {EINVAL_, true};
+        auto file = openFile(address, 0, true, dir);
+        if (file.error) return file;
+        stat64_ info{};
+        auto result = files.stat(file.value, info);
+        bool sealed = files.readOnlyMount(file.value);
+        bool owner = !sealed && !files.device(file.value);
+        files.close(file.value);
+        if (result.error) return result;
+        if ((mode & 2) && sealed) return {EROFS_, true};
+        // Match statFile's virtual ownership. The guest does not change
+        // credentials, so real and effective IDs select the same bits.
+        auto permission = uint32_t(info.mode) >> (owner ? 6 : 0);
+        return (mode & ~permission) ? Result{EACCES_, true} : Result{0};
+    }
+
     Result transfer(uint64_t fd, uint64_t addr, uint64_t length, bool writing,
                     const uint64_t* offset = nullptr) {
         using namespace idroid::darwin;
@@ -749,6 +767,10 @@ public:
             status = int(a[0] & 255);
             return {0};
         case B_open: case B_open_nocancel: return openFile(a[0], uint32_t(a[1]));
+        case B_access: return accessFile(a[0], uint32_t(a[1]));
+        case B_faccessat:
+            if (a[3] & ~uint64_t(AT_EACCESS_ | AT_SYMLINK_NOFOLLOW_)) return {EINVAL_, true};
+            return accessFile(a[1], uint32_t(a[2]), int32_t(a[0]));
         case B_openat: case B_openat_nocancel: return openFile(a[1], uint32_t(a[2]), false, int32_t(a[0]));
         case B_fstatat64: return statFile(a[1], a[2], true, int32_t(a[0]));
         case B_getdirentries64: {

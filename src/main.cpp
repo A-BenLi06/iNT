@@ -6,6 +6,7 @@
 #include <fstream>
 #include <string>
 #include <cwchar>
+#include <cerrno>
 #ifdef _WIN32
 #include <fcntl.h>
 #include <io.h>
@@ -30,10 +31,32 @@ int wmain(int argc, wchar_t** argv) {
     int first = 1;
     bool trace = false;
     iuwp::Display display;
+    uint64_t instructions = 0;
+    uint32_t timeout = 0;
     const wchar_t *dyld = nullptr, *home = nullptr, *cache = nullptr, *sysroot = nullptr;
     while (first < argc) {
         auto arg = std::wstring_view(argv[first]);
         if (arg == L"--trace") { trace = true; ++first; continue; }
+        if (arg == L"--timeout-ms" || arg == L"--instruction-limit") {
+#if defined(_M_ARM64) || defined(__aarch64__)
+            std::fprintf(stderr, "execution limits require the x64 backend\n");
+            return 125;
+#else
+            wchar_t* end = nullptr;
+            auto input = first + 1 < argc ? argv[first + 1] : L"";
+            errno = 0;
+            auto value = std::wcstoull(input, &end, 10);
+            if (!value || errno || *input < L'0' || *input > L'9' || *end ||
+                (arg == L"--timeout-ms" && value > UINT32_MAX)) {
+                std::fprintf(stderr, "invalid execution limit\n");
+                return 125;
+            }
+            if (arg == L"--timeout-ms") timeout = uint32_t(value);
+            else instructions = value;
+            first += 2;
+            continue;
+#endif
+        }
         if (arg == L"--display" && first + 1 < argc) {
             wchar_t* end = nullptr;
             display.width = std::wcstof(argv[first + 1], &end);
@@ -54,7 +77,7 @@ int wmain(int argc, wchar_t** argv) {
         else cache = argv[first++];
     }
     if (argc <= first) {
-        std::fprintf(stderr, "usage: iuwp [--trace] [--display WIDTHxHEIGHT[@SCALE]] [--sysroot <dir>] [--dyld <MH_DYLINKER>] [--cache <dyld_shared_cache>] [--home <dir>] <ARM64 Mach-O> [args...]\n");
+        std::fprintf(stderr, "usage: iuwp [--trace] [--timeout-ms N] [--instruction-limit N] [--display WIDTHxHEIGHT[@SCALE]] [--sysroot <dir>] [--dyld <MH_DYLINKER>] [--cache <dyld_shared_cache>] [--home <dir>] <ARM64 Mach-O> [args...]\n");
         return 125;
     }
     try {
@@ -69,6 +92,8 @@ int wmain(int argc, wchar_t** argv) {
         image.trace = trace;
         iuwp::Mounts paths;
         paths.display = display;
+        paths.instructionLimit = instructions;
+        paths.timeoutMs = timeout;
         if (dyld) paths.interpreter = dyld;
         if (cache) {
             paths.cache = cache;
