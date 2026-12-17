@@ -45,16 +45,13 @@ def build_scene_probe(folder, sample):
 
 
 class Firmware(unittest.TestCase):
-    def assert_probe(self, result, probe, warning=b""):
-        # NSLog reaches stderr via writev. Both diagnostics also occur on
-        # the original bridge. Still fail on any other output or nonzero exit.
+    def assert_probe(self, result, probe, *warnings):
+        # NSLog reaches stderr via writev. Accept only complete, known
+        # diagnostics for this probe. Fail on other output or nonzero exit.
         self.assertEqual(result.returncode, 0, result.stderr[-1000:])
-        if not warning:
-            self.assertEqual(result.stderr, b"")
-            return
         prefix = rb"\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\.\d+ " + probe + rb"\[\d+:\d+\] "
         for line in result.stderr.splitlines():
-            self.assertIsNotNone(re.fullmatch(prefix + re.escape(warning), line), line)
+            self.assertTrue(any(re.fullmatch(prefix + re.escape(w), line) for w in warnings if w), line)
 
     def test_unmodified_taplamp(self):
         ipa = BUILD / "TapLamp.ipa"
@@ -112,9 +109,16 @@ class Firmware(unittest.TestCase):
                                 install.stdout.strip().decode("ascii")], capture_output=True, timeout=190)
             # The minimal system directory has no predictive typing lexicon.
             reason = b"Could not determine the location of the base unigrams file, or one was not provided."
-            self.assert_probe(p, b"EditProbe",
-                              b"Lexicon creation for en_US failed: Error Domain=com.apple.Lexicon.ErrorDomain "
-                              b'Code=0 "' + reason + b'" UserInfo={NSLocalizedDescription=' + reason + b"}")
+            warnings = [b"Lexicon creation for en_US failed: Error Domain=com.apple.Lexicon.ErrorDomain "
+                        b'Code=0 "' + reason + b'" UserInfo={NSLocalizedDescription=' + reason + b"}"]
+            if "--tap" in then and "cut" in then:
+                # The delayed UIKit save can run after focus changes. This
+                # guest has no pasteboard daemon. Assert the cut and restored
+                # text separately using the edit delegate's actual callbacks.
+                warnings.append(b"Could not save pasteboard named com.apple.UIKit.pboard.general. "
+                                b'Error: Error Domain=PBErrorDomain Code=7 "Cannot connect to pasteboard server." '
+                                b"UserInfo={NSLocalizedDescription=Cannot connect to pasteboard server.}")
+            self.assert_probe(p, b"EditProbe", *warnings)
             self.assertIn(b"focus field=destination start=0 length=0 textLength=0", p.stdout)
             self.assertIn(b"field=destination firstResponder=1 keyWindow=1", p.stdout)
             with Image.open(frame) as image:
