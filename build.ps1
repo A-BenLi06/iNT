@@ -8,6 +8,24 @@ try {
         $Arm64 = $true
     }
     function Invoke-BuildTool($program) {
+        # On Windows the previous linker output can briefly be delete-pending.
+        # Retry only that write failure. Never repeat a test or a package install.
+        if ($program -eq $zig -or $args[0] -eq 'tests/ld64.py') {
+            for ($attempt = 0; $attempt -le 2; $attempt++) {
+                $messages = & $program @args 2>&1
+                $code = $LASTEXITCODE
+                if ($code -eq 0) {
+                    $messages
+                    return
+                }
+                if ($attempt -eq 2 -or !($messages -match '^(?:rust-lld|lld-link): error: failed to write output .+: permission denied$')) {
+                    $messages
+                    throw "$program exited with $code"
+                }
+                Write-Warning "Linker output temporarily inaccessible. Retrying in 500 ms."
+                Start-Sleep -Milliseconds 500
+            }
+        }
         & $program @args
         if ($LASTEXITCODE -ne 0) { throw "$program exited with $LASTEXITCODE" }
     }

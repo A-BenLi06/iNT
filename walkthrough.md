@@ -666,3 +666,11 @@ Windows x64 配 iOS 27.3 的 16 组网络测试全部通过。原版 URLSession 
 新增 tests/tls.py，复用 ioswine 的 https_fixture.py。用临时测试根和叶证书验证宿主受信任、未知根和错误名称三种情况，不改动系统信任库。iOS 27.3 的原版 URLSession 对 localhost 和 127.0.0.1 都发出 ClientHello，SNI 分别为 localhost 和空，随后收到 -1202，未完成 TLS。另用 NetProbe 的 trust-default、trust-ca 和 trust-wrong-name 离线对照，三种均记录三次未命中的 com.apple.trustd 查找和 -26276。尚缺信任评估服务，不能据拒绝结果认定证书判断正确。
 
 ./build.ps1 -Test -Arm64 -Library 成功，生成 x64 和 ARM64 桌面应用库。无固件 Python 测试通过 113 项，隔离窗口站不可用导致 Win32 系统剪贴板测试跳过，内存和快捷键测试通过。带固件的 19 组网络、2 组 TLS、42 项固件回归、框架及持久化等 7 项、最小化还原关窗、Aidoku v0.9-4 全新安装切换标签及重启保留设置均通过。增加 TLS 分支后重新编译 URLSession 客体，并复测网络、安装后请求及证书拒绝。WSM 通过 2 项 Rust 和 13 项 Mach-O 双后端对照。重新打包 33 个文件并校验许可、CRC、二进制哈希，解压后在 x64 离线运行 10 项执行检查和 11 组网络测试通过。Windows ARM64 仅交叉编译及 PE 检查。
+
+## 2026-12-18 05:56:15 UTC+08:00
+
+### 限制 Windows 链接输出失败的重试范围
+
+桌面构建先后在 rust-lld 写 build/frontboard 和 lld-link 写 build/pointer.exe 时收到 Permission denied。目标文件当时消失，两条命令独立重跑都成功。只在 Zig 或 tests/ld64.py 报出这两种明确的链接器输出写入错误时等待 500 毫秒后重试，最多两次。包管理和测试程序不参与重试。
+
+用临时脚本向实际的 Invoke-BuildTool 注入四组退出状态和标准错误，验证首次失败后成功、连续两次失败后成功、持续失败第三次停止和未定义符号立即失败。
