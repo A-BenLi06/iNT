@@ -486,6 +486,17 @@ class Firmware(unittest.TestCase):
                                  rb".*?psynch_mutexdrop\[302\] \1 [^\n]* -> 0\n"
                                  rb".*?resumed thread=\2 -> 103(?:\n|$)")
 
+    def test_pthread_condition(self):
+        p = subprocess.run([HOST, "--sysroot", SYSROOT, "--trace", BUILD / "condition"],
+                           capture_output=True, timeout=20)
+        self.assertEqual((p.returncode, p.stdout), (0, b"condition ok\n"), p.stderr[-1024:])
+        blocked = [line for line in p.stderr.splitlines()
+                   if b"psynch_cvwait[305]" in line and b" -> waiting thread=" in line]
+        self.assertEqual(len({line.split(b"thread=")[1] for line in blocked}), 4)
+        self.assertIn(b"psynch_cvsignal[304]", p.stderr)
+        self.assertIn(b"psynch_cvbroad[303]", p.stderr)
+        self.assertIn(b"resumed thread=1 -> errno 3c", p.stderr)
+
     def test_dispatch_after(self):
         p = subprocess.run([HOST, "--sysroot", SYSROOT, BUILD / "after"],
                            capture_output=True, timeout=20)

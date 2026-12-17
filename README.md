@@ -220,6 +220,8 @@ $symbols = Get-Content ./tools/firmware/uikit.paths | Where-Object { $_ -like '*
 
 可通过 `.venv/Scripts/python.exe tests/firmware.py .cache/sysroot Firmware.test_firstfit_mutex` 验证真实锁竞争。主线程持锁，把任务提交给 libdispatch 工作线程。工作线程等到主线程解锁后更新共享值，通过 Mach 信号量通知主线程。回归测试还覆盖互斥锁的提前唤醒与公平排队、信号量的超时与销毁，以及工作循环按等待线程端口唤醒。
 
+`Firmware.test_pthread_condition` 使用真实 libpthread 和三个工作线程，验证私有条件变量的单次唤醒、广播、超时及重新加锁。等待中的客体线程会让出虚拟 CPU。暂不支持进程间共享的条件变量。
+
 第四个程序用 `dispatch_after_f` 安排半秒后的回调。主线程通过 ulock 等待，工作线程确认到达截止时间后唤醒主线程，预期输出 `after ok`。工作队列定时器可使用相对间隔、日历时间和 Mach 时钟。当前实现没有模拟设备休眠或节能合并策略。
 
 第五个程序在原版 CoreFoundation 主运行循环中注册 250 毫秒的一次性定时器。测试验证回调在主循环内按期触发一次，调用 `CFRunLoopStop` 后循环返回停止状态，预期输出 `runloop ok`。

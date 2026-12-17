@@ -438,3 +438,7 @@ Windows 10 x64 实测从 build/EditProbe.lnk 启动，Windows 拼音输入“你
 ## 2026-12-18 00:55:18 UTC+08:00
 
 实测 Aidoku 切换标签会触发 JavaScriptCore 申请 128 MiB，此时进程已持有大量框架数据。仅对由真实 dyld 和共享缓存启动的应用把私有页合计预算设为 1 GiB，保持单次 256 MiB 上限及普通样例原预算，使 commpage、hw.memsize 与 host_info 同步。新增系统用例验证两个 128 MiB 区域同时可读写、互相隔离且能独立释放，超限请求仍被拒绝。Windows x64 上实测 arenas 通过，实际应用的 mmap 也已成功。
+
+## 2026-12-18 00:59:06 UTC+08:00
+
+Aidoku 初始化 JavaScriptCore 后在 psynch_cvwait 上反复收到 ENOSYS。参考 iDroid 的等待前检查和 Apple libpthread 的票号队列，在进程内调度器中实现私有条件变量等待、定向通知、广播与超时。复用已有互斥量移交和恢复路径，让 libpthread 自己完成计数和重新持锁。新样例使用三个真实 libdispatch 工作者验证单唤醒、广播、20 毫秒超时与重新持锁。x64 下初版连续 10 次通过，细化票号顺序后再跑 Firmware.test_pthread_condition 与 test_firstfit_mutex 均通过。真实应用仍有独立的 Core Data 启动故障。

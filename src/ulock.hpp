@@ -23,6 +23,13 @@ class Ulocks {
         Time expires;
     };
     std::list<Wait> waits;
+    struct ConditionWait {
+        size_t thread;
+        uint64_t address;
+        uint32_t port, generation;
+        Time expires;
+    };
+    std::list<ConditionWait> conditions;
     struct Mutex {
         struct Ticket { size_t thread; uint32_t generation; };
         std::vector<Ticket> queue;
@@ -104,9 +111,103 @@ public:
         return {result};
     }
 
+    // Like iDroid's psynch_cvwait, compare U with libpthread's snapshot
+    // before sleeping. A signal advances U before entering the kernel, so a
+    // signal racing ahead of a waiter needs no separate prepost object.
+    // EINTR makes _pthread_psynch_cond_wait settle S and relock the mutex.
+    template<class P>
+    Result condition(P& p, int number, const Args& a) {
+        using namespace idroid::darwin;
+        using namespace idroid::gen;
+        constexpr uint32_t mask = 0xffffff00u;
+        auto address = a[0];
+        if (!address || address > UINT64_MAX - 36 || address % 4) return {EFAULT_, true};
+        if (number == B_psynch_cvclrprepost) return {0};
+        bool wait = number == B_psynch_cvwait;
+        bool broadcast = number == B_psynch_cvbroad;
+        uint32_t flags = uint32_t(a[wait ? 5 : broadcast ? 3 : 7]);
+        if ((flags & 0x30) == 0x10) return {ENOTSUP_, true}; // Process-shared.
+        uint32_t generation = uint32_t(a[1]) & mask;
+        uint32_t settled = uint32_t(a[1] >> 32) & mask;
+        if (int32_t(generation - settled) < 0 || (wait && generation == settled)) return {EINVAL_, true};
+
+        // arm64 pthread_cond_s in libpthread src/types_internal.h and
+        // COND_GETSEQ_ADDR in pthread_cond.c. Misaligned L/S move past U.
+        uint32_t bits, current;
+        if (!p.copyIn(address + 12, &bits, sizeof bits)) return {EFAULT_, true};
+        auto useq = address + (bits & (1u << 29) ? 24 : 32);
+        if (!p.copyIn(useq, &current, sizeof current)) return {EFAULT_, true};
+        expire();
+        if (wait) {
+            constexpr uint64_t billion = 1000000000;
+            auto fraction = a[7] & 0x3fffffffu; // XNU strips timeout flags.
+            if (int64_t(a[6]) < 0 || fraction >= billion) return {EINVAL_, true};
+            auto ns = a[6] > (UINT64_MAX - fraction) / billion ? UINT64_MAX : a[6] * billion + fraction;
+            if (a[3]) {
+                // pthread_mutex_droplock packed the L and U generations.
+                auto result = mutex(p.current, true, {a[3], uint32_t(a[4]), a[4] >> 32, 0, flags});
+                if (result.error) return result;
+            }
+            if (current != uint32_t(a[2])) return {EINTR_, true};
+            conditions.push_back({p.current, address, p.ports.currentThread(), generation, limit(0, ns)});
+            blocking = true;
+            return {0};
+        }
+        auto eligible = [&](const ConditionWait& w) {
+            return w.address == address && int32_t(generation - w.generation) >= 0;
+        };
+        if (!broadcast) {
+            uint32_t target = uint32_t(a[3]);
+            if (target && target != p.ports.currentThread() && std::none_of(p.threads.begin(), p.threads.end(),
+                [&](const auto& t) { return t.port == target; })) return {ESRCH_, true};
+            // libpthread kern_synch.c prefers old U + one ticket. A
+            // waiter can enter the syscall out of order after taking L.
+            uint32_t first = (uint32_t(a[2]) & mask) + 0x100u;
+            if (!target && int32_t(generation - first) < 0) return {EINVAL_, true};
+            auto match = conditions.end();
+            bool older = false;
+            for (auto it = conditions.begin(); it != conditions.end(); ++it) {
+                if (!eligible(*it) || (target && it->port != target)) continue;
+                if (int32_t(it->generation - first) < 0) older = true;
+                else if (match == conditions.end() || int32_t(it->generation - match->generation) < 0)
+                    match = it;
+            }
+            if (match != conditions.end()) {
+                completed.push_back({match->thread, {EINTR_, true}});
+                conditions.erase(match);
+                return {0};
+            }
+            if (!target && !older) return {0};
+            // Only older tickets or a missing target: promote to a
+            // broadcast rather than orphaning the expected waiter. A
+            // directed signal doesn't advance U in userspace, so publish
+            // L as iDroid does. Guest syscalls run serially on this CPU.
+            if (int32_t(generation - current) > 0 && !p.copyOut(useq, &generation, sizeof generation))
+                return {EFAULT_, true};
+        }
+        for (auto it = conditions.begin(); it != conditions.end();) {
+            if (!eligible(*it)) {
+                ++it;
+                continue;
+            }
+            completed.push_back({it->thread, {EINTR_, true}});
+            it = conditions.erase(it);
+        }
+        return {0};
+    }
+
     Time expire() {
         auto now = Clock::now();
         auto next = Time::max();
+        for (auto it = conditions.begin(); it != conditions.end();) {
+            if (it->expires <= now) {
+                completed.push_back({it->thread, {idroid::darwin::ETIMEDOUT_, true}});
+                it = conditions.erase(it);
+            } else {
+                next = std::min(next, it->expires);
+                ++it;
+            }
+        }
         for (auto it = waits.begin(); it != waits.end();) {
             if (it->expires <= now) {
                 completed.push_back({it->thread, failure(it->op, idroid::darwin::ETIMEDOUT_)});
