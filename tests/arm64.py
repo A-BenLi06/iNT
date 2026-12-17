@@ -32,8 +32,15 @@ def check_pe(exe, machine):
     offset, = struct.unpack_from("<I", pe, 0x3c)
     if struct.unpack_from("<4sH", pe, offset) != (b"PE\0\0", machine):
         raise RuntimeError(f"{exe.name} is not a PE for machine {machine:#x}")
-    if machine == 0xAA64 and b"unicorn.dll\0" in pe.lower():
-        raise RuntimeError(f"{exe.name} must be independent of the x64 Unicorn DLL")
+    if b"unicorn.dll\0" in pe.lower():
+        raise RuntimeError(f"{exe.name} must be independent of the Unicorn DLL")
+    if exe == TRANSLATED:
+        # A valid ARM64 PE can still contain the upstream _WIN64 x86 thunk.
+        # Check the callback template even on a cross-compiling x64 host.
+        arm64 = struct.pack("<4I", 0xD503245F, 0x58000061, 0x58000090, 0xD61F0200)
+        x64 = bytes.fromhex("488910488b50084883ec10ff5010")
+        if arm64 not in pe or x64 in pe:
+            raise RuntimeError(f"{exe.name} has an incompatible JIT exception callback")
     print(f"PE checked ({machine:#x}): {exe.name}")
 
 
@@ -53,7 +60,7 @@ def check_guest(exe):
 def package():
     # Use an explicit list. The build tree also contains installed apps,
     # captures and diagnostics that do not belong in a test kit.
-    files = [X64, TRANSLATED, NATIVE, BUILD / "unicorn.dll", Path(__file__).resolve(),
+    files = [X64, TRANSLATED, NATIVE, Path(__file__).resolve(),
              ROOT / "tools/ipa.py", ROOT / "third_party/idroid/scripts/ipa_preflight.py"]
     files.extend(BUILD / guest for guest, _, _ in TRANSLATED_CASES)
     for project in ("idroid", "ioswine", "x86sim"):
@@ -65,7 +72,10 @@ def package():
             for path in files:
                 out.write(path, path.relative_to(ROOT))
             for name in ("COPYING", "COPYING_GLIB", "COPYING.LGPL2"):
-                out.write(ROOT / ".cache/unicorn-src" / name, f"third_party/unicorn/{name}")
+                source = BUILD / "x64" / name
+                if source.read_bytes() != (BUILD / "arm64" / name).read_bytes():
+                    raise RuntimeError(f"Unicorn license mismatch for {name}")
+                out.write(source, f"third_party/unicorn/{name}")
             out.writestr("README.txt", "iUWP desktop checks for Windows x64 / ARM64\r\n"
                          "Extract the whole archive and run python tests/arm64.py from its root.\r\n"
                          "Only Python 3 and its standard library are needed. No Apple firmware is included.\r\n"
@@ -78,8 +88,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--pack", action="store_true", help="build an offline test kit from this checkout")
     args = parser.parse_args()
-    for exe in (X64, BUILD / "unicorn.dll"):
-        check_pe(exe, 0x8664)
+    check_pe(X64, 0x8664)
     for exe in (TRANSLATED, NATIVE):
         check_pe(exe, 0xAA64)
     # Use the launcher's native machine check even under emulated Python.

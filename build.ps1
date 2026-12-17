@@ -15,30 +15,24 @@ try {
     if (-not (Test-Path .venv/Scripts/python.exe)) {
         Invoke-BuildTool uv venv --python 3.13 .venv
     }
-    Invoke-BuildTool uv pip install --python .venv/Scripts/python.exe ziglang==0.14.1 unicorn==2.1.4
+    Invoke-BuildTool uv pip install --python .venv/Scripts/python.exe ziglang==0.14.1
     if ($Test -or $Sysroot -or $Library) {
         Invoke-BuildTool uv pip install --python .venv/Scripts/python.exe Pillow==13.0.0
     }
     $packages = '.venv/Lib/site-packages'
     $zig = "$packages/ziglang/zig.exe"
-    $unicorn = "$packages/unicorn"
     New-Item -ItemType Directory -Force build | Out-Null
 
-    # The wheel ships an MSVC static archive. Generate a MinGW import library for its DLL.
-    # A running guest keeps the DLL open. Only replace it if the wheel changed.
-    $runtimeDll = "$unicorn/lib/unicorn.dll"
-    if (!(Test-Path -LiteralPath build/unicorn.dll -PathType Leaf) -or
-        (Get-FileHash -LiteralPath $runtimeDll).Hash -ne (Get-FileHash -LiteralPath build/unicorn.dll).Hash) {
-        Copy-Item -LiteralPath $runtimeDll -Destination build/
-    }
-    Invoke-BuildTool $zig dlltool -m i386:x86-64 -d src/unicorn.def -l build/unicorn.lib
     $desktop = @('-std=c++20', '-O2', '-Wall', '-Wextra', '-municode', '-Ithird_party/idroid',
                  'src/main.cpp', 'src/desktop.cpp', '-luser32', '-lgdi32', '-lbcrypt', '-lntdll', '-lole32', '-luuid')
-    Invoke-BuildTool $zig c++ -target x86_64-windows-gnu @desktop "-I$unicorn/include" src/unicorn.cpp build/unicorn.lib -o build/iuwp.exe
+    function Build-TranslatedHost($architecture, $target, $exe) {
+        ./tools/build-unicorn.ps1 -ZigPath $zig -Architecture $architecture
+        Invoke-BuildTool $zig c++ -target $target @desktop "-Ibuild/$architecture/include" src/unicorn.cpp "build/$architecture/unicorn.a" -lws2_32 -lwinmm -o $exe
+    }
+    Build-TranslatedHost x64 x86_64-windows-gnu build/iuwp.exe
     if ($Arm64) {
         Invoke-BuildTool $zig c++ -target aarch64-windows-gnu @desktop -DIUWP_NATIVE_BACKEND src/native.cpp -o build/iuwp-native-arm64.exe
-        ./tools/build-unicorn-arm64.ps1 -ZigPath $zig
-        Invoke-BuildTool $zig c++ -target aarch64-windows-gnu @desktop "-I$unicorn/include" src/unicorn.cpp build/arm64/unicorn.a -lws2_32 -lwinmm -o build/iuwp-arm64.exe
+        Build-TranslatedHost arm64 aarch64-windows-gnu build/iuwp-arm64.exe
     }
     foreach ($source in Get-ChildItem tests/guest/*.c) {
         $name = $source.BaseName

@@ -1,0 +1,31 @@
+diff --git a/qemu/accel/tcg/translate-all.c b/qemu/accel/tcg/translate-all.c
+--- a/qemu/accel/tcg/translate-all.c
++++ b/qemu/accel/tcg/translate-all.c
+@@ -926,3 +926,18 @@ static inline void *alloc_code_gen_buffer(struct uc_struct *uc)
+     }
+     uc->seh_closure = closure;
++#ifdef __aarch64__
++    // Windows passes the exception in x0. Supply the per-engine context in
++    // x1 and tail-call the upstream handler, preserving the system's LR.
++    extern const uint32_t iuwp_veh_arm64[4];
++    memcpy(closure, iuwp_veh_arm64, sizeof(iuwp_veh_arm64));
++    memcpy(closure + 16, &uc, sizeof(uc));
++    memcpy(closure + 24, &handler, sizeof(handler));
++    DWORD old_protect;
++    if (!VirtualProtect(closure, CLOSURE_SIZE, PAGE_EXECUTE_READ, &old_protect) ||
++        !FlushInstructionCache(GetCurrentProcess(), closure, 32)) {
++        VirtualFree(closure, 0, MEM_RELEASE);
++        uc->seh_closure = NULL;
++        return NULL;
++    }
++#else
+     data = closure + CLOSURE_SIZE /2;
+@@ -987,6 +1002,7 @@ static inline void *alloc_code_gen_buffer(struct uc_struct *uc)
+     memcpy(data + 0x8,  (void*)&uc, 4);
+     memcpy(data + 0xC, (void*)&handler, 4);
+ #endif
+-
++#endif
++
+     uc->seh_handle = AddVectoredExceptionHandler(0, (PVECTORED_EXCEPTION_HANDLER)closure);
+     if (!uc->seh_handle) {

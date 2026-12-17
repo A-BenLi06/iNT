@@ -6,7 +6,7 @@
 
 ## 用真实 IPA 验证书库、设置和阅读
 
-Windows 10 x64 上已使用 iOS 27.3（24C69）和 [Aidoku v0.9-4](https://github.com/Aidoku/Aidoku/releases/tag/v0.9-4) 验证全新安装、重启后保留设置、添加本地书源、打开 CBZ、滑动翻页和重启续读。自动测试通过 UIKit 投递手势并抓帧。独立的 Win32 窗口也已收到首帧并正常关闭。本机单独运行时约需 56 秒才有第一帧。联网书源、同步和后台运行尚未验证。
+Windows 10 x64 上已使用 iOS 27.3（24C69）和 [Aidoku v0.9-4](https://github.com/Aidoku/Aidoku/releases/tag/v0.9-4) 验证全新安装、重启后保留设置、添加本地书源、打开 CBZ、滑动翻页和重启续读。自动测试通过 UIKit 投递手势并抓帧。独立的 Win32 窗口也已收到首帧并正常关闭。使用静态链接的翻译引擎，本机两次全新安装后从启动宿主到写出首帧约需 40–42 秒（390×844，无窗口）。联网书源、同步和后台运行尚未验证。
 
 先按下文准备本地系统目录，提取 `tools/firmware/uikit.paths` 列出的字体、CoreGlyphs 和其他显示资源。运行 `./build.ps1 -Test -Library` 后，可以将自行取得的 IPA 导入桌面应用库，或在 PowerShell 7 中运行以下命令。文件名按本地路径替换。
 
@@ -46,7 +46,7 @@ Aidoku 默认关闭点按翻页。要在窗口里用鼠标点按翻页，可将�
 
 ## 从桌面应用库打开 IPA
 
-在 Windows 上准备 PowerShell 7、uv、.NET 10 SDK 和下文的 iOS 系统目录。桌面宿主没有系统级沙箱，请只导入来源可信的未加密开发包。
+在 Windows 上准备 PowerShell 7、Git、uv、.NET 10 SDK 和下文的 iOS 系统目录。桌面宿主没有系统级沙箱，请只导入来源可信的未加密开发包。
 
 ```powershell
 ./build.ps1 -Library -Arm64
@@ -69,7 +69,7 @@ ARM64 机器使用 `build/Library-arm64/iUWP.Library.exe`。只构建 x64 时可
 
 在 Windows 10 x64 上已用 [ioswine 的 TapLamp](third_party/ioswine/TapLamp/README.md) 验证。运行原始应用入口、场景委托与按钮回调。打开蓝底白字的 OFF 画面后，点击窗口中央，按钮切换到黄底黑字的 ON 状态，再次点击恢复。
 
-需要 PowerShell 7、uv 和下文的本地 iOS 系统目录，包括 SFUI 字体和 CoreUI 颜色资源。先构建一次，安装后只需重复运行最后一行。
+需要 PowerShell 7、Git、uv 和下文的本地 iOS 系统目录，包括 SFUI 字体和 CoreUI 颜色资源。先构建一次，安装后只需重复运行最后一行。
 
 ```powershell
 ./build.ps1 -Test -Sysroot .cache/sysroot
@@ -154,7 +154,7 @@ Start-Process ./build/ControlProbe.lnk
 
 ## 运行内置显示接口的桌面样例
 
-在 Windows 10 x64 上使用 PowerShell 7 和 uv。无需注册应用包、开启开发者模式或为每个应用复制系统目录。仅运行可信的未加密开发应用，桌面宿主没有提供系统级安全隔离。
+在 Windows 10 x64 上使用 PowerShell 7、Git 和 uv。无需注册应用包、开启开发者模式或为每个应用复制系统目录。仅运行可信的未加密开发应用，桌面宿主没有提供系统级安全隔离。
 
 先按下文准备一次 iOS 系统目录，再执行以下命令。没有系统目录时，可先试用下文的命令行示例和计数器 IPA。
 
@@ -200,7 +200,9 @@ Start-Process ./build/ControlProbe.lnk
 
 ## 运行开发原型
 
-已在 Windows x64 通过 Unicorn 执行自编译的 ARM64 iOS Mach-O。需要 PowerShell 7 和 uv。首次构建自动在项目虚拟环境中安装 Zig 与 Unicorn。测试优先使用 PATH 中的 ld64.lld。找不到时从 Rust 1.87.0 官方 Windows x64 归档获取 LLVM 链接器，验证 SHA-256 后仅提取 rust-lld.exe 到 .cache。
+已在 Windows x64 通过 Unicorn 执行自编译的 ARM64 iOS Mach-O。构建需要 PowerShell 7、Git 和 uv。首次构建自动在项目虚拟环境中安装 Zig，从 [Unicorn 2.1.4 固定提交](https://github.com/unicorn-engine/unicorn/tree/8028ec436f2d9376525352dd38ed9ed6b9f6be10) 提取头文件和许可证，只编译 ARM64 客体所需的代码。x64 和 ARM64 桌面宿主均静态链接该引擎，无需安装 Python 的 Unicorn 包或复制 DLL。后续构建按架构、工具版本、脚本和产物哈希复用缓存。
+
+测试优先使用 PATH 中的 ld64.lld。找不到时从 Rust 1.87.0 官方 Windows x64 归档获取 LLVM 链接器，验证 SHA-256 后仅提取 rust-lld.exe 到 .cache。
 
 ```powershell
 ./build.ps1 -Test
@@ -316,7 +318,7 @@ BackBoard 的 HID 服务使用独立的连接，能接受事件投递管理器�
 
 ### Windows ARM64
 
-在 Windows x64 构建机上执行 `./build.ps1 -Test -Arm64` 可额外交叉编译两个桌面宿主。需要 Git。默认的 `build/iuwp-arm64.exe` 与 x64 共用 Unicorn 翻译后端，支持相同的系统目录和窗口参数。构建脚本从固定的 [Unicorn 2.1.4 源码](https://github.com/unicorn-engine/unicorn/tree/8028ec436f2d9376525352dd38ed9ed6b9f6be10) 提取 AArch64 指令翻译和 Windows 适配代码，静态链接，不依赖 x64 的 DLL。首次构建会较慢，后续按版本、脚本和静态库的哈希复用。
+在 Windows x64 构建机上执行 `./build.ps1 -Test -Arm64` 可额外交叉编译两个桌面宿主。默认的 `build/iuwp-arm64.exe` 与 x64 共用 Unicorn 翻译后端，支持相同的系统目录和窗口参数。上游在 Windows 上为按需分配翻译缓存生成 x86 异常回调。构建 ARM64 版时，[补丁](tools/unicorn/veh-arm64.patch)改用 [ARM64 指令](tools/unicorn/veh-arm64.S)传递引擎指针，保留上游的内存分配与释放逻辑。离线检查会核对回调指令，完整执行仍需真机验证。
 
 ### 双架构离线验证
 
@@ -335,7 +337,7 @@ BackBoard 的 HID 服务使用独立的连接，能接受事件投递管理器�
 
 可用 `run --host build/iuwp-native-arm64.exe` 选择实验性的同架构执行方式。该后端不支持 dyld、共享缓存或 ARM64e，只能在客体调用系统接口时处理关闭请求。原生后端参考 [Megler 的 ARM64 异常分派](https://github.com/Computershik73/megler-w10m/blob/ad2bdf224ae2675acd364f791052a5f4926804bd/core/src/arm64/mg_patch_arm64.c)，仅用于本项目以 `-mno-red-zone` 构建的可信测试客体，共用宿主地址空间，不具备隔离或指令限额。
 
-加载器和客体 ABI 复用 [iDroid 源码及测试](third_party/idroid/README.md)。x64 原型使用 [Unicorn](https://github.com/unicorn-engine/unicorn/tree/2.1.4) 的动态翻译引擎，构建时从 Python 包取用 DLL，仓库不提交二进制文件。
+加载器和客体 ABI 复用 [iDroid 源码及测试](third_party/idroid/README.md)。两种架构的动态翻译引擎由[同一脚本](tools/build-unicorn.ps1)构建，仓库不提交二进制文件。
 
 `./build/iuwp.exe ./build/environment` 验证两张客体只读通信页、24 MHz Mach 时基、gettimeofday 和主线程本地存储。成功退出码为 0。x64 后端可用 TPIDRRO_EL0 读取当前客体线程指针，原生 Windows ARM64 后端暂未提供这项能力。
 
