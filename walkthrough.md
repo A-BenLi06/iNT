@@ -474,3 +474,9 @@ Aidoku 初始化 JavaScriptCore 后在 psynch_cvwait 上反复收到 ENOSYS。�
 在 Windows x64 上用 iOS 27.3 的原版 Foundation 定位偏好设置无法落盘的问题。带系统根和应用目录时为客体提供内存只读的 mobile 账户（含 /private/etc 别名），使 libc 将 501 的主目录解析为 /Data。沿用 iDroid 的声明和 sandbox_check 参数布局，查询仅覆盖本进程的 dup 及已有文件读写权限，按现有虚拟挂载和文件元数据判定。实现 dup 的共享位置、独立关闭标志、标准输出目标、GUARD_DUP 和最后一个副本关闭时释放 OFD 锁。O_EVTONLY 以元数据权限打开文件或目录，不能借此改写或读取内容。
 
 独立 x64 宿主已通过真实 libSystem 账户查询及 duplicate、guarded、eventonly、filepolicy。新增 tests/defaults.py 用相同的 Mach-O 打包两个 ID，启动 11 次验证中文与 emoji、更新、删除和相互隔离。实测 Foundation 会合并已有域的更新，即使 synchronize 成功也可能延写；客体事件循环在有限时间内用 NSDictionary 检查实际文件，重启后再用标准 NSUserDefaults 读回，完整测试 37 秒通过。未改固件，不读取 Windows 账户。
+
+## 2026-12-18 01:47:16 UTC+08:00
+
+对照 Aidoku v0.9-4 的 LocalFileManager.startFileSystemListener 及实际注册参数，在 iDroid 衍生工作队列内支持目录 EVFILT_VNODE 的 NOTE_WRITE、NOTE_RENAME 和 NOTE_DELETE。复用已打开的元数据句柄，每 50 毫秒检查时间、名称和删除状态。EV_DISPATCH 禁用后重新启用时重新采样，关闭时先解绑，防止 fd 复用串事件。普通文件及其他掩码仍不支持，短时往返变化可能合并。
+
+x64 下 ARM64 客体直接注册同样的 0x3a5/0x23 组合，验证同级路径静默、创建、停发、重新启用、目录重命名、注销及 EBADF，连续 10 轮通过。另由 Windows 外部创建文件并验证删除等通知，5 轮通过。

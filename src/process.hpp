@@ -1266,7 +1266,9 @@ public:
             bool guarded = number == B_guarded_close_np;
             if (guarded && !copyIn(a[1], &guard, sizeof guard)) return {EFAULT_, true};
             auto valid = files.checkGuard(a[0], false, guarded ? &guard : nullptr);
-            return valid.error ? valid : files.close(a[0], true);
+            if (valid.error) return valid;
+            work.closeDescriptor(a[0]);
+            return files.close(a[0], true);
         }
         case B_lseek: return files.seek(a[0], int64_t(a[1]), a[2]);
         case B_getpid: return {ports.selfPid};

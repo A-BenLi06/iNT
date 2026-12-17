@@ -4,6 +4,7 @@
 #pragma once
 #include "ports.hpp"
 #include "files.hpp"
+#include "vnode.hpp"
 #include "kernel/commpage.h"
 #include <list>
 #include <optional>
@@ -53,6 +54,7 @@ private:
         Time deadline = Time::max();
         Clock::duration interval{};
         std::optional<SyncWait> waiter{};
+        std::optional<DirectoryWatch> watch{};
     };
     struct Worker { uint32_t priority, eventClass; uint64_t loop; };
     std::map<size_t, Worker> running;
@@ -193,7 +195,8 @@ private:
     template<class P>
     uint32_t change(P& p, uint64_t loop, Event e, const SyncWait *continuation) {
         using namespace idroid::darwin;
-        if (e.filter != -10 && e.filter != -8 && e.filter != -17 && e.filter != -7) return ENOTSUP_;
+        if (e.filter != -10 && e.filter != -8 && e.filter != -17 && e.filter != -7 && e.filter != -4)
+            return ENOTSUP_;
         auto it = std::find_if(notes.begin(), notes.end(), [&](const Note& n) {
             return n.loop == loop && n.event.filter == e.filter && n.event.ident == e.ident
                 && !((n.event.flags ^ e.flags) & specific)
@@ -229,6 +232,27 @@ private:
             notes.erase(it);
             return 0;
         }
+        if (e.filter == -4 && (e.flags & add)) { // EVFILT_VNODE
+            if (!p.files.contains(e.ident)) return EBADF_;
+            if (!e.fflags || (e.fflags & ~DirectoryWatch::supported)) return ENOTSUP_;
+            if ((e.flags & vanished) && (e.flags & dispatch2) != dispatch2) return EINVAL_;
+            if (it == notes.end() && notes.size() >= 4096) return ENOMEM_;
+            bool fresh = it == notes.end() || it->watch->gone;
+            bool enabled = !(e.flags & disable) && (fresh || it->enabled || (e.flags & enable));
+            e.flags &= ~(enable | disable | receipt);
+            if (!qos(e.qos)) e.qos = manager;
+            Note note{e, enabled, false, false, loop};
+            note.watch.emplace();
+            if (auto error = note.watch->sample(p.files.vnodeHandle(e.ident), e.fflags, true)) return error;
+            if (!fresh) {
+                it->watch->sample(p.files.vnodeHandle(e.ident), it->event.fflags, false);
+                note.watch->pending |= it->watch->pending & e.fflags;
+            }
+            note.deadline = Clock::now() + DirectoryWatch::interval;
+            if (it == notes.end()) notes.push_back(std::move(note));
+            else *it = std::move(note);
+            return 0;
+        }
         if (e.filter == -7 && (e.flags & add)) { // EVFILT_TIMER
             if (it == notes.end() && notes.size() >= 4096) return ENOMEM_;
             if (e.flags & vanished) return EINVAL_;
@@ -259,6 +283,10 @@ private:
         if (e.flags & disable) n.enabled = false;
         else if (e.flags & enable) n.enabled = true;
         if (n.deleting || e.filter == -7) return 0;
+        if (n.watch) {
+            if (e.flags & enable) n.deadline = Time::min(); // Include changes while disabled.
+            return 0;
+        }
         if (e.filter == -8) {
             if (e.flags & add) {
                 n.event.fflags = e.fflags;
@@ -311,7 +339,15 @@ private:
     // Only one worker can service a given workqueue event bucket at a time.
     // Ordinary requests remain runnable while the callback processes its list.
     template<class P>
-    static bool active(const Note& n, P& p) {
+    static bool active(Note& n, P& p) {
+        if (n.watch && n.enabled && !n.deleting) {
+            auto now = Clock::now();
+            if (n.deadline <= now && !n.watch->gone && !n.watch->deleted) {
+                n.watch->sample(p.files.vnodeHandle(n.event.ident), n.event.fflags, false);
+                n.deadline = now + DirectoryWatch::interval;
+            }
+            return n.watch->pending || n.watch->gone;
+        }
         if (n.event.filter == -17 && n.active) {
             bool owned = false;
             return !inspectQueue(p, n.event, owned) && !owned;
@@ -327,7 +363,7 @@ private:
         });
     }
     template<class P>
-    Bucket readyClass(P& p) const {
+    Bucket readyClass(P& p) {
         Bucket best{};
         for (auto& n : notes) {
             if (!active(n, p)) continue;
@@ -338,10 +374,25 @@ private:
     }
 
 public:
+    void closeDescriptor(uint64_t fd) {
+        for (auto it = notes.begin(); it != notes.end();) {
+            auto& n = *it;
+            if (n.watch && n.event.ident == fd) {
+                if (!(n.event.flags & vanished)) {
+                    it = notes.erase(it);
+                    continue;
+                }
+                n.watch->gone = true;
+            }
+            ++it;
+        }
+    }
+
     Time nextTimer() const {
         auto next = Time::max();
         if (opened) for (auto& n : notes)
-            if (n.enabled && n.event.filter == -7 && n.deadline < next && available(n))
+            if (n.enabled && (n.event.filter == -7 || (n.watch && !n.watch->gone && !n.watch->deleted)) &&
+                n.deadline < next && available(n))
                 next = n.deadline;
         return next;
     }
@@ -350,7 +401,7 @@ public:
     }
     bool takeReturn() { return std::exchange(returning, false); }
     template<class P>
-    bool pending(P& p) const { return opened && (!requests.empty() || readyClass(p).priority); }
+    bool pending(P& p) { return opened && (!requests.empty() || readyClass(p).priority); }
 
     template<class P>
     std::optional<Request> take(size_t worker, P& p) {
@@ -398,13 +449,19 @@ private:
             }
             // EV_VANISHED on registration requests a future notification.
             // It must never be echoed with an ordinary message.
-            if (!n.deleting && e.filter == -8 && (e.flags & vanished) && !p.ports.receivable(e.ident)) {
+            if (!n.deleting && (e.flags & vanished) &&
+                ((e.filter == -8 && !p.ports.receivable(e.ident)) || (n.watch && n.watch->gone))) {
                 e = {e.ident, e.filter, dispatch2 | vanished | oneshot, e.qos, e.udata, 0, 0, 0, {}};
                 n.enabled = false;
                 n.deleting = true;
                 continue;
             }
             e.flags &= ~vanished;
+            if (n.watch) {
+                e.data = 0;
+                e.fflags = n.deleting ? 0 : n.watch->pending;
+                if (e.flags & clear) n.watch->pending = 0;
+            }
             if (n.deleting) e.flags = dispatch2 | remove | oneshot;
             if (n.deleting || ((e.flags & oneshot) && (e.flags & dispatch2) != dispatch2)) {
                 notes.erase(current);

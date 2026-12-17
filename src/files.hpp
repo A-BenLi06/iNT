@@ -419,6 +419,11 @@ public:
         return {0};
     }
     bool contains(uint64_t fd) const { return files.contains(fd); }
+    // The workqueue only borrows this handle until closeDescriptor.
+    HANDLE vnodeHandle(uint64_t fd) const {
+        auto it = files.find(fd);
+        return it == files.end() ? nullptr : it->second.handle;
+    }
     Result lock(uint64_t fd, uint32_t command, FileLock& request) {
         auto& file = files.at(fd);
         int error = fileLocks.control(file.handle, file.readable, file.writable, command, request, mounts.cancelled);
