@@ -47,6 +47,19 @@ x64 命令行可加 `--cache <主缓存路径>`，子缓存按主文件声明的
 
 如已有自行解包的系统目录，可运行 `./build/iuwp.exe --sysroot <目录> <Mach-O>` 或 `.venv/Scripts/python tools/ipa.py run --sysroot <目录> <包标识>`。目录应含程序 LC_LOAD_DYLINKER 指向的加载器（通常为 `usr/lib/dyld`），以及原始 dyld 共享缓存和对应子文件。按 iDroid 的目录顺序查找 Cryptex、Preboot 和 System/Library 中的 ARM64e 或 ARM64 缓存，可以用 `--dyld` 和 `--cache` 分别指定文件。这里需要保留重定位数据和原始指令的文件。不要使用已为其他宿主重写过的缓存。
 
+也可从可信的本地 IPSW 或 Apple 恢复镜像 HTTPS 地址按需准备这两项。以下命令适用于系统缓存位于 OS Cryptex 的镜像。先将 `$ipsw` 设为路径或网址，输出放在支持硬链接的 NTFS 目录中。
+
+```powershell
+./tools/build-firmware.ps1
+./build/iuwp-firmware.exe -out .cache/sysroot/usr/lib/dyld $ipsw usr/lib/dyld
+$dir = 'System/Library/Caches/com.apple.dyld'
+./build/iuwp-firmware.exe -volume 'Cryptex1,SystemOS' -cache-set -out ".cache/sysroot/System/Cryptexes/OS/$dir" $ipsw $dir
+```
+
+工具复用 iDroid 的 fwprep 和 blacktop 的 go-apfs，按 BuildManifest 选择卷。多机型镜像可用 `-device` 指定 DeviceClass。省略 `-out` 和 `-cache-set` 可列出目录。支持 ZIP 内直接存储的可寻址卷。处理 AEA 时会联网访问 Apple 公开恢复服务，包括使用本地 IPSW 时。远程读取检查 HTTP 范围并缓存到 `.cache/ipsw`，不会验证完整 IPSW 或 APFS 系统卷签名。重复提取会逐文件比对 SHA-256，遇到内容不同的文件会报错。不同版本应使用不同输出目录。
+
+实测 iPhone14,7 的 iOS 27.3（24C69）提取 dyld 和 87 个共享缓存文件，共约 6 GiB，网络读取约 2 GiB，另需预留分段缓存空间。这些文件仅供本地测试，仓库与 UWP 包不含 Apple 固件。
+
 `--sysroot` 把所选目录以只读方式提供给客体的绝对路径访问，应用包和数据目录仍单独挂载。路径中的 Windows 重解析点会被拒绝。只应选择可信的系统目录和开发应用。该入口目前通过了自编译加载器探针测试，尚未验证真实 iOS 启动。
 
 使用 `./build.ps1 -Test -Arm64` 可额外交叉编译实验性的 `build/iuwp-arm64.exe`。在 Windows ARM64 上可将该文件、`hello`、`memory`、`machvm` 和 `ports` 放在 `build` 目录，执行 `python tests/arm64.py` 验证。脚本在 x64 上只检查 PE 类型。原生后端参考 [Megler 的 ARM64 异常分派](https://github.com/Computershik73/megler-w10m/blob/ad2bdf224ae2675acd364f791052a5f4926804bd/core/src/arm64/mg_patch_arm64.c)，仅用于本项目以 `-mno-red-zone` 构建的可信测试客体，共用宿主地址空间，不具备隔离或指令限额。

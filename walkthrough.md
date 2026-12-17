@@ -133,3 +133,9 @@
 复用 iDroid sysctl_reply.h 和上游 sysctltest.cpp，加入 sysctl、sysctlbyname 和 name2oid。将通信页作为 CPU 数量、内存、启动时间及缓存行大小的来源。按 XNU 的 80 位 ARM 能力布局填入已支持特性。处理长度探测、短缓冲区、无效指针和 64 位数值向 32 位兼容读取，未配置的系统字段保持未知。
 
 ./build.ps1 -Test -Arm64 -AppContainer 通过 12 项运行时、8 项 IPA、20 项缓存与系统路径以及 6 项 AppContainer 检查。上游 sysctltest、machotest 和 Windows 内存测试均通过。相同客体在普通环境与开启 PAC 的模拟系统中核对了通信页。UWP 0.1.0.2 打包通过，未部署。
+
+## 2026-12-17 15:25:03 UTC+08:00
+
+复用 iDroid fwprep 的 AEA 读取器、Go 依赖和 blacktop 的 APFS 解析，新增本地 IPSW 与 Apple CDN 分段提取工具。按 BuildManifest 选卷，以 NTFS 硬链接发布完整文件，重复执行时比较 SHA-256，保留原文件。构建脚本固定依赖版本，测试范围校验、卷选择和上游 AEA 用例。
+
+Windows 实测 iPhone14,7 的 iOS 27.3（24C69）镜像，提取 dyld 及 87 个原始共享缓存文件到忽略目录。重跑逐文件校验通过。只读取所需范围，尚未验证完整恢复镜像或 APFS 密封卷。
