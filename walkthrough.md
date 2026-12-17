@@ -203,3 +203,7 @@ Windows 实测 iPhone14,7 的 iOS 27.3（24C69）镜像，提取 dyld 及 87 个
 从同版 Cryptex1,SystemOS 卷单独提取 libobjc-trampolines.dylib。参考 iDroid 的 codesign_parse.h 和 MIG 实现，使用 BCrypt 核对只读库中 CodeDirectory 的 SHA-256 分页摘要，按实际代码范围回答 dyld 的 fcntl 查询。只确认内容与嵌入摘要一致，不验证 CMS 信任链或签名者。支持同任务 mach_vm_remap 和 remap_new 的私有复制、权限交集、未对齐地址与失败保留目标。将路径读取改为按页分段，先规范化重复斜杠再选挂载点，保留越界拒绝。
 
 自编译签名样例和固件库均通过逐页篡改测试。真实 libobjc 成功加载独立库，重映射 48 KiB 代码，创建并调用捕获变量的 Block 方法后释放，输出 trampoline 42。全套通过，含 16 项运行时、8 项 IPA、22 项缓存与系统目录、8 项固件和 15 项 AppContainer。延长单次本地诊断的运行时间后，UIKit 继续到 CoreEmoji 资源定位，正式宿主执行上限保持不变。
+
+## 2026-12-17 19:00:48 UTC+08:00
+
+UIKit 的多线程初始化暴露出同一地址的两个 unfair lock 等待者只唤醒一个的问题。对照 XNU sys_ulock.c，在唤醒时把剩余等待者的锁持有者更新为获得唤醒的线程，按 QoS 选择，优先级相同时保持登记顺序。新增双等待者用例在旧版本退出 43，修正后连续 10 次通过。UIKit 继续推进到 CoreFoundation 申请 Mach 端口集。

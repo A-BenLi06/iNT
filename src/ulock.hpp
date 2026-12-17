@@ -103,6 +103,22 @@ public:
         if ((op & nonOwner) && type != 2) return failure(op, EINVAL_);
         if ((op & specific) && !otherThread(uint32_t(a[2]))) return failure(op, ESRCH_);
         if (!count) return failure(op, ENOENT_);
+        if (type == 2 && !(op & all)) {
+            // XNU hands ownership to the woken waiter. A later release by that
+            // thread must be able to wake the remaining waiters on this lock.
+            auto priority = [&](size_t index) { return p.threads[index].qos & 0x3fff; };
+            auto first = waits.end();
+            for (auto it = waits.begin(); it != waits.end(); ++it) {
+                if (it->address != address) continue;
+                if (it->owner != self && !(op & nonOwner)) return {0};
+                if (first == waits.end() || priority(it->thread) > priority(first->thread)) first = it;
+            }
+            for (auto& w : waits)
+                if (w.address == address) w.owner = first->port;
+            completed.push_back({first->thread, {count - 1}});
+            waits.erase(first);
+            return {0};
+        }
         bool woke = false;
         for (auto it = waits.begin(); it != waits.end();) {
             if (it->address != address || ((op & specific) && it->port != uint32_t(a[2]))) {

@@ -9,6 +9,8 @@ static unsigned narrow, operation;
 static word wide;
 static _Atomic unsigned phase;
 static long result;
+static _Atomic unsigned handoff_lock, completed;
+static unsigned acquired;
 
 // calls.h folds errors into negative results. Inspect carry separately to
 // distinguish ULF_NO_ERRNO from an ordinary Darwin syscall error.
@@ -23,13 +25,34 @@ static int wake_empty(unsigned flags) {
     return flags ? !error && (int)x0 == -no_entry : error && x0 == no_entry;
 }
 
-static void worker(void) {
+static void take_lock(void) {
+    unsigned owner = handoff_lock;
+    ++phase;
+    long remaining = call(wait2_op, unfair | no_errno, (word)&handoff_lock, owner, 0, 0, 0);
+    unsigned self = call(-27, 0, 0, 0, 0, 0, 0);
+    unsigned desired = remaining ? self & ~1u : self;
+    if (!self || __c11_atomic_exchange(&handoff_lock, desired, __ATOMIC_ACQUIRE))
+        call(1, 44, 0, 0, 0, 0, 0);
+    // Either equal-priority waiter may win. Only the first inherits a waiter.
+    if (remaining != 1 - (long)acquired++) call(1, 45, 0, 0, 0, 0, 0);
+    handoff_lock = 0;
+    if (remaining && call(wake_op, unfair, (word)&handoff_lock, 0, 0, 0, 0))
+        call(1, 46, 0, 0, 0, 0, 0);
+    ++completed;
+}
+
+static void wait_once(void) {
     unsigned op = operation;
     word address = op == compare64 ? (word)&wide : (word)&narrow;
     word expected = op == compare64 ? wide : narrow;
     phase = 1;
     result = call(op == compare ? wait_op : wait2_op, op | no_errno, address, expected, 0, 0, 0);
     phase = 2;
+}
+
+static void worker(void) {
+    if (handoff_lock) take_lock();
+    else wait_once();
     call(368, 4, 0, 0, 0, 0, 0);
     __builtin_trap();
 }
@@ -70,5 +93,13 @@ int main(void) {
     if (call(wait_op, compare, (word)&narrow, 0, 1000, 0, 0) != -timed_out) return 6;
     if ((int)call(wait2_op, compare | no_errno, (word)&narrow, 0, 1000000, 0, 0) != -timed_out) return 7;
     if (!wake_empty(0)) return 8;
+
+    phase = 0;
+    handoff_lock = (unsigned)owner & ~1u;
+    if (call(368, 0x20, 0, 2, 0x8ff, 0, 0) || phase != 2 || completed) return 41;
+    handoff_lock = 0;
+    if (call(wake_op, unfair, (word)&handoff_lock, 0, 0, 0, 0)) return 42;
+    for (unsigned i = 0; i < 100000 && completed != 2; ++i) { }
+    if (completed != 2 || handoff_lock) return 43;
     return 0;
 }
