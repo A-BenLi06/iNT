@@ -375,12 +375,18 @@ class Process {
     }
 
     // Common path attributes, following iDroid kernel/bsd_fs.cpp do_getattrlist.
-    // Darwin packs fields on 4-byte boundaries. The name reference is relative
-    // to the reference itself and points past all requested fixed fields.
-    Result pathAttributes(uint64_t path, uint64_t list, uint64_t dest, uint64_t size, uint64_t options) {
+    // Darwin packs fields on 4-byte boundaries. Each attrreference_t is
+    // relative to itself and points past all requested fixed fields.
+    Result pathAttributes(uint64_t path, uint64_t list, uint64_t dest, uint64_t size, uint64_t options,
+                          bool bulk = false) {
         using namespace idroid::darwin;
-        constexpr uint32_t name = 1, device = 2, type = 8, object = 0x20;
-        constexpr uint64_t noFollow = 1, reportFullSize = 4;
+        constexpr uint32_t name = 1, device = 2, fsid = 4, type = 8, object = 0x20;
+        constexpr uint32_t created = 0x200, modified = 0x400, changed = 0x800, accessed = 0x1000;
+        constexpr uint32_t owner = 0x8000, group = 0x10000, mode = 0x20000, fileID = 0x02000000;
+        constexpr uint32_t fullPath = 0x08000000, returned = 0x80000000;
+        constexpr uint32_t known = name | device | fsid | type | object | created | modified | changed |
+                                   accessed | owner | group | mode | fileID | fullPath | returned;
+        constexpr uint64_t noFollow = 1, reportFullSize = 4, packInvalid = 8, extended = 0x20;
         struct Attributes {
             uint16_t count, reserved;
             uint32_t common, volume, directory, file, fork;
@@ -388,44 +394,115 @@ class Process {
         static_assert(sizeof(Attributes) == 24);
         if (!copyIn(list, &attrs, sizeof attrs)) return {EFAULT_, true};
         if (attrs.count != 5) return {EINVAL_, true};
-        if ((attrs.common & ~(name | device | type | object)) || attrs.volume ||
-            attrs.directory || attrs.file || attrs.fork || (options & ~(noFollow | reportFullSize)))
+        if (ports.trace)
+            std::fprintf(stderr, " attrs=%x/%x/%x/%x/%x", attrs.common, attrs.volume,
+                         attrs.directory, attrs.file, attrs.fork);
+        if (bulk && (attrs.common & (name | returned)) != (name | returned)) return {EINVAL_, true};
+        if (attrs.volume || (options & ~(noFollow | reportFullSize | packInvalid | extended)))
             return {ENOTSUP_, true};
+        // With RETURNED_ATTRS, omit unsupported fields unless their fixed
+        // slots were explicitly requested. No unsupported bit is reported.
+        if ((attrs.common & returned) && !(options & packInvalid)) {
+            attrs.common &= known;
+            attrs.directory = attrs.file = attrs.fork = 0;
+        }
+        if ((attrs.common & ~known) || attrs.directory || attrs.file || attrs.fork) return {ENOTSUP_, true};
 
-        // All mounts reject reparse points, including in parent components.
-        auto fd = openFile(path, 0, true);
-        if (fd.error) return fd;
-        stat64_ info{};
-        auto result = files.stat(fd.value, info);
-        if (result.error) {
+        auto pack = [&](std::string_view requested, int32_t dir, size_t used) -> Result {
+            // All mounts reject reparse points, including in parent components.
+            auto fd = files.open(requested, 0, true, dir);
+            if (fd.error) return fd;
+            stat64_ info{};
+            auto result = files.stat(fd.value, info);
+            if (result.error) {
+                files.close(fd.value);
+                return result;
+            }
+            constexpr size_t fixedWords = 1 + 5 + 2 + 1 + 2 + 1 + 2 + 4 * 4 + 3 + 2 + 2;
+            std::array<uint32_t, fixedWords + 2 * ((idroid::path::kMax + 3) / 4) + 1> words{};
+            size_t next = 1;
+            if (attrs.common & returned) {
+                words[next] = attrs.common;
+                next += 5;
+            }
+            size_t nameRef = next;
+            if (attrs.common & name) next += 2;
+            if (attrs.common & device) words[next++] = uint32_t(info.dev);
+            if (attrs.common & fsid) {
+                words[next++] = uint32_t(info.dev);
+                words[next++] = 1; // Matches volumeInfo().f_fsid
+            }
+            if (attrs.common & type) {
+                // VREG, VDIR and VCHR are the vnode types exposed by Files.
+                words[next++] = files.device(fd.value) ? 4 : (info.mode & 0170000) == 0040000 ? 2 : 1;
+            }
+            if (attrs.common & object) {
+                words[next++] = uint32_t(info.ino);
+                words[next++] = uint32_t(info.ino >> 32);
+            }
+            auto time = [&](const timespec_& value) {
+                std::memcpy(words.data() + next, &value, sizeof value);
+                next += sizeof value / sizeof(uint32_t);
+            };
+            if (attrs.common & created) time(info.birthtime);
+            if (attrs.common & modified) time(info.mtime);
+            if (attrs.common & changed) time(info.ctime);
+            if (attrs.common & accessed) time(info.atime);
+            bool owned = !files.readOnlyMount(fd.value) && !files.device(fd.value);
+            if (attrs.common & owner) words[next++] = owned ? ports.kernel.uid : info.uid;
+            if (attrs.common & group) words[next++] = owned ? ports.kernel.gid : info.gid;
+            if (attrs.common & mode) words[next++] = info.mode;
+            if (attrs.common & fileID) {
+                words[next++] = uint32_t(info.ino);
+                words[next++] = uint32_t(info.ino >> 32);
+            }
+            size_t pathRef = next;
+            if (attrs.common & fullPath) next += 2;
+            auto reference = [&](size_t index, std::string_view value) {
+                words[index] = uint32_t((next - index) * 4);
+                words[index + 1] = uint32_t(value.size() + 1);
+                std::memcpy(words.data() + next, value.data(), value.size());
+                next += (value.size() + 4) / 4;
+            };
+            if (attrs.common & name) reference(nameRef, files.leafName(fd.value));
+            if (attrs.common & fullPath) reference(pathRef, files.guestPath(fd.value));
             files.close(fd.value);
-            return result;
+            if (bulk) {
+                // iDroid bsd_fs.cpp B_getattrlistbulk. Each record's length
+                // includes its 8-byte padding. Never split a record across calls.
+                size_t length = (next * 4 + 7) & ~size_t(7);
+                if (length > size - used) return {ERANGE_, true};
+                words[0] = uint32_t(length);
+                memory.write(dest + used, words.data(), length);
+                return {length};
+            }
+            auto length = std::min<uint64_t>(size, next * 4);
+            if (length < sizeof(uint32_t)) return {0};
+            words[0] = uint32_t(options & reportFullSize ? next * 4 : length);
+            return copyOut(dest, words.data(), length) ? Result{0} : Result{EFAULT_, true};
+        };
+        if (!bulk) {
+            std::string requested;
+            auto read = copyPath(path, requested);
+            return read.error ? read : pack(requested, AT_FDCWD_, 0);
         }
-        constexpr size_t fixedWords = 1 + 2 + 1 + 1 + 2;
-        std::array<uint32_t, fixedWords + (idroid::path::kMax + 3) / 4> words{};
-        size_t next = 1;
-        if (attrs.common & name) next += 2;
-        if (attrs.common & device) words[next++] = uint32_t(info.dev);
-        if (attrs.common & type) {
-            // VREG, VDIR and VCHR are the vnode types exposed by Files.
-            words[next++] = files.device(fd.value) ? 4 : (info.mode & 0170000) == 0040000 ? 2 : 1;
-        }
-        if (attrs.common & object) {
-            words[next++] = uint32_t(info.ino);
-            words[next++] = uint32_t(info.ino >> 32);
-        }
-        if (attrs.common & name) {
-            auto leaf = files.leafName(fd.value);
-            words[1] = uint32_t((next - 1) * 4);
-            words[2] = uint32_t(leaf.size() + 1);
-            std::memcpy(words.data() + next, leaf.data(), leaf.size());
-            next += (words[2] + 3) / 4;
-        }
-        files.close(fd.value);
-        auto length = std::min<uint64_t>(size, next * 4);
-        if (length < sizeof(uint32_t)) return {0};
-        words[0] = uint32_t(options & reportFullSize ? next * 4 : length);
-        return copyOut(dest, words.data(), length) ? Result{0} : Result{EFAULT_, true};
+        if (size > maxMapped) return {EINVAL_, true};
+        if (!accessible(dest, size, 2)) return {EFAULT_, true};
+        size_t used = 0, count = 0;
+        Result stop{};
+        auto result = files.bulkEntries(path, used, [&](std::string_view leaf) {
+            auto record = pack(leaf, int32_t(path), used);
+            if (record.error) {
+                if (record.value == ENOENT_) return true; // Removed during enumeration.
+                stop = record;
+                return false;
+            }
+            used += record.value;
+            ++count;
+            return true;
+        });
+        if (count) return {count};
+        return stop.error ? stop : result;
     }
 
     Result accessFile(uint64_t address, uint32_t mode, int32_t dir = idroid::darwin::AT_FDCWD_) {
@@ -1253,6 +1330,7 @@ public:
         case B_ftruncate: return files.truncate(a[0], a[1]);
         case B_stat64: case B_lstat64: return statFile(a[0], a[1], true);
         case B_getattrlist: return pathAttributes(a[0], a[1], a[2], a[3], a[4]);
+        case B_getattrlistbulk: return pathAttributes(a[0], a[1], a[2], a[3], a[4], true);
         case B_fstat64: return statFile(a[0], a[1], false);
         case B_write: case B_write_nocancel: return transfer(a[0], a[1], a[2], true);
         case B_guarded_write_np: case B_guarded_pwrite_np: {

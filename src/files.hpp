@@ -550,8 +550,9 @@ public:
 
     bool console(uint64_t fd) const { return files.at(fd).console; }
     bool standardOutput(uint64_t fd) const { return files.at(fd).console == 1; }
+    std::string_view guestPath(uint64_t fd) const { return files.at(fd).name; }
     std::string_view leafName(uint64_t fd) const {
-        std::string_view name = files.at(fd).name;
+        auto name = guestPath(fd);
         if (name == "/") return name;
         return name.substr(name.find_last_of('/') + 1);
     }
@@ -684,6 +685,21 @@ public:
             used += size;
             return true;
         };
+        auto result = enumerate(fd, used, emit);
+        if (tail && !result.error) {
+            uint32_t flags = dir.eof ? 1 : 0;
+            std::memcpy(data.data() + capacity, &flags, tail);
+        }
+        return result;
+    }
+
+    // Both directory syscalls share the open description's cursor. The
+    // emitter advances position only after consuming the current entry.
+    template<class Emit>
+    Result enumerate(uint64_t fd, size_t& used, Emit emit) {
+        using namespace idroid::darwin;
+        auto& file = files.at(fd);
+        auto& dir = file.description->directory;
         while (!dir.eof) {
             if (file.virtualDirectory()) {
                 std::string_view names[] = {".", "..", std::string_view(mounts.executableName).substr(Mounts::app.size())};
@@ -751,11 +767,20 @@ public:
             }
             dir.offset += step;
         }
-        if (tail) {
-            uint32_t flags = dir.eof ? 1 : 0;
-            std::memcpy(data.data() + capacity, &flags, tail);
-        }
         return {used};
+    }
+
+    template<class Emit>
+    Result bulkEntries(uint64_t fd, size_t& used, Emit emit) {
+        using namespace idroid::darwin;
+        if (!allowed(fd, false)) return {EBADF_, true};
+        auto& file = files.at(fd);
+        if (!(file.flags & O_DIRECTORY_)) return {ENOTDIR_, true};
+        return enumerate(fd, used, [&](uint64_t, std::string_view leaf, bool) {
+            if (leaf != "." && leaf != ".." && !emit(leaf)) return false;
+            ++file.description->directory.position;
+            return true;
+        });
     }
 
     Result seek(uint64_t fd, int64_t offset, uint64_t origin) {

@@ -531,6 +531,15 @@ class Firmware(unittest.TestCase):
                            capture_output=True, timeout=20)
         self.assertEqual((p.returncode, p.stdout, p.stderr), (0, "STRASSE 你好\n".encode(), b""))
 
+    def test_foundation_listing(self):
+        with tempfile.TemporaryDirectory() as home:
+            folder = Path(home) / "Documents/Local/Sample"
+            folder.mkdir(parents=True)
+            (folder / "Chapter 1.cbz").write_bytes(b"test")
+            p = subprocess.run([HOST, "--sysroot", SYSROOT, "--home", home, BUILD / "listing"],
+                               capture_output=True, timeout=30)
+            self.assertEqual((p.returncode, p.stdout, p.stderr), (0, b"listing ok\n", b""))
+
     def test_mobile_account(self):
         with tempfile.TemporaryDirectory() as home:
             p = subprocess.run([HOST, "--sysroot", SYSROOT, "--home", home, BUILD / "account"],

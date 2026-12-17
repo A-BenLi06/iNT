@@ -41,6 +41,13 @@ static int attributes(long dir, long lib) {
     if (call(220, (word)"/App/Frameworks/", (word)request, (word)out, sizeof out, 0, 0) ||
         out[4] != 2 || (out[5] | ((word)out[6] << 32)) != inode(dir) ||
         !same((char *)&out[7], "Frameworks")) return 18;
+    // The returned mask precedes the two independent string references.
+    request[1] = 0x8800002b;
+    if (call(220, path, (word)request, (word)out, sizeof out, 0x29, 0) ||
+        out[0] != 104 || out[1] != request[1] || out[2] || out[3] || out[4] || out[5] ||
+        out[6] != 32 || out[7] != sizeof "libadd.dylib" || out[9] != 1 ||
+        out[12] != 24 || out[13] != sizeof "/App/Frameworks/libadd.dylib" ||
+        !same((char *)&out[14], "libadd.dylib") || !same((char *)&out[18], (char *)path)) return 24;
     request[1] = 1;
     out[1] = 77;
     if (call(220, path, (word)request, (word)out, 4, 4, 0) || out[0] != 28 || out[1] != 77) return 19;

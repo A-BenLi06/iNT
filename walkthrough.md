@@ -480,3 +480,9 @@ Aidoku 初始化 JavaScriptCore 后在 psynch_cvwait 上反复收到 ENOSYS。�
 对照 Aidoku v0.9-4 的 LocalFileManager.startFileSystemListener 及实际注册参数，在 iDroid 衍生工作队列内支持目录 EVFILT_VNODE 的 NOTE_WRITE、NOTE_RENAME 和 NOTE_DELETE。复用已打开的元数据句柄，每 50 毫秒检查时间、名称和删除状态。EV_DISPATCH 禁用后重新启用时重新采样，关闭时先解绑，防止 fd 复用串事件。普通文件及其他掩码仍不支持，短时往返变化可能合并。
 
 x64 下 ARM64 客体直接注册同样的 0x3a5/0x23 组合，验证同级路径静默、创建、停发、重新启用、目录重命名、注销及 EBADF，连续 10 轮通过。另由 Windows 外部创建文件并验证删除等通知，5 轮通过。
+
+## 2026-12-18 01:58:33 UTC+08:00
+
+Aidoku 收到宿主目录事件后调用 Foundation 的 URL 枚举。独立 NSFileManager 样例重现了先因路径属性不完整、后因缺少 getattrlistbulk 而返回 nil。沿用 iDroid kernel/bsd_fs.cpp 的属性掩码、相对字符串引用和批量记录对齐规则，共用现有的 Windows 文件元数据、挂载检查和 getdirentries64 目录游标。返回的完整路径仅使用客体命名空间；允许按实际返回掩码跳过未支持的字段，未提供请求的卷属性或强制占位布局时仍报错。
+
+Windows x64 通过真实 Foundation 两层目录枚举，正确找到 Sample/Chapter 1.cbz 并区分文件和目录。ARM64 客体 bulk 连续 10 次通过，覆盖中文名称、过小缓冲重试、dup 共用游标、EOF 和回绕。测试 IPA direntries 验证同时使用叶名与完整路径的偏移、长度及返回掩码。

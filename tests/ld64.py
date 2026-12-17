@@ -91,7 +91,7 @@ if __name__ == "__main__":
     window = [*display, "build/touch.o", "tests/system/CoreFoundation.tbd",
               "tests/system/IOKit.tbd", "tests/system/BackBoardServices.tbd"]
     for sample, frameworks in (("foundation", []), ("bundle", []), ("persistence", []),
-                               ("defaults", ["tests/system/CoreFoundation.tbd"]),
+                               ("defaults", ["tests/system/CoreFoundation.tbd"]), ("listing", []),
                                ("uikit", window),
                                ("views", [*display, "tests/system/BackBoardServices.tbd"]),
                                ("symbol", ["tests/system/UIKit.tbd"]),
