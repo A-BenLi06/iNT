@@ -3,6 +3,7 @@ import argparse
 from contextlib import closing
 import hashlib
 from pathlib import Path
+import plistlib
 import sqlite3
 import subprocess
 import sys
@@ -43,19 +44,29 @@ class Aidoku(unittest.TestCase):
         identifier = install.stdout.decode().strip()
         home = launcher.location(library, identifier)
         _, bundle = launcher.installation(home, identifier)
-        frames = []
-        for stage, tab, action in (("library", 0, []), ("settings", 3, ["--tap", "0.70,0.966"])):
+        frames = {}
+        prefs = {}
+        for stage, tab in (("library", 0), ("toggle", 3), ("settings", 3)):
             frame = library.parent / (stage + ".bmp")
+            action = ["--tap", "0.70,0.966"] if tab == 3 else []
+            # Ending a capture can interrupt the app's automatic refresh.
+            # Dismiss its recovery alert with Cancel using the UI. Leave the
+            # plist untouched and do not change the setting on relaunch.
+            if prefs.get("Flag.libraryRefreshInProgress"):
+                action.extend(["--tap", "0.5,0.594"])
+            if stage == "toggle":
+                action.extend(["--tap", "0.875,0.214"])
             result = subprocess.run([*cli, "run", "--host", args.host, "--auto-uikit",
                                      "--sysroot", args.sysroot, "--display", "390x844",
-                                     "--instruction-limit", "3600000000", "--timeout-ms", "220000",
-                                     "--frame", frame, *action, identifier], capture_output=True, timeout=250)
+                                     "--instruction-limit", "6200000000", "--timeout-ms", "360000",
+                                     "--frame", frame, *action, identifier], capture_output=True, timeout=390)
             self.assertEqual(result.returncode, 0, result.stderr[-1000:])
             self.assertNotIn(b"Failed to acquire RBSAssertion", result.stderr)
             with Image.open(frame) as raw:
                 self.assertEqual(raw.size, (390, 844))
                 image = raw.convert("RGB")
-            # Both screens have a title and a tab bar. Do not depend on
+            image.save(BUILD / f"aidoku-check-{stage}.png")
+            # Each screen has a title and a tab bar. Do not depend on
             # a localized title or on the exact text rasterizer.
             for region in ((0, 25, 390, 145), (0, 794, 390, 844)):
                 low, high = image.crop(region).convert("L").getextrema()
@@ -68,20 +79,29 @@ class Aidoku(unittest.TestCase):
                 if sum(n for n, (r, g, b) in colors if r > 190 and r - g > 80) >= 20:
                     selected.append(i)
             self.assertEqual(selected, [tab], stage)
-            frames.append(image)
+            frames[stage] = image
             stores = self.stores(home)
+            plist = home / "data/Library/Preferences" / (identifier + ".plist")
+            prefs = plistlib.loads(plist.read_bytes()) if plist.is_file() else {}
+            self.assertIs(prefs.get("General.incognitoMode", False), stage != "library", stage)
             if stage == "library":
                 initial = stores
             else:
                 self.assertEqual(stores, initial)
-        changed = ImageChops.difference(*frames).crop((0, 145, 390, 794)).convert("L")
+                # The switch must still be green in a fresh process
+                # without another tap on the switch.
+                # Incognito Mode also adds a banner above the navigation
+                # bar at startup. Include both positions of the first row.
+                switch = image.crop((305, 164, 356, 225))
+                green = sum(n for n, (r, g, b) in switch.getcolors(51 * 61)
+                            if g > 145 and g - r > 65 and g - b > 30)
+                self.assertGreater(green, 300, stage)
+        changed = ImageChops.difference(frames["library"], frames["settings"]).crop((0, 145, 390, 794)).convert("L")
         self.assertGreater(sum(changed.histogram()[24:]), 1500, "tab body did not change")
         with zipfile.ZipFile(args.ipa) as source:
             for relative in ("Info.plist", "Aidoku", "Frameworks/AsyncDisplayKit.framework/AsyncDisplayKit"):
                 self.assertTrue((bundle / relative).read_bytes() == source.read("Payload/Aidoku.app/" + relative),
                                 relative)
-        for name, image in zip(("library", "settings"), frames):
-            image.save(BUILD / f"aidoku-check-{name}.png")
 
 
 if __name__ == "__main__":

@@ -1,12 +1,12 @@
 # iUWP · Windows 桌面上的 iOS 应用运行环境
 
-我们要让用户把 IPA 导入一次，之后从 Windows 直接打开应用，在独立窗口中操作，重启或更新后保留数据。宿主只面向 **Windows 桌面 x64 和 ARM64**。iUWP 沿用项目名。原 UWP、AppX 和 AppContainer 实验保存在本地分支 `codex/uwp-research`（`e6216e7`），可用 `git show codex/uwp-research:README.md` 查阅原部署流程。
+我们要让用户把 IPA 导入一次，之后从 Windows 直接打开应用，在独立窗口中操作，重启或更新后保留数据。宿主只面向 **Windows 桌面 x64 和 ARM64**。iUWP 沿用项目名。原 UWP、AppX 和 AppContainer 实验保存在研究分支 `codex/uwp-research`（`e6216e7`），可用 `git show codex/uwp-research:README.md` 查阅原部署流程。
 
 可先运行[双架构离线验证](#双架构离线验证)，或直接查看[项目目标与验收](#项目目标与验收)。
 
 ## 用真实 IPA 验证书库和设置页
 
-Windows 10 x64 上已使用 iOS 27.3（24C69）和 [Aidoku v0.9-4](https://github.com/Aidoku/Aidoku/releases/tag/v0.9-4) 验证全新安装、打开书库、退出重启和点击设置。点击测试使用 UIKit 事件投递。独立的 Win32 窗口也已收到首帧并正常关闭。本机这次约需 56 秒才有第一帧。联网、添加书源、阅读、同步和后台运行尚未验证。
+Windows 10 x64 上已使用 iOS 27.3（24C69）和 [Aidoku v0.9-4](https://github.com/Aidoku/Aidoku/releases/tag/v0.9-4) 验证全新安装、打开书库、切换设置和添加本地书源。点击测试使用 UIKit 事件投递。独立的 Win32 窗口也已收到首帧并正常关闭。本机单独运行时约需 56 秒才有第一帧。联网书源、同步和后台运行尚未验证。
 
 先按下文准备本地系统目录，提取 `tools/firmware/uikit.paths` 列出的字体、CoreGlyphs 和其他显示资源。运行 `./build.ps1 -Test -Library` 后，可以将自行取得的 IPA 导入桌面应用库，或在 PowerShell 7 中运行以下命令。文件名按本地路径替换。
 
@@ -17,7 +17,11 @@ $apps = '.cache/aidoku-local/desktop'
 .venv/Scripts/python.exe tools/ipa.py --library $apps run --window --auto-uikit --sysroot .cache/sysroot --display 390x844 app.aidoku.Aidoku
 ```
 
-需要自动复测时运行 `.venv/Scripts/python.exe -B tests/aidoku.py .cache/sysroot $ipa -v`。脚本检查指定版本的 SHA-256，在临时目录安装，核对原始主程序、Info.plist 和 AsyncDisplayKit，检查两次启动的 SQLite WAL、完整性与存储标识，再检查两个页面的标题区域、选中标签和正文变化。通过后生成 `build/aidoku-check-library.png` 与 `build/aidoku-check-settings.png`。测试不接触个人应用库，IPA 和固件不随仓库分发。
+需要自动复测时运行 `.venv/Scripts/python.exe -B tests/aidoku.py .cache/sysroot $ipa -v`。脚本检查指定版本的 SHA-256，在临时目录安装，核对原始主程序、Info.plist 和 AsyncDisplayKit。三个进程依次打开书库、在设置中开启 Incognito Mode、重启后回到设置。每次都检查 SQLite WAL、数据库完整性与存储标识，并核对偏好文件和界面。截图写入 `build/aidoku-check-{library,toggle,settings}.png`。测试不接触个人应用库，IPA 和固件不随仓库分发。
+
+手动验证本地书源时，在 Browse 页点右上角的加号，选择 Local Files 的 GET，点 Done 完成添加。将自己的样本放入该应用数据目录的 `Documents/Local/书名/Chapter 1.cbz`，再打开 Browse → Local Files。若上一次抓帧打断了自动刷新，重启时可能出现 Library Refresh Interrupted，可点 Cancel 关闭提示。
+
+本地书源已在独立测试库中列出三本书，每本各有一章。点 Start Reading Ch.1 后能进入阅读器，显示 Chapter 1 和 1 of 2。两张解压后的 PNG 均与原始 CBZ 内的文件逐字节一致。**当前还不能正常阅读**。本次抓帧中书目封面是占位图，阅读器正文为空白。此项为手动验证，不计入上面的设置测试。
 
 ## 从桌面应用库打开 IPA
 
@@ -345,11 +349,16 @@ Foundation 可在数据目录中递归建目录、写入临时文件、刷盘并
 
 Unicorn 后端直接映射 Windows 文件视图，用于 SQLite WAL 的共享索引。共享区间必须覆盖完整的 16 KiB 客体页并位于文件内。多个视图共享改动，关闭文件描述符不影响映射，数据页不能转成可执行页。文件区间锁在同一 Windows 登录会话内的 iUWP 宿主间协调，每个文件最多 512 段。其他程序不参与该锁协议，请在应用退出后再用外部程序检查数据库。
 
-在 `./build.ps1 -Test` 之后，可使用本机系统目录分别验证 dyld 的直接和嵌套依赖加载、三次独立启动的 Foundation 存档，以及 [ioswine 的 SQLite 测试](third_party/ioswine/SQLite/README.md)。最后一项用两个客体连接验证写锁竞争和提交，再用 Python 重开数据库核对记录及完整性。
+同时挂载系统目录和应用数据时，客体 libc 可从只读的虚拟账户文件查到 `mobile`（UID 501，主目录 `/Data`）。原版 Foundation 使用各应用的 `Library/Preferences` 存储偏好。已有域的更新可能延迟落盘，强制退出时最后一次更改可能丢失。
+
+应用可用 `O_EVTONLY` 打开目录并通过 `EVFILT_VNODE` 监听目录项增删、目录改名及删除。宿主每 50 毫秒采样一次元数据，短时间内的多次变化可能合并。普通文件的变更通知尚未实现。
+
+在 `./build.ps1 -Test` 之后，可使用本机系统目录分别验证 dyld 的直接和嵌套依赖加载、三次独立启动的 Foundation 存档、两个应用间的 NSUserDefaults 隔离，以及 [ioswine 的 SQLite 测试](third_party/ioswine/SQLite/README.md)。最后一项用两个客体连接验证写锁竞争和提交，再用 Python 重开数据库核对记录及完整性。
 
 ```powershell
 .venv/Scripts/python.exe tests/frameworks.py .cache/sysroot
 .venv/Scripts/python.exe tests/persistence.py .cache/sysroot
+.venv/Scripts/python.exe tests/defaults.py .cache/sysroot
 .venv/Scripts/python.exe tests/sqlite.py .cache/sysroot
 ```
 
@@ -369,7 +378,7 @@ Unicorn 后端直接映射 Windows 文件视图，用于 SQLite WAL 的共享索
 | --- | --- | --- |
 | 双架构执行 | 两个桌面架构运行相同的 ARM64 程序，核对输出和退出码 | [离线验证](#双架构离线验证)已在 x64 运行。ARM64 待真机复测。 |
 | Darwin 兼容 | 启动原版 dyld，测试系统调用、线程、虚拟内存和 Mach IPC | x64 上已运行 iOS 27.3 的 libSystem 和 Foundation 样例。跨进程 Mach IPC 尚未完成。 |
-| 图形和交互 | 应用在独立窗口启动，输入后能看到画面变化和应用回调 | 已用 ioswine 的 TapLamp、ControlProbe、EditProbe 验证点击、控件和文本编辑。[Aidoku](#用真实-ipa-验证书库和设置页) 可打开书库、重启并切换到设置。通用远程合成待实现。 |
+| 图形和交互 | 应用在独立窗口启动，输入后能看到画面变化和应用回调 | 已用 ioswine 的 TapLamp、ControlProbe、EditProbe 验证点击、控件和文本编辑。[Aidoku](#用真实-ipa-验证书库和设置页) 可打开书库、切换设置、重启后恢复开关状态，并列出本地书目。通用远程合成待实现。 |
 | Windows 集成 | 导入一次即可从桌面打开，更新后保留各应用的数据 | 已有应用库、快捷方式和独立数据目录。已验证[文档副本导入](#从-windows-选择文档)。文本剪贴板已接入，系统剪贴板读写仍待隔离环境验证。 |
 
 ## 值得验证的原创方向
