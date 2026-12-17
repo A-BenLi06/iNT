@@ -65,7 +65,11 @@ Start-Process ./build/ControlProbe.lnk
 
 复制和剪切遵循控件的操作权限，密码框禁止导出。每次快捷键只允许一次对应的传输，窗口失焦、剪贴板被其他应用更新或占用时将取消操作。单次最多传输 16,384 个 UTF-16 代码单元。宿主转换 Windows 与 UIKit 的换行格式。尚未实现通用 `UIPasteboard` 服务、富文本和图片传输。
 
-若输入中文后光标移动但文字缺失，请确认已按下文的清单提取同版苹方字体。运行 `.venv/Scripts/python.exe tests/firmware.py .cache/sysroot Firmware.test_system_font_fallback` 可单独验证 UIKit 能否把“中”和“文”绘制成不同的字形。
+若输入后光标移动但文字缺失，请确认已按下文清单提取同版苹方和 Apple Color Emoji 字体。可单独验证 UIKit 能否把“中”和“文”绘制成不同的字形，以及在剪切和粘贴后能否显示彩色表情。
+
+```powershell
+.venv/Scripts/python.exe tests/firmware.py .cache/sysroot Firmware.test_system_font_fallback Firmware.test_mixed_text
+```
 
 `--uikit` 适用于可信、未加密的 UIKit 开发应用。启动器将独立签名的 ARM64 动态库放入本次进程的只读 `/Runtime`，由客体 dyld 加载。使用默认主应用类时，启动器为缺少 `NSPrincipalClass` 的程序生成临时 Info.plist 视图，选择本地绘制。IPA、安装目录和系统框架保持原样。应用自定义主类与显式传给 `UIApplicationMain` 的类仍优先，依赖远程合成器的程序可能无法启动。
 
@@ -162,7 +166,7 @@ $dir = 'System/Library/Caches/com.apple.dyld'
 文本编辑还需要 ICU、语言识别数据与相应字体。已经按旧清单准备好系统目录时，可从相同版本的恢复镜像补齐以下资源。
 
 ```powershell
-./build/iuwp-firmware.exe -paths -out .cache/sysroot $ipsw usr/share/icu usr/share/langid/langid.inv System/Library/PrivateFrameworks/FontServices.framework/CorePrivate/PingFangUI.ttc
+./build/iuwp-firmware.exe -paths -out .cache/sysroot $ipsw usr/share/icu usr/share/langid/langid.inv System/Library/PrivateFrameworks/FontServices.framework/CorePrivate/PingFangUI.ttc System/Library/Fonts/CoreAddition/AppleColorEmoji-160px.ttc
 ```
 
 系统字体解析会逐层查询路径。宿主为 Darwin 的 `getattrlist` 提供名称、设备号、对象类型和标识，文件身份与 `stat64` 一致。当前只处理这组通用属性，尚未实现卷属性或扩展属性。
@@ -255,7 +259,7 @@ ARM64 的两个可执行文件当前只在 x64 上通过交叉编译和 PE 检�
 
 客体通过 `/App/` 只读访问包内文件，通过 `/Data/` 或相对路径访问按包标识区分的可写目录。支持基本的 open、read、write、lseek、close、pread、stat64、lstat64 和 fstat64。getdirentries64 分批返回 Darwin 格式的目录项，支持 UTF-8 名称、目录定位和结束标志。文件标识、大小和时间取自 Windows，access 和 faccessat 按客体所属用户、挂载方式和文件权限检查访问。当前导入工具直接启动相应架构的桌面宿主，仅用于可信开发包，不提供系统级安全隔离。
 
-客体可用 MAP_PRIVATE 读取按页对齐的文件区间，以 MAP_FIXED 替换自己预留的动态映射。文件内容在映射时复制，只有最后一页允许不足一页，写入私有页不改原文件。翻译后端允许从只读应用包和系统目录映射可执行代码。暂不支持共享写回和原生后端动态加载代码。
+客体可用 MAP_PRIVATE 读取按页对齐的文件区间，以 MAP_FIXED 替换自己预留的动态映射。普通文件内容在映射时复制，只有最后一页允许不足一页，写入私有页不改原文件。翻译后端允许从只读应用包和系统目录映射可执行代码。暂不支持共享写回和原生后端动态加载代码。
 
 同一任务的 `mach_vm_remap` 和 `mach_vm_remap_new` 支持复制可读页面、保留源页权限限制和按字节偏移返回地址。可执行目标只能来自允许执行的源映射。未实现可写页面之间的共享别名。
 
@@ -263,7 +267,7 @@ ARM64 的两个可执行文件当前只在 x64 上通过交叉编译和 PE 检�
 
 `tools/ipa.py run --cache <主缓存路径> <包标识>` 启用缓存依赖解析。未指定 `--dyld` 时，内置链接器按绝对安装名和路径别名查找库，读取跨文件的导出表，按库地址去重并执行初始化器。指定 `--dyld` 时由客体加载器处理依赖。可用 `.venv/Scripts/python tests/cache.py` 在测试构建后复测合成缓存。
 
-只读私有资源可使用 `MAP_RESILIENT_MEDIA`，越过文件末尾的部分和无法读取的介质页按零填充。普通文件映射继续检查范围，包含该标志的私有映射不授予写入或执行权限。
+只读私有资源可使用 `MAP_RESILIENT_MEDIA`，越过文件末尾的部分和无法读取的介质页按零填充。启用 dyld 共享缓存的翻译后端会在首次读取时按 16 KiB 页加载只读挂载中的这类资源。文件描述符关闭后映射仍然有效。映射总长有独立的 256 MiB 上限，包括尚未读取的页。解除映射时释放对应额度。这类映射不授予写入或执行权限。
 
 ## 已明确的方向
 

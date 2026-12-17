@@ -30,6 +30,7 @@ public:
     virtual bool onStack(uint64_t, uint64_t) const { return false; }
     virtual bool hasThreadPointer() const { return false; }
     virtual bool canMapGuestCode() const { return false; }
+    virtual bool canPageIn() const { return false; }
     virtual void threadPointer(uint64_t) { throw std::runtime_error("guest TLS unavailable"); }
     virtual ~Memory() = default;
 };
@@ -42,7 +43,11 @@ class Process {
     Sysctls sysctls;
     Ports ports;
     Files files;
-    struct Page { unsigned prot, maximum; bool releasable; };
+    struct Page {
+        unsigned prot, maximum;
+        bool releasable, media = false;
+        std::shared_ptr<Files::Media> source{};
+    };
     Memory& memory;
     Workqueue work;
     Ulocks locks;
@@ -98,8 +103,15 @@ class Process {
     // allowance. Cache mappings are non-releasable for this process.
     static constexpr size_t maxCachePages = maxMapped / kPage;
     size_t cachePages = 0;
+    // Charge every page in a resilient file mapping, including cold pages.
+    // Replacing a resource with writable memory must still fit the heap.
+    size_t mediaPages = 0;
+    size_t loadedMediaPages = 0;
+    uint64_t mediaAvailable(size_t replaced = 0) const {
+        return maxMapped - (mediaPages - replaced) * kPage;
+    }
     uint64_t privateAvailable(size_t replaced = 0) const {
-        return maxMapped - (pages.size() - cachePages - replaced) * kPage;
+        return maxMapped - (pages.size() - cachePages - mediaPages - replaced) * kPage;
     }
     // dyld changes permissions for entire cache segments during dlopen.
     // Keep overrides private to this process, outside the resident page set.
@@ -116,15 +128,47 @@ class Process {
     }
 
     void reserve(uint64_t base, uint64_t size, unsigned prot, Bytes data, bool releasable,
-                 unsigned maximum = 0) {
-        if (size > privateAvailable())
+                 unsigned maximum = 0, std::shared_ptr<Files::Media> media = {}) {
+        if (size > (media ? mediaAvailable() : privateAvailable()))
             throw std::runtime_error("process exceeds memory budget");
         auto next = pages.lower_bound(base);
         if (next != pages.end() && next->first < base + size)
             throw std::runtime_error("overlapping guest mapping");
-        memory.map(base, size, prot, data);
+        if (!media) memory.map(base, size, prot, data);
         for (auto p = base; p < base + size; p += kPage)
-            pages.emplace(p, Page{prot, maximum ? maximum : prot, releasable});
+            pages.emplace(p, Page{prot, maximum ? maximum : prot, releasable, bool(media), media});
+        if (media) mediaPages += size / kPage;
+    }
+
+    // Both CPU loads and syscall copyin must see the same bytes. Leave cold
+    // pages unmapped so partial unmaps never copy a whole file in Unicorn.
+    void loadMedia(uint64_t address, Page& page) {
+        auto source = std::move(page.source);
+        std::array<uint8_t, kPage> data;
+        auto count = source->readPage(address, data.data());
+        memory.map(address, kPage, page.prot, Bytes(data.data(), count));
+        ++loadedMediaPages;
+        if (ports.trace && (loadedMediaPages == 1 || loadedMediaPages % 64 == 0))
+            std::fprintf(stderr, " media_resident=%zu media_reserved=%zu\n", loadedMediaPages, mediaPages);
+    }
+
+    // The VM can contain holes and unpopulated resource pages. Only pass
+    // contiguous ranges with physical backing to the memory backend.
+    template<class F>
+    void residentRuns(uint64_t base, uint64_t end, F apply) {
+        auto it = pages.lower_bound(base), last = pages.lower_bound(end);
+        while (it != last) {
+            if (it->second.source) {
+                ++it;
+                continue;
+            }
+            auto start = it->first, stop = start;
+            do {
+                stop += kPage;
+                ++it;
+            } while (it != last && it->first == stop && !it->second.source);
+            apply(start, stop - start);
+        }
     }
 
     bool accessible(uint64_t addr, uint64_t length, unsigned prot, bool releasable = false) {
@@ -135,6 +179,7 @@ class Process {
             auto it = pages.find(p);
             if (it == pages.end() || (it->second.prot & prot) != prot ||
                 (releasable && !it->second.releasable)) return false;
+            if ((prot & 1) && it->second.source) loadMedia(p, it->second);
         }
         return true;
     }
@@ -412,8 +457,8 @@ class Process {
         return krSuccess;
     }
 
+    static constexpr uint32_t overwrite = 0x4000;
     uint32_t prepareMapping(uint64_t& address, uint64_t size, uint64_t mask, uint32_t flags) {
-        constexpr uint32_t overwrite = 0x4000;
         if (flags & ~(0xff000001u | overwrite)) return krUnsupported;
         if ((flags & overwrite) && (flags & 1)) return krArgument;
         if (size > maxMapped || (!(flags & overwrite) && size > privateAvailable()))
@@ -428,13 +473,14 @@ class Process {
             if (!range_in_guest(address, size) || (cache && cache->overlaps(address, size))) return krSpace;
             auto it = pages.lower_bound(address);
             if (flags & overwrite) {
-                size_t replaced = 0;
+                size_t replacedPrivate = 0;
+                auto first = it;
                 for (; it != pages.end() && it->first < address + size; ++it) {
                     if (!it->second.releasable) return krProtection;
-                    ++replaced;
+                    if (!it->second.media) ++replacedPrivate;
                 }
-                if (size > privateAvailable(replaced)) return krSpace;
-                if (replaced) {
+                if (size > privateAvailable(replacedPrivate)) return krSpace;
+                if (first != it) {
                     auto result = machChange({idroid::ipc::kTaskName, address, size}, true);
                     if (result) return result;
                 }
@@ -474,8 +520,9 @@ class Process {
         // An immutable source has no writes to propagate. Mutable shared
         // aliases require shared backing pages, so only allow private copies.
         if (!copy && mutableSource) return krUnsupported;
+        if (!(flags & overwrite) && size > privateAvailable()) return krSpace;
         std::vector<uint8_t> data(size);
-        memory.read(source, data.data(), data.size());
+        if (!copyIn(source, data.data(), data.size())) return krProtection;
         if (auto error = prepareMapping(address, size, mask, flags & ~returnData)) return error;
         reserve(address, size, prot, data, true, maximum);
         address += offset;
@@ -490,7 +537,9 @@ class Process {
             else if (!cachePage(p, page)) return krAddress;
             if (prot & ~page.maximum) return krProtection;
         }
-        if (!maximum) memory.protect(base, size, prot);
+        if (!maximum) residentRuns(base, base + size, [&](uint64_t start, uint64_t length) {
+            memory.protect(start, length, prot);
+        });
         for (auto p = base; p < base + size; p += kPage) {
             auto it = pages.find(p);
             const bool resident = it != pages.end();
@@ -499,7 +548,7 @@ class Process {
             auto& page = resident ? it->second : pendingCache.try_emplace(p, original).first->second;
             if (maximum) {
                 page.maximum = prot;
-                if (resident && (page.prot & ~prot)) memory.protect(p, kPage, page.prot & prot);
+                if (resident && !page.source && (page.prot & ~prot)) memory.protect(p, kPage, page.prot & prot);
                 page.prot &= prot;
             } else page.prot = prot;
             if (!resident && page.maximum == original.maximum && page.prot == original.prot)
@@ -525,13 +574,13 @@ class Process {
         auto first = pages.lower_bound(base), last = pages.lower_bound(end);
         for (auto it = first; it != last; ++it)
             if (!it->second.releasable) return krProtection;
-        // mach_vm_deallocate ignores holes. Unmap only occupied runs.
-        while (first != last) {
-            auto start = first->first, stop = start;
-            do { stop += kPage; ++first; } while (first != last && first->first == stop);
-            memory.unmap(start, stop - start);
+        residentRuns(base, end, [&](uint64_t start, uint64_t length) { memory.unmap(start, length); });
+        for (auto it = first; it != last; ++it) {
+            if (!it->second.media) continue;
+            --mediaPages;
+            if (!it->second.source) --loadedMediaPages;
         }
-        pages.erase(pages.lower_bound(base), last);
+        pages.erase(first, last);
         return krSuccess;
     }
 
@@ -596,20 +645,27 @@ class Process {
         auto size = round_up(a[1]);
         auto base = fixed ? a[0] : freeRange(size, a[0], kPage, !file);
         if (!base) return {ENOMEM_, true};
-        size_t replaced = 0;
+        const bool lazy = resilient && files.readOnlyMount(a[4]) && memory.canPageIn();
+        size_t replaced = 0, replacedMedia = 0;
         if (fixed) {
             if (cache && cache->overlaps(base, size)) return {EACCES_, true};
             for (auto it = pages.lower_bound(base); it != pages.end() && it->first < base + size; ++it) {
                 if (!it->second.releasable) return {EACCES_, true};
                 ++replaced;
+                if (it->second.media) ++replacedMedia;
             }
         }
-        if (size > privateAvailable(replaced)) return {ENOMEM_, true};
+        if (size > (lazy ? mediaAvailable(replacedMedia) : privateAvailable(replaced - replacedMedia)))
+            return {ENOMEM_, true};
         // Stage the replacement first. A failed read must leave dyld's
         // reservation and its contents intact. Ordinary mappings allow only
         // the final page to be padded.
         std::vector<uint8_t> bytes;
-        if (file) {
+        std::shared_ptr<Files::Media> media;
+        if (lazy) {
+            auto opened = files.openMedia(a[4], base, a[5], size, media);
+            if (opened.error) return opened;
+        } else if (file) {
             bytes.resize(size);
             auto read = files.readAt(a[4], a[5], bytes.data(), DWORD(size));
             if (resilient && read.error && read.value == EIO_) {
@@ -629,7 +685,8 @@ class Process {
         }
         if (replaced && machChange({idroid::ipc::kTaskName, base, size}, true) != krSuccess)
             return {EACCES_, true};
-        reserve(base, size, unsigned(a[2]), bytes, true, executable ? 5 : (shared || resilient) ? 1 : 3);
+        reserve(base, size, unsigned(a[2]), bytes, true, executable ? 5 : (shared || resilient) ? 1 : 3,
+                std::move(media));
         return {base};
     }
 
@@ -640,8 +697,8 @@ class Process {
         auto size = round_up(length);
         if (!accessible(base, size, 0, true)) return {ENOMEM_, true};
         if (release) {
-            memory.unmap(base, size);
-            pages.erase(pages.lower_bound(base), pages.lower_bound(base + size));
+            if (machChange({idroid::ipc::kTaskName, base, size}, true) != krSuccess)
+                return {EACCES_, true};
         } else if (protectPages(base, size, unsigned(prot), false) != krSuccess)
             return {EACCES_, true};
         return {0};
@@ -737,9 +794,10 @@ public:
         return {thread.workqueueStart, top & ~15ull,
                 {self, port, state.stack, list, flags, events.size()}};
     }
-    std::optional<unsigned> pageProtection(uint64_t addr) const {
+    std::optional<unsigned> pageProtection(uint64_t addr, bool reading = false) {
         auto it = pages.find(round_down(addr));
         if (it == pages.end()) return {};
+        if (reading && (it->second.prot & 1) && it->second.source) loadMedia(it->first, it->second);
         return it->second.prot;
     }
     bool pageIn(uint64_t addr, unsigned access) {
@@ -754,7 +812,8 @@ public:
         pages.emplace(base, rights);
         ++cachePages;
         if (ports.trace && !(cachePages % 1024))
-            std::fprintf(stderr, " resident_pages=%zu cache_pages=%zu\n", pages.size(), cachePages);
+            std::fprintf(stderr, " resident_pages=%zu cache_pages=%zu\n",
+                         pages.size() - mediaPages + loadedMediaPages, cachePages);
         pendingCache.erase(base);
         return true;
     }

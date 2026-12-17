@@ -69,7 +69,7 @@ if __name__ == "__main__":
         subprocess.run([*link, "-o", f"build/{sample}", "-e", "_main", f"build/{sample}.o",
                         "tests/system/libSystem.tbd", "tests/system/objc.tbd", "tests/system/Foundation.tbd",
                         *frameworks], cwd=ROOT, check=True)
-    for sample in ("cache", "cacheprotect"):
+    for sample in ("cache", "cacheprotect", "media"):
         subprocess.run([*link, "-o", f"build/{sample}", "-e", "_main", f"build/{sample}.o"],
                        cwd=ROOT, check=True)
     subprocess.run([*link, "-dylib", "-o", "build/libcached.dylib", "-install_name",

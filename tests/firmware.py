@@ -61,30 +61,46 @@ class Firmware(unittest.TestCase):
             self.assertNotEqual(titles[0], titles[1])
             self.assertEqual(ipa.read_bytes(), archive)
 
-    def test_text_field(self):
+    def edit_destination(self, text, keys, output):
         with tempfile.TemporaryDirectory() as tmp:
             cli = [sys.executable, ROOT / "tools/ipa.py", "--library", Path(tmp) / "apps"]
             install = subprocess.run([*cli, "install", BUILD / "EditProbe.ipa"], capture_output=True, check=True)
             frame = Path(tmp) / "edit.bmp"
             p = subprocess.run([*cli, "run", "--auto-uikit", "--sysroot", SYSROOT, "--display", "360x780",
                                 "--instruction-limit", "2200000000", "--frame", frame, "--tap", "0.2,0.4",
-                                "--type-text", "Mango",
-                                "--key", "select-all", "--key", "copy", "--key", "backspace", "--key", "paste",
-                                "--key", "select-all", "--key", "cut", "--key", "paste",
+                                "--type-text", text, *(arg for key in keys for arg in ("--key", key)),
                                 install.stdout.strip().decode("ascii")], capture_output=True, timeout=190)
             self.assertEqual((p.returncode, p.stderr), (0, b""), p.stdout)
             self.assertIn(b"focus field=destination start=0 length=0 textLength=0", p.stdout)
             self.assertIn(b"field=destination firstResponder=1 keyWindow=1", p.stdout)
-            # Both copy/delete/paste and cut/paste must restore the exact
-            # fixture value. Select All and Copy alone must not send edits.
-            value = b"EditProbe: edit field=destination start=5 length=0 textLength=5 matchesFixture=1"
-            empty = b"EditProbe: edit field=destination start=0 length=0 textLength=0 matchesFixture=0"
-            edits = [line for line in p.stdout.splitlines() if line.startswith(b"EditProbe: edit ")]
-            self.assertEqual(edits, [value, empty, value, empty, value])
-            self.assertEqual(p.stdout.count(b"selection field=destination start=0 length=5 "), 2)
             with Image.open(frame) as image:
                 self.assertEqual(image.size, (360, 780))
-                image.save(BUILD / "EditProbe.png")
+                image.save(BUILD / output)
+                return p.stdout, image.crop((25, 289, 335, 335)).convert("RGB")
+
+    def test_text_field(self):
+        stdout, _ = self.edit_destination("Mango", ["select-all", "copy", "backspace", "paste",
+                                                    "select-all", "cut", "paste"], "EditProbe.png")
+        # Both copy/delete/paste and cut/paste must restore the exact
+        # fixture value. Select All and Copy alone must not send edits.
+        value = b"EditProbe: edit field=destination start=5 length=0 textLength=5 matchesFixture=1"
+        empty = b"EditProbe: edit field=destination start=0 length=0 textLength=0 matchesFixture=0"
+        edits = [line for line in stdout.splitlines() if line.startswith(b"EditProbe: edit ")]
+        self.assertEqual(edits, [value, empty, value, empty, value])
+        self.assertEqual(stdout.count(b"selection field=destination start=0 length=5 "), 2)
+
+    def test_mixed_text(self):
+        text = "你好 🙂 iUWP 🍎"
+        n = len(text.encode("utf-16-le")) // 2
+        stdout, field = self.edit_destination(text, ["select-all", "cut", "paste"], "EditProbe-emoji.png")
+        edits = [line.split(b"textLength=")[1].split()[0] for line in stdout.splitlines()
+                 if line.startswith(b"EditProbe: edit field=destination ")]
+        self.assertEqual(edits, [str(n).encode(), b"0", str(n).encode()])
+        # A replacement box preserves NSString length. Check for both the
+        # yellow smile and the red apple in the restored text itself.
+        colors = field.getcolors(field.width * field.height)
+        self.assertGreater(sum(count for count, (r, g, b) in colors if r > 200 and g > 160 and b < 100), 30)
+        self.assertGreater(sum(count for count, (r, g, b) in colors if r > 175 and g < 120 and b < 110), 30)
 
     def check_protected_field(self, point):
         with tempfile.TemporaryDirectory() as tmp:

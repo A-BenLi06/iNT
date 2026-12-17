@@ -10,6 +10,7 @@
 #include <windows.h>
 #include <filesystem>
 #include <map>
+#include <memory>
 #include <span>
 #include <string>
 #include <vector>
@@ -284,6 +285,41 @@ public:
 
     bool readOnlyMount(uint64_t fd) const {
         return files.contains(fd) && files.at(fd).readOnlyMount;
+    }
+
+    // Keep the original file object after close(), rename or descriptor
+    // reuse. A reopened handle has a cursor independent of guest reads.
+    struct Media {
+        HANDLE handle = INVALID_HANDLE_VALUE;
+        uint64_t base, offset;
+        Media(uint64_t base, uint64_t offset) : base(base), offset(offset) {}
+        Media(const Media&) = delete;
+        Media& operator=(const Media&) = delete;
+        ~Media() { if (handle != INVALID_HANDLE_VALUE) CloseHandle(handle); }
+
+        DWORD readPage(uint64_t address, void* page) const {
+            LARGE_INTEGER position{};
+            position.QuadPart = offset + (address - base);
+            DWORD count = 0;
+            // MAP_RESILIENT_MEDIA supplies zeroes for a failed page or EOF.
+            if (!SetFilePointerEx(handle, position, nullptr, FILE_BEGIN) ||
+                !ReadFile(handle, page, DWORD(idroid::vm::kPage), &count, nullptr)) return 0;
+            return count;
+        }
+    };
+
+    Result openMedia(uint64_t fd, uint64_t base, uint64_t offset, uint64_t size,
+                     std::shared_ptr<Media>& out) const {
+        using namespace idroid::darwin;
+        if (!allowed(fd, false) || !readOnlyMount(fd)) return {EBADF_, true};
+        if (files.at(fd).flags & O_DIRECTORY_) return {EISDIR_, true};
+        if (offset > INT64_MAX || size > INT64_MAX - offset) return {EINVAL_, true};
+        auto media = std::make_shared<Media>(base, offset);
+        media->handle = ReOpenFile(files.at(fd).handle, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE,
+                                   FILE_FLAG_RANDOM_ACCESS);
+        if (media->handle == INVALID_HANDLE_VALUE) return failure();
+        out = std::move(media);
+        return {0};
     }
 
     void registerCode(uint64_t fd, uint64_t start, uint64_t length) {

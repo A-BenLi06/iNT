@@ -6,6 +6,7 @@ System/Library/Fonts/Core/SFUI.ttf
 System/Library/Fonts/Core/Helvetica.ttc
 System/Library/Fonts/Core/LastResort.otf
 System/Library/PrivateFrameworks/FontServices.framework/CorePrivate/PingFangUI.ttc
+System/Library/Fonts/CoreAddition/AppleColorEmoji-160px.ttc
 System/Library/PrivateFrameworks/CoreUI.framework/Info.plist
 System/Library/PrivateFrameworks/CoreUI.framework/DesignLibrary-iOS.bundle/Info.plist
 System/Library/PrivateFrameworks/CoreUI.framework/DesignLibrary-iOS.bundle/iOSRepositories

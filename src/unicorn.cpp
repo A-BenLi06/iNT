@@ -322,7 +322,7 @@ class Engine final : public Memory {
                 address &= 0x00ffffffffffffffull;
             auto prot = type == UC_MEM_WRITE ? UC_PROT_WRITE : type == UC_MEM_FETCH ? UC_PROT_EXEC : UC_PROT_READ;
             auto page = round_down(address);
-            auto permissions = self->process.pageProtection(page);
+            auto permissions = self->process.pageProtection(page, type == UC_MEM_READ);
             bool shared = self->cache->overlaps(page, kPage);
             // Unicorn invalidates code via get_page_addr_code even on data
             // being unmapped. Identity fetches (including the end PC) use
@@ -364,6 +364,7 @@ public:
 
     bool hasThreadPointer() const override { return true; }
     bool canMapGuestCode() const override { return true; }
+    bool canPageIn() const override { return cache != nullptr; }
     void threadPointer(uint64_t value) override { set(UC_ARM64_REG_TPIDRRO_EL0, value); }
 
     void map(uint64_t base, uint64_t length, unsigned prot, Bytes data) override {

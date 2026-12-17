@@ -34,6 +34,15 @@ def subcache(main, offset, suffix, identifier=SUB_ID):
     struct.pack_into("<16sQ32s", main, 0x600, identifier, offset, suffix)
 
 
+def make_sparse(stream):
+    handle = ctypes.c_void_p(msvcrt.get_osfhandle(stream.fileno()))
+    returned = ctypes.c_uint32()
+    # FSCTL_SET_SPARSE, before extending the file.
+    if not ctypes.windll.kernel32.DeviceIoControl(handle, 0x900c4, None, 0, None, 0,
+                                                 ctypes.byref(returned), None):
+        raise ctypes.WinError()
+
+
 class Cache(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
@@ -87,12 +96,7 @@ class Cache(unittest.TestCase):
             struct.pack_into("<I", main, offset, 3)  # data maxProt = READ | WRITE
         marker = b"lastpage"
         with self.path.open("wb") as stream:
-            handle = ctypes.c_void_p(msvcrt.get_osfhandle(stream.fileno()))
-            returned = ctypes.c_uint32()
-            # FSCTL_SET_SPARSE, before extending the file.
-            if not ctypes.windll.kernel32.DeviceIoControl(handle, 0x900c4, None, 0, None, 0,
-                                                         ctypes.byref(returned), None):
-                raise ctypes.WinError()
+            make_sparse(stream)
             stream.write(main)
             stream.seek(size - PAGE)
             stream.write(marker)
@@ -134,6 +138,53 @@ class Cache(unittest.TestCase):
     def test_truncated_subcache(self):
         self.sub.pop()
         self.assertIn(b"range outside file", self.launch().stderr)
+
+
+class Media(unittest.TestCase):
+    def setUp(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        cache = root / "dyld_shared_cache_arm64"
+        cache.write_bytes(header(1, [(BASE, 1, 0, 0, 1)], bytes(16)))
+        home, app = root / "home", root / "App"
+        home.mkdir()
+        app.mkdir()
+        (app / "media").write_bytes((BUILD / "media").read_bytes())
+        self.command = [HOST, "--cache", cache, "--home", home, app / "media"]
+        self.resource = app / "resource"
+        # The last eight pages are also mapped independently by the guest.
+        start = (256 << 20) - 7 * PAGE
+        with self.resource.open("wb") as stream:
+            make_sparse(stream)
+            stream.seek(start)
+            stream.write(b"A")
+            stream.seek(start + 2 * PAGE - 5)
+            stream.write(b"/App/media\0")
+            stream.seek(start + 4 * PAGE - 4)
+            stream.write(b"coldload")
+            stream.seek(start + 7 * PAGE)
+            stream.write(b"E")
+
+    def test_read_and_replace(self):
+        p = subprocess.run(self.command, capture_output=True, timeout=10)
+        self.assertEqual((p.returncode, p.stdout, p.stderr), (0, b"coldload", b""))
+        with self.resource.open("rb") as stream:
+            stream.seek(-7 * PAGE - 1, 2)
+            self.assertEqual(stream.read(1), b"A")
+
+    def test_permissions(self):
+        for mode, error in [("write", b"UC_ERR_WRITE_PROT"), ("revoke", b"UC_ERR_READ_PROT"),
+                            ("hole", b"UC_ERR_READ_UNMAPPED")]:
+            with self.subTest(mode=mode):
+                p = subprocess.run([*self.command, mode], capture_output=True, timeout=10)
+                self.assertEqual(p.returncode, 125, p.stderr)
+                self.assertIn(error, p.stderr)
+
+    def test_budget(self):
+        p = subprocess.run([HOST, "--trace", *self.command[1:], "budget"], capture_output=True, timeout=10)
+        self.assertEqual((p.returncode, p.stdout), (0, b""), p.stderr)
+        # Only the last page is read, released and read again after refill.
+        marks = [line.strip() for line in p.stderr.splitlines() if b"media_resident=" in line]
+        self.assertEqual(marks, [b"media_resident=1 media_reserved=16384"] * 2)
 
 
 class SystemRoot(unittest.TestCase):
