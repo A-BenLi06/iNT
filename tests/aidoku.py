@@ -110,20 +110,29 @@ class Aidoku(unittest.TestCase):
                                 relative)
 
     def test_local_cbz(self):
+        self.check_local_cbz(swipe=False)
+
+    def test_swipe_cbz(self):
+        self.check_local_cbz(swipe=True)
+
+    def check_local_cbz(self, *, swipe):
         cli, identifier, home = self.install()
         data = home / "data"
         sample = data / "Documents/Local/Sample"
         sample.mkdir(parents=True)
-        # Generate two distinct PNGs in guest UIKit. No downloaded content
-        # or screenshots from prior tests are needed.
+        # Generate the pages in guest UIKit. The swipe must land in the
+        # middle of a chapter, not rely on clamping at the end of a book.
         pages = []
-        for scene in ([], ["views"]):
+        scenes = [[], ["views"]]
+        if swipe:
+            scenes.append(["text"])
+        for scene in scenes:
             result = subprocess.run([args.host, "--sysroot", args.sysroot, "--display", "390x844@3",
                                      "--timeout-ms", "60000", BUILD / "offscreen", *scene],
                                     capture_output=True, timeout=70)
             self.assertEqual(result.returncode, 0, result.stderr[-1000:])
             pages.append(result.stdout)
-        self.assertNotEqual(*pages)
+        self.assertEqual(len(set(pages)), len(scenes))
         (sample / "cover.png").write_bytes(pages[0])
         with zipfile.ZipFile(sample / "Chapter 1.cbz", "x", zipfile.ZIP_DEFLATED) as archive:
             for i, page in enumerate(pages, 1):
@@ -133,7 +142,7 @@ class Aidoku(unittest.TestCase):
             frame = self.work / (stage + ".bmp")
             result = subprocess.run([*cli, "run", "--host", args.host, "--auto-uikit",
                                      "--sysroot", args.sysroot, "--display", "390x844",
-                                     "--instruction-limit", "19500000000", "--timeout-ms", "720000",
+                                     "--instruction-limit", "30000000000", "--timeout-ms", "720000",
                                      "--frame", frame, *actions, identifier, *options],
                                     capture_output=True, timeout=740)
             self.assertEqual(result.returncode, 0, result.stderr[-1000:])
@@ -146,27 +155,49 @@ class Aidoku(unittest.TestCase):
         # Browse, Add Source, GET Local Files, Done. Let the sheet dismiss
         # before closing the process. Do not write the app's databases.
         browse = ["--tap", "0.30,0.966"]
-        capture("sources", [*browse, "--tap", "0.928,0.026", "--tap", "0.834,0.295",
-                            "--tap", "0.9,0.08", "--wait-frames", "2"])
+        capture("swipe-sources" if swipe else "sources",
+                [*browse, "--tap", "0.928,0.026", "--tap", "0.834,0.295",
+                 "--tap", "0.9,0.08", "--wait-frames", "2"])
         original = self.stores(home)
         support = data / "Library/Application Support"
         with closing(sqlite3.connect((support / "Local.sqlite").as_uri() + "?mode=ro", uri=True)) as db:
             self.assertEqual(db.execute("SELECT ZID FROM ZSOURCE WHERE ZID='local'").fetchall(), [("local",)])
         prefs = data / "Library/Preferences" / (identifier + ".plist")
-        if prefs.exists() and plistlib.loads(prefs.read_bytes()).get("Flag.libraryRefreshInProgress"):
-            browse.extend(["--tap", "0.5,0.594"])
 
-        # Open Sample, wait for the asynchronous chapter list, start reading
-        # and tap the left zone. Use the app's launch-time defaults for RTL
-        # tap navigation and leave the persistent preference file alone.
-        image = capture("page2", [*browse, "--tap", "0.33,0.18", "--wait-frames", "1",
-                                  "--tap", "0.25,0.345", "--wait-frames", "3",
-                                  "--tap", "0.48,0.309", "--wait-frames", "5",
-                                  "--tap", "0.14,0.52", "--wait-frames", "2"],
-                        ["-Reader.readingMode", "rtl", "-Reader.tapZones", "left-right",
-                         "-Reader.disableDoubleTap", "YES", "-Reader.animatePageTransitions", "NO",
-                         "-General.incognitoMode", "NO"])
+        def open_chapter():
+            # Each capture ends a different process. Check for the app's
+            # recovery alert again before each launch, including resume.
+            interrupted = prefs.exists() and plistlib.loads(prefs.read_bytes()).get("Flag.libraryRefreshInProgress")
+            cancel = ["--tap", "0.5,0.594"] if interrupted else []
+            return [*browse, *cancel, "--tap", "0.33,0.18", "--wait-frames", "2",
+                    "--tap", "0.25,0.345", "--wait-frames", "3",
+                    "--tap", "0.48,0.309", "--wait-frames", "5"]
+
+        if swipe:
+            # Use default gestures, close the reader with its own button,
+            # then reopen the book without supplying a page or swiping.
+            capture("swipe-closed", [*open_chapter(), "--swipe", "0.17,0.52,0.86,0.52",
+                                     "--wait-frames", "5", "--tap", "0.072,0.027", "--wait-frames", "4"])
+        else:
+            image = capture("page2", [*open_chapter(), "--tap", "0.14,0.52", "--wait-frames", "2"],
+                            ["-Reader.readingMode", "rtl", "-Reader.tapZones", "left-right",
+                             "-Reader.disableDoubleTap", "YES", "-Reader.animatePageTransitions", "NO",
+                             "-General.incognitoMode", "NO"])
         self.assertEqual(self.stores(home), original)
+        with closing(sqlite3.connect((support / "Aidoku.sqlite").as_uri() + "?mode=ro", uri=True)) as db:
+            rows = db.execute("""
+                SELECT h.ZCOMPLETED, h.ZDATEREAD, h.ZPROGRESS FROM ZHISTORY h JOIN ZCHAPTER c
+                ON c.ZID=h.ZCHAPTERID AND c.ZMANGAID=h.ZMANGAID AND c.ZSOURCEID=h.ZSOURCEID
+                WHERE h.ZSOURCEID='local' AND h.ZMANGAID='Sample' AND c.ZTITLE='Chapter 1'
+            """).fetchall()
+            self.assertEqual(len(rows), 1)
+            self.assertEqual(rows[0][0], 0 if swipe else 1)
+            self.assertIsNotNone(rows[0][1])
+            if swipe:
+                self.assertEqual(rows[0][2], 2)
+        if swipe:
+            image = capture("swipe-resumed", open_chapter())
+            self.assertEqual(self.stores(home), original)
         cached = (data / "Library/Caches/ReaderSessions").glob("*/*.png")
         self.assertCountEqual([path.read_bytes() for path in cached], pages)
         # The 64x64 page is scaled to 390x390 and vertically centered.
@@ -176,15 +207,6 @@ class Aidoku(unittest.TestCase):
             expected = raw.convert("RGB").resize(region.size, Image.Resampling.BILINEAR)
         error = ImageStat.Stat(ImageChops.difference(expected, region)).mean
         self.assertLess(max(error), 3, error)
-        with closing(sqlite3.connect((support / "Aidoku.sqlite").as_uri() + "?mode=ro", uri=True)) as db:
-            rows = db.execute("""
-                SELECT h.ZCOMPLETED, h.ZDATEREAD FROM ZHISTORY h JOIN ZCHAPTER c
-                ON c.ZID=h.ZCHAPTERID AND c.ZMANGAID=h.ZMANGAID AND c.ZSOURCEID=h.ZSOURCEID
-                WHERE h.ZSOURCEID='local' AND h.ZMANGAID='Sample' AND c.ZTITLE='Chapter 1'
-            """).fetchall()
-            self.assertEqual(len(rows), 1)
-            self.assertEqual(rows[0][0], 1)
-            self.assertIsNotNone(rows[0][1])
 
 
 if __name__ == "__main__":

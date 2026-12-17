@@ -6,7 +6,7 @@
 
 ## 用真实 IPA 验证书库、设置和阅读
 
-Windows 10 x64 上已使用 iOS 27.3（24C69）和 [Aidoku v0.9-4](https://github.com/Aidoku/Aidoku/releases/tag/v0.9-4) 验证全新安装、重启后保留设置、添加本地书源、打开 CBZ 和点按翻页。自动测试通过 UIKit 投递点击并抓帧。独立的 Win32 窗口也已收到首帧并正常关闭。本机单独运行时约需 56 秒才有第一帧。联网书源、同步和后台运行尚未验证。
+Windows 10 x64 上已使用 iOS 27.3（24C69）和 [Aidoku v0.9-4](https://github.com/Aidoku/Aidoku/releases/tag/v0.9-4) 验证全新安装、重启后保留设置、添加本地书源、打开 CBZ、滑动翻页和重启续读。自动测试通过 UIKit 投递手势并抓帧。独立的 Win32 窗口也已收到首帧并正常关闭。本机单独运行时约需 56 秒才有第一帧。联网书源、同步和后台运行尚未验证。
 
 先按下文准备本地系统目录，提取 `tools/firmware/uikit.paths` 列出的字体、CoreGlyphs 和其他显示资源。运行 `./build.ps1 -Test -Library` 后，可以将自行取得的 IPA 导入桌面应用库，或在 PowerShell 7 中运行以下命令。文件名按本地路径替换。
 
@@ -19,17 +19,22 @@ $apps = '.cache/aidoku-local/desktop'
 
 在桌面应用库中选择 Aidoku，点击「应用数据」旁的「打开文件夹」，将自己的样本放入 `Documents/Local/书名/Chapter 1.cbz`。可在同一目录放置 `cover.png`。在 Aidoku 的 Browse 页点右上角的加号，选择 Local Files 的 GET，点 Done。等界面返回 Browse 后，打开 Local Files → 书名 → Start Reading Ch.1。若上一次抓帧打断了自动刷新，重启时可能出现 Library Refresh Interrupted，可点 Cancel 关闭提示。
 
-自动测试检查指定版本的 SHA-256，在两个临时目录分别安装。测试不接触个人应用库，IPA 和固件不随仓库分发。整套检查会启动应用五次，需要几分钟。
+默认从右往左阅读。用鼠标在正文向右拖动进入下一页，向左拖动返回。要保存进度，先点阅读器左上角的 × 退出章节，等章节列表显示已读页码，再关闭窗口。重启后重新打开同一章节即可续读。直接关闭宿主窗口可能中断应用写入。
+
+自动测试检查指定版本的 SHA-256，在三个临时目录分别安装。测试不接触个人应用库，IPA 和固件不随仓库分发。整套检查会启动应用八次，在 x64 翻译模式下可能需要二十分钟以上。
 
 ```powershell
 # 全部检查
 .venv/Scripts/python.exe -B tests/aidoku.py .cache/sysroot $ipa -v
-# 只验证本地阅读
+# 只验证默认滑动和重启续读
+.venv/Scripts/python.exe -B tests/aidoku.py .cache/sysroot $ipa -v Aidoku.test_swipe_cbz
+# 只验证点按翻页和已读标记
 .venv/Scripts/python.exe -B tests/aidoku.py .cache/sysroot $ipa -v Aidoku.test_local_cbz
 ```
 
 - 书库与设置检查核对原始主程序、Info.plist 和 AsyncDisplayKit。三个进程依次打开书库、开启 Incognito Mode、重启后回到设置。检查偏好文件、开关颜色、SQLite WAL、数据库完整性与存储标识。截图写入 `build/aidoku-check-{library,toggle,settings}.png`。
-- 阅读检查由客体 UIKit 画出两张不同的 PNG，组成一个两页 CBZ。第一次启动在界面中添加本地书源，第二次进入章节并点击左侧翻页。测试比较解包文件和原始字节，将第二页屏幕区域与预期缩放图比较，检查章节完成标记和阅读时间。截图写入 `build/aidoku-check-{sources,page2}.png`。
+- 滑动检查用客体 UIKit 生成三页 CBZ。第一次启动添加本地书源，第二次打开章节并向右滑动一次，点 × 后只读核对 SQLite 中的第 2 页、未读完标记和阅读时间。第三次重新进入同一章节，不发送滑动或指定页码，核对缓存图片和第二页正文的像素。截图写入 `build/aidoku-check-{swipe-sources,swipe-closed,swipe-resumed}.png`。
+- 点按检查使用两页 CBZ。第一次启动添加本地书源，第二次进入章节并点击左侧翻页。测试比较解包文件和原始字节，将第二页屏幕区域与预期缩放图比较，检查章节完成标记和阅读时间。截图写入 `build/aidoku-check-{sources,page2}.png`。
 
 Aidoku 默认关闭点按翻页。要在窗口里用鼠标点按翻页，可将下面的阅读参数放在应用标识符后面。它们只在本次启动生效。打开两页章节后，点击正文左侧三分之一区域进入第二页，点击中央可切换工具栏。
 
@@ -37,7 +42,7 @@ Aidoku 默认关闭点按翻页。要在窗口里用鼠标点按翻页，可将�
 .venv/Scripts/python.exe tools/ipa.py --library $apps run --window --uikit --sysroot .cache/sysroot --display 390x844 app.aidoku.Aidoku -Reader.readingMode rtl -Reader.tapZones left-right -Reader.disableDoubleTap YES -Reader.animatePageTransitions NO
 ```
 
-点按检查还在临时库中关闭隐身模式，以核对已读标记。在默认阅读模式下，向右拖动可进入下一页，向左拖动可返回。三页样本从第一页滑到第二页后，底栏显示 `2 of 3`。点左上角的 × 退出阅读器，应用将进度保存为第 2 页。直接关闭宿主窗口可能中断应用写入。列表封面是异步加载的，可能比书名晚几帧出现。当前详情页的 SwiftUI 封面仍可能显示占位图。
+点按检查还在临时库中关闭隐身模式，以核对已读标记。列表封面是异步加载的，可能比书名晚几帧出现。当前详情页的 SwiftUI 封面仍可能显示占位图。
 
 ## 从桌面应用库打开 IPA
 
@@ -410,7 +415,7 @@ Unicorn 后端直接映射 Windows 文件视图，用于 SQLite WAL 的共享索
 | --- | --- | --- |
 | 双架构执行 | 两个桌面架构运行相同的 ARM64 程序，核对输出和退出码 | [离线验证](#双架构离线验证)已在 x64 运行。ARM64 待真机复测。 |
 | Darwin 兼容 | 启动原版 dyld，测试系统调用、线程、虚拟内存和 Mach IPC | x64 上已运行 iOS 27.3 的 libSystem 和 Foundation 样例。跨进程 Mach IPC 尚未完成。 |
-| 图形和交互 | 应用在独立窗口启动，输入后能看到画面变化和应用回调 | 已用 ioswine 的 TapLamp、ControlProbe、EditProbe 验证点击、控件和文本编辑。[Aidoku](#用真实-ipa-验证书库设置和阅读) 可重启后恢复开关状态、打开本地 CBZ、点按翻页并写入完成记录。通用远程合成待实现。 |
+| 图形和交互 | 应用在独立窗口启动，输入后能看到画面变化和应用回调 | 已用 ioswine 的 TapLamp、ControlProbe、EditProbe 验证点击、控件和文本编辑。已验证 Win32 鼠标连续翻页。[Aidoku](#用真实-ipa-验证书库设置和阅读) 可保留设置、打开本地 CBZ、滑动翻页、重启续读和点按完成章节。通用远程合成待实现。 |
 | Windows 集成 | 导入一次即可从桌面打开，更新后保留各应用的数据 | 已有应用库、快捷方式和独立数据目录。已验证[文档副本导入](#从-windows-选择文档)。文本剪贴板已接入，系统剪贴板读写仍待隔离环境验证。 |
 
 ## 值得验证的原创方向
