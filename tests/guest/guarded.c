@@ -31,6 +31,7 @@ int main(void) {
     CHECK(fd >= 3);
     CHECK(call(92, fd, 1, 0, 0, 0, 0) == 1); // F_GETFD
     CHECK(call(92, fd, 2, 0, 0, 0, 0) == -eperm); // F_SETFD
+    CHECK(call(41, fd, 0, 0, 0, 0, 0) == -eperm); // GUARD_DUP
     CHECK(call(92, fd, 1, 0, 0, 0, 0) == 1);
 
     CHECK(call(guarded_write_np, fd, (word)&copy, (word)"abc", 3, 0, 0) == 3);

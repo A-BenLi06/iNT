@@ -83,28 +83,49 @@ class Files {
         uint64_t position = 0, skip = 0;
         bool eof = false;
     };
+    // dup shares the Windows handle (and its file position), directory
+    // iteration state, virtual-file cursor and signed ranges. The close
+    // flags are properties of each individual Darwin descriptor.
+    struct Description {
+        uint64_t signedStart = 0, signedLength = 0, cursor = 0;
+        Directory directory{};
+    };
     struct File {
         HANDLE handle;
-        bool readable, writable, readOnlyMount, console = false;
+        bool readable, writable, readOnlyMount;
+        uint8_t console = 0;
         std::string name{};
         uint32_t flags = 0;
-        uint64_t signedStart = 0, signedLength = 0;
-        Directory directory{};
+        std::shared_ptr<Description> description = std::make_shared<Description>();
         uint64_t guard = 0;
         uint32_t guardFlags = 0;
+        std::string_view contents{}; // Immutable guest data with static lifetime.
         bool virtualDirectory() const { return !handle && (flags & idroid::darwin::O_DIRECTORY_); }
     };
     std::map<uint64_t, File> files{
         {0, {nullptr, true, false, false, false, "/dev/null"}},
-        {1, {nullptr, false, true, false, true, "/dev/console", idroid::darwin::O_WRONLY_}},
-        {2, {nullptr, false, true, false, true, "/dev/console", idroid::darwin::O_WRONLY_}}
+        {1, {nullptr, false, true, false, 1, "/dev/console", idroid::darwin::O_WRONLY_}},
+        {2, {nullptr, false, true, false, 2, "/dev/console", idroid::darwin::O_WRONLY_}}
     };
     Mounts mounts;
     FileLocks fileLocks;
     using FileId = std::pair<uint32_t, uint64_t>;
     std::map<FileId, std::string> known;
     static constexpr FileId appDirectory{0, 3}; // device 0 also holds null and console
+    static constexpr FileId passwdId{0, 4};
+    // Darwin's file-based account lookup needs a home for the mobile UID.
+    // The records live entirely in the guest and never name Windows users.
+    static constexpr std::string_view passwd =
+        "root:*:0:0:System Administrator:/var/root:/bin/sh\n"
+        "mobile:*:501:501:Mobile User:/Data:/bin/sh\n";
     uint64_t executableInode = 0;
+
+    static DWORD readContents(std::string_view bytes, uint64_t offset, void* dest, DWORD length) {
+        if (offset >= bytes.size() || !length) return 0;
+        auto count = std::min<size_t>(length, bytes.size() - offset);
+        std::memcpy(dest, bytes.data() + offset, count);
+        return DWORD(count);
+    }
 
     static Result failure() {
         using namespace idroid::darwin;
@@ -131,9 +152,10 @@ public:
     Files() = default;
     Files(const Files&) = delete;
     Files& operator=(const Files&) = delete;
-    ~Files() { for (auto& [fd, file] : files) if (file.handle) CloseHandle(file.handle); }
+    ~Files() { while (!files.empty()) close(files.begin()->first); }
     void mount(const Mounts& paths) {
         mounts = paths;
+        if (hasHome() && !mounts.sysroot.empty()) known[passwdId] = "/etc/passwd";
         if (!mounts.runtime.empty())
             remember(mounts.runtime / Mounts::uiLibrary,
                      std::string(Mounts::runtimeRoot) + std::string(Mounts::uiLibrary));
@@ -248,14 +270,28 @@ public:
         auto mode = flags & O_ACCMODE_;
         if (mode == O_ACCMODE_ || (flags & ~(O_ACCMODE_ | O_CREAT_ | O_EXCL_ | O_TRUNC_ |
             O_APPEND_ | O_NONBLOCK_ | O_CLOEXEC_ | O_NOCTTY_ | O_NOFOLLOW_ | O_NOFOLLOW_ANY_ |
-            O_DIRECTORY_ | O_CLOFORK_ | executeOnly))) return {EINVAL_, true};
+            O_DIRECTORY_ | O_CLOFORK_ | O_EVTONLY_ | executeOnly))) return {EINVAL_, true};
+        // Directory observers open the target without O_DIRECTORY. Keep
+        // only metadata access, even if the existing target is a file.
+        bool events = flags & O_EVTONLY_;
+        if (events && (mode || (flags & (O_CREAT_ | O_TRUNC_ | O_APPEND_ | O_EXCL_ | executeOnly))))
+            return {EINVAL_, true};
+        metadata |= events;
         bool search = flags & executeOnly;
         if (search && (!(flags & O_DIRECTORY_) || mode || (flags & (O_CREAT_ | O_TRUNC_ | O_APPEND_))))
             return {EINVAL_, true};
-        bool writable = mode != O_RDONLY_, readable = !search && mode != O_WRONLY_;
+        bool writable = mode != O_RDONLY_, readable = !events && !search && mode != O_WRONLY_;
         if (!writable && (flags & O_TRUNC_)) return {EINVAL_, true};
         uint64_t fd = 0;
         while (files.contains(fd)) ++fd;
+        if (hasHome() && !mounts.sysroot.empty() && (path == "/etc/passwd" || path == "/private/etc/passwd")) {
+            if (writable || (flags & O_CREAT_)) return {EROFS_, true};
+            if (flags & O_DIRECTORY_) return {ENOTDIR_, true};
+            File file{nullptr, readable, false, true, false, name, flags};
+            file.contents = passwd;
+            files.emplace(fd, std::move(file));
+            return {fd};
+        }
         if (path == "/dev/null") {
             if (flags & O_DIRECTORY_) return {ENOTDIR_, true};
             if ((flags & O_CREAT_) && (flags & O_EXCL_)) return {EEXIST_, true};
@@ -354,6 +390,19 @@ public:
         return {fd};
     }
 
+    Result duplicate(int fd) {
+        using namespace idroid::darwin;
+        if (fd < 0 || !files.contains(fd)) return {EBADF_, true};
+        auto& original = files.at(fd);
+        if (original.guardFlags & 2) return {EPERM_, true}; // GUARD_DUP
+        if (files.size() >= descriptorLimit) return {EMFILE_, true};
+        uint64_t next = 0;
+        while (files.contains(next)) ++next;
+        auto& copy = files.emplace(next, original).first->second;
+        copy.flags &= ~(O_CLOEXEC_ | O_CLOFORK_);
+        return {next};
+    }
+
     void setGuard(uint64_t fd, uint64_t guard, uint32_t flags) {
         auto& file = files.at(fd);
         file.guard = guard;
@@ -386,7 +435,7 @@ public:
             if (f.guard && !(arg & 1)) return {EPERM_, true};
             f.flags = (f.flags & ~O_CLOEXEC_) | (arg & 1 ? O_CLOEXEC_ : 0);
             return {0};
-        case 3: return {f.flags & (O_ACCMODE_ | O_APPEND_ | O_NONBLOCK_ | executeOnly | O_DIRECTORY_)}; // F_GETFL
+        case 3: return {f.flags & (O_ACCMODE_ | O_APPEND_ | O_NONBLOCK_ | O_EVTONLY_ | executeOnly | O_DIRECTORY_)}; // F_GETFL
         case 51: case 85: return sync(fd); // F_FULLFSYNC, F_BARRIERFSYNC
         case 50: case 102: // F_GETPATH / F_GETPATH_NOFIRMLINK
             if (f.name.size() >= 1024) return {ENAMETOOLONG_, true};
@@ -439,6 +488,7 @@ public:
     // reuse. A reopened handle has a cursor independent of guest reads.
     struct Media {
         HANDLE handle = INVALID_HANDLE_VALUE;
+        std::string_view contents{};
         uint64_t base, offset;
         Media(uint64_t base, uint64_t offset) : base(base), offset(offset) {}
         Media(const Media&) = delete;
@@ -446,6 +496,7 @@ public:
         ~Media() { if (handle != INVALID_HANDLE_VALUE) CloseHandle(handle); }
 
         DWORD readPage(uint64_t address, void* page) const {
+            if (!contents.empty()) return readContents(contents, offset + (address - base), page, DWORD(idroid::vm::kPage));
             LARGE_INTEGER position{};
             position.QuadPart = offset + (address - base);
             DWORD count = 0;
@@ -463,6 +514,11 @@ public:
         if (files.at(fd).flags & O_DIRECTORY_) return {EISDIR_, true};
         if (offset > INT64_MAX || size > INT64_MAX - offset) return {EINVAL_, true};
         auto media = std::make_shared<Media>(base, offset);
+        if (!files.at(fd).contents.empty()) {
+            media->contents = files.at(fd).contents;
+            out = std::move(media);
+            return {0};
+        }
         media->handle = ReOpenFile(files.at(fd).handle, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE,
                                    FILE_FLAG_RANDOM_ACCESS);
         if (media->handle == INVALID_HANDLE_VALUE) return failure();
@@ -471,22 +527,24 @@ public:
     }
 
     void registerCode(uint64_t fd, uint64_t start, uint64_t length) {
-        auto& f = files.at(fd);
+        auto& f = *files.at(fd).description;
         f.signedStart = start;
         f.signedLength = length;
     }
     bool registeredCode(uint64_t fd, uint64_t start) const {
-        auto& f = files.at(fd);
+        auto& f = *files.at(fd).description;
         return f.signedLength && start == f.signedStart;
     }
     bool allowsCodeRange(uint64_t fd, uint64_t offset, uint64_t length) const {
-        auto& f = files.at(fd);
+        if (!files.at(fd).contents.empty()) return false;
+        auto& f = *files.at(fd).description;
         if (!f.signedLength) return true; // also used for unsigned development images
         return offset >= f.signedStart && length <= f.signedLength &&
                offset - f.signedStart <= f.signedLength - length;
     }
 
     bool console(uint64_t fd) const { return files.at(fd).console; }
+    bool standardOutput(uint64_t fd) const { return files.at(fd).console == 1; }
     std::string_view leafName(uint64_t fd) const {
         std::string_view name = files.at(fd).name;
         if (name == "/") return name;
@@ -494,14 +552,14 @@ public:
     }
     bool device(uint64_t fd) const {
         const auto& file = files.at(fd);
-        return !file.handle && !file.virtualDirectory();
+        return !file.handle && !file.virtualDirectory() && file.contents.empty();
     }
 
     Result volume(uint64_t fd, uint32_t uid, VolumeInfo& out) const {
         using namespace idroid::darwin;
         if (!files.contains(fd)) return {EBADF_, true};
         const auto& file = files.at(fd);
-        if (device(fd)) return {ENOTSUP_, true};
+        if (device(fd) || !file.contents.empty()) return {ENOTSUP_, true};
         std::string_view root = "/";
         for (auto prefix : {Mounts::app, Mounts::data, Mounts::runtimeRoot}) {
             auto name = prefix.substr(0, prefix.size() - 1);
@@ -525,7 +583,13 @@ public:
         auto h = files.at(fd).handle;
         if (!h) {
             out = {};
-            if (files.at(fd).virtualDirectory()) {
+            if (!files.at(fd).contents.empty()) {
+                out.mode = 0100444;
+                out.ino = passwdId.second;
+                out.nlink = 1;
+                out.size = int64_t(files.at(fd).contents.size());
+                out.blocks = (out.size + 511) / 512;
+            } else if (files.at(fd).virtualDirectory()) {
                 out.mode = 0040555;
                 out.ino = appDirectory.second;
                 out.nlink = 2;
@@ -564,8 +628,16 @@ public:
     }
 
     Result transfer(uint64_t fd, bool writing, void* data, DWORD length) {
-        if (files.at(fd).flags & idroid::darwin::O_DIRECTORY_) return {idroid::darwin::EISDIR_, true};
-        auto h = files.at(fd).handle;
+        auto& file = files.at(fd);
+        if (file.flags & idroid::darwin::O_DIRECTORY_) return {idroid::darwin::EISDIR_, true};
+        if (!file.contents.empty()) {
+            if (writing) return {idroid::darwin::EBADF_, true};
+            auto& cursor = file.description->cursor;
+            auto count = readContents(file.contents, cursor, data, length);
+            cursor += count;
+            return {count};
+        }
+        auto h = file.handle;
         if (!h) return {writing ? length : 0};
         DWORD count = 0;
         bool ok = writing ? WriteFile(h, data, length, &count, nullptr) :
@@ -583,7 +655,7 @@ public:
         if (!allowed(fd, false)) return {EBADF_, true};
         auto& file = files.at(fd);
         if (!(file.flags & O_DIRECTORY_)) return {ENOTDIR_, true};
-        auto& dir = file.directory;
+        auto& dir = file.description->directory;
         base = dir.position;
         auto tail = directoryFlagsSize(data.size());
         auto capacity = data.size() - tail;
@@ -687,8 +759,17 @@ public:
         if (origin > 2) return {EINVAL_, true};
         if (device(fd)) return {0};
         auto& file = files.at(fd);
+        if (!file.contents.empty()) {
+            auto& cursor = file.description->cursor;
+            int64_t base = origin == FILE_CURRENT ? int64_t(cursor) :
+                           origin == FILE_END ? int64_t(file.contents.size()) : 0;
+            if (offset < -base) return {EINVAL_, true};
+            if (offset > INT64_MAX - base) return {EOVERFLOW_, true};
+            cursor = uint64_t(base + offset);
+            return {cursor};
+        }
         if (file.flags & O_DIRECTORY_) {
-            auto& dir = file.directory;
+            auto& dir = file.description->directory;
             if (origin == FILE_CURRENT && !offset) return {dir.position};
             if (origin != FILE_BEGIN || offset < 0) return {EINVAL_, true};
             // Directory handles have no SetFilePointerEx cursor. Restart the
@@ -746,8 +827,9 @@ public:
         if (!files.contains(fd)) return {idroid::darwin::EBADF_, true};
         auto file = files.extract(fd);
         // Internal metadata probes never count as a guest close(2).
-        if (guest) fileLocks.close(file.mapped().handle);
-        return !file.mapped().handle || CloseHandle(file.mapped().handle) ? Result{0} : failure();
+        bool last = file.mapped().description.use_count() == 1;
+        if (guest) fileLocks.close(file.mapped().handle, last);
+        return !last || !file.mapped().handle || CloseHandle(file.mapped().handle) ? Result{0} : failure();
     }
 };
 } // namespace iuwp

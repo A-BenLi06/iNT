@@ -31,7 +31,9 @@ class Runtime(unittest.TestCase):
             self.assertEqual((Path(home) / "shared.bin").read_bytes(), expected)
 
     def test_data_operations(self):
-        for guest, expected in (("dataops", b"data operations ok\n"), ("guarded", b"guarded file ok\n")):
+        for guest, expected in (("dataops", b"data operations ok\n"), ("guarded", b"guarded file ok\n"),
+                                ("duplicate", b"duplicate ok\n"), ("eventonly", b"event only ok\n"),
+                                ("filepolicy", b"file policy ok\n")):
             with self.subTest(guest=guest), tempfile.TemporaryDirectory() as home:
                 p = subprocess.run([HOST, "--home", home, BUILD / guest], capture_output=True, timeout=10)
                 self.assertEqual((p.returncode, p.stdout, p.stderr), (0, expected, b""))

@@ -8,5 +8,6 @@ exports:
                __NSConcreteStackBlock, _bootstrap_port, _bootstrap_look_up, _mach_task_self_,
                _mach_port_mod_refs, _mach_port_deallocate, _mach_reply_port, _mach_msg, _vm_deallocate,
                _mach_port_allocate, _mach_port_insert_right, _calloc, _exit,
-               _mach_timebase_info, _open, _read, _close ]
+               _mach_timebase_info, _open, _read, _close,
+               _getpwuid, _getpwnam, _strncmp, _access, _lseek, _pread ]
 ...

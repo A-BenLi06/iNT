@@ -531,6 +531,13 @@ class Firmware(unittest.TestCase):
                            capture_output=True, timeout=20)
         self.assertEqual((p.returncode, p.stdout, p.stderr), (0, "STRASSE 你好\n".encode(), b""))
 
+    def test_mobile_account(self):
+        with tempfile.TemporaryDirectory() as home:
+            p = subprocess.run([HOST, "--sysroot", SYSROOT, "--home", home, BUILD / "account"],
+                               capture_output=True, timeout=30)
+            self.assertEqual((p.returncode, p.stdout, p.stderr), (0, b"", b""))
+            self.assertEqual(list(Path(home).iterdir()), [])
+
     def test_system_arenas(self):
         p = subprocess.run([HOST, "--sysroot", SYSROOT, BUILD / "arenas"], capture_output=True, timeout=30)
         self.assertEqual((p.returncode, p.stdout, p.stderr), (0, b"", b""))

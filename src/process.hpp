@@ -253,10 +253,46 @@ class Process {
                 (unsigned long long)request.input, (unsigned long long)result);
             return copyOut(request.output, &result, sizeof result) ? Result{0} : Result{EFAULT_, true};
         }
-        if (a[1] != 0x43 && a[1] != 4) return {ENOSYS_, true};
+        if (a[1] != 0x43 && a[1] != 4 && a[1] != 12 && a[1] != 2) return {ENOSYS_, true};
         char policy[sizeof "Sandbox"];
         if (!copyIn(a[0], policy, sizeof policy)) return {EFAULT_, true};
         if (std::memcmp(policy, "Sandbox", sizeof policy)) return {ENOSYS_, true};
+        if (a[1] == 2) {
+            // iDroid sandbox_check ABI. CFPreferences keeps its descriptor
+            // open only when the current process can use dup. GUARD_DUP
+            // is still checked separately on each descriptor.
+            struct { uint64_t result, pid, operation, type, argument; } check{};
+            if (!copyIn(a[2], &check, sizeof check)) return {EFAULT_, true};
+            if (check.type != 0x41 && check.type != 1) return {ENOSYS_, true};
+            if (uint32_t(check.pid) != ports.selfPid) return {ESRCH_, true};
+            std::string op;
+            auto result = copyPath(check.operation, op);
+            if (result.error) return result;
+            uint64_t denied = 0;
+            if (check.type == 1 && (op == "file-write-data" || op == "file-read-data")) {
+                // Use the same guest mounts and ownership rules as access(2).
+                auto access = accessFile(check.argument, op == "file-write-data" ? 2 : 4);
+                if (access.error && access.value == EFAULT_) return access;
+                denied = access.error;
+            } else if (check.type != 0x41 || op != "syscall-unix" || check.argument != idroid::gen::B_dup)
+                return {ENOSYS_, true};
+            return copyOut(check.result, &denied, sizeof denied) ? Result{0} : Result{EFAULT_, true};
+        }
+        if (a[1] == 12) {
+            // sandbox_passthrough_access(fd, rights). CFPreferences opens
+            // its target read-only and checks the underlying file before
+            // replacing it. This query never changes the open file's mode.
+            uint64_t args[2];
+            if (!copyIn(a[2], args, sizeof args)) return {EFAULT_, true};
+            constexpr uint64_t writeData = 2, writeAttributes = 0x100;
+            if (!args[1] || (args[1] & ~(writeData | writeAttributes))) return {ENOTSUP_, true};
+            stat64_ info{};
+            auto result = files.stat(args[0], info);
+            if (result.error) return result;
+            if (files.readOnlyMount(args[0])) return {EROFS_, true};
+            if (files.device(args[0]) || !(info.mode & 0200)) return {EACCES_, true};
+            return {0};
+        }
         if (a[1] == 0x43) {
             uint64_t destinations[2];
             if (!copyIn(a[2], destinations, sizeof destinations)) return {EFAULT_, true};
@@ -429,7 +465,7 @@ class Process {
             if (writing) memory.read(addr + done, chunk, count);
             Result result{};
             if (console) {
-                result.value = std::fwrite(chunk, 1, count, fd == 1 ? stdout : stderr);
+                result.value = std::fwrite(chunk, 1, count, files.standardOutput(fd) ? stdout : stderr);
                 if (!result.value) result = {EIO_, true};
             } else if (offset) result = files.transferAt(fd, writing, *offset + done, chunk, DWORD(count));
             else result = files.transfer(fd, writing, chunk, DWORD(count));
@@ -1224,6 +1260,7 @@ public:
             if (!copyIn(a[1], &guard, sizeof guard)) return {EFAULT_, true};
             return transfer(a[0], a[2], a[3], true, number == B_guarded_pwrite_np ? &a[4] : nullptr, &guard);
         }
+        case B_dup: return files.duplicate(int(a[0]));
         case B_close: case B_close_nocancel: case B_guarded_close_np: {
             uint64_t guard;
             bool guarded = number == B_guarded_close_np;

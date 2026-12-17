@@ -78,7 +78,7 @@ if __name__ == "__main__":
                         "tests/system/dispatch.tbd"], cwd=ROOT, check=True)
     subprocess.run([*link, "-o", "build/runloop", "-e", "_main", "build/runloop.o",
                     "tests/system/libSystem.tbd", "tests/system/CoreFoundation.tbd"], cwd=ROOT, check=True)
-    for sample in ("cas", "frontboard", "arenas"):
+    for sample in ("cas", "frontboard", "arenas", "account"):
         subprocess.run([*link, "-o", f"build/{sample}", "-e", "_main", f"build/{sample}.o",
                         "tests/system/libSystem.tbd"], cwd=ROOT, check=True)
     subprocess.run([*link, "-o", "build/present", "-e", "_main", "build/present.o", "build/submit.o",
@@ -90,7 +90,9 @@ if __name__ == "__main__":
     display = ["build/snapshot.o", "build/submit.o", "tests/system/UIKit.tbd", "tests/system/CoreGraphics.tbd"]
     window = [*display, "build/touch.o", "tests/system/CoreFoundation.tbd",
               "tests/system/IOKit.tbd", "tests/system/BackBoardServices.tbd"]
-    for sample, frameworks in (("foundation", []), ("bundle", []), ("persistence", []), ("uikit", window),
+    for sample, frameworks in (("foundation", []), ("bundle", []), ("persistence", []),
+                               ("defaults", ["tests/system/CoreFoundation.tbd"]),
+                               ("uikit", window),
                                ("views", [*display, "tests/system/BackBoardServices.tbd"]),
                                ("symbol", ["tests/system/UIKit.tbd"]),
                                ("offscreen", ["tests/system/UIKit.tbd"])):

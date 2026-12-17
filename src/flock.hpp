@@ -200,11 +200,11 @@ class FileLocks {
         return 0;
     }
 
-    bool release(Table& table, uint64_t owner) {
+    bool release(Table& table, uint64_t owner, bool last = true) {
         bool held = true;
         update(table, held, [&](Ranges& entries) {
             std::erase_if(entries, [&](const Range& r) {
-                return local(r) && (!owner || !r.owner || r.owner == owner);
+                return local(r) && (!owner || !r.owner || (last && r.owner == owner));
             });
             return 0;
         });
@@ -223,12 +223,12 @@ public:
         return (cmd >= 7 && cmd <= 9) || (cmd >= 90 && cmd <= 92) ? offsetof(FileLock, sec) : 0;
     }
 
-    // Closing any descriptor on this file drops process locks; only this
-    // descriptor's OFD locks expire. Each guest open owns a unique HANDLE.
-    void close(HANDLE file) {
+    // A close always drops process locks. OFD locks survive until the
+    // last duplicate referencing this open file description closes.
+    void close(HANDLE file, bool last = true) {
         if (tables.empty() || !file) return;
         auto it = tables.find(key(file));
-        if (it != tables.end() && !release(it->second, uintptr_t(file))) tables.erase(it);
+        if (it != tables.end() && !release(it->second, uintptr_t(file), last)) tables.erase(it);
     }
 
     int control(HANDLE file, bool readable, bool writable, uint32_t cmd, FileLock& fl,
