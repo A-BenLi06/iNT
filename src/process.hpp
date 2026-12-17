@@ -3,6 +3,7 @@
 #include "cache.hpp"
 #include "ports.hpp"
 #include "workqueue.hpp"
+#include "ulock.hpp"
 #include "sysctl.hpp"
 #include "files.hpp"
 #include "kernel/commpage.h"
@@ -34,6 +35,7 @@ public:
 
 class Process {
     friend class Workqueue;
+    friend class Ulocks;
     friend class Ports;
     friend class Sysctls;
     Sysctls sysctls;
@@ -424,6 +426,7 @@ class Process {
 public:
     // One Windows app process hosts one guest. PID 1 is reserved for launchd.
     explicit Process(Memory& mem) : ports(GetCurrentProcessId()), memory(mem) {}
+    Ulocks locks;
     size_t threadLimit() const { return threads.size(); }
     uint64_t synchronization() const { return ports.kernel.synchronization; }
     uint64_t restartPC(uint64_t pc) const { return ports.kernel.restartPC(pc); }
@@ -675,6 +678,9 @@ public:
             return {ENOTSUP_, true};
         }
         case B_bsdthread_register: return registerThread(a);
+        case B_ulock_wait: case B_ulock_wait2: case B_ulock_wake:
+            if (!memory.hasThreadPointer()) return {ENOSYS_, true};
+            return locks.syscall(*this, number, a);
         case B_workq_open: case B_workq_kernreturn: case B_kevent_qos: case B_kevent_id:
             if (!memory.hasThreadPointer()) return {ENOSYS_, true};
             if (!thread.size) return {EINVAL_, true};

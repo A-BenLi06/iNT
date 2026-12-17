@@ -178,7 +178,8 @@ def main():
              "ports": (0, b"ipc ok\n", b""),
              "services": (0, b"", b""),
              "workqueue": (0, b"", b""),
-             "machevent": (0, b"", b"")}
+             "machevent": (0, b"", b""),
+             "ulock": (0, b"", b"")}
     with profile() as (sid, name), staging() as tmp:
         folder = Path(tmp)
         # Only the temporary copies receive read and execute access for this SID.

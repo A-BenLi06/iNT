@@ -2,6 +2,7 @@
 #include <unicorn/unicorn.h>
 #include <exception>
 #include <chrono>
+#include <thread>
 
 namespace iuwp {
 namespace {
@@ -102,6 +103,7 @@ class Engine final : public Memory {
     struct Context {
         std::unique_ptr<uc_context, decltype(&uc_context_free)> cpu{nullptr, uc_context_free};
         uint64_t synchronization = 0;
+        std::optional<Result> resumed;
         void save(uc_engine* uc) {
             if (!cpu) {
                 uc_context* raw = nullptr;
@@ -116,10 +118,16 @@ class Engine final : public Memory {
     std::deque<size_t> ready, idle;
     size_t current = 0;
     uint64_t quantumLeft = 0;
-    enum class Switch { none, start, park, rotate };
+    enum class Switch { none, start, park, rotate, wait };
     Switch action = Switch::none;
 
-    uint64_t schedule() {
+    void setResult(Result result) {
+        set(UC_ARM64_REG_X0, result.value);
+        set(UC_ARM64_REG_NZCV, (reg(UC_ARM64_REG_NZCV) & ~carry) | (result.error ? carry : 0));
+    }
+
+    uint64_t schedule(std::chrono::steady_clock::time_point deadline) {
+        using Clock = std::chrono::steady_clock;
         auto reason = std::exchange(action, Switch::none);
         if (reason == Switch::park) {
             if (!current) throw std::runtime_error("cannot park main thread");
@@ -127,8 +135,20 @@ class Engine final : public Memory {
         } else {
             contexts[current].save(uc);
             contexts[current].synchronization = process.synchronization();
-            ready.push_back(current);
+            if (reason != Switch::wait) ready.push_back(current);
         }
+        auto collect = [&] {
+            auto next = process.locks.expire();
+            auto& completed = process.locks.completed;
+            while (!completed.empty()) {
+                auto [thread, result] = completed.front();
+                completed.pop_front();
+                contexts[thread].resumed = result;
+                ready.push_back(thread);
+            }
+            return next;
+        };
+        auto next = collect();
         if (reason != Switch::rotate && !idle.empty() && process.workPending()) {
             current = idle.front();
             idle.pop_front();
@@ -142,13 +162,24 @@ class Engine final : public Memory {
             quantumLeft = 65536;
             return call.pc;
         }
-        if (ready.empty()) throw std::runtime_error("no runnable guest threads");
+        while (ready.empty()) {
+            if (next == Clock::time_point::max()) throw std::runtime_error("no runnable guest threads");
+            if (next >= deadline) throw std::runtime_error("guest wait exceeds execution budget");
+            std::this_thread::sleep_until(next);
+            next = collect();
+        }
         current = ready.front();
         ready.pop_front();
         auto& saved = contexts[current];
         check(uc_context_restore(uc, saved.cpu.get()));
         process.switchThread(current);
-        quantumLeft = ready.empty() ? 0 : 65536;
+        if (saved.resumed) {
+            if (trace) std::fprintf(stderr, "resumed thread=%zu -> %s%llx\n", current + 1,
+                saved.resumed->error ? "errno " : "", (unsigned long long)saved.resumed->value);
+            setResult(*saved.resumed);
+            saved.resumed.reset();
+        }
+        quantumLeft = ready.empty() && next == Clock::time_point::max() ? 0 : 65536;
         auto pc = reg(UC_ARM64_REG_PC);
         return saved.synchronization == process.synchronization() ? pc : process.restartPC(pc);
     }
@@ -240,12 +271,16 @@ class Engine final : public Memory {
                 std::fprintf(stderr, " %llx", (unsigned long long)args[i]);
         }
         auto result = process.syscall(number, args);
-        if (trace) std::fprintf(stderr, " -> %s%llx\n", result.error ? "errno " : "",
-                               (unsigned long long)result.value);
-        set(UC_ARM64_REG_X0, result.value);
-        set(UC_ARM64_REG_NZCV, (reg(UC_ARM64_REG_NZCV) & ~carry) | (result.error ? carry : 0));
-        if (process.workerReturned()) action = Switch::park;
+        if (trace) {
+            if (process.locks.blocking) std::fprintf(stderr, " -> waiting thread=%zu\n", current + 1);
+            else std::fprintf(stderr, " -> %s%llx\n", result.error ? "errno " : "",
+                              (unsigned long long)result.value);
+        }
+        setResult(result);
+        if (std::exchange(process.locks.blocking, false)) action = Switch::wait;
+        else if (process.workerReturned()) action = Switch::park;
         else if (!idle.empty() && process.workPending()) action = Switch::start;
+        else if (!process.locks.completed.empty()) action = Switch::rotate;
         if (process.exited || action != Switch::none) check(uc_emu_stop(uc));
     }
     static void onInterrupt(uc_engine* uc, uint32_t code, void* data) noexcept {
@@ -369,7 +404,7 @@ public:
                     (unsigned long long)reg(UC_ARM64_REG_PC), (unsigned long long)reg(UC_ARM64_REG_LR));
                 check(result);
                 if (process.exited || action == Switch::none) break;
-                pc = schedule();
+                pc = schedule(deadline);
             }
             if (trace && system) std::fprintf(stderr, "cache_pages=%zu instructions_left=%llu\n",
                 slots.size(), (unsigned long long)remainingInstructions);
