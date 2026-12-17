@@ -314,7 +314,7 @@ BackBoard 的 HID 服务使用独立的连接，能接受事件投递管理器�
 
 ### Windows x64 上的 Dynarmic 实验
 
-[WSM 实验后端](tools/wsm/README.md) 把 Dynarmic 和写时复制内存接入同一套 Mach-O 解析器和 Darwin 接口。已在 x64 上用 12 个独立 ARM64 程序与 Unicorn 比较退出码、标准输出和错误输出。实验范围限于直接执行模式。使用 dyld、共享缓存或 UIKit 的应用仍由默认的 Unicorn 后端运行。
+[WSM 实验后端](tools/wsm/README.md) 把 Dynarmic 和写时复制内存接入同一套 Mach-O 解析器和 Darwin 接口。已在 x64 上用 12 个通用 ARM64 程序和 1 个写时复制样本与 Unicorn 比较退出码、标准输出和错误输出。写时复制测试另核对运行前后 Mach-O 文件的字节完全一致。实验范围限于直接执行模式。使用 dyld、共享缓存或 UIKit 的应用仍由默认的 Unicorn 后端运行。
 
 ### Windows ARM64
 
