@@ -234,6 +234,16 @@ class Firmware(unittest.TestCase):
                                                "check CoreUI DesignLibrary color catalogs")
                         image.save(BUILD / f"control-{control}.png")
 
+    def test_desktop_foreground(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cli = [sys.executable, ROOT / "tools/ipa.py", "--library", Path(tmp) / "apps"]
+            subprocess.run([*cli, "install", BUILD / "uikit.ipa"], capture_output=True, check=True)
+            p = subprocess.run([*cli, "run", "--uikit", "--sysroot", SYSROOT, "--display", "320x480",
+                                "--frame", Path(tmp) / "frame.bmp", "org.iuwp.uikit", "--check-foreground"],
+                               capture_output=True, timeout=150)
+        self.assertEqual(p.returncode, 42, (p.stdout, p.stderr[-1000:]))
+        self.assertIn(b"foreground only\n", p.stdout)
+
     def test_reject_invalid_ui_library(self):
         valid = (BUILD / "Runtime/iUWPUIKit.dylib").read_bytes()
         damaged = bytearray(valid)

@@ -9,7 +9,9 @@ extern void exit(int);
 extern int open(const char *, int, ...);
 extern long read(int, void *, unsigned long);
 extern int close(int);
-static _Bool singleFrame, untilTap, dirty, tapped;
+static _Bool singleFrame, untilTap, dirty, tapped, checkForeground;
+extern const unsigned long UIBackgroundTaskInvalid;
+extern Class objc_getClass(const char *);
 #define LOG(s) ((void)write(1, s "\n", sizeof(s)))
 
 @interface NSString : NSObject
@@ -123,6 +125,10 @@ static void pollInput(CFRunLoopTimerRef timer, void *context) {
 
 @interface UIApplication : NSObject
 - (NSSet *)connectedScenes;
+- (_Bool)respondsToSelector:(SEL)selector;
+- (unsigned long)beginBackgroundTaskWithExpirationHandler:(id)handler;
+- (unsigned long)beginBackgroundTaskWithName:(id)name expirationHandler:(id)handler;
+- (void)endBackgroundTask:(unsigned long)identifier;
 @end
 // This probe renders its own window locally using the guest display bridge.
 @interface LocalApplication : UIApplication
@@ -158,6 +164,17 @@ extern int UIApplicationMain(int, char **, NSString *, NSString *);
 @implementation IUWPDelegate
 - (_Bool)application:(UIApplication *)app didFinishLaunchingWithOptions:(NSDictionary *)options {
     LOG("UIApplicationDelegate didFinishLaunching");
+    if (checkForeground) {
+        if (![app respondsToSelector:@selector(connectedScenes)] ||
+            [app respondsToSelector:@selector(beginBackgroundTaskWithExpirationHandler:)] ||
+            [app respondsToSelector:@selector(beginBackgroundTaskWithName:expirationHandler:)] ||
+            [app respondsToSelector:@selector(endBackgroundTask:)]) exit(5);
+        if ([app beginBackgroundTaskWithExpirationHandler:0] != UIBackgroundTaskInvalid ||
+            [app beginBackgroundTaskWithName:0 expirationHandler:0] != UIBackgroundTaskInvalid) exit(6);
+        [app endBackgroundTask:UIBackgroundTaskInvalid];
+        LOG("foreground only");
+        exit(42);
+    }
     UIWindowScene *scene = [[app connectedScenes] anyObject];
     if (!scene) return 0;
     CGRect bounds = [[scene coordinateSpace] bounds];
@@ -202,10 +219,13 @@ int main(int argc, char **argv) {
     @autoreleasepool {
         singleFrame = argc > 1 && !strcmp(argv[1], "--snapshot");
         untilTap = argc > 1 && !strcmp(argv[1], "--until-tap");
+        checkForeground = argc > 1 && !strcmp(argv[argc - 1], "--check-foreground");
         LOG("UIKit main");
         NSString *delegate = NSStringFromClass([IUWPDelegate class]);
         if (!delegate) return 2;
         LOG("entering UIApplicationMain");
-        return UIApplicationMain(argc, argv, NSStringFromClass([LocalApplication class]), delegate);
+        Class principal = checkForeground ? objc_getClass("IUWPLocalApplication") : [LocalApplication class];
+        if (!principal) return 7;
+        return UIApplicationMain(argc, argv, NSStringFromClass(principal), delegate);
     }
 }

@@ -15,10 +15,12 @@ extern char *getenv(const char *);
 extern int strcmp(const char *, const char *);
 extern Class objc_getClass(const char *);
 extern id const UIApplicationDidBecomeActiveNotification;
+extern const unsigned long UIBackgroundTaskInvalid;
 
 __attribute__((objc_root_class))
 @interface NSObject
 + (Class)class;
+- (_Bool)respondsToSelector:(SEL)selector;
 @end
 @interface NSNotificationCenter : NSObject
 + (instancetype)defaultCenter;
@@ -26,6 +28,9 @@ __attribute__((objc_root_class))
 @end
 @class UIWindow;
 @interface UIApplication : NSObject
+- (unsigned long)beginBackgroundTaskWithExpirationHandler:(id)handler;
+- (unsigned long)beginBackgroundTaskWithName:(id)name expirationHandler:(id)handler;
+- (void)endBackgroundTask:(unsigned long)identifier;
 @end
 
 // Opt in through the application's principal class, leaving UIKit unchanged.
@@ -33,6 +38,22 @@ __attribute__((objc_root_class))
 @end
 @implementation IUWPLocalApplication
 + (_Bool)rendersLocally { return 1; }
+// The desktop window owns this process for its lifetime. It has no
+// RunningBoard service to grant or expire a background execution lease.
+// Frameworks such as Core Data ask the application before requesting one.
+- (_Bool)respondsToSelector:(SEL)selector {
+    if (selector == @selector(beginBackgroundTaskWithExpirationHandler:) ||
+        selector == @selector(beginBackgroundTaskWithName:expirationHandler:) ||
+        selector == @selector(endBackgroundTask:)) return 0;
+    return [super respondsToSelector:selector];
+}
+- (unsigned long)beginBackgroundTaskWithExpirationHandler:(id)handler {
+    return UIBackgroundTaskInvalid;
+}
+- (unsigned long)beginBackgroundTaskWithName:(id)name expirationHandler:(id)handler {
+    return UIBackgroundTaskInvalid;
+}
+- (void)endBackgroundTask:(unsigned long)identifier {}
 @end
 
 static _Bool trace, needsFrame;

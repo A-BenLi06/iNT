@@ -450,3 +450,7 @@ Aidoku 初始化 JavaScriptCore 后在 psynch_cvwait 上反复收到 ENOSYS。�
 ## 2026-12-18 01:06:33 UTC+08:00
 
 复用 iDroid 对 madvise 的语义区分。普通访问模式和可回收提示允许保留原数据，MADV_ZERO 会先检查整个范围的映射与写权限，再按完整的 16 KiB 客体页清零。禁止清零宿主共享文件和加载器保留页。新增跨页两字节、相邻数据、只读与空洞不部分写入、溢出和重复写入测试。x64 的 advice 输出 madvise ok，双架构桌面构建、常规测试和应用库发布通过。
+
+## 2026-12-18 01:15:04 UTC+08:00
+
+在 iOS 27.3 的客体堆栈中定位到 Core Data 后台时长申请失败后，错误对象的地址被行缓存复用，计时清理时释放了后者。跟踪发现 Core Data 先询问 UIApplication 能否申请后台任务。仅在桌面主类 IUWPLocalApplication 上报告不提供后台时长，直接申请返回 UIKit 导出的 UIBackgroundTaskInvalid。无需修改 Apple 框架或应用文件。独立运行安装后的 UIKitProbe 已验证这两个路径与其他选择器的转发。两次全新安装得到 Aidoku 书库，跟踪未再出现 RBSAssertion 失败，首次完整的重启切换设置测试通过。

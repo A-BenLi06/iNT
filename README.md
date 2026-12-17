@@ -25,6 +25,8 @@ ARM64 机器使用 `build/Library-arm64/iUWP.Library.exe`。只构建 x64 时可
 
 ## 启动未链接显示代码的 IPA
 
+使用 `IUWPLocalApplication` 的桌面应用随窗口运行。关闭窗口即结束进程。当前没有 RunningBoard 提供后台执行时长，因此应用对象对后台任务接口的能力查询返回否，直接申请也会得到 UIKit 的 `UIBackgroundTaskInvalid`。其他接口继续交给 UIKit 处理。可用 `Firmware.test_desktop_foreground` 验证此行为。
+
 在 Windows 10 x64 上已用 [ioswine 的 TapLamp](third_party/ioswine/TapLamp/README.md) 验证。运行原始应用入口、场景委托与按钮回调。打开蓝底白字的 OFF 画面后，点击窗口中央，按钮切换到黄底黑字的 ON 状态，再次点击恢复。
 
 需要 PowerShell 7、uv 和下文的本地 iOS 系统目录，包括 SFUI 字体和 CoreUI 颜色资源。先构建一次，安装后只需重复运行最后一行。
