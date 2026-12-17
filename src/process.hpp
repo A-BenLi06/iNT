@@ -820,6 +820,39 @@ class Process {
         return {base};
     }
 
+    Result advise(uint64_t base, uint64_t length, int behavior) {
+        using namespace idroid::darwin;
+        // XNU bsd/sys/mman.h. Like iDroid, keep FREE and FREE_REUSABLE
+        // contents until there is pressure. ZERO is an immediate guarantee.
+        constexpr int zero = 11;
+        if ((behavior < 0 || behavior > 5) && behavior != 7 && behavior != 8 && behavior != zero)
+            return {EINVAL_, true};
+        if (!length) return {0};
+        if (!range_in_guest(base, length)) return {EINVAL_, true};
+        auto start = round_down(base), end = round_up(base + length);
+        // Validate the entire request before changing even the first page.
+        // In particular, never zero a Windows shared file or loader memory.
+        for (auto p = start; p < end; p += kPage) {
+            auto it = pages.find(p);
+            if (it == pages.end()) {
+                Page rights{};
+                if (!cache || !cache->permissions(p, rights.prot, rights.maximum)) return {EINVAL_, true};
+                if (behavior == zero) return {EPERM_, true};
+                continue;
+            }
+            const auto& page = it->second;
+            if (behavior == zero) {
+                if (!(page.prot & 2) || !page.releasable) return {EPERM_, true};
+                if (page.view || page.media) return {ENOTSUP_, true};
+            }
+        }
+        if (behavior == zero) {
+            static constexpr std::array<uint8_t, kPage> empty{};
+            for (auto p = start; p < end; p += kPage) memory.write(p, empty.data(), empty.size());
+        }
+        return {0};
+    }
+
     Result change(uint64_t base, uint64_t length, uint64_t prot, bool release) {
         using namespace idroid::darwin;
         if (base % kPage || !length || length > maxMapped || (!release && prot > 7))
@@ -1282,6 +1315,7 @@ public:
         }
         case B_munmap: return change(a[0], a[1], 0, true);
         case B_mprotect: return change(a[0], a[1], a[2], false);
+        case B_madvise: return advise(a[0], a[1], int(a[2]));
         case B_mmap: return allocate(a);
         default: return {ENOSYS_, true};
         }
