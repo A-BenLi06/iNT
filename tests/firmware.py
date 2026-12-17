@@ -11,7 +11,7 @@ from pathlib import Path
 
 from PIL import Image, ImageChops
 
-from ipa import BUILD, ROOT, package
+from ipa import HOST, BUILD, ROOT, package
 
 
 class Firmware(unittest.TestCase):
@@ -70,7 +70,7 @@ class Firmware(unittest.TestCase):
                 (BUILD / "tapped.bmp").write_bytes(selected)
 
     def test_frame_transport(self):
-        runner = [BUILD / "iuwp.exe", "--sysroot", SYSROOT, "--display", "320x480"]
+        runner = [HOST, "--sysroot", SYSROOT, "--display", "320x480"]
         p = subprocess.run([*runner, BUILD / "present"], capture_output=True, timeout=20)
         self.assertEqual((p.returncode, p.stdout, p.stderr), (1, b"", b""))
         with tempfile.TemporaryDirectory() as tmp:
@@ -94,7 +94,7 @@ class Firmware(unittest.TestCase):
                     self.assertIn(b"--tap", p.stderr)
 
     def test_frontboard(self):
-        runner = [BUILD / "iuwp.exe", "--sysroot", SYSROOT, "--display", "393x852@3"]
+        runner = [HOST, "--sysroot", SYSROOT, "--display", "393x852@3"]
         p = subprocess.run([*runner, BUILD / "frontboard"], capture_output=True, timeout=20)
         self.assertEqual((p.returncode, p.stdout, p.stderr), (1, b"", b""))
         p = subprocess.run([*runner, "--bundle-id", "org.iuwp.frontboard", BUILD / "frontboard"],
@@ -106,7 +106,7 @@ class Firmware(unittest.TestCase):
             subprocess.run([BUILD / "scene.exe", packet], check=True, timeout=10)
 
     def offscreen(self, *args):
-        p = subprocess.run([BUILD / "iuwp.exe", "--sysroot", SYSROOT, "--timeout-ms", "60000",
+        p = subprocess.run([HOST, "--sysroot", SYSROOT, "--timeout-ms", "60000",
                             "--display", "390x844@3", BUILD / "offscreen", *args],
                            capture_output=True, timeout=70)
         self.assertEqual((p.returncode, p.stderr), (0, b""))
@@ -150,7 +150,7 @@ class Firmware(unittest.TestCase):
         (BUILD / "uikit.png").write_bytes(png)
 
     def test_render_displays(self):
-        runner = [BUILD / "iuwp.exe", "--sysroot", SYSROOT]
+        runner = [HOST, "--sysroot", SYSROOT]
         p = subprocess.run([*runner, BUILD / "cas"], capture_output=True, timeout=20)
         self.assertEqual((p.returncode, p.stdout, p.stderr), (2, b"", b""))
         args = [*runner, "--display", "393x852@3", BUILD / "cas"]
@@ -162,7 +162,7 @@ class Firmware(unittest.TestCase):
         self.assertIn(b"UC_ERR_READ_UNMAPPED", p.stderr)
 
     def test_run_loop(self):
-        p = subprocess.run([BUILD / "iuwp.exe", "--sysroot", SYSROOT, BUILD / "runloop"],
+        p = subprocess.run([HOST, "--sysroot", SYSROOT, BUILD / "runloop"],
                            capture_output=True, timeout=20)
         self.assertEqual((p.returncode, p.stdout, p.stderr), (0, b"runloop ok\n", b""))
 
@@ -171,12 +171,12 @@ class Firmware(unittest.TestCase):
         if not dylib.is_file():
             self.skipTest("requires " + str(dylib))
         subprocess.run([BUILD / "codesign.exe", dylib], check=True, timeout=10)
-        p = subprocess.run([BUILD / "iuwp.exe", "--sysroot", SYSROOT, BUILD / "trampoline"],
+        p = subprocess.run([HOST, "--sysroot", SYSROOT, BUILD / "trampoline"],
                            capture_output=True, timeout=20)
         self.assertEqual((p.returncode, p.stdout, p.stderr), (0, b"trampoline 42\n", b""))
 
     def test_display(self):
-        runner = [BUILD / "iuwp.exe", "--sysroot", SYSROOT]
+        runner = [HOST, "--sysroot", SYSROOT]
         for spec, expected in (("390x844@3", (390, 844, 3)), ("1024x768@1.25", (1024, 768, 1.25))):
             with self.subTest(display=spec):
                 p = subprocess.run([*runner, "--display", spec, BUILD / "display"],
@@ -187,7 +187,7 @@ class Firmware(unittest.TestCase):
         self.assertEqual((p.returncode, p.stdout, p.stderr), (1, b"", b""))
 
     def test_coregraphics(self):
-        p = subprocess.run([BUILD / "iuwp.exe", "--sysroot", SYSROOT, BUILD / "graphics"],
+        p = subprocess.run([HOST, "--sysroot", SYSROOT, BUILD / "graphics"],
                            capture_output=True, timeout=20)
         self.assertEqual((p.returncode, p.stderr), (0, b""))
         side, radius = 128, 48
@@ -211,22 +211,22 @@ class Firmware(unittest.TestCase):
         (BUILD / "coregraphics.bmp").write_bytes(header + p.stdout)
 
     def test_dispatch(self):
-        p = subprocess.run([BUILD / "iuwp.exe", "--sysroot", SYSROOT, BUILD / "dispatch"],
+        p = subprocess.run([HOST, "--sysroot", SYSROOT, BUILD / "dispatch"],
                            capture_output=True, timeout=20)
         self.assertEqual((p.returncode, p.stdout, p.stderr), (0, b"dispatch ok\n", b""))
 
     def test_dispatch_after(self):
-        p = subprocess.run([BUILD / "iuwp.exe", "--sysroot", SYSROOT, BUILD / "after"],
+        p = subprocess.run([HOST, "--sysroot", SYSROOT, BUILD / "after"],
                            capture_output=True, timeout=20)
         self.assertEqual((p.returncode, p.stdout, p.stderr), (0, b"after ok\n", b""))
 
     def test_foundation(self):
-        p = subprocess.run([BUILD / "iuwp.exe", "--sysroot", SYSROOT, BUILD / "foundation", "Straße 你好"],
+        p = subprocess.run([HOST, "--sysroot", SYSROOT, BUILD / "foundation", "Straße 你好"],
                            capture_output=True, timeout=20)
         self.assertEqual((p.returncode, p.stdout, p.stderr), (0, "STRASSE 你好\n".encode(), b""))
 
     def test_system_libraries(self):
-        runner = [BUILD / "iuwp.exe", "--sysroot", SYSROOT]
+        runner = [HOST, "--sysroot", SYSROOT]
         p = subprocess.run([*runner, BUILD / "system"], capture_output=True, timeout=15)
         self.assertEqual((p.returncode, p.stdout, p.stderr), (0, b"IUWPProbe 42 - -\n", b""))
         with tempfile.TemporaryDirectory() as home:

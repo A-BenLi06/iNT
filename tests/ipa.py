@@ -1,4 +1,6 @@
 """Package a freestanding ARM64 application, install updates and check isolation."""
+import io
+import json
 from pathlib import Path
 import plistlib
 import struct
@@ -6,10 +8,75 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 BUILD = ROOT / "build"
+sys.path.insert(0, str(ROOT))
+from tools import ipa as launcher
+
+HOST = launcher.default_host()
+
+
+class Launcher(unittest.TestCase):
+    """Check the desktop launch command without building or opening a window."""
+
+    def setUp(self):
+        library = Path(self.enterContext(tempfile.TemporaryDirectory())) / "应用 数据"
+        self.identifier = "org.iuwp.counter"
+        self.cli = ["--library", str(library), "run"]
+        home = launcher.location(library, self.identifier)
+        home.mkdir(parents=True)
+        record = dict(identifier=self.identifier, version="a" * 32, executable="计数器")
+        (home / "current.json").write_text(json.dumps(record), encoding="utf-8")
+        self.paths = ["--home", home / "data", home / record["version"] / record["executable"]]
+        self.start = self.enterContext(mock.patch("subprocess.run"))
+        self.start.return_value.returncode = 42
+
+    def test_native_window(self):
+        for machine, executable in ((0x8664, "iuwp.exe"), (0xAA64, "iuwp-arm64.exe")):
+            with self.subTest(machine=machine), mock.patch.object(launcher, "native_machine", return_value=machine):
+                self.start.reset_mock()
+                options = ["--window", "--display", "320x480@2"]
+                code = launcher.main([*self.cli, *options, self.identifier, "--guest", "two words"])
+                self.assertEqual(code, 42)
+                self.start.assert_called_once_with([BUILD / executable, "--bundle-id", self.identifier,
+                                                    *options, *self.paths, "--guest", "two words"])
+
+    def test_manual_host_headless(self):
+        host = Path("custom build") / "host.exe"
+        options = ["--frame", "画面.bmp", "--tap", "0.25,0.75"]
+        with mock.patch.object(launcher, "native_machine") as detect:
+            code = launcher.main([*self.cli, "--host", str(host), *options, self.identifier])
+            detect.assert_not_called()
+        self.assertEqual(code, 42)
+        self.start.assert_called_once_with([host, "--bundle-id", self.identifier, *options, *self.paths])
+
+    def test_window_conflicts(self):
+        for option, value in (("--frame", "out.bmp"), ("--tap", "0.5,0.5")):
+            with self.subTest(option=option), mock.patch("sys.stderr", new_callable=io.StringIO) as errors:
+                with self.assertRaises(SystemExit) as caught:
+                    launcher.main([*self.cli, "--window", option, value, self.identifier])
+                self.assertEqual(caught.exception.code, 2)
+                self.assertIn("--window cannot be combined", errors.getvalue())
+                self.start.assert_not_called()
+
+    def test_window_without_console(self):
+        def fail(command, *, creationflags, stderr):
+            self.assertEqual(creationflags, subprocess.CREATE_NO_WINDOW)
+            stderr.write(b"host failed\n")
+            return subprocess.CompletedProcess(command, 125)
+
+        self.start.side_effect = fail
+        with mock.patch("sys.stderr", None), mock.patch.object(launcher, "show_error") as report:
+            options = [*self.cli, "--window", "--host", "test.exe"]
+            self.assertEqual(launcher.main([*options, self.identifier]), 125)
+            self.assertIn("host failed", report.call_args.args[0])
+            report.reset_mock()
+            self.assertEqual(launcher.main([*options, "org.iuwp.missing"]), 125)
+            report.assert_called_once()
+            self.start.assert_called_once()
 
 
 def package(path, identifier="org.iuwp.counter", title="启动次数 ", image=None, extra=None, xml=False, library=None):

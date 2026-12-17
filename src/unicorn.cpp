@@ -1,5 +1,4 @@
 #include "process.hpp"
-#include "interactive.hpp"
 #include <unicorn/unicorn.h>
 #include <exception>
 #include <chrono>
@@ -100,7 +99,8 @@ class Engine final : public Memory {
     uint64_t remainingInstructions = 100'000'000;
     std::chrono::steady_clock::time_point deadline;
     uint32_t blocksUntilClockCheck = 0;
-    InteractiveBudget interactive;
+    std::function<bool()> cancelled;
+    bool closing() const { return cancelled && cancelled(); }
     // A single emulated CPU shares the address space and the process budget.
     // Save and restore contexts only outside Unicorn's execution callbacks.
     struct Context {
@@ -155,9 +155,10 @@ class Engine final : public Memory {
             if (!ready.empty()) return resume(next);
             if (next == Clock::time_point::max()) throw std::runtime_error("no runnable guest threads");
             if (next >= deadline) throw std::runtime_error("guest wait exceeds execution budget");
-            auto before = Clock::now();
-            std::this_thread::sleep_until(next);
-            if (next > before) interactive.idle(before, Clock::now(), deadline, remainingInstructions);
+            // Keep a distant guest timer from delaying a desktop close request.
+            if (closing()) return 0;
+            auto wake = cancelled ? std::min(next, Clock::now() + std::chrono::milliseconds(25)) : next;
+            std::this_thread::sleep_until(wake);
             next = collect();
         }
         current = idle.front();
@@ -197,7 +198,7 @@ class Engine final : public Memory {
         // Unicorn creates and joins a timeout thread on every timed start.
         // Reuse the mandatory block hook across all guest thread switches.
         if (!engine.blocksUntilClockCheck) {
-            if (std::chrono::steady_clock::now() >= engine.deadline) {
+            if (engine.closing() || std::chrono::steady_clock::now() >= engine.deadline) {
                 uc_emu_stop(uc);
                 return;
             }
@@ -403,19 +404,8 @@ public:
             check(uc_hook_add(uc, &fill, UC_HOOK_TLB_FILL, reinterpret_cast<void*>(onFill),
                               this, 1, 0));
         }
-        auto mounts = paths;
-        if (paths.interactive && paths.present && paths.pollPointer) {
-            mounts.present = [this, present = paths.present](Frame frame) {
-                present(std::move(frame));
-                interactive.submitted();
-            };
-            mounts.pollPointer = [this, poll = paths.pollPointer] {
-                auto event = poll();
-                interactive.polled(!event);
-                return event;
-            };
-        }
-        process.load(image, file, args, mounts);
+        cancelled = paths.cancelled;
+        process.load(image, file, args, paths);
         uc_hook hook;
         check(uc_hook_add(uc, &hook, UC_HOOK_INTR, reinterpret_cast<void*>(onInterrupt), this, 1, 0));
         using namespace std::chrono;
@@ -424,10 +414,12 @@ public:
         check(uc_hook_add(uc, &budget, UC_HOOK_BLOCK, reinterpret_cast<void*>(countBlock), this, 1, 0));
         initial.save(uc);
         for (size_t index = 1; index < contexts.size(); ++index) idle.push_back(index);
-        auto duration = paths.timeoutMs ? milliseconds(paths.timeoutMs) : seconds(system ? 15 : 5);
-        deadline = steady_clock::now() + duration;
+        // Interactive sessions follow the lifetime of the window. Explicit
+        // limits stay absolute even across waits, input and thread switches.
+        deadline = cancelled ? steady_clock::time_point::max() : steady_clock::now() + seconds(system ? 15 : 5);
+        if (paths.timeoutMs) deadline = steady_clock::now() + milliseconds(paths.timeoutMs);
+        if (cancelled) remainingInstructions = UINT64_MAX;
         if (paths.instructionLimit) remainingInstructions = paths.instructionLimit;
-        interactive.configure(duration, remainingInstructions);
         for (size_t i = 0; i <= image.initializers.size(); ++i) {
             set(UC_ARM64_REG_SP, process.sp);
             if (!image.viaDyld) {
@@ -438,10 +430,12 @@ public:
                 set(UC_ARM64_REG_X3, process.apple);
             }
             auto pc = i == image.initializers.size() ? image.entry : image.initializers[i];
-            if (!system && !paths.instructionLimit) remainingInstructions = 10'000'000;
+            if (!cancelled && !system && !paths.instructionLimit) remainingInstructions = 10'000'000;
             while (true) {
+                if (closing()) return 0;
                 if (steady_clock::now() >= deadline) throw std::runtime_error("guest exceeded execution budget");
                 auto result = uc_emu_start(uc, pc, returnPC, 0, 0);
+                if (closing()) return 0;
                 if (failure) {
                     if (trace) std::fputc('\n', stderr);
                     std::rethrow_exception(failure);

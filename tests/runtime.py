@@ -2,39 +2,70 @@
 from pathlib import Path
 import struct
 import subprocess
+import sys
 import tempfile
 import unittest
 
-BUILD = Path(__file__).resolve().parents[1] / "build"
+ROOT = Path(__file__).resolve().parents[1]
+BUILD = ROOT / "build"
+sys.path.insert(0, str(ROOT))
+from tools.ipa import default_host
+
+HOST = default_host()
 
 
 def run(image, *args):
-    return subprocess.run([BUILD / "iuwp.exe", BUILD / image, *args],
+    return subprocess.run([HOST, BUILD / image, *args],
                           capture_output=True, timeout=10)
 
 
 class Runtime(unittest.TestCase):
+    def test_desktop_lifetime_and_limits(self):
+        # Create a real Win32 window without bringing it to the foreground.
+        start = subprocess.STARTUPINFO()
+        start.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+        start.wShowWindow = subprocess.SW_HIDE
+
+        def window(*args):
+            return subprocess.run([HOST, "--window", *args], startupinfo=start,
+                                  capture_output=True, timeout=10)
+
+        guest = window(BUILD / "hello")
+        self.assertEqual((guest.returncode, guest.stdout, guest.stderr),
+                         (42, b"Hello from ARM64 iOS!\n", b""))
+        for option, value in (("--timeout-ms", "30"), ("--instruction-limit", "100")):
+            guest = window(option, value, BUILD / "traps", "loop")
+            self.assertEqual(guest.returncode, 125)
+            self.assertIn(b"execution budget", guest.stderr)
+
+    def test_window_and_capture_are_exclusive(self):
+        for flag, value in (("--frame", "out.bmp"), ("--tap", "0.5,0.5")):
+            p = subprocess.run([HOST, "--window", "--display", "320x480",
+                                flag, value, BUILD / "hello"], capture_output=True, timeout=5)
+            self.assertEqual(p.returncode, 125)
+            self.assertIn(b"--window", p.stderr)
+
     def test_execution_limits(self):
         for option, value in (("--timeout-ms", "0"), ("--timeout-ms", "4294967296"),
                               ("--instruction-limit", "-1"), ("--instruction-limit", "1e8")):
             with self.subTest(option=option, value=value):
-                p = subprocess.run([BUILD / "iuwp.exe", option, value, BUILD / "hello"],
+                p = subprocess.run([HOST, option, value, BUILD / "hello"],
                                    capture_output=True, timeout=10)
                 self.assertEqual(p.returncode, 125)
                 self.assertIn(b"invalid execution limit", p.stderr)
-        p = subprocess.run([BUILD / "iuwp.exe", "--instruction-limit", "1", BUILD / "hello"],
+        p = subprocess.run([HOST, "--instruction-limit", "1", BUILD / "hello"],
                            capture_output=True, timeout=10)
         self.assertEqual((p.returncode, p.stdout), (125, b""))
         self.assertIn(b"execution budget", p.stderr)
         # An unbroken guest loop must still reach the wall-clock limit.
-        p = subprocess.run([BUILD / "iuwp.exe", "--timeout-ms", "30", "--instruction-limit",
+        p = subprocess.run([HOST, "--timeout-ms", "30", "--instruction-limit",
                             "1000000000000", BUILD / "traps", "loop"], capture_output=True, timeout=5)
         self.assertEqual(p.returncode, 125)
         self.assertIn(b"execution budget", p.stderr)
 
     def test_invalid_display(self):
         for spec in ("0x800", "10x-2", "800x600@", "30x40junk", "800x600@inf"):
-            p = subprocess.run([BUILD / "iuwp.exe", "--display", spec, BUILD / "hello"],
+            p = subprocess.run([HOST, "--display", spec, BUILD / "hello"],
                                capture_output=True, timeout=10)
             self.assertEqual(p.returncode, 125)
             self.assertIn(b"invalid display", p.stderr)
@@ -86,7 +117,7 @@ class Runtime(unittest.TestCase):
     def test_services(self):
         p = run("services")
         self.assertEqual((p.returncode, p.stdout, p.stderr), (0, b"", b""))
-        p = subprocess.run([BUILD / "iuwp.exe", "--trace", BUILD / "services", "abort"],
+        p = subprocess.run([HOST, "--trace", BUILD / "services", "abort"],
                            capture_output=True, timeout=10)
         self.assertEqual(p.returncode, 125)
         self.assertIn(b"abort_with_payload", p.stderr)
@@ -106,7 +137,7 @@ class Runtime(unittest.TestCase):
 
     def test_dyld_kernel_arguments(self):
         def sample():
-            p = subprocess.run([BUILD / "iuwp.exe", "--dyld", BUILD / "linker-probe", BUILD / "bootstrap"],
+            p = subprocess.run([HOST, "--dyld", BUILD / "linker-probe", BUILD / "bootstrap"],
                                capture_output=True, timeout=10)
             self.assertEqual((p.returncode, p.stderr), (0, b""))
             self.assertEqual(len(p.stdout), 256)
@@ -114,7 +145,7 @@ class Runtime(unittest.TestCase):
         self.assertNotEqual(sample(), sample())
 
     def test_task_dyld_info(self):
-        p = subprocess.run([BUILD / "iuwp.exe", "--dyld", BUILD / "linker-probe", BUILD / "taskinfo"],
+        p = subprocess.run([HOST, "--dyld", BUILD / "linker-probe", BUILD / "taskinfo"],
                            capture_output=True, timeout=10)
         self.assertEqual((p.returncode, p.stderr), (0, b""))
         expected = BUILD.parent / "third_party/idroid/tests/abi/expected/taskdyld.txt"
@@ -133,7 +164,7 @@ class Runtime(unittest.TestCase):
 
     def test_dylinker_startup(self):
         def launch(linker):
-            return subprocess.run([BUILD / "iuwp.exe", "--dyld", linker, BUILD / "hello", "via stack"],
+            return subprocess.run([HOST, "--dyld", linker, BUILD / "hello", "via stack"],
                                   capture_output=True, timeout=10)
 
         p = launch(BUILD / "linker-probe")

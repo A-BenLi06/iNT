@@ -5,7 +5,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
-from ipa import package
+from ipa import HOST, package
 
 BUILD = Path(__file__).resolve().parents[1] / "build"
 BASE = 0x180000000
@@ -50,7 +50,7 @@ class Cache(unittest.TestCase):
     def launch(self, *args):
         self.path.write_bytes(self.main)
         Path(str(self.path) + ".01.data").write_bytes(self.sub)
-        return subprocess.run([BUILD / "iuwp.exe", "--cache", self.path, BUILD / "cache", *args],
+        return subprocess.run([HOST, "--cache", self.path, BUILD / "cache", *args],
                               capture_output=True, timeout=10)
 
     def test_read_and_slide(self):
@@ -119,7 +119,7 @@ class SystemRoot(unittest.TestCase):
         self.cache.write_bytes(header(1, [(BASE, 1, 0, 0, 1)], bytes(16)))
 
     def run_image(self, exe="sysroot", *args):
-        return subprocess.run([BUILD / "iuwp.exe", "--sysroot", self.root, BUILD / exe, *args],
+        return subprocess.run([HOST, "--sysroot", self.root, BUILD / exe, *args],
                               capture_output=True, timeout=10)
 
     def test_readonly_system(self):
@@ -211,7 +211,7 @@ class CachedLibrary(unittest.TestCase):
 
     def launch(self, code=20):
         self.save()
-        p = subprocess.run([BUILD / "iuwp.exe", "--cache", self.path, BUILD / "cache-start"],
+        p = subprocess.run([HOST, "--cache", self.path, BUILD / "cache-start"],
                            capture_output=True, timeout=10)
         self.assertEqual(p.returncode, code, p.stderr)
         return p.stderr

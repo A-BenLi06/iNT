@@ -3,6 +3,7 @@
 #include "files.hpp"
 #include "sysroot.hpp"
 #include "pointer.hpp"
+#include "desktop.hpp"
 #include <cstdio>
 #include <fstream>
 #include <memory>
@@ -51,7 +52,7 @@ static void saveFrame(const std::filesystem::path& path, const iuwp::Frame& fram
 
 int wmain(int argc, wchar_t** argv) {
     int first = 1;
-    bool trace = false;
+    bool trace = false, window = false;
     iuwp::Display display;
     std::string bundleIdentifier;
     const wchar_t* framePath = nullptr;
@@ -62,6 +63,7 @@ int wmain(int argc, wchar_t** argv) {
     while (first < argc) {
         auto arg = std::wstring_view(argv[first]);
         if (arg == L"--trace") { trace = true; ++first; continue; }
+        if (arg == L"--window") { window = true; ++first; continue; }
         if (arg == L"--tap" && first + 1 < argc) {
             wchar_t* end = nullptr;
             const auto input = argv[first + 1];
@@ -94,8 +96,8 @@ int wmain(int argc, wchar_t** argv) {
             continue;
         }
         if (arg == L"--timeout-ms" || arg == L"--instruction-limit") {
-#if defined(_M_ARM64) || defined(__aarch64__)
-            std::fprintf(stderr, "execution limits require the x64 backend\n");
+#if defined(IUWP_NATIVE_BACKEND)
+            std::fprintf(stderr, "execution limits require the translated backend\n");
             return 125;
 #else
             wchar_t* end = nullptr;
@@ -132,8 +134,12 @@ int wmain(int argc, wchar_t** argv) {
         else if (arg == L"--sysroot") sysroot = argv[first++];
         else cache = argv[first++];
     }
+    if (window && (framePath || tap)) {
+        std::fprintf(stderr, "--window cannot be used with --frame or --tap\n");
+        return 125;
+    }
     if (argc <= first || (framePath && !display.available()) || (tap && !framePath)) {
-        std::fprintf(stderr, "usage: iuwp [--trace] [--timeout-ms N] [--instruction-limit N] [--display WIDTHxHEIGHT[@SCALE] [--frame FILE.bmp [--tap X,Y]]] [--bundle-id ID] [--sysroot <dir>] [--dyld <MH_DYLINKER>] [--cache <dyld_shared_cache>] [--home <dir>] <ARM64 Mach-O> [args...]\n");
+        std::fprintf(stderr, "usage: iuwp [--trace] [--timeout-ms N] [--instruction-limit N] [--window] [--display WIDTHxHEIGHT[@SCALE] [--frame FILE.bmp [--tap X,Y]]] [--bundle-id ID] [--sysroot <dir>] [--dyld <MH_DYLINKER>] [--cache <dyld_shared_cache>] [--home <dir>] <ARM64 Mach-O> [args...]\n");
         return 125;
     }
     try {
@@ -186,7 +192,14 @@ int wmain(int argc, wchar_t** argv) {
             paths.executableName = std::string(iuwp::Mounts::app) + utf8(exe.filename().native());
             args[0] = paths.executableName;
         }
-        return iuwp::run(image, bytes, args, paths);
+        auto run = [&](const iuwp::Mounts& mounts) {
+            return iuwp::run(image, bytes, args, mounts);
+        };
+        if (window) {
+            auto name = std::filesystem::path(argv[first]).filename().wstring();
+            return iuwp::runDesktop(L"iUWP · " + name, std::move(paths), run);
+        }
+        return run(paths);
     } catch (const std::exception& e) {
         std::fprintf(stderr, "iuwp: %s\n", e.what());
         return 125;

@@ -1,5 +1,6 @@
-"""Import an unencrypted development IPA and launch it in the x64 runtime."""
+"""Import an unencrypted development IPA and launch it on Windows x64 or ARM64."""
 import argparse
+import ctypes
 import hashlib
 import json
 import os
@@ -21,6 +22,26 @@ import ipa_preflight as upstream
 
 MAX_INSTALL = 2 << 30
 MAX_IMAGE = 256 << 20
+HOSTS = {0x8664: "iuwp.exe", 0xAA64: "iuwp-arm64.exe"}  # IMAGE_FILE_MACHINE_AMD64, ARM64
+
+
+def native_machine():
+    # A Python process running under emulation may have a different machine type.
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.GetCurrentProcess.restype = ctypes.c_void_p
+    machine = ctypes.c_ushort
+    kernel.IsWow64Process2.argtypes = (ctypes.c_void_p, ctypes.POINTER(machine), ctypes.POINTER(machine))
+    process, native = machine(), machine()
+    if not kernel.IsWow64Process2(kernel.GetCurrentProcess(), ctypes.byref(process), ctypes.byref(native)):
+        raise ctypes.WinError(ctypes.get_last_error())
+    return native.value
+
+
+def default_host():
+    machine = native_machine()
+    if machine not in HOSTS:
+        raise ValueError(f"unsupported Windows machine {machine:#x}, specify --host")
+    return ROOT / "build" / HOSTS[machine]
 
 
 def component(value):
@@ -87,14 +108,20 @@ def install(library, path):
         print(bundle)
 
 
-def run(library, identifier, args, dyld, cache=None, sysroot=None, *, display=None, frame=None,
-        trace=False, timeout_ms=None, instruction_limit=None, tap=None):
+def show_error(message):
+    ctypes.windll.user32.MessageBoxW(None, str(message), "iUWP", 0x10)
+
+
+def run(library, identifier, args, dyld, cache=None, sysroot=None, *, host=None, window=False,
+        display=None, frame=None, trace=False, timeout_ms=None, instruction_limit=None, tap=None):
     home = location(library, identifier)
     record = json.loads((home / "current.json").read_text(encoding="utf-8"))
     if record["identifier"] != identifier or not re.fullmatch("[0-9a-f]{32}", record["version"]):
         raise ValueError("invalid installation record")
     folder = home / record["version"]
-    command = [ROOT / "build/iuwp.exe", "--bundle-id", identifier]
+    command = [host or default_host(), "--bundle-id", identifier]
+    if window:
+        command.append("--window")
     if trace:
         command.append("--trace")
     for option, value in (("--display", display), ("--frame", frame), ("--timeout-ms", timeout_ms),
@@ -108,16 +135,28 @@ def run(library, identifier, args, dyld, cache=None, sysroot=None, *, display=No
     if cache:
         command.extend(["--cache", cache])
     command.extend(["--home", home / "data", folder / component(record["executable"])])
-    return subprocess.run([*command, *args]).returncode
+    command.extend(args)
+    if window and sys.stderr is None:
+        # pythonw has no console. Keep diagnostics for failed launches.
+        with tempfile.TemporaryFile() as errors:
+            code = subprocess.run(command, creationflags=subprocess.CREATE_NO_WINDOW, stderr=errors).returncode
+            if code:
+                errors.seek(0)
+                details = errors.read(4096).decode("utf-8", "replace").strip()
+                show_error(f"{identifier} exited with code {code}\n{details}")
+            return code
+    return subprocess.run(command).returncode
 
 
-def main():
+def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--library", type=Path, default=Path(os.environ["LOCALAPPDATA"]) / "iUWP" / "Apps")
     actions = parser.add_subparsers(dest="action", required=True)
     add = actions.add_parser("install")
     add.add_argument("ipa", type=Path)
     launch = actions.add_parser("run")
+    launch.add_argument("--host", type=Path, help="override the native Windows runtime executable")
+    launch.add_argument("--window", action="store_true", help="open an interactive desktop window")
     launch.add_argument("--dyld", type=Path)
     launch.add_argument("--cache", type=Path)
     launch.add_argument("--sysroot", type=Path)
@@ -129,17 +168,23 @@ def main():
     launch.add_argument("--instruction-limit", type=int)
     launch.add_argument("identifier")
     launch.add_argument("args", nargs=argparse.REMAINDER)
-    cli = parser.parse_args()
+    cli = parser.parse_args(argv)
     try:
         if cli.action == "install":
             install(cli.library, cli.ipa)
             return 0
+        if cli.window and (cli.frame is not None or cli.tap is not None):
+            launch.error("--window cannot be combined with --frame or --tap")
         return run(cli.library, cli.identifier, cli.args, cli.dyld, cli.cache, cli.sysroot,
+                   host=cli.host, window=cli.window,
                    display=cli.display, frame=cli.frame, trace=cli.trace, timeout_ms=cli.timeout_ms,
                    instruction_limit=cli.instruction_limit, tap=cli.tap)
     except (OSError, ValueError, EOFError, RuntimeError, KeyError, TypeError,
             zipfile.BadZipFile, xml.parsers.expat.ExpatError, struct.error, zlib.error, OverflowError) as error:
-        print(f"iuwp: {error}", file=sys.stderr)
+        if getattr(cli, "window", False) and sys.stderr is None:
+            show_error(error)
+        else:
+            print(f"iuwp: {error}", file=sys.stderr)
         return 125
 
 

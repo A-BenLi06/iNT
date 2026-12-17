@@ -8,7 +8,7 @@
 namespace iuwp {
 struct PointerPosition { float x, y; };
 
-// Invert XAML Image's centered Uniform stretch in local logical units.
+// Invert the centered, aspect-preserving fit in the window's client area.
 // As in ioswine's touch_input.c, ignore presses in the bars, but an active
 // contact can move and lift outside the frame without losing its release.
 inline std::optional<PointerPosition> mapPointer(double width, double height,

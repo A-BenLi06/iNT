@@ -11,11 +11,13 @@ struct Native {
     uint64_t entry;
     std::span<const uint64_t> initializers;
     size_t argc;
+    const std::function<bool()>& cancelled;
     std::exception_ptr failure;
     static thread_local Native* current;
 
     Native(const Image& image, Bytes file, std::span<const std::string> args, const Mounts& paths)
-        : memory(image), process(memory), entry(image.entry), initializers(image.initializers), argc(args.size()) {
+        : memory(image), process(memory), entry(image.entry), initializers(image.initializers),
+          argc(args.size()), cancelled(paths.cancelled) {
         process.load(image, file, args, paths);
     }
 
@@ -25,6 +27,11 @@ struct Native {
         if (!self || info->ExceptionRecord->ExceptionCode != EXCEPTION_ILLEGAL_INSTRUCTION ||
             !self->memory.traps.contains(ctx.Pc)) return EXCEPTION_CONTINUE_SEARCH;
         try {
+            if (self->cancelled && self->cancelled()) {
+                ctx.X0 = 0;
+                ctx.Pc = reinterpret_cast<uint64_t>(&ExitThread);
+                return EXCEPTION_CONTINUE_EXECUTION;
+            }
             Args args{};
             std::copy_n(ctx.X, args.size(), args.begin());
             self->memory.stackLow = ctx.Sp;

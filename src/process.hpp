@@ -42,7 +42,6 @@ class Process {
     Sysctls sysctls;
     Ports ports;
     Files files;
-    std::string* output = nullptr;
     struct Page { unsigned prot, maximum; bool releasable; };
     Memory& memory;
     Workqueue work;
@@ -258,11 +257,7 @@ class Process {
             size_t count = std::min<uint64_t>(sizeof chunk, length - done);
             if (writing) memory.read(addr + done, chunk, count);
             Result result{};
-            if (console && output) {
-                if (output->size() + count > 1024 * 1024) return done ? Result{done} : Result{EIO_, true};
-                output->append(reinterpret_cast<const char*>(chunk), count);
-                result.value = count;
-            } else if (console) {
+            if (console) {
                 result.value = std::fwrite(chunk, 1, count, fd == 1 ? stdout : stderr);
                 if (!result.value) result = {EIO_, true};
             } else if (offset) result = files.readAt(fd, *offset + done, chunk, DWORD(count));
@@ -652,7 +647,6 @@ public:
             throw std::runtime_error("cannot initialize process identifier");
         executablePath = paths.executableName;
         ports.trace = image.trace;
-        output = paths.output;
         cache = image.cache;
         loadDynamicRegion(paths);
         ports.kernel = {image.allImages, bool(image.auth), ports.selfPid};

@@ -23,7 +23,6 @@ struct Result {
 struct Mounts {
     std::filesystem::path home;
     std::filesystem::path bundle;
-    std::string* output = nullptr;
     std::filesystem::path sysroot;
     std::filesystem::path executable, interpreter;
     std::filesystem::path cache;
@@ -31,7 +30,7 @@ struct Mounts {
     Display display;
     Present present;
     PollPointer pollPointer;
-    bool interactive = false;
+    std::function<bool()> cancelled;
     uint64_t instructionLimit = 0;
     uint32_t timeoutMs = 0;
 

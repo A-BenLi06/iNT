@@ -1,0 +1,49 @@
+#requires -Version 7.0
+param(
+    [Parameter(Mandatory)][ValidatePattern('^[a-zA-Z0-9.][a-zA-Z0-9.-]*$')][string]$Identifier,
+    [Parameter(Mandatory)][string]$Output,
+    [string]$Library = (Join-Path $env:LOCALAPPDATA 'iUWP\Apps'),
+    [string]$Sysroot,
+    [ValidatePattern('^\d+(\.\d+)?x\d+(\.\d+)?(@\d+(\.\d+)?)?$')][string]$Display,
+    [string]$HostPath
+)
+$ErrorActionPreference = 'Stop'
+
+function Get-ShortcutArgumentPath([string]$Path) {
+    $absolute = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Path)
+    if ($absolute.Contains('"')) { throw 'Invalid quote in path' }
+    # A run of backslashes immediately before a closing quote must be doubled.
+    return '"' + ($absolute -replace '(\\+)$', '$1$1') + '"'
+}
+
+$destination = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Output)
+if ([IO.Path]::GetExtension($destination) -ine '.lnk') { throw 'Output must be a .lnk file' }
+if (Test-Path -LiteralPath $destination) { throw "Output already exists: $destination" }
+$root = Split-Path -Parent $PSScriptRoot
+$python = Join-Path $root '.venv\Scripts\pythonw.exe'
+if (!(Test-Path -LiteralPath $python -PathType Leaf)) { throw "Missing $python" }
+$arguments = @(
+    Get-ShortcutArgumentPath (Join-Path $PSScriptRoot 'ipa.py')
+    '--library'
+    Get-ShortcutArgumentPath $Library
+    'run'
+    '--window'
+    if ($Sysroot) { '--sysroot'; Get-ShortcutArgumentPath $Sysroot }
+    if ($Display) { '--display'; $Display }
+    if ($HostPath) { '--host'; Get-ShortcutArgumentPath $HostPath }
+    $Identifier
+) -join ' '
+
+# Publish without overwriting a file created concurrently.
+$temporary = Join-Path ([IO.Path]::GetDirectoryName($destination)) "$([guid]::NewGuid()).lnk"
+try {
+    $shell = New-Object -ComObject WScript.Shell
+    $link = $shell.CreateShortcut($temporary)
+    $link.TargetPath = $python
+    $link.WorkingDirectory = $root
+    $link.Arguments = $arguments
+    $link.Save()
+    [IO.File]::Move($temporary, $destination)
+} finally {
+    [IO.File]::Delete($temporary)
+}

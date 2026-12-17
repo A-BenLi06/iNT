@@ -1,91 +1,54 @@
-# iUWP 项目目标
+# iUWP · Windows 桌面上的 iOS 应用运行环境
 
-让用户在 Windows 上直接启动现代 iOS 应用。理想情况下，用户导入一个 IPA 后，就能从开始菜单打开它，在独立窗口中操作，关闭后再次启动仍能读到自己的数据。整个过程无需手动进入 iOS 桌面。
+我们要让用户把 IPA 导入一次，之后从 Windows 直接打开应用，在独立窗口中操作，重启或更新后保留数据。宿主只面向 **Windows 桌面 x64 和 ARM64**。iUWP 沿用项目名。原 UWP、AppX 和 AppContainer 实验保存在本地分支 `codex/uwp-research`（`e6216e7`），可用 `git show codex/uwp-research:README.md` 查阅原部署流程。
 
-## 从开始菜单启动 UIKit 应用
+## 运行桌面样例
 
-Windows 10 x64 已实测「iUWP · UIKit」。打开后用鼠标左键点任意柱条，选中时变成橙色，再点一次还原。按住并拖动可以预览，松开时以落点为准。关闭窗口再打开，选中状态仍在。数据保存在该应用独享的 `LocalState/Data/bars`。
+在 Windows 10 x64 上使用 PowerShell 7 和 uv。无需注册应用包、开启开发者模式或为每个应用复制系统目录。仅运行可信的未加密开发应用，桌面宿主没有提供系统级安全隔离。
 
-自有 ARM64 IPA 进入 iOS 27.3 的 `UIApplicationMain`，与 FrontBoard 建立前台场景，收到启动回调后创建 `UIWindow` 和根控制器。窗口调用 `makeKeyAndVisible`，应用收到 `applicationDidBecomeActive:` 后提交画面。窗口调整大小时，UWP 等比缩放启动时生成的画布。命令行测试的 320 × 480 首帧在本机约需 13 秒。
-
-按下文准备本地系统目录，再用 PowerShell 7 执行以下命令。
+先按下文准备一次 iOS 系统目录，再执行以下命令。没有系统目录时，可先试用下文的命令行示例和计数器 IPA。
 
 ```powershell
-./build.ps1 -Test -Sysroot .cache/sysroot
-./uwp/build.ps1 -Ipa build/uikit.ipa
-./uwp/deploy.ps1 -Sysroot .cache/sysroot
+./build.ps1 -Test -Arm64 -Sysroot .cache/sysroot
+.venv/Scripts/python.exe tools/ipa.py --library .cache/desktop-apps install build/uikit.ipa
+.venv/Scripts/python.exe tools/ipa.py --library .cache/desktop-apps run --window --sysroot .cache/sysroot --display 520x340 org.iuwp.uikit
 ```
 
-以上命令用于首次部署。更新时在构建命令中指定更高的 `-Version`，关闭旧窗口，执行 `./uwp/deploy.ps1` 沿用已有系统目录。开发包注册后须保留对应的 `build/iUWP.*` 目录。
+鼠标左键点击柱条可切换橙色选中状态。拖动时预览落点，松开时保存。关闭后再次运行最后一条命令，应用会从自己的 `/Data/bars` 恢复选择。桌面应用库和旧版 UWP 的 LocalState 分开保存。启动器按 Windows 原生架构选择宿主，也可给 `run` 指定 `--host <exe>`。
 
-示例在 ARM64 主循环中读取输入，用 IOKit 构建手指事件，通过 UIKit 的 `hitTest:withEvent:` 选取视图，再由 `UIApplication sendEvent:` 投递。应用视图的 `touchesBegan:withEvent:`、`touchesMoved:withEvent:`、`touchesEnded:withEvent:` 和 `touchesCancelled:withEvent:` 回调处理选择。屏幕传输和输入需要应用链接项目的桥接代码。触摸构造使用此版 UIKit 的私有接口，只支持单指，尚未接通系统级输入队列或未适配的第三方 IPA。
+客体调用 iOS 27.3 的 `UIApplicationMain`，通过 FrontBoard 建立前台场景，创建 `UIWindow` 和根控制器。激活后由 QuartzCore 和 CoreGraphics 绘制，Win32 窗口通过 GDI 显示。调整窗口大小会等比缩放画面。应用在主线程轮询输入，通过 IOKit 构建手指事件，再由 UIKit 命中测试和 `UIApplication sendEvent:` 投递。显示和单指输入仍需应用链接桥接代码，尚未验证任意第三方 IPA。
 
-## 在 UWP 中显示 UIKit 视图
+### 创建本地快捷方式
 
-Windows 10 x64 已实测「iUWP · UIKit Views」。自有 ARM64 应用使用原版 UIKit 创建七个圆角子视图，按窗口尺寸布局，再由 QuartzCore 和 CoreGraphics 离屏绘制。客体通过本地 Mach 接口传递预乘 BGRA 像素，UWP 在 UI 线程更新 `WriteableBitmap`。程序绘制一次后退出，宿主保留最后一帧。这个样例没有输入事件，也不需要 `UIApplicationMain`。
-
-按下文准备系统目录后，可分别验证命令行和 Windows 应用包。
+安装后可生成一个指向当前应用库的快捷方式。以下命令把文件放在构建目录中。双击即可启动窗口，更新同一应用后仍会读取最新的安装记录。脚本拒绝覆盖已有文件，移动项目目录后需要重新创建。
 
 ```powershell
-./build.ps1 -Test -Sysroot .cache/sysroot
-.venv/Scripts/python tools/ipa.py --library .cache/probes install build/views.ipa
-.venv/Scripts/python tools/ipa.py --library .cache/probes run --sysroot .cache/sysroot --display 360x540@1.25 --frame build/preview.bmp --timeout-ms 120000 org.iuwp.views
-./uwp/build.ps1 -Ipa build/views.ipa
-./uwp/deploy.ps1 -Sysroot .cache/sysroot
+./tools/desktop-shortcut.ps1 -Identifier org.iuwp.uikit -Library .cache/desktop-apps -Sysroot .cache/sysroot -Display 520x340 -Output build/UIKit.lnk
 ```
 
-命令行的 `--frame` 指定最新一帧的 BMP 输出路径，须同时给出 `--display`。宿主只读取已映射的有效像素，每帧上限 64 MiB，每边上限 16384 像素。图像接口目前需要客体链接 `src/guest/present.c` 和 `third_party/ioswine/snapshot.m` 并主动提交。尚未自动接入任意 IPA 或远程 Core Animation 合成。
-
-同一个显示接口还可用 `iuwp_poll_pointer` 读取单指按下、移动、抬起和取消。UWP 接受鼠标左键和主触点，按等比显示的图像区域换算坐标，忽略留白处的按下，丢失捕获或改变图像尺寸时取消手势。命令行指定 `--frame` 后可加 `--tap 0.25,0.75`，首帧写入后在图像宽度的四分之一和高度的四分之三处送入一对按下、抬起事件。坐标以左上角为原点，范围为 `[0, 1)`。固件测试用 `build/present` 验证队列和像素传输。
-
-## 在 UWP 窗口中运行计数器
-
-Windows 10 x64 上已验证开发包注册、开始菜单入口、独立窗口、再次运行和更新时保留数据。示例中的计数逻辑和文件读写由 ARM64 Mach-O 执行，C++/WinRT XAML 窗口展示客体的标准输出与错误输出。
-
-需要 PowerShell 7、uv、MSVC x64 Build Tools 和带 C++/WinRT 的 Windows SDK。本机验证使用 SDK 10.0.26100.0。首次构建运行以下命令。
+## 静态画面和无窗口测试
 
 ```powershell
-./build.ps1 -Test
-./uwp/build.ps1 -Ipa ./build/counter.ipa
+.venv/Scripts/python.exe tools/ipa.py --library .cache/desktop-apps install build/views.ipa
+.venv/Scripts/python.exe tools/ipa.py --library .cache/desktop-apps run --window --sysroot .cache/sysroot org.iuwp.views
+.venv/Scripts/python.exe tools/ipa.py --library .cache/desktop-apps run --sysroot .cache/sysroot --display 360x540@1.25 --frame build/preview.bmp --timeout-ms 120000 org.iuwp.views
 ```
 
-构建同时输出未签名的 AppX 与开发目录。启用开发者模式的机器可注册开发目录中的清单，注册后需保留该目录。在开始菜单查找「iUWP · 计数器」。注册命令如下。
-
-```powershell
-./uwp/deploy.ps1
-```
-
-包标识根据 CFBundleIdentifier 生成。更新同一应用时给 `uwp/build.ps1` 传入较高的四段版本号，例如 `-Version 0.1.0.2`。包内的 Guest 目录只读，客体数据保存在该包的 LocalState 下。这里只验证了本机开发部署，未进行商店认证。
-
-## 在 UWP 中调用 iOS 系统库
-
-按下文准备本地系统目录后可构建独立的 Objective-C 测试应用。这里的 `-Sysroot` 目录应只存放要给客体使用的可信系统文件。
-
-```powershell
-./build.ps1 -Test -Sysroot .cache/sysroot
-./uwp/build.ps1 -Ipa ./build/system.ipa
-./uwp/deploy.ps1 -Sysroot .cache/sysroot
-```
-
-在开始菜单打开「iUWP · Objective-C」。实测 Windows 10 x64 的 UWP 窗口显示 `IUWPProbe 42 /Data -`，点击右上角刷新可重新执行。类初始化和消息分派在 Apple 的 libobjc 中运行。窗口使用 XAML 展示测试结果。
-
-`deploy.ps1` 默认注册最近构建的开发目录，也可以用 `-Stage` 指定。首次带 `-Sysroot` 部署时，会把整个目录复制到该应用独享的 `LocalCache/SystemRoot`，本例额外占用约 6 GiB。复制完成后才切换目录，已有系统文件不会被覆盖。后续更新同一应用时提高版本号，省略 `-Sysroot` 即可沿用副本。每个应用独立设置，系统文件不写入 AppX。没有该目录的应用继续使用内置链接器。
+`views.ipa` 绘制七个圆角子视图后退出，窗口保留最后一帧。无窗口模式下，`--frame` 配合 `--display` 将最新一帧保存为 BMP。加上 `--tap 0.25,0.75` 可以在首帧后模拟一次点击，坐标从图像左上角起算，范围是 `[0, 1)`。这两个选项均与 `--window` 互斥。客体提交的每帧上限为 64 MiB，每边上限为 16384 像素。
 
 ## 运行开发原型
 
 已在 Windows x64 通过 Unicorn 执行自编译的 ARM64 iOS Mach-O。需要 PowerShell 7 和 uv。首次构建自动在项目虚拟环境中安装 Zig 与 Unicorn。测试优先使用 PATH 中的 ld64.lld。找不到时从 Rust 1.87.0 官方 Windows x64 归档获取 LLVM 链接器，验证 SHA-256 后仅提取 rust-lld.exe 到 .cache。
 
 ```powershell
-./build.ps1 -Test -AppContainer
+./build.ps1 -Test
 ./build/iuwp.exe ./build/hello iUWP
 $LASTEXITCODE
 ```
 
 预期依次显示 `Hello from ARM64 iOS!`、`iUWP` 和退出码 `42`。测试会交叉编译客体，运行 iDroid 的命令表测试，再验证客体的输出、错误返回、内存权限和无效文件处理。
 
-可选的 `-AppContainer` 在 Windows 创建临时无附加能力的容器配置，复制测试程序并仅向该容器授予副本的读取和执行权限。它检查每个进程的 AppContainer 令牌、退出码和两个输出流，结束后清理配置和副本。该测试覆盖了 Win32 宿主在 AppContainer 下的行为。上面的独立 UWP 开发包使用另外的部署流程。
-
-默认直接调用 `LC_MAIN`，只适用于可信、无动态绑定依赖的 ARM64 测试程序。支持参数、标准输出和错误输出、退出、进程 ID，以及 16 KiB 匿名私有内存的映射、保护与释放。x64 宿主默认每次进入客体最多执行 1,000 万条指令，所有初始化器和主程序合计最多运行 5 秒。通过 dyld 和共享缓存启动时，整个进程按基本块预扣最多 1 亿条指令，限时 15 秒。宿主错误返回 125。Windows ARM64 真机仍待验证。
+默认直接调用 `LC_MAIN`，只适用于可信、无动态绑定依赖的 ARM64 测试程序。支持参数、标准输出和错误输出、退出、进程 ID，以及 16 KiB 匿名私有内存的映射、保护与释放。无窗口模式下，翻译后端默认每次进入客体最多执行 1,000 万条指令，所有初始化器和主程序合计最多运行 5 秒。通过 dyld 和共享缓存启动时，整个进程按基本块预扣最多 1 亿条指令，限时 15 秒。宿主错误返回 125。Windows ARM64 真机仍待验证。
 
 在 x64 上可执行 `./build/iuwp.exe --dyld ./build/linker-probe ./build/hello iUWP` 测试动态加载器入口。`--dyld` 显式指定 ARM64 MH_DYLINKER 文件，宿主映射到主程序上方，按 LC_UNIXTHREAD 设置 PC 并在栈上提供 KernelArgs。随测试构建的探针只检查启动约定并转交主程序，不做符号绑定。
 
@@ -110,14 +73,14 @@ $resources = 'System/Library/PrivateFrameworks/CoreEmoji.framework'
 
 工具复用 iDroid 的 fwprep 和 blacktop 的 go-apfs，按 BuildManifest 选择卷。多机型镜像可用 `-device` 指定 DeviceClass。省略 `-out` 和 `-cache-set` 可列出目录。支持 ZIP 内直接存储的可寻址卷。处理 AEA 时会联网访问 Apple 公开恢复服务，包括使用本地 IPSW 时。远程读取检查 HTTP 范围并缓存到 `.cache/ipsw`，不会验证完整 IPSW 或 APFS 系统卷签名。重复提取会逐文件比对 SHA-256，遇到内容不同的文件会报错。不同版本应使用不同输出目录。
 
-实测 iPhone14,7 的 iOS 27.3（24C69）提取 dyld 和 87 个共享缓存文件，共约 6 GiB，网络读取约 2 GiB，另需预留分段缓存空间。这些文件仅供本地测试，仓库与 UWP 包不含 Apple 固件。
+实测 iPhone14,7 的 iOS 27.3（24C69）提取 dyld 和 87 个共享缓存文件，共约 6 GiB，网络读取约 2 GiB，另需预留分段缓存空间。这些文件仅供本地测试，仓库不含 Apple 固件。
 
 `-files` 仅提取指定目录顶层的普通文件。上例为 UIKit 启动探针准备了 CoreEmoji 的清单和 8 个数据文件，不递归复制语言目录或符号链接。独立的 Objective-C 和 CoreGraphics 测试无需这一步。
 
 `--sysroot` 把所选目录以只读方式提供给客体的绝对路径访问，应用包和数据目录仍单独挂载。路径中的 Windows 重解析点会被拒绝。只应选择可信的系统目录和开发应用。已在 Windows x64 上用 iOS 27.3 的原版 dyld、libSystem 和 libobjc 完成下列测试。
 
 ```powershell
-./build.ps1 -Test -Arm64 -AppContainer -Sysroot .cache/sysroot
+./build.ps1 -Test -Arm64 -Sysroot .cache/sysroot
 ./build/iuwp.exe --sysroot .cache/sysroot ./build/system 你好
 ./build/iuwp.exe --sysroot .cache/sysroot ./build/foundation 'Straße 你好'
 ./build/iuwp.exe --sysroot .cache/sysroot ./build/dispatch
@@ -127,7 +90,7 @@ $resources = 'System/Library/PrivateFrameworks/CoreEmoji.framework'
 
 预期输出 `IUWPProbe 42 - 你好`。程序通过动态绑定调用 Apple 的内存分配、主线程查询、格式化和输出函数。它注册 Objective-C 根类和方法，通过 objc_msgSend 验证回调、类初始化和返回值。测试用的 TBD 只有符号声明。指定 `-Sysroot` 还会安装计数器 IPA 并连续运行两次，验证同一个数据目录中的计数递增。已有构建时可单独运行 `.venv/Scripts/python tests/firmware.py .cache/sysroot`。排查问题时加 `--trace` 可在标准错误流查看 x64 宿主的客体系统调用、寄存器和中止原因，日志可能含应用数据。
 
-第二个程序用 Objective-C 的自动释放池和 Foundation 的 NSString 转换大小写，预期输出 `STRASSE 你好`。x64 后端用 Unicorn 虚拟 TLB 把离散的共享缓存页映射到连续分配的内存，按客体虚拟页检查访问权限。
+第二个程序用 Objective-C 的自动释放池和 Foundation 的 NSString 转换大小写，预期输出 `STRASSE 你好`。翻译后端用 Unicorn 虚拟 TLB 把离散的共享缓存页映射到连续分配的内存，按客体虚拟页检查访问权限。
 
 第三个程序通过 libdispatch 的全局队列提交两次异步回调，用信号量检查结果，并核对工作线程与主线程的身份、端口和线程局部存储。预期输出 `dispatch ok`。x64 宿主在同一颗虚拟 CPU 上轮转主线程和最多 32 个工作线程。已支持工作线程复用、用户事件、部分 Mach 端口与工作循环事件，以及进程内 ulock 的比较等待、唤醒和超时。普通 pthread 创建、跨进程同步和其他事件过滤器仍待实现。
 
@@ -143,7 +106,7 @@ $resources = 'System/Library/PrivateFrameworks/CoreEmoji.framework'
 
 Windows 宿主预先分配应用的 HOME，客体以 `/Data` 访问。没有启动 Apple 的 launchd、MobileContainerManager 或其他系统守护进程。已支持部分 Mach 时钟、信号量、voucher、线程注册及内存接口。只读挂载中的文件支持只读 `MAP_SHARED`，包括 CoreEmoji 的位图资源。尚不支持写回共享映射。同进程 Mach 消息支持向量、辅助数据、一次性回复权、阻塞接收和内联端口描述符，可传递接收权和普通发送权。已覆盖无发送者、端口销毁、死亡名称、队列恢复可写和未用发送一次权的通知。应用间消息外部缓冲区、跨进程转移和完整 XPC 服务仍待实现。
 
-UWP 启动客体时，使用当前窗口的逻辑尺寸和像素比例提供主屏信息。命令行可用 `--display 390x844@3` 指定宽、高及缩放比例，省略 `@比例` 时为 1，不传 `--display` 时无屏幕。测试程序 `build/display` 通过 iOS 27.3 的 BackBoardServices 客户端发起 XPC 查询。启用屏幕后，QuartzCore 还能查询渲染服务管理的显示器列表。目前没有接入合成器，列表为空。`build/cas` 验证接收缓冲区过小时可以重试，每份列表有独立的客体内存，释放后不能再读取。
+`--window` 默认提供 390 × 844 逻辑点的屏幕，按系统 DPI 设置像素比例。可用 `--display 390x844@3` 指定宽、高及缩放比例，省略 `@比例` 时为 1，两个参数都未提供时无屏幕。测试程序 `build/display` 通过 iOS 27.3 的 BackBoardServices 客户端发起 XPC 查询。启用屏幕后，QuartzCore 还能查询渲染服务管理的显示器列表。目前没有接入合成器，列表为空。`build/cas` 验证接收缓冲区过小时可以重试，每份列表有独立的客体内存，释放后不能再读取。
 
 同一程序带 `views` 参数时，用 `UIView` 创建父视图和圆角子视图，完成布局后通过 `CALayer renderInContext:` 离屏绘制图层树。测试检查子视图的覆盖范围、圆角和背景，保存为 `build/views.png`。
 
@@ -161,9 +124,15 @@ BackBoard 的 HID 服务使用独立的连接，能接受事件投递管理器�
 
 `--snapshot` 在提交第一帧后退出。`--until-tap` 等到视图收到抬起事件并提交变化后的画面再退出。上例会切换第三根柱条。固件测试使用临时应用目录，依次检查初始图、回调顺序、变化区域和重启后的完整位图。两次截图保留在 `build/window.bmp` 和 `build/tapped.bmp`。
 
-x64 命令行可通过 `--timeout-ms` 和 `--instruction-limit` 分别指定总时限和指令数。示例给 UIKit 留出 180 秒和 4 亿条指令。命令行始终使用总额度。UWP 加载系统库时也从这一额度开始。交互窗口提交首帧后，如果输入队列为空且所有客体线程都在等待，宿主按实际休眠时间补充执行时间和指令数，最多恢复到初始额度。打包时可用 `-GuestArguments` 传入测试程序自己的参数，例如 `-GuestArguments '--snapshot'`。
+翻译后端可通过 `--timeout-ms` 和 `--instruction-limit` 分别指定总时限和指令数。上例给 UIKit 留出 180 秒和 4 亿条指令。桌面窗口默认持续运行到客体退出或用户关闭窗口。显式提供的限制在窗口模式下同样有效，等待输入不会重置限额。
 
-使用 `./build.ps1 -Test -Arm64` 可额外交叉编译实验性的 `build/iuwp-arm64.exe`。在 Windows ARM64 上可将该文件、`hello`、`memory`、`machvm` 和 `ports` 放在 `build` 目录，执行 `python tests/arm64.py` 验证。脚本在 x64 上只检查 PE 类型。原生后端参考 [Megler 的 ARM64 异常分派](https://github.com/Computershik73/megler-w10m/blob/ad2bdf224ae2675acd364f791052a5f4926804bd/core/src/arm64/mg_patch_arm64.c)，仅用于本项目以 `-mno-red-zone` 构建的可信测试客体，共用宿主地址空间，不具备隔离或指令限额。
+### Windows ARM64
+
+在 Windows x64 构建机上执行 `./build.ps1 -Test -Arm64` 可额外交叉编译两个桌面宿主。需要 Git。默认的 `build/iuwp-arm64.exe` 与 x64 共用 Unicorn 翻译后端，支持相同的系统目录和窗口参数。构建脚本从固定的 [Unicorn 2.1.4 源码](https://github.com/unicorn-engine/unicorn/tree/8028ec436f2d9376525352dd38ed9ed6b9f6be10) 提取 AArch64 指令翻译和 Windows 适配代码，静态链接，不依赖 x64 的 DLL。首次构建会较慢，后续按版本、脚本和静态库的哈希复用。
+
+ARM64 的两个可执行文件当前只在 x64 上通过交叉编译和 PE 检查。在 Windows ARM64 上执行 `python tests/arm64.py` 可核对两个宿主的输出和退出码。测试需要将两个 exe 和 `hello`、`memory`、`machvm`、`ports` 放在 `build` 中。
+
+可用 `run --host build/iuwp-native-arm64.exe` 选择实验性的同架构执行方式。该后端不支持 dyld、共享缓存或 ARM64e，只能在客体调用系统接口时处理关闭请求。原生后端参考 [Megler 的 ARM64 异常分派](https://github.com/Computershik73/megler-w10m/blob/ad2bdf224ae2675acd364f791052a5f4926804bd/core/src/arm64/mg_patch_arm64.c)，仅用于本项目以 `-mno-red-zone` 构建的可信测试客体，共用宿主地址空间，不具备隔离或指令限额。
 
 加载器和客体 ABI 复用 [iDroid 源码及测试](third_party/idroid/README.md)。x64 原型使用 [Unicorn](https://github.com/unicorn-engine/unicorn/tree/2.1.4) 的动态翻译引擎，构建时从 Python 包取用 DLL，仓库不提交二进制文件。
 
@@ -179,7 +148,7 @@ x64 命令行可通过 `--timeout-ms` 和 `--instruction-limit` 分别指定总�
 
 ## ARM64e 指针认证
 
-x64 翻译后端在启用缓存或加载 ARM64e 程序时使用 Unicorn 的 ARM64 MAX CPU 和每次启动生成的密钥。加载器与客体各有独立 CPU 实例，共用密钥和 47 位虚拟地址配置，数据指针保留高字节标记。通过 dyld 启动时，按照主程序的 ARM64 或 ARM64e 子类型选择 A 密钥策略，系统库的 B 密钥保持启用。支持 ARM64E、ARM64E_USERLAND 和 ARM64E_USERLAND24 链式修复。测试使用 Clang 编译的认证调用与返回指令，链表由测试脚本从 LLD 输出的 PTR_64 样本转换。此验证仅覆盖这些 ABI 样本。Windows ARM64 原生后端尚未支持 PAC。
+翻译后端在启用缓存或加载 ARM64e 程序时使用 Unicorn 的 ARM64 MAX CPU 和每次启动生成的密钥。加载器与客体各有独立 CPU 实例，共用密钥和 47 位虚拟地址配置，数据指针保留高字节标记。通过 dyld 启动时，按照主程序的 ARM64 或 ARM64e 子类型选择 A 密钥策略，系统库的 B 密钥保持启用。支持 ARM64E、ARM64E_USERLAND 和 ARM64E_USERLAND24 链式修复。测试使用 Clang 编译的认证调用与返回指令，链表由测试脚本从 LLD 输出的 PTR_64 样本转换。此验证仅覆盖这些 ABI 样本。Windows ARM64 的直接执行后端尚未支持 PAC。
 
 ## 导入测试 IPA
 
@@ -192,9 +161,9 @@ x64 翻译后端在启用缓存或加载 ARM64e 程序时使用 Unicorn 的 ARM6
 
 省略 `--library` 时，安装位置为 `%LOCALAPPDATA%\iUWP\Apps`。导入工具复用 iDroid 的 IPA 预检，解析 XML 或二进制 Info.plist，选择未加密的 ARM64 切片。更新时先准备完整的新目录，再切换当前版本记录。旧版本目录暂时保留。导入成功只说明包通过预检，具体应用依赖的框架和系统服务仍需逐项验证。
 
-客体通过 `/App/` 只读访问包内文件，通过 `/Data/` 或相对路径访问按包标识区分的可写目录。支持基本的 open、read、write、lseek、close、pread、stat64、lstat64 和 fstat64。getdirentries64 分批返回 Darwin 格式的目录项，支持 UTF-8 名称、目录定位和结束标志。文件标识、大小和时间取自 Windows，access 和 faccessat 按客体所属用户、挂载方式和文件权限检查访问。当前导入工具直接启动桌面 x64 宿主，仅用于可信开发包，不提供系统级安全隔离。
+客体通过 `/App/` 只读访问包内文件，通过 `/Data/` 或相对路径访问按包标识区分的可写目录。支持基本的 open、read、write、lseek、close、pread、stat64、lstat64 和 fstat64。getdirentries64 分批返回 Darwin 格式的目录项，支持 UTF-8 名称、目录定位和结束标志。文件标识、大小和时间取自 Windows，access 和 faccessat 按客体所属用户、挂载方式和文件权限检查访问。当前导入工具直接启动相应架构的桌面宿主，仅用于可信开发包，不提供系统级安全隔离。
 
-客体可用 MAP_PRIVATE 读取按页对齐的文件区间，以 MAP_FIXED 替换自己预留的动态映射。文件内容在映射时复制，只有最后一页允许不足一页，写入私有页不改原文件。x64 翻译后端允许从只读应用包和系统目录映射可执行代码。暂不支持共享写回和原生后端动态加载代码。
+客体可用 MAP_PRIVATE 读取按页对齐的文件区间，以 MAP_FIXED 替换自己预留的动态映射。文件内容在映射时复制，只有最后一页允许不足一页，写入私有页不改原文件。翻译后端允许从只读应用包和系统目录映射可执行代码。暂不支持共享写回和原生后端动态加载代码。
 
 同一任务的 `mach_vm_remap` 和 `mach_vm_remap_new` 支持复制可读页面、保留源页权限限制和按字节偏移返回地址。可执行目标只能来自允许执行的源映射。未实现可写页面之间的共享别名。
 
@@ -202,9 +171,11 @@ x64 翻译后端在启用缓存或加载 ARM64e 程序时使用 Unicorn 的 ARM6
 
 `tools/ipa.py run --cache <主缓存路径> <包标识>` 启用缓存依赖解析。未指定 `--dyld` 时，内置链接器按绝对安装名和路径别名查找库，读取跨文件的导出表，按库地址去重并执行初始化器。指定 `--dyld` 时由客体加载器处理依赖。可用 `.venv/Scripts/python tests/cache.py` 在测试构建后复测合成缓存。
 
+测试构建还会使用 [ioswine 的原版 TapLamp](third_party/ioswine/TapLamp/README.md) 生成 `build/TapLamp.ipa`，供后续验证未链接显示桥接代码的应用。当前只验证构建和输入文件，尚未跑通该样例的图形交互。
+
 ## 已明确的方向
 
-- **宿主平台**面向 Windows / UWP，支持 ARM64 和 x64 两种宿主架构。Windows 10 Mobile 的 ARM32 路线不在本轮范围内。
+- **宿主平台**只支持 Windows 桌面 x64 和 ARM64，共用窗口、输入、应用库和 Darwin 兼容层。
 - **目标系统**直接面向 iOS 27 和 Golden Gate（讨论中指 macOS 27）。两者可以共享 Darwin 兼容层，但需要分别验证应用框架和桌面服务。首版覆盖程度尚未确定。
 - **项目定位**参考 iDroid 与 Megler，探索在 Windows 用户态运行现有 Apple 应用二进制的方式。原创贡献需要能通过实验单独验证。
 
@@ -216,24 +187,21 @@ x64 翻译后端在启用缓存或加载 ARM64e 程序时使用 Unicorn 的 ARM6
 
 | 建议阶段 | 可验证的结果 |
 | --- | --- |
-| 1. 双架构执行 | 同一个自编译 ARM64 Mach-O 测试程序在 Windows ARM64 和 x64 上输出相同文本并返回预期退出码。ARM64 优先验证同架构执行，x64 验证动态二进制翻译。 |
+| 1. 双架构执行 | 同一个自编译 ARM64 Mach-O 测试程序在 Windows ARM64 和 x64 上输出相同文本并返回预期退出码。先验证两种架构使用同一翻译后端的结果，再单独比较 ARM64 直接执行。 |
 | 2. Darwin 基础能力 | 验证系统调用、线程、虚拟内存和 Mach IPC。加载目标版本的 dyld 与 libSystem，运行一个 Foundation 命令行程序。 |
 | 3. 图形应用 | 启动所需的系统服务，运行一个自有 UIKit 测试应用，验证画面、输入响应和数据持久化。 |
 | 4. Windows 集成 | 从 Windows 直接启动测试 IPA，在独立窗口中使用。验证应用间数据隔离和退出后的资源回收。 |
-
-第一阶段应尽早在 UWP 的 AppContainer 中复测，记录动态代码执行和内存映射的限制。桌面调试程序跑通后，仍需单独验证 UWP 部署。
 
 ## 值得验证的原创方向
 
 | 研究问题 | 如何判断有效 |
 | --- | --- |
 | 如何在 Windows NT 上实现 Darwin 的系统调用和内存语义？ | 对照参考环境运行相同的 ABI 测试，比较返回值、错误码和内存保护行为，重点覆盖 16 KiB 客体页。 |
-| 如何在受限宿主中实现虚拟进程与 Mach IPC？ | 验证端口权限、跨进程消息、异常退出后的清理和隔离，测量消息延迟与吞吐量。 |
+| 如何在 Windows 用户态实现虚拟进程与 Mach IPC？ | 验证端口权限、跨进程消息、异常退出后的清理和隔离，测量消息延迟与吞吐量。 |
 | 能否按应用依赖启动必要服务？ | 用同一批应用对比完整环境与精简环境，记录功能回归、服务数量、峰值内存和冷启动耗时。 |
 
 ## 待定范围
 
 - **macOS** 需要另行验证 AppKit、WindowServer 和桌面应用启动路径，再确定与 iOS 的交付顺序。
-- **Xbox** 作为 UWP 扩展方向，先在开发者模式下验证 x64 执行、内存占用、图形呈现和手柄输入，再决定支持哪些机型。
-- **工程选型** 尚未确定最低 Windows 版本、具体固件版本、纯 UWP 是否足够、CPU 翻译器和图形后端。复用上游代码前需核对来源与许可，固件获取与分发也需单独评估。
+- **工程选型** 尚未确定最低 Windows 版本、具体固件版本、CPU 翻译器和图形后端。复用上游代码前需核对来源与许可，固件获取与分发也需单独评估。
 - **华东 OS 赛** 可从共用核心中提取 Mach-O 加载、跨架构执行、虚拟内存与 IPC 实验。赛道、资格及是否参赛均待确认，比赛原型可独立验收。

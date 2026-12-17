@@ -1,9 +1,12 @@
 #requires -Version 7.0
 [CmdletBinding()]
-param([switch]$Test, [switch]$AppContainer, [switch]$Arm64, [string]$Sysroot)
+param([switch]$Test, [switch]$Arm64, [string]$Sysroot)
 $ErrorActionPreference = 'Stop'
 Push-Location $PSScriptRoot
 try {
+    if ([System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture -eq 'Arm64') {
+        $Arm64 = $true
+    }
     function Invoke-BuildTool($program) {
         & $program @args
         if ($LASTEXITCODE -ne 0) { throw "$program exited with $LASTEXITCODE" }
@@ -29,9 +32,13 @@ try {
         Copy-Item -LiteralPath $runtimeDll -Destination build/
     }
     Invoke-BuildTool $zig dlltool -m i386:x86-64 -d src/unicorn.def -l build/unicorn.lib
-    Invoke-BuildTool $zig c++ -std=c++20 -O2 -Wall -Wextra -municode -Ithird_party/idroid "-I$unicorn/include" src/main.cpp src/unicorn.cpp build/unicorn.lib -lbcrypt -o build/iuwp.exe
+    $desktop = @('-std=c++20', '-O2', '-Wall', '-Wextra', '-municode', '-Ithird_party/idroid',
+                 'src/main.cpp', 'src/desktop.cpp', '-luser32', '-lgdi32', '-lbcrypt')
+    Invoke-BuildTool $zig c++ -target x86_64-windows-gnu @desktop "-I$unicorn/include" src/unicorn.cpp build/unicorn.lib -o build/iuwp.exe
     if ($Arm64) {
-        Invoke-BuildTool $zig c++ -target aarch64-windows-gnu -std=c++20 -O2 -Wall -Wextra -municode -Ithird_party/idroid src/main.cpp src/native.cpp -lbcrypt -o build/iuwp-arm64.exe
+        Invoke-BuildTool $zig c++ -target aarch64-windows-gnu @desktop -DIUWP_NATIVE_BACKEND src/native.cpp -o build/iuwp-native-arm64.exe
+        ./tools/build-unicorn-arm64.ps1 -ZigPath $zig
+        Invoke-BuildTool $zig c++ -target aarch64-windows-gnu @desktop "-I$unicorn/include" src/unicorn.cpp build/arm64/unicorn.a -lws2_32 -lwinmm -o build/iuwp-arm64.exe
     }
     foreach ($source in Get-ChildItem tests/guest/*.c) {
         $name = $source.BaseName
@@ -58,13 +65,14 @@ try {
         Invoke-BuildTool $zig build-exe -target aarch64-ios "-L$packages/ziglang/lib/libc/darwin" -fno-compiler-rt -fentry=_main build/import.o tests/framework/add.tbd '-femit-bin=build/import'
         Invoke-BuildTool $zig clang -target arm64e-apple-ios17.0 -fptrauth-calls -fptrauth-returns -O2 -ffreestanding -mno-red-zone -fno-stack-protector -c tests/framework/import.c -o build/arm64e.o
         Invoke-BuildTool .venv/Scripts/python.exe tests/ld64.py
+        Invoke-BuildTool .venv/Scripts/python.exe tests/taplamp.py
         Invoke-BuildTool $zig cc -target aarch64-ios -c tests/linker.s -o build/linker.o
         Invoke-BuildTool .venv/Scripts/python.exe tests/linker.py
         Invoke-BuildTool $zig c++ -std=c++20 -O2 third_party/idroid/tests/host/machotest.cpp -o build/machotest.exe
         Invoke-BuildTool ./build/machotest.exe
         Invoke-BuildTool $zig c++ -std=c++20 -O2 third_party/idroid/tests/host/sysctltest.cpp -o build/sysctltest.exe
         Invoke-BuildTool ./build/sysctltest.exe
-        foreach ($unit in 'xpcwire', 'scene', 'pointer', 'interactive') {
+        foreach ($unit in 'xpcwire', 'scene', 'pointer') {
             Invoke-BuildTool $zig c++ -std=c++20 -O2 -Wall -Wextra "tests/$unit.cpp" -o "build/$unit.exe"
             Invoke-BuildTool "./build/$unit.exe"
         }
@@ -74,6 +82,7 @@ try {
         Invoke-BuildTool ./build/codesign.exe build/signed-probe
         Invoke-BuildTool .venv/Scripts/python.exe tests/runtime.py
         Invoke-BuildTool .venv/Scripts/python.exe tests/ipa.py
+        ./tests/desktop-shortcut.ps1
         Invoke-BuildTool .venv/Scripts/python.exe tests/cache.py
         if ($Sysroot) {
             Invoke-BuildTool .venv/Scripts/python.exe tests/firmware.py $Sysroot
@@ -81,9 +90,6 @@ try {
         if ($Arm64) {
             Invoke-BuildTool .venv/Scripts/python.exe tests/arm64.py
         }
-    }
-    if ($AppContainer) {
-        Invoke-BuildTool .venv/Scripts/python.exe tests/appcontainer.py
     }
 } finally {
     Pop-Location
