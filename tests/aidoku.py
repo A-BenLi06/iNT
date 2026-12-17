@@ -2,6 +2,7 @@
 import argparse
 from contextlib import closing
 import hashlib
+import io
 from pathlib import Path
 import plistlib
 import sqlite3
@@ -11,7 +12,7 @@ import tempfile
 import unittest
 import zipfile
 
-from PIL import Image, ImageChops
+from PIL import Image, ImageChops, ImageStat
 from ipa import BUILD, HOST, ROOT, launcher
 
 
@@ -30,24 +31,29 @@ class Aidoku(unittest.TestCase):
                 identities[name] = rows[0][0]
         return identities
 
-    def test_launch_and_switch_tabs(self):
+    def install(self):
         # This is an opt-in check for a particular public release. Never use
         # the user's desktop library or package the app in the test kit.
         with args.ipa.open("rb") as source:
             digest = hashlib.file_digest(source, "sha256").hexdigest()
         self.assertEqual(digest, "473e28cda194e57434f2a9e3ad26abbc8f9c18784047eb0e931a51b47df8970c",
                          "expected Aidoku v0.9-4")
-        library = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve() / "apps"
+        self.work = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        library = self.work / "apps"
         cli = [sys.executable, ROOT / "tools/ipa.py", "--library", library]
         install = subprocess.run([*cli, "install", args.ipa], capture_output=True, timeout=60)
         self.assertEqual(install.returncode, 0, install.stderr)
         identifier = install.stdout.decode().strip()
         home = launcher.location(library, identifier)
+        return cli, identifier, home
+
+    def test_launch_and_switch_tabs(self):
+        cli, identifier, home = self.install()
         _, bundle = launcher.installation(home, identifier)
         frames = {}
         prefs = {}
         for stage, tab in (("library", 0), ("toggle", 3), ("settings", 3)):
-            frame = library.parent / (stage + ".bmp")
+            frame = self.work / (stage + ".bmp")
             action = ["--tap", "0.70,0.966"] if tab == 3 else []
             # Ending a capture can interrupt the app's automatic refresh.
             # Dismiss its recovery alert with Cancel using the UI. Leave the
@@ -102,6 +108,83 @@ class Aidoku(unittest.TestCase):
             for relative in ("Info.plist", "Aidoku", "Frameworks/AsyncDisplayKit.framework/AsyncDisplayKit"):
                 self.assertTrue((bundle / relative).read_bytes() == source.read("Payload/Aidoku.app/" + relative),
                                 relative)
+
+    def test_local_cbz(self):
+        cli, identifier, home = self.install()
+        data = home / "data"
+        sample = data / "Documents/Local/Sample"
+        sample.mkdir(parents=True)
+        # Generate two distinct PNGs in guest UIKit. No downloaded content
+        # or screenshots from prior tests are needed.
+        pages = []
+        for scene in ([], ["views"]):
+            result = subprocess.run([args.host, "--sysroot", args.sysroot, "--display", "390x844@3",
+                                     "--timeout-ms", "60000", BUILD / "offscreen", *scene],
+                                    capture_output=True, timeout=70)
+            self.assertEqual(result.returncode, 0, result.stderr[-1000:])
+            pages.append(result.stdout)
+        self.assertNotEqual(*pages)
+        (sample / "cover.png").write_bytes(pages[0])
+        with zipfile.ZipFile(sample / "Chapter 1.cbz", "x", zipfile.ZIP_DEFLATED) as archive:
+            for i, page in enumerate(pages, 1):
+                archive.writestr(f"{i:03}.png", page)
+
+        def capture(stage, actions, options=()):
+            frame = self.work / (stage + ".bmp")
+            result = subprocess.run([*cli, "run", "--host", args.host, "--auto-uikit",
+                                     "--sysroot", args.sysroot, "--display", "390x844",
+                                     "--instruction-limit", "19500000000", "--timeout-ms", "720000",
+                                     "--frame", frame, *actions, identifier, *options],
+                                    capture_output=True, timeout=740)
+            self.assertEqual(result.returncode, 0, result.stderr[-1000:])
+            with Image.open(frame) as raw:
+                self.assertEqual(raw.size, (390, 844))
+                image = raw.convert("RGB")
+            image.save(BUILD / f"aidoku-check-{stage}.png")
+            return image
+
+        # Browse, Add Source, GET Local Files, Done. Let the sheet dismiss
+        # before closing the process. Do not write the app's databases.
+        browse = ["--tap", "0.30,0.966"]
+        capture("sources", [*browse, "--tap", "0.928,0.026", "--tap", "0.834,0.295",
+                            "--tap", "0.9,0.08", "--wait-frames", "2"])
+        original = self.stores(home)
+        support = data / "Library/Application Support"
+        with closing(sqlite3.connect((support / "Local.sqlite").as_uri() + "?mode=ro", uri=True)) as db:
+            self.assertEqual(db.execute("SELECT ZID FROM ZSOURCE WHERE ZID='local'").fetchall(), [("local",)])
+        prefs = data / "Library/Preferences" / (identifier + ".plist")
+        if prefs.exists() and plistlib.loads(prefs.read_bytes()).get("Flag.libraryRefreshInProgress"):
+            browse.extend(["--tap", "0.5,0.594"])
+
+        # Open Sample, wait for the asynchronous chapter list, start reading
+        # and tap the left zone. Use the app's launch-time defaults for RTL
+        # tap navigation and leave the persistent preference file alone.
+        image = capture("page2", [*browse, "--tap", "0.33,0.18", "--wait-frames", "1",
+                                  "--tap", "0.25,0.345", "--wait-frames", "3",
+                                  "--tap", "0.48,0.309", "--wait-frames", "5",
+                                  "--tap", "0.14,0.52", "--wait-frames", "2"],
+                        ["-Reader.readingMode", "rtl", "-Reader.tapZones", "left-right",
+                         "-Reader.disableDoubleTap", "YES", "-Reader.animatePageTransitions", "NO",
+                         "-General.incognitoMode", "NO"])
+        self.assertEqual(self.stores(home), original)
+        cached = (data / "Library/Caches/ReaderSessions").glob("*/*.png")
+        self.assertCountEqual([path.read_bytes() for path in cached], pages)
+        # The 64x64 page is scaled to 390x390 and vertically centered.
+        # Allow minor differences between CoreGraphics and Pillow filtering.
+        region = image.crop((0, 227, 390, 617))
+        with Image.open(io.BytesIO(pages[1])) as raw:
+            expected = raw.convert("RGB").resize(region.size, Image.Resampling.BILINEAR)
+        error = ImageStat.Stat(ImageChops.difference(expected, region)).mean
+        self.assertLess(max(error), 3, error)
+        with closing(sqlite3.connect((support / "Aidoku.sqlite").as_uri() + "?mode=ro", uri=True)) as db:
+            rows = db.execute("""
+                SELECT h.ZCOMPLETED, h.ZDATEREAD FROM ZHISTORY h JOIN ZCHAPTER c
+                ON c.ZID=h.ZCHAPTERID AND c.ZMANGAID=h.ZMANGAID AND c.ZSOURCEID=h.ZSOURCEID
+                WHERE h.ZSOURCEID='local' AND h.ZMANGAID='Sample' AND c.ZTITLE='Chapter 1'
+            """).fetchall()
+            self.assertEqual(len(rows), 1)
+            self.assertEqual(rows[0][0], 1)
+            self.assertIsNotNone(rows[0][1])
 
 
 if __name__ == "__main__":
