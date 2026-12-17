@@ -16,7 +16,7 @@ from PIL import Image, ImageChops, ImageStat
 from ipa import BUILD, HOST, ROOT, launcher
 
 
-class Aidoku(unittest.TestCase):
+class InstalledAidoku(unittest.TestCase):
     def stores(self, home):
         identities = {}
         for name in ("Aidoku.sqlite", "Local.sqlite"):
@@ -31,24 +31,48 @@ class Aidoku(unittest.TestCase):
                 identities[name] = rows[0][0]
         return identities
 
-    def install(self):
+    def install(self, ipa):
         # This is an opt-in check for a particular public release. Never use
         # the user's desktop library or package the app in the test kit.
-        with args.ipa.open("rb") as source:
+        with ipa.open("rb") as source:
             digest = hashlib.file_digest(source, "sha256").hexdigest()
         self.assertEqual(digest, "473e28cda194e57434f2a9e3ad26abbc8f9c18784047eb0e931a51b47df8970c",
                          "expected Aidoku v0.9-4")
         self.work = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         library = self.work / "apps"
         cli = [sys.executable, ROOT / "tools/ipa.py", "--library", library]
-        install = subprocess.run([*cli, "install", args.ipa], capture_output=True, timeout=60)
+        install = subprocess.run([*cli, "install", ipa], capture_output=True, timeout=60)
         self.assertEqual(install.returncode, 0, install.stderr)
         identifier = install.stdout.decode().strip()
         home = launcher.location(library, identifier)
         return cli, identifier, home
 
+    def make_pages(self, host, sysroot, scenes):
+        pages = []
+        for scene in scenes:
+            result = subprocess.run([host, "--sysroot", sysroot, "--display", "390x844@3",
+                                     "--timeout-ms", "60000", BUILD / "offscreen", *scene],
+                                    capture_output=True, timeout=70)
+            self.assertEqual(result.returncode, 0, result.stderr[-1000:])
+            pages.append(result.stdout)
+        self.assertEqual(len(set(pages)), len(scenes))
+        return pages
+
+    def check_page(self, image, page):
+        # Both test books are fitted to the screen width and centered.
+        # Allow minor differences between CoreGraphics and Pillow filtering.
+        with Image.open(io.BytesIO(page)) as raw:
+            height = round(image.width * raw.height / raw.width)
+            top = (image.height - height) // 2
+            region = image.crop((0, top, image.width, top + height))
+            expected = raw.convert("RGB").resize(region.size, Image.Resampling.BILINEAR)
+        error = ImageStat.Stat(ImageChops.difference(expected, region)).mean
+        self.assertLess(max(error), 3, error)
+
+
+class Aidoku(InstalledAidoku):
     def test_launch_and_switch_tabs(self):
-        cli, identifier, home = self.install()
+        cli, identifier, home = self.install(args.ipa)
         _, bundle = launcher.installation(home, identifier)
         frames = {}
         prefs = {}
@@ -148,23 +172,16 @@ class Aidoku(unittest.TestCase):
             app.marker(b"terminate")
 
     def check_local_cbz(self, *, swipe, close_window=False):
-        cli, identifier, home = self.install()
+        cli, identifier, home = self.install(args.ipa)
         data = home / "data"
         sample = data / "Documents/Local/Sample"
         sample.mkdir(parents=True)
         # Generate the pages in guest UIKit. The swipe must land in the
         # middle of a chapter, not rely on clamping at the end of a book.
-        pages = []
         scenes = [[], ["views"]]
         if swipe:
             scenes.append(["text"])
-        for scene in scenes:
-            result = subprocess.run([args.host, "--sysroot", args.sysroot, "--display", "390x844@3",
-                                     "--timeout-ms", "60000", BUILD / "offscreen", *scene],
-                                    capture_output=True, timeout=70)
-            self.assertEqual(result.returncode, 0, result.stderr[-1000:])
-            pages.append(result.stdout)
-        self.assertEqual(len(set(pages)), len(scenes))
+        pages = self.make_pages(args.host, args.sysroot, scenes)
         (sample / "cover.png").write_bytes(pages[0])
         with zipfile.ZipFile(sample / "Chapter 1.cbz", "x", zipfile.ZIP_DEFLATED) as archive:
             for i, page in enumerate(pages, 1):
@@ -235,13 +252,7 @@ class Aidoku(unittest.TestCase):
             self.assertEqual(self.stores(home), original)
         cached = (data / "Library/Caches/ReaderSessions").glob("*/*.png")
         self.assertCountEqual([path.read_bytes() for path in cached], pages)
-        # The 64x64 page is scaled to 390x390 and vertically centered.
-        # Allow minor differences between CoreGraphics and Pillow filtering.
-        region = image.crop((0, 227, 390, 617))
-        with Image.open(io.BytesIO(pages[1])) as raw:
-            expected = raw.convert("RGB").resize(region.size, Image.Resampling.BILINEAR)
-        error = ImageStat.Stat(ImageChops.difference(expected, region)).mean
-        self.assertLess(max(error), 3, error)
+        self.check_page(image, pages[1])
 
 
 if __name__ == "__main__":

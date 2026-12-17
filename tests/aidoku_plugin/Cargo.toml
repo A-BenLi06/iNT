@@ -1,0 +1,19 @@
+[package]
+name = "iuwp-books"
+version = "0.1.0"
+edition = "2024"
+publish = false
+license = "MIT"
+
+[lib]
+path = "lib.rs"
+crate-type = ["cdylib"]
+
+[dependencies]
+aidoku = { git = "https://github.com/Aidoku/aidoku-rs.git", rev = "ae6485e3c14ecd1fd5497d170eae884c68d04a87" }
+
+[profile.release]
+panic = "abort"
+opt-level = "s"
+strip = true
+lto = true

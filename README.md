@@ -6,7 +6,7 @@
 
 ## 用真实 IPA 验证书库、设置和阅读
 
-Windows 10 x64 上已使用 iOS 27.3（24C69）和 [Aidoku v0.9-4](https://github.com/Aidoku/Aidoku/releases/tag/v0.9-4) 验证全新安装、重启后保留设置、添加本地书源、打开 CBZ、滑动翻页、直接关闭 Windows 窗口保存进度和重启续读。使用静态链接的翻译引擎，本机两次全新安装后从启动宿主到写出首帧约需 40–42 秒（390×844，无窗口）。联网书源、同步和长时间后台运行尚未验证。
+Windows 10 x64 上已使用 iOS 27.3（24C69）和 [Aidoku v0.9-4](https://github.com/Aidoku/Aidoku/releases/tag/v0.9-4) 验证全新安装、重启后保留设置、添加本地书源、打开 CBZ、滑动翻页、直接关闭 Windows 窗口保存进度和重启续读。内置 Suwayomi 和外部 WebAssembly 书源也已通过[本机 HTTP 阅读检查](#通过本机-http-读取章节)。使用静态链接的翻译引擎，本机两次全新安装后从启动宿主到写出首帧约需 40–42 秒（390×844，无窗口）。公网书源、同步和长时间后台运行尚未验证。
 
 先按下文准备本地系统目录，提取 `tools/firmware/uikit.paths` 列出的字体、CoreGlyphs 和其他显示资源。运行 `./build.ps1 -Test -Library` 后，可以将自行取得的 IPA 导入桌面应用库，或在 PowerShell 7 中运行以下命令。文件名按本地路径替换。
 
@@ -46,6 +46,25 @@ Aidoku 默认关闭点按翻页。要在窗口里用鼠标点按翻页，可将�
 ```
 
 点按检查还在临时库中关闭隐身模式，以核对已读标记。列表封面是异步加载的，可能比书名晚几帧出现。当前详情页的 SwiftUI 封面仍可能显示占位图。
+
+### 通过本机 HTTP 读取章节
+
+使用同一份 IPA、系统目录和 `./build.ps1 -Test` 的产物。下面的测试在临时库中安装应用，只为本次运行启用 `--network loopback`。测试书目、章节和图片由本机提供，无需漫画站点或账号。脚本会实际操作界面，x64 翻译模式下每项测试需要数分钟。
+
+```powershell
+# 从 Suwayomi 设置页输入地址，再从 Browse 打开第一章
+.venv/Scripts/python.exe -B tests/aidoku_online.py .cache/sysroot $ipa --verbose-http -v Online.test_suwayomi
+
+# 首次联网准备锁定版本的 Rust 依赖，此后书源在本机离线编译
+.venv/Scripts/python.exe -B tests/aidoku_plugin --prepare
+.venv/Scripts/python.exe -B tests/aidoku_online.py .cache/sysroot $ipa --plugin --verbose-http -v Online.test_plugin
+```
+
+- **内置书源**使用 [Suwayomi 测试服务](tests/aidoku_server.py) 提供 Aidoku 实际调用的 GraphQL 接口。应用保存服务器地址，获取书目、封面、章节及三张由客体 UIKit 绘制的图片。
+- **外部书源**使用 [Aidoku 官方 Rust 开发包](tests/aidoku_plugin/README.md) 构建测试书源。启动参数指定索引和语言，应用在添加书源页自行下载和解包 `.aix`。测试核对已安装的 `main.wasm`，再重启应用，通过该模块请求书目、详情、章节和两页图片。
+- 两项测试都检查 SQLite、HTTP 请求和每页图片的缓存文件，并将阅读器显示的第一页与原图缩放后的像素比对。截图保存在 `build/aidoku-check-suwayomi.png` 和 `build/aidoku-check-plugin-reader.png`。另一次实测中，应用重启后能从缓存加载图片，并滑动到第二页。
+
+部分应用会在发起图片请求前，用空白 `WKWebView` 查询 `navigator.userAgent`。显示桥只处理这条查询，优先采用应用指定的值，必要时调用系统 WebCore 的默认生成器。回调在主队列异步执行。尚未实现 WebContent 服务、通用网页渲染和网页登录流程。
 
 ## 从桌面应用库打开 IPA
 
@@ -361,7 +380,7 @@ BackBoard 的 HID 服务使用独立的连接，能接受事件投递管理器�
 
 `Network.test_urlsession_redirect` 检查同一个任务从数字地址收到 HTTP 302 后，能否自行解析 `localhost`、连接第二个端口并读完分块编码的 JSON。`Firmware.test_installed_urlsession` 将测试程序封装成 IPA，验证安装后通过 `localhost` 请求 JSON。`Firmware.test_installed_stream` 验证默认启动时禁用网络，指定 `--network loopback` 的一次启动可以读取 JSON，下次普通启动恢复禁用。
 
-目前已验证本机 HTTP、通过 Windows 解析计算机名、部分 Network.framework 接口和一次公网 HTTPS 请求。尚未支持 UDP 和监听服务。Aidoku 联网书源仍待验证。实验性原生宿主不能启用网络。
+目前已验证本机 HTTP、Aidoku 两种本机书源、通过 Windows 解析计算机名、部分 Network.framework 接口和一次公网 HTTPS 请求。尚未支持 UDP 和监听服务。实验性原生宿主不能启用网络。
 
 ### 公网 HTTPS 与系统信任根
 
@@ -504,7 +523,7 @@ Unicorn 后端直接映射 Windows 文件视图，用于 SQLite WAL 的共享索
 | 双架构执行 | 两个桌面架构运行相同的 ARM64 程序，核对输出和退出码 | [离线验证](#双架构离线验证)已在 x64 运行。ARM64 待真机复测。 |
 | Darwin 兼容 | 启动原版 dyld，测试系统调用、线程、虚拟内存和 Mach IPC | x64 上已运行 iOS 27.3 的 libSystem 和 Foundation 样例。跨进程 Mach IPC 尚未完成。 |
 | 网络 | 由应用发起请求并验证响应与证书错误 | 已验证本机 HTTP、重定向、名称解析、[指定信任根的 HTTPS](#https-与应用指定的信任根)及 [NetProbe 公网请求](#公网-https-与系统信任根)。默认关闭网络。 |
-| 图形和交互 | 应用在独立窗口启动，输入后能看到画面变化和应用回调 | 已用 ioswine 的 TapLamp、ControlProbe、EditProbe 验证点击、控件和文本编辑。已验证 Win32 鼠标连续翻页。[Aidoku](#用真实-ipa-验证书库设置和阅读) 可保留设置、打开本地 CBZ、滑动翻页、重启续读和点按完成章节。通用远程合成待实现。 |
+| 图形和交互 | 应用在独立窗口启动，输入后能看到画面变化和应用回调 | 已用 ioswine 的 TapLamp、ControlProbe、EditProbe 验证点击、控件和文本编辑。已验证 Win32 鼠标连续翻页。[Aidoku](#用真实-ipa-验证书库设置和阅读) 可保留设置、打开本地 CBZ、滑动翻页、重启续读和点按完成章节。已通过[本机 HTTP 书源](#通过本机-http-读取章节)读取章节。通用远程合成待实现。 |
 | Windows 集成 | 导入一次即可从桌面打开，更新后保留各应用的数据 | 已有应用库、快捷方式和独立数据目录。已验证[文档副本导入](#从-windows-选择文档)。文本剪贴板已接入，系统剪贴板读写仍待隔离环境验证。 |
 
 ## 值得验证的原创方向
