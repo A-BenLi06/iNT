@@ -84,7 +84,11 @@ func extract(r *apfs.Reader, path, dest string) error {
 		}
 		return nil
 	}
-	file, err := r.OpenFileID(entry.ID)
+	return extractFile(r, entry.ID, path, dest)
+}
+
+func extractFile(r volumeReader, id uint64, path, dest string) error {
+	file, err := r.OpenFileID(id)
 	if err != nil {
 		return err
 	}
@@ -163,7 +167,11 @@ func cacheSet(r volumeReader, dir, dest string, files bool) error {
 	if entry.Type != uint16(types.DT_DIR) {
 		return fmt.Errorf("expected an APFS directory: %s", dir)
 	}
-	entries, err := r.ReadDirID(entry.ID)
+	return extractDirectory(r, entry.ID, dir, dest, files)
+}
+
+func extractDirectory(r volumeReader, id uint64, dir, dest string, files bool) error {
+	entries, err := r.ReadDirID(id)
 	if err != nil {
 		return err
 	}
@@ -202,21 +210,68 @@ func cacheSet(r volumeReader, dir, dest string, files bool) error {
 	return group.Wait()
 }
 
+// Resolve the complete list before writing any files. Each path is also used
+// as a Windows destination under dest, so validate it before filepath.Join.
+func extractPaths(r volumeReader, paths []string, dest string) error {
+	if dest == "" || len(paths) == 0 {
+		return fmt.Errorf("expected an output directory and at least one relative path")
+	}
+	seen := make(map[string]bool)
+	for _, path := range paths {
+		for _, name := range strings.Split(path, "/") {
+			if !validFilename(name) {
+				return fmt.Errorf("unsafe output path %q", path)
+			}
+		}
+		key := strings.ToUpper(path)
+		if seen[key] {
+			return fmt.Errorf("duplicate output path %q", path)
+		}
+		seen[key] = true
+	}
+	entries := make([]apfs.Entry, len(paths))
+	for i, path := range paths {
+		entry, err := r.Lookup(path)
+		if err != nil {
+			return fmt.Errorf("%s: %w", path, err)
+		}
+		if entry.Type != uint16(types.DT_DIR) && entry.Type != uint16(types.DT_REG) {
+			return fmt.Errorf("expected a regular file or directory: %s", path)
+		}
+		entries[i] = entry
+	}
+	for i, entry := range entries {
+		path := paths[i]
+		target := filepath.Join(dest, filepath.FromSlash(path))
+		var err error
+		if entry.Type == uint16(types.DT_DIR) {
+			err = extractDirectory(r, entry.ID, path, target, true)
+		} else {
+			err = extractFile(r, entry.ID, path, target)
+		}
+		if err != nil {
+			return fmt.Errorf("%s: %w", path, err)
+		}
+	}
+	return nil
+}
+
 func run() error {
 	caches := flag.Bool("cache-set", false, "copy the original ARM64 dyld cache and subcaches to -out")
 	files := flag.Bool("files", false, "copy regular files directly in the specified directory to -out")
+	paths := flag.Bool("paths", false, "copy files or directory contents under -out, preserving relative paths")
 	cache := flag.String("cache", ".cache/ipsw", "directory for HTTP range cache")
 	device := flag.String("device", "", "BuildManifest DeviceClass")
 	component := flag.String("volume", "OS", "BuildManifest component, e.g. Cryptex1,SystemOS")
-	output := flag.String("out", "", "output file, or output directory with -files or -cache-set")
+	output := flag.String("out", "", "output file, or directory with -files, -paths or -cache-set")
 	flag.Parse()
-	if flag.NArg() != 2 {
-		return fmt.Errorf("usage: iuwp-firmware [options] <local IPSW or Apple URL> <path in volume>")
+	if flag.NArg() < 2 || (!*paths && flag.NArg() != 2) {
+		return fmt.Errorf("usage: iuwp-firmware [options] <local IPSW or Apple URL> <path in volume> [more paths with -paths]")
 	}
-	if *files && *caches {
-		return fmt.Errorf("-files and -cache-set are mutually exclusive")
+	if (*files && *caches) || (*paths && (*caches || *files)) {
+		return fmt.Errorf("-paths, -files and -cache-set are mutually exclusive")
 	}
-	if (*caches || *files) && *output == "" {
+	if (*caches || *files || *paths) && *output == "" {
 		return fmt.Errorf("directory extraction requires -out")
 	}
 	a, err := openArchive(flag.Arg(0), *cache)
@@ -231,6 +286,9 @@ func run() error {
 	reader, err := openVolume(volume)
 	if err != nil {
 		return err
+	}
+	if *paths {
+		return extractPaths(reader, flag.Args()[1:], *output)
 	}
 	if *caches || *files {
 		if *caches && a.network != nil {

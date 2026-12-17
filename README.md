@@ -98,31 +98,21 @@ x64 命令行可加 `--cache <主缓存路径>`，子缓存按主文件声明的
 
 ```powershell
 ./tools/build-firmware.ps1
-./build/iuwp-firmware.exe -out .cache/sysroot/usr/lib/dyld $ipsw usr/lib/dyld
+$resources = Get-Content ./tools/firmware/uikit.paths
+./build/iuwp-firmware.exe -paths -out .cache/sysroot $ipsw @resources
 $lib = 'usr/lib/libobjc-trampolines.dylib'
 ./build/iuwp-firmware.exe -volume 'Cryptex1,SystemOS' -out ".cache/sysroot/$lib" $ipsw $lib
 $dir = 'System/Library/Caches/com.apple.dyld'
 ./build/iuwp-firmware.exe -volume 'Cryptex1,SystemOS' -cache-set -out ".cache/sysroot/System/Cryptexes/OS/$dir" $ipsw $dir
-$resources = 'System/Library/PrivateFrameworks/CoreEmoji.framework'
-./build/iuwp-firmware.exe -files -out ".cache/sysroot/$resources" $ipsw $resources
-foreach ($font in 'SFUI.ttf', 'Helvetica.ttc', 'LastResort.otf') {
-    $file = "System/Library/Fonts/Core/$font"
-    ./build/iuwp-firmware.exe -out ".cache/sysroot/$file" $ipsw $file
-}
-$core = 'System/Library/PrivateFrameworks/CoreUI.framework'
-$design = "$core/DesignLibrary-iOS.bundle"
-foreach ($file in "$core/Info.plist", "$design/Info.plist") {
-    ./build/iuwp-firmware.exe -out ".cache/sysroot/$file" $ipsw $file
-}
-$colors = "$design/iOSRepositories"
-./build/iuwp-firmware.exe -files -out ".cache/sysroot/$colors" $ipsw $colors
 ```
 
 工具复用 iDroid 的 fwprep 和 blacktop 的 go-apfs，按 BuildManifest 选择卷。多机型镜像可用 `-device` 指定 DeviceClass。省略 `-out` 和 `-cache-set` 可列出目录。支持 ZIP 内直接存储的可寻址卷。处理 AEA 时会联网访问 Apple 公开恢复服务，包括使用本地 IPSW 时。远程读取检查 HTTP 范围并缓存到 `.cache/ipsw`，不会验证完整 IPSW 或 APFS 系统卷签名。重复提取会逐文件比对 SHA-256，遇到内容不同的文件会报错。不同版本应使用不同输出目录。
 
 实测 iPhone14,7 的 iOS 27.3（24C69）提取 dyld 和 87 个共享缓存文件，共约 6 GiB，网络读取约 2 GiB，另需预留分段缓存空间。这些文件仅供本地测试，仓库不含 Apple 固件。
 
-`-files` 仅提取指定目录顶层的普通文件。上例为 UIKit 启动探针准备了 CoreEmoji 的清单和 8 个数据文件，不递归复制语言目录或符号链接。CoreText 使用 SFUI.ttf 绘制英文按钮。CoreUI 从同一系统版本的 DesignLibrary 读取系统颜色。缺少这些资源时，使用默认标签颜色的文字可能变成全透明，例如 ControlProbe 的两个分段标题。独立的 Objective-C 和 CoreGraphics 测试无需这一步。
+`-paths` 只打开一次指定的卷，按[资源清单](tools/firmware/uikit.paths)保留每个文件和目录的相对路径。目录与单独使用 `-files` 时相同，仅复制顶层普通文件，跳过子目录和符号链接。清单可随固件版本调整。仅需加载器时可用 `./build/iuwp-firmware.exe -out .cache/sysroot/usr/lib/dyld $ipsw usr/lib/dyld`。
+
+上例同时准备了 CoreEmoji 数据、字体和 CoreUI 颜色表。CoreText 使用 SFUI.ttf 绘制英文按钮。CoreUI 从同一系统版本的 DesignLibrary 读取系统颜色。缺少这些资源时，使用默认标签颜色的文字可能变成全透明，例如 ControlProbe 的两个分段标题。独立的 Objective-C 和 CoreGraphics 测试无需这些界面资源。
 
 `--sysroot` 把所选目录以只读方式提供给客体的绝对路径访问，应用包和数据目录仍单独挂载。路径中的 Windows 重解析点会被拒绝。只应选择可信的系统目录和开发应用。已在 Windows x64 上用 iOS 27.3 的原版 dyld、libSystem 和 libobjc 完成下列测试。
 

@@ -327,3 +327,9 @@ Windows x64 窗口实测开关开、选择右侧、点击按钮、开关关四�
 Windows x64 本地 iOS 27.3 完整目录的柱状图连续五次启动并提交首帧。原版 pthread 和 dispatch 竞争探针独立通过三次，确认工作线程从 301 恢复得到 0x103，并用信号量唤醒主线程。psynch、semawait、wlsync 三项客体探针各连续通过十二次。重新从 build/ControlProbe.lnk 实测按钮、开关和带标题的分段控件，截图保留在 build/ControlProbe-initial.jpg、ControlProbe-on.jpg 和 ControlProbe-off.jpg。
 
 执行 ./build.ps1 -Test -Arm64 -Sysroot .cache/sysroot 成功，19 项运行时、16 项 IPA、23 项缓存和 21 项固件测试共 79 项通过，另通过宿主单测、快捷方式和签名检查。两个 Windows ARM64 PE 文件通过架构检查，当前 x64 机器无法执行 ARM64 宿主。
+
+## 2026-12-17 21:40:50 UTC+08:00
+
+为复用 iDroid fwprep 的固件工具加入 -paths 模式。把 dyld、CoreEmoji 顶层文件、三份字体和 CoreUI 颜色资源列在 tools/firmware/uikit.paths，按卷一次打开并保留原始相对路径。目录仍只取顶层普通文件，先校验整个路径列表再查询 APFS，拒绝越界路径、保留名、重复目标和直接引用的符号链接。复用原有 Windows 目录句柄、校验摘要和安全发布逻辑，固件内容留在本地。
+
+执行 ./tools/build-firmware.ps1，通过 fwprep 和 AEA 两组 Go 测试。用同一份 iPhone14,7 iOS 27.3（24C69）恢复镜像批量提取八条路径，共 21 个文件，SHA-256 与原来逐项提取的文件一一相同，第二次运行逐项验证通过。另在新目录复用同一版本的 88 个 Cryptex 文件，启动 ControlProbe 并点击右侧分段，收到一次 valueChanged=1，输出与之前的位图逐字节一致。
