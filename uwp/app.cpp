@@ -18,7 +18,8 @@
 #include <string>
 
 namespace iuwp {
-int launch(const std::wstring& installed, const std::wstring& local, std::string& output);
+int launch(const std::wstring& installed, const std::wstring& local,
+           const std::wstring& cache, std::string& output);
 
 using namespace winrt;
 using namespace Windows::UI::Xaml;
@@ -43,11 +44,12 @@ struct App : ApplicationT<App, Markup::IXamlMetadataProvider> {
         apartment_context ui;
         auto installed = Package::Current().InstalledLocation().Path();
         auto local = ApplicationData::Current().LocalFolder().Path();
+        auto cache = ApplicationData::Current().LocalCacheFolder().Path();
         co_await resume_background();
         std::string text;
         int status = 125;
         try {
-            status = launch(installed.c_str(), local.c_str(), text);
+            status = launch(installed.c_str(), local.c_str(), cache.c_str(), text);
         } catch (std::exception const& e) {
             text += e.what();
         }

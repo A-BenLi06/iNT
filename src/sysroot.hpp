@@ -3,6 +3,7 @@
 // shared_cache_dir() and tools/fwprep/cache.go on 2026-12-15.
 #pragma once
 #include "files.hpp"
+#include "link.hpp"
 #include <stdexcept>
 
 namespace iuwp {
@@ -36,5 +37,20 @@ inline std::filesystem::path systemCache(const std::filesystem::path& root, std:
         }
     }
     throw std::runtime_error("no ARM64 dyld shared cache in system directory");
+}
+// Both the CLI and a UWP app prepare the same unmodified on-disk images.
+inline void prepareSystem(Image& image, std::vector<uint8_t>& bytes, Mounts& paths) {
+    if (!paths.sysroot.empty()) {
+        if (!fs::is_directory(paths.sysroot))
+            throw std::runtime_error("expected an extracted system directory");
+        if (paths.interpreter.empty())
+            paths.interpreter = systemInterpreter(paths.sysroot, image.interpreter);
+        if (paths.cache.empty()) paths.cache = systemCache(paths.sysroot, paths.cacheName);
+    }
+    if (!paths.cache.empty()) image.cache = std::make_shared<SharedCache>(paths.cache);
+    if (!paths.interpreter.empty()) loadInterpreter(image, bytes, readImage(paths.interpreter));
+    if (image.arm64e || image.interpreterArm64e || image.cache)
+        image.auth = makeAuth(!image.viaDyld || image.arm64e);
+    if (image.cache) image.cache->auth = image.auth;
 }
 } // namespace iuwp

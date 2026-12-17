@@ -147,3 +147,9 @@ Windows 实测 iPhone14,7 的 iOS 27.3（24C69）镜像，提取 dyld 及 87 个
 补充标准描述符、空设备、目录相对访问、进程标识、主线程注册、优先级、受保护端口、时钟、信号量、匿名映射、Objective-C 可重启区间及任务自身的 voucher。宿主在启动前配置 HOME。客体没有 Apple 容器管理器、系统守护进程或多线程调度。新增 --trace 诊断和可选真实固件用例，AppContainer 测试对 Windows 释放映像文件的延迟进行有界重试。
 
 完整运行 ./build.ps1 -Test -Arm64 -AppContainer -Sysroot .cache/sysroot 通过，包括 13 项运行时、8 项 IPA、22 项缓存与系统目录、2 项真实固件、7 项 AppContainer 用例及上游和原生内存检查。Objective-C 根类初始化和方法调用返回 42，真实 dyld 启动的 IPA 两次计数分别为 1、2。Windows ARM64 仅交叉编译和检查 PE。
+
+## 2026-12-17 15:52:30 UTC+08:00
+
+命令行和 UWP 共用同一个系统加载入口。UWP 识别当前包 LocalCache/SystemRoot 下的 dyld 和缓存，缺省仍兼容原有内置链接路径。新增开发部署脚本，先检查文件和重解析点，再将所选系统目录复制到应用缓存，避免打包和覆盖已有固件。
+
+本机构建、注册并打开独立的 iUWP · Objective-C 0.1.0.1，窗口与刷新后均显示 IUWPProbe 42 /Data -。计数器应用原样保留。核对 AppX 仅含自编译测试程序、宿主、Unicorn 及包资源。全量构建与实机固件回归测试通过，Windows ARM64 仍仅验证 PE。

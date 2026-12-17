@@ -196,4 +196,10 @@ class Installation(unittest.TestCase):
 
 if __name__ == "__main__":
     package(BUILD / "counter.ipa")
+    with zipfile.ZipFile(BUILD / "system.ipa", "w", zipfile.ZIP_DEFLATED) as archive:
+        folder = "Payload/Runtime.app/"
+        info = dict(CFBundleExecutable="Runtime", CFBundleIdentifier="org.iuwp.runtime",
+                    CFBundleDisplayName="Objective-C", CFBundleVersion="1")
+        archive.writestr(folder + "Info.plist", plistlib.dumps(info, fmt=plistlib.FMT_BINARY))
+        archive.write(BUILD / "system", folder + "Runtime")
     unittest.main(verbosity=2)

@@ -16,12 +16,24 @@ Windows 10 x64 上已验证开发包注册、开始菜单入口、独立窗口�
 构建同时输出未签名的 AppX 与开发目录。启用开发者模式的机器可注册开发目录中的清单，注册后需保留该目录。在开始菜单查找「iUWP · 计数器」。注册命令如下。
 
 ```powershell
-Import-Module Appx -UseWindowsPowerShell
-$stage = Get-Content ./build/uwp-obj/stage.txt -Raw
-Add-AppxPackage -Register (Join-Path $stage AppxManifest.xml)
+./uwp/deploy.ps1
 ```
 
 包标识根据 CFBundleIdentifier 生成。更新同一应用时给 `uwp/build.ps1` 传入较高的四段版本号，例如 `-Version 0.1.0.2`。包内的 Guest 目录只读，客体数据保存在该包的 LocalState 下。这里只验证了本机开发部署，未进行商店认证。
+
+## 在 UWP 中调用 iOS 系统库
+
+按下文准备本地系统目录后可构建独立的 Objective-C 测试应用。这里的 `-Sysroot` 目录应只存放要给客体使用的可信系统文件。
+
+```powershell
+./build.ps1 -Test -Sysroot .cache/sysroot
+./uwp/build.ps1 -Ipa ./build/system.ipa
+./uwp/deploy.ps1 -Sysroot .cache/sysroot
+```
+
+在开始菜单打开「iUWP · Objective-C」。实测 Windows 10 x64 的 UWP 窗口显示 `IUWPProbe 42 /Data -`，点击右上角刷新可重新执行。类初始化和消息分派在 Apple 的 libobjc 中运行。窗口使用 XAML 展示测试结果。
+
+`deploy.ps1` 默认注册最近构建的开发目录，也可以用 `-Stage` 指定。首次带 `-Sysroot` 部署时，会把整个目录复制到该应用独享的 `LocalCache/SystemRoot`，本例额外占用约 6 GiB。复制完成后才切换目录，已有系统文件不会被覆盖。后续更新同一应用时提高版本号，省略 `-Sysroot` 即可沿用副本。每个应用独立设置，系统文件不写入 AppX。没有该目录的应用继续使用内置链接器。
 
 ## 运行开发原型
 

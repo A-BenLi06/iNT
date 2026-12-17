@@ -54,35 +54,20 @@ int wmain(int argc, wchar_t** argv) {
         auto image = iuwp::parse(bytes, mode);
         image.trace = trace;
         iuwp::Mounts paths;
-        std::filesystem::path interpreter, cachePath;
-        if (dyld) interpreter = dyld;
-        if (cache) cachePath = cache;
-        if (sysroot) {
-            paths.sysroot = std::filesystem::canonical(sysroot);
-            if (!std::filesystem::is_directory(paths.sysroot))
-                throw std::runtime_error("expected an extracted system directory");
-            if (!dyld) interpreter = iuwp::systemInterpreter(paths.sysroot, image.interpreter);
-            if (!cache) cachePath = iuwp::systemCache(paths.sysroot, paths.cacheName);
+        if (dyld) paths.interpreter = dyld;
+        if (cache) {
+            paths.cache = cache;
+            paths.cacheName = "/" + utf8(paths.cache.filename().native());
         }
-        if (!cachePath.empty()) {
-            paths.cache = cachePath;
-            if (paths.cacheName.empty()) paths.cacheName = "/" + utf8(cachePath.filename().native());
-            image.cache = std::make_shared<iuwp::SharedCache>(cachePath);
-        }
-        if (!interpreter.empty()) {
-            paths.interpreter = interpreter;
-            paths.executable = std::filesystem::canonical(argv[first]);
-            iuwp::loadInterpreter(image, bytes, iuwp::readImage(interpreter));
-        }
-        if (image.arm64e || image.interpreterArm64e || image.cache)
-            image.auth = iuwp::makeAuth(!image.viaDyld || image.arm64e);
-        if (image.cache) image.cache->auth = image.auth;
+        if (sysroot) paths.sysroot = std::filesystem::canonical(sysroot);
+        iuwp::prepareSystem(image, bytes, paths);
         std::vector<std::string> args;
         for (auto i = first; i < argc; ++i) args.push_back(utf8(argv[i]));
         if (!image.viaDyld && (home || cache || !image.initSections.empty()))
             iuwp::BundleLinker{}.resolve(std::filesystem::canonical(argv[first]), image, bytes);
         if (home || image.viaDyld) {
             auto exe = std::filesystem::canonical(argv[first]);
+            if (image.viaDyld) paths.executable = exe;
             if (home) {
                 paths.home = std::filesystem::canonical(home);
                 if (!std::filesystem::is_directory(paths.home))

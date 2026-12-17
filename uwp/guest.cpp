@@ -1,11 +1,13 @@
 #include "link.hpp"
 #include "files.hpp"
+#include "sysroot.hpp"
 #include <string>
 
 namespace iuwp {
 int run(const Image&, Bytes, std::span<const std::string>, const Mounts&);
 
-int launch(const std::wstring& installed, const std::wstring& local, std::string& output) {
+int launch(const std::wstring& installed, const std::wstring& local,
+           const std::wstring& cache, std::string& output) {
     auto bundle = fs::path(installed) / L"Guest";
     auto home = fs::path(local) / L"Data";
     for (auto dir : {L"Documents", L"Library", L"tmp"}) fs::create_directories(home / dir);
@@ -15,9 +17,19 @@ int launch(const std::wstring& installed, const std::wstring& local, std::string
         name == "." || name == "..") throw std::runtime_error("invalid bundle executable");
     auto path = bundle / fs::path(std::u8string_view(reinterpret_cast<const char8_t*>(name.data()), name.size()));
     auto file = readImage(path);
-    auto image = parse(file, LoadMode::embedded);
-    BundleLinker{}.resolve(path, image, file);
-    std::vector<std::string> args{std::string(Mounts::app) + name};
-    return run(image, file, args, Mounts{home, bundle, &output});
+    Mounts paths{home, bundle, &output};
+    paths.executableName = std::string(Mounts::app) + name;
+    auto root = fs::path(cache) / L"SystemRoot";
+    bool dynamic = fs::exists(root);
+    auto image = parse(file, dynamic ? LoadMode::dynamic : LoadMode::embedded);
+    if (dynamic) {
+        paths.sysroot = root;
+        paths.executable = path;
+        prepareSystem(image, file, paths);
+    } else {
+        BundleLinker{}.resolve(path, image, file);
+    }
+    std::vector<std::string> args{paths.executableName};
+    return run(image, file, args, paths);
 }
 } // namespace iuwp
