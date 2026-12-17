@@ -98,6 +98,7 @@ try {
         ./tests/desktop-shortcut.ps1
         Invoke-BuildTool .venv/Scripts/python.exe tests/cache.py
         if ($Sysroot) {
+            Invoke-BuildTool .venv/Scripts/python.exe tests/frameworks.py $Sysroot
             Invoke-BuildTool .venv/Scripts/python.exe tests/firmware.py $Sysroot
         }
         if ($Arm64) {

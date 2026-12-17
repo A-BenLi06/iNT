@@ -225,16 +225,20 @@ class Process {
 
     Result queryPolicy(const Args& a) {
         using namespace idroid::darwin;
-        if (a[1] == 90 && files.hasRuntime()) {
-            // amfi_check_dyld_policy_self layout from iDroid bsd.cpp. Only
-            // the path variable supplied by our guest launcher is needed.
+        if (a[1] == 90 && (files.hasRuntime() || files.hasHome())) {
+            // amfi_check_dyld_policy_self layout from iDroid bsd.cpp. dyld
+            // resolves bundle-relative install names in the guest namespace.
             char policy[sizeof "AMFI"];
             if (!copyIn(a[0], policy, sizeof policy)) return {EFAULT_, true};
             if (std::memcmp(policy, "AMFI", sizeof policy)) return {ENOSYS_, true};
             struct { uint64_t input, output; } request{};
             if (!copyIn(a[2], &request, sizeof request)) return {EFAULT_, true};
-            constexpr uint64_t allowPathVars = 1u << 1;
-            uint64_t result = request.input == 0 ? allowPathVars : 0;
+            constexpr uint64_t allowAtPaths = 1u << 0, allowPathVars = 1u << 1;
+            uint64_t result = 0;
+            if (request.input == 0) {
+                if (files.hasHome()) result |= allowAtPaths;
+                if (files.hasRuntime()) result |= allowPathVars;
+            }
             if (ports.trace) std::fprintf(stderr, " dyld_policy=%llx/%llx",
                 (unsigned long long)request.input, (unsigned long long)result);
             return copyOut(request.output, &result, sizeof result) ? Result{0} : Result{EFAULT_, true};

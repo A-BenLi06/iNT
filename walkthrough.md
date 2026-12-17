@@ -406,3 +406,7 @@ Windows 10 x64 实测从 build/EditProbe.lnk 启动，Windows 拼音输入“你
 - 对原地打开等不支持的请求，客体在 UIKit 取消前通知宿主，使等待文件选择的无窗口捕获也能结束。用临时变体让第一次请求直接要求原地打开，实际得到一次取消，无副本，截图正常结束。原版 DocumentPickerProbe 及其哈希保持不变。
 - 复测 tools/wsm/compare.py，11 个独立 ARM64 客体在 Windows x64 的 Unicorn 与 WSM 实验后端上结果一致。补上 README 中的入口。默认后端不变。
 - ./build.ps1 -Test -Library -Arm64 通过 82 项 Python 测试和宿主测试。将 tests/firmware.py 的 28 项用例分成独立进程并行复测，全部通过，共 110 项。重新生成离线验证包并在独立目录校验散列与四项 x64 实测。ARM64 构建和 PE 检查通过，尚未真机运行。隔离的 Win32 剪贴板站仍不可用，真实剪贴板测试跳过。
+
+## 2026-12-17 23:59:06 UTC+08:00
+
+按照 Apple dyld 的 DyldProcessConfig 与 iDroid 的 amfi_check_dyld_policy_self 布局，在挂载应用包时允许客体自己处理 @executable_path、@loader_path 和 @rpath，仅 UIKit 运行时保留原有路径变量位。继续按挂载边界解析，校验代码签名和可执行映射。增加独立 Mach-O 和 IPA 回归，实际 iOS 系统 dyld 在 x64 宿主上通过直接路径、搜索路径、两层依赖及缺失依赖共 4 项。原版 Aidoku v0.9-4 已加载 AsyncDisplayKit 并进入应用初始化，Core Data 和首帧尚未通过。

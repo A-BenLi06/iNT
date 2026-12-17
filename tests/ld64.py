@@ -38,8 +38,35 @@ def linker():
     return [program, "-flavor", "darwin"]
 
 
+def build_frameworks(link):
+    """Sign each embedded image independently for the guest's system dyld."""
+    zig = ROOT / ".venv/Lib/site-packages/ziglang/zig.exe"
+    folder = ROOT / "build/frameworks"
+    folder.mkdir(exist_ok=True)
+    for name in ("layer", "seed"):
+        subprocess.run([zig, "clang", "-target", "arm64-apple-ios17.0", "-c", "-O2", "-ffreestanding",
+                        "-mno-red-zone", "-fno-stack-protector", f"tests/frameworks/{name}.c",
+                        "-o", folder / f"{name}.o"], cwd=ROOT, check=True)
+
+    def signed(output, *args):
+        subprocess.run([*link, "-adhoc_codesign", "-o", folder / output, *args, "tests/system/libSystem.tbd"],
+                       cwd=ROOT, check=True)
+
+    signed("seed.dylib", "-dylib", "-install_name", "@loader_path/seed.dylib", folder / "seed.o")
+    for name, prefix, inputs in (
+        ("direct", "@executable_path/Frameworks", ["build/init.o"]),
+        ("rpath", "@rpath", ["build/init.o"]),
+        ("nested", "@rpath", [folder / "layer.o", folder / "seed.dylib"]),
+    ):
+        dylib = f"{name}.dylib"
+        signed(dylib, "-dylib", "-install_name", f"{prefix}/libadd.dylib", *inputs)
+        rpaths = ["-rpath", "@executable_path/Frameworks"] if prefix == "@rpath" else []
+        signed(name, "-e", "_main", *rpaths, "build/start.o", folder / dylib)
+
+
 if __name__ == "__main__":
     link = [*linker(), "-arch", "arm64", "-platform_version", "ios", "17.0", "17.0", "-fixup_chains"]
+    build_frameworks(link)
     subprocess.run([*link, "-o", "build/system", "-e", "_main", "build/system.o",
                     "tests/system/libSystem.tbd", "tests/system/objc.tbd"], cwd=ROOT, check=True)
     subprocess.run([*link, "-adhoc_codesign", "-o", "build/signed-probe", "-e", "_main", "build/system.o",
