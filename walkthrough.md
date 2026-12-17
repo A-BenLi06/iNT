@@ -382,3 +382,11 @@ Windows 10 x64 实测从 build/EditProbe.lnk 启动，Windows 拼音输入“你
 - 按 Windows 桌面 x64 与 ARM64 的范围更新目标与验收表，区分已运行的样例和待验证的平台能力。沿用本地 codex/uwp-research 分支 e6216e7 保存原 UWP 实验。
 - 扩展 tests/arm64.py，复用 IPA 启动器的系统架构判断。x64 和两种 ARM64 宿主运行同一组 Mach-O 客体，核对参数、内存、Mach 虚拟内存及端口通信的输出、错误输出与退出码。--pack 按文件清单生成本地 build/iUWP-desktop-check.zip，包含测试脚本、客体、宿主、必要的 DLL 及第三方许可和说明，不打包固件、应用数据或日志。
 - 在独立临时目录解压，用 Python 的 -I -S -B 模式禁用项目环境和第三方依赖。压缩包校验、二进制散列比对和 x64 四项运行测试通过。分别将临时副本中的 ARM64 宿主和 hello 客体换成错误文件时，验证脚本均正确拒绝。两种 ARM64 宿主已通过 PE 检查，仍待 Windows ARM64 真机运行。
+
+## 2026-12-17 23:44:18 UTC+08:00
+
+增加独立的 Windows x64 Dynarmic 与写时复制实验，入口为 tools/wsm/build.ps1。直接编译 teamCreating/wsm 96c22ae 的 VmSpace、DynarmicCpu、时钟和 C++ 接口，复用 iUWP 原有 Mach-O 解析、Process、系统调用、等待队列和定时器。WSM 仓库没有携带 vendor/dynarmic。本地 x86sim 锁定的新版使用 Linux 专用映射，改选 x86sim/dynarmic fa4b9619，固定源码及校验值，适配 MSVC、Win64 原子比较交换和 16 KiB 页表。在项目缓存中使用校验过的 Rust 1.90 工具链。
+
+执行 pwsh -NoProfile -File tools/wsm/build.ps1 通过。两项 Rust 测试验证 ARM64 写入两份文件映射的隔离、只读异常和 64 位 CAS。10 个项目既有客体与新增跨页数据客体在 Unicorn 和 Dynarmic 上的退出码、标准输出及错误输出全部一致，涉及中文参数、内存、Mach 消息、工作线程唤醒和定时器。跨页写入后原始 Mach-O 逐字节未变。
+
+实验仅支持可信 ARM64 直接执行和系统调用处的协作调度，未验证 arm64e、dyld、UIKit 或 Windows ARM64。默认构建及桌面后端保持原样。上游许可和构建步骤见 tools/wsm/README.md。
