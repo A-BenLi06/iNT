@@ -179,6 +179,7 @@ def main():
              "rights": (0, b"", b""),
              "remap": (0, b"", b""),
              "portset": (0, b"", b""),
+             "portattrs": (0, b"", b""),
              "mktimer": (0, b"", b""),
              "notifications": (0, b"", b""),
              "machwait": (0, b"", b""),

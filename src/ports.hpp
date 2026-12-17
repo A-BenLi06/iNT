@@ -36,6 +36,7 @@ class Ports {
         uint32_t limit = 5;
         uint64_t context = 0;
         bool guarded = false;
+        bool strict = false, importance = false, tempOwner = false;
         std::deque<Envelope> queue;
     };
     struct Header {
@@ -168,6 +169,70 @@ class Ports {
             notify(it->second.target, 66, name);
             deathNotices.erase(it);
         }
+    }
+
+    // A pending reply and an armed notification also own send-once rights,
+    // even before the receiving task acquires a name for the right.
+    uint32_t sendOnceCount(uint32_t name) const {
+        uint32_t count = 0;
+        for (auto& [_, target] : sendOnce) count += target == name;
+        for (auto& [_, request] : deathNotices) count += request.target == name;
+        for (auto& [_, port] : ports) {
+            count += (port.noSenders == name) + (port.backup == name);
+            for (auto& e : port.queue) {
+                if (e.local && e.bytes[0] == 18 && field<uint32_t>(e.bytes.data() + 8) == name)
+                    ++count;
+            }
+        }
+        return count;
+    }
+
+    static constexpr uint32_t maxQueueLimit = 1024;
+    uint32_t attributes(uint32_t name, uint32_t flavor, KernelMessages::PortInfo& info,
+                        uint32_t& count, bool set) {
+        // XNU mach_port_get_attributes and mach_port_set_attributes share
+        // the live receive queue. They do not truncate short status buffers.
+        constexpr uint32_t limits = 1, status = 2, requests = 3, extended = 7;
+        constexpr uint32_t failure = 5, invalidValue = 18;
+        uint32_t needed;
+        if (flavor == limits || flavor == requests) needed = 1;
+        else if (!set && flavor == status) needed = 10;
+        else if (!set && flavor == extended) needed = uint32_t(info.size());
+        else return invalidArgument;
+        if (count < needed) return failure;
+        if (set && flavor == limits && info[0] > maxQueueLimit) return invalidValue;
+        if (!name || name == UINT32_MAX) {
+            if (set || (flavor != limits && flavor != requests)) return invalidRight;
+            count = flavor == limits ? 0 : 1;
+            return success;
+        }
+        auto it = ports.find(name);
+        if (it == ports.end()) return sets.contains(name) || kernelSends.contains(name) ||
+            sendOnce.contains(name) || deadNames.contains(name) ? invalidRight : invalidName;
+        auto& port = it->second;
+        if (port.transit) return port.sends ? invalidRight : invalidName;
+        count = needed;
+        if (set) {
+            if (flavor == limits) {
+                bool full = port.queue.size() >= port.limit;
+                port.limit = info[0];
+                if (full && port.queue.size() < port.limit) writable(name);
+            }
+            // As on XNU, the size of the dead-name request table is automatic.
+        } else if (flavor == limits) info[0] = port.limit;
+        else if (flavor == requests) info[0] = deathNotices.contains(name);
+        else {
+            bool inSet = std::any_of(sets.begin(), sets.end(), [name](const auto& entry) {
+                auto& members = entry.second;
+                return std::find(members.begin(), members.end(), name) != members.end();
+            });
+            uint32_t flags = port.importance ? 8u | uint32_t(port.tempOwner) : 0;
+            if (port.guarded) flags |= 2u | (port.strict ? 4u : 0u) | (port.movable ? 0u : 0x40u);
+            info = {inSet, port.sequence, port.makeCount, port.limit, uint32_t(port.queue.size()),
+                    sendOnceCount(name), port.sends || port.inFlight, port.backup != 0,
+                    port.noSenders != 0, flags};
+        }
+        return success;
     }
 
     template<class Guest>
@@ -382,6 +447,8 @@ class Ports {
                 return guest.mapAnonymous(addr, args...);
             }, [&](auto&... args) {
                 return guest.remap(args...);
+            }, [&](auto&&... args) {
+                return attributes(args...);
             });
             if (trace && m.remote == KernelMessages::bootstrap && request.size() >= 24) {
                 auto name = ioswine::xpc::lookupName(Bytes(request).subspan(24));
@@ -758,6 +825,17 @@ public:
             return success;
         }
         case M__kernelrpc_mach_port_request_notification_trap: return requestNotification(guest, a);
+        case M__kernelrpc_mach_port_get_attributes_trap: {
+            if (uint32_t(a[0]) != kTaskName || !kernelSends.contains(kTaskName)) return MACH_SEND_INVALID_DEST;
+            uint32_t count;
+            if (!guest.copyIn(a[4], &count, sizeof count)) return invalidAddress;
+            KernelMessages::PortInfo info{};
+            auto kr = attributes(uint32_t(a[1]), uint32_t(a[2]), info, count, false);
+            if (kr) return kr;
+            if (!guest.copyOut(a[4], &count, sizeof count)) return invalidAddress;
+            if (count && !guest.copyOut(a[3], info.data(), count * sizeof(uint32_t))) return invalidAddress;
+            return success;
+        }
         case M_mach_generate_activity_id: {
             if (a[0] != kTaskName || !kernelSends.contains(kTaskName)) return invalidArgument;
             auto count = std::max(1u, uint32_t(a[1]));
@@ -843,12 +921,15 @@ public:
                 return invalidAddress;
             constexpr unsigned contextGuard = 1, queueLimit = 2, insertSend = 0x10;
             if (trace) std::fprintf(stderr, " flags=%x limit=%u", opts.flags, opts.limit);
-            if ((opts.flags & queueLimit) && opts.limit > 1024) return invalidArgument;
+            if ((opts.flags & queueLimit) && opts.limit > maxQueueLimit) return invalidArgument;
             auto name = create();
             if (!name) return shortage;
             auto& port = ports.at(name);
             port.context = a[2];
             port.guarded = opts.flags & contextGuard;
+            port.strict = opts.flags & 0x20; // MPO_STRICT
+            port.importance = opts.flags & (0x08 | 0x40); // IMPORTANCE_RECEIVER or DENAP_RECEIVER
+            port.tempOwner = opts.flags & 0x04;
             port.movable = !(opts.flags & 0x80); // MPO_IMMOVABLE_RECEIVE
             if (opts.flags & queueLimit) port.limit = opts.limit;
             if (opts.flags & insertSend) port.sends = 1;

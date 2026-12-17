@@ -93,11 +93,32 @@ public:
     KernelMessages(Image::Code images, bool pac, uint32_t process)
         : allImages(images), arm64e(pac), pid(process) {}
 
-    template<class Create, class Destroy, class Map, class Remap>
+    // XNU mach_types.defs: mach_port_info_t is a variable length array of
+    // at most 17 natural_t values, including mach_port_info_ext_t's padding.
+    using PortInfo = std::array<uint32_t, 17>;
+    template<class Create, class Destroy, class Map, class Remap, class Attributes>
     std::vector<uint8_t> reply(const idroid::ipc::MsgArgs& m, Bytes request,
-                               Create createSemaphore, Destroy destroySemaphore, Map map, Remap remap) {
+                               Create createSemaphore, Destroy destroySemaphore, Map map, Remap remap,
+                               Attributes attributes) {
         using namespace idroid::ipc;
         using namespace idroid::gen;
+        if (m.remote == kTaskName && (m.id == MIG_mach_port_get_attributes_from_user ||
+                                     m.id == MIG_mach_port_set_attributes)) {
+            if (request.size() < 44 || request[28] != 1) return response(m, badArguments);
+            bool set = m.id == MIG_mach_port_set_attributes;
+            auto count = field<uint32_t>(request.data() + 40);
+            PortInfo info{};
+            if (set && count > info.size()) return response(m, badArguments);
+            auto bytes = set ? count * sizeof(uint32_t) : 0;
+            if (request.size() != 44 + bytes) return response(m, badArguments);
+            if (bytes) std::memcpy(info.data(), request.data() + 44, bytes);
+            auto kr = attributes(field<uint32_t>(request.data() + 32),
+                                 field<uint32_t>(request.data() + 36), info, count, set);
+            if (kr || set) return response(m, kr);
+            std::array<uint32_t, 1 + std::tuple_size_v<PortInfo>> result{count};
+            std::copy_n(info.begin(), count, result.begin() + 1);
+            return response(m, 0, std::span(result).first(1 + count));
+        }
         if (m.remote == taskVoucher && m.id == MIG_mach_voucher_attr_command) {
             if (request.size() != 48 || request[28] != 1) return response(m, badArguments);
             auto key = field<uint32_t>(request.data() + 32);

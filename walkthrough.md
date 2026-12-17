@@ -223,3 +223,9 @@ getdirentries64 从 Windows 目录句柄按批读取并转换成 Darwin 目录�
 通过原版 Foundation 独立复现 NSBundle.mainBundle 为空。应用包清单已被读取，真正失败的是之后对 /App 的 access(R_OK) 调用。参考 iDroid 的 guest access，按只读挂载、文件模式和客体用户实现 access 与 faccessat。固件测试分别导入两个标识不同的 IPA，原版 NSBundle 各自读出正确标识及 /App 路径。
 
 新增 uikit.ipa 和运行参数转发，x64 命令行可单次显式配置时限和指令数，默认限制保持不变。README 中的导入和诊断命令实测可复现 UIKit 启动，在获取队列端口容量时中断。完整回归通过，含 17 项运行时、9 项 IPA、22 项缓存与目录、9 项固件和 17 项 AppContainer。
+
+## 2026-12-17 19:12:29 UTC+08:00
+
+按 XNU 的 mach_port_get_attributes 和 mach_port_set_attributes 为 trap -40、MIG 3217 和 3218 提供同一个实时端口状态。查询实际队列长度、上限和持有的通知权；提高已满队列的上限时投递可写通知。独立测试通过，验证短缓冲区、端口集合、发送一次权、队列满和扩展标志。尚未实现跨进程优先级提升。
+
+UIKit 创建 IOHID 队列端口时已正确设置容量，queuePort 断言消失。实测主线程进入运行循环的端口集等待，仍未触发应用代理启动回调。跟踪中出现 FrontBoard、IOHID 和多次 CARenderServer 服务查找。
