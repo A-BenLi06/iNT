@@ -4,5 +4,8 @@ targets: [ arm64-ios ]
 install-name: '/usr/lib/libobjc.A.dylib'
 exports:
   - targets: [ arm64-ios ]
-    symbols: [ _objc_allocateClassPair, _objc_registerClassPair, _objc_getClass, _object_getClass, _class_getName, _sel_registerName, _class_addMethod, _class_createInstance, _object_dispose, _objc_msgSend, _objc_autoreleasePoolPush, _objc_autoreleasePoolPop ]
+    symbols: [ _objc_allocateClassPair, _objc_registerClassPair, _objc_getClass, _object_getClass,
+               _class_getName, _sel_registerName, _class_addMethod, _class_createInstance,
+               _object_dispose, _objc_msgSend, _objc_autoreleasePoolPush, _objc_autoreleasePoolPop,
+               __objc_empty_cache, _objc_alloc, _objc_release, _objc_setProperty_nonatomic ]
 ...

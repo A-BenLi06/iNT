@@ -89,15 +89,22 @@ $dir = 'System/Library/Caches/com.apple.dyld'
 
 指定 `-Sysroot` 还会运行 `tests/system/graphics.c`，调用原版 CoreGraphics 绘制 128 × 128 的离屏位图。测试读取 BGRA 像素，检查圆内外颜色、边缘混合和面积，并将原始像素加上 BMP 文件头保存到 `build/coregraphics.bmp`。这个程序不创建屏幕窗口。
 
-Windows 宿主预先分配应用的 HOME，客体以 `/Data` 访问。没有启动 Apple 的 launchd、MobileContainerManager 或其他系统守护进程。已支持部分 Mach 时钟、信号量、voucher、线程注册及内存接口，支持同进程的 Mach 向量消息、辅助数据和一次性回复权。复杂描述符转移、完整 XPC 服务和 UIKit 应用仍需后续适配。
+Windows 宿主预先分配应用的 HOME，客体以 `/Data` 访问。没有启动 Apple 的 launchd、MobileContainerManager 或其他系统守护进程。已支持部分 Mach 时钟、信号量、voucher、线程注册及内存接口。同进程 Mach 消息支持向量、辅助数据、一次性回复权、阻塞接收和内联端口描述符，可传递接收权和普通发送权。已覆盖无发送者、端口销毁、死亡名称、队列恢复可写和未用发送一次权的通知。消息外部缓冲区、跨进程转移和完整 XPC 服务仍待实现。
 
 UWP 启动客体时，使用当前窗口的逻辑尺寸和像素比例提供主屏信息。命令行可用 `--display 390x844@3` 指定宽、高及缩放比例，省略 `@比例` 时为 1，不传 `--display` 时无屏幕。测试程序 `build/display` 通过 iOS 27.3 的 BackBoardServices 客户端发起 XPC 查询。宿主的本地 bootstrap 仅向客体提供已注册的服务，当前只实现了主屏信息查询，不含图层合成或触摸输入。
+
+可单独跟踪 UIKit 的启动过程。下面的开发探针已能进入原版 `UIApplicationMain` 并查询屏幕，尚未执行 `UIApplicationDelegate` 的启动回调或显示窗口。它不计入自动回归的通过项目。
+
+```powershell
+New-Item -ItemType Directory -Force .cache/probe-home
+./build/iuwp.exe --trace --sysroot .cache/sysroot --home .cache/probe-home --display 390x844@3 ./build/uikit
+```
 
 使用 `./build.ps1 -Test -Arm64` 可额外交叉编译实验性的 `build/iuwp-arm64.exe`。在 Windows ARM64 上可将该文件、`hello`、`memory`、`machvm` 和 `ports` 放在 `build` 目录，执行 `python tests/arm64.py` 验证。脚本在 x64 上只检查 PE 类型。原生后端参考 [Megler 的 ARM64 异常分派](https://github.com/Computershik73/megler-w10m/blob/ad2bdf224ae2675acd364f791052a5f4926804bd/core/src/arm64/mg_patch_arm64.c)，仅用于本项目以 `-mno-red-zone` 构建的可信测试客体，共用宿主地址空间，不具备隔离或指令限额。
 
 加载器和客体 ABI 复用 [iDroid 源码及测试](third_party/idroid/README.md)。x64 原型使用 [Unicorn](https://github.com/unicorn-engine/unicorn/tree/2.1.4) 的动态翻译引擎，构建时从 Python 包取用 DLL，仓库不提交二进制文件。
 
-`./build/iuwp.exe ./build/environment` 验证两张客体只读通信页、24 MHz Mach 时基、gettimeofday 和主线程本地存储。成功退出码为 0。当前模型只有一个客体线程，x64 后端可用 TPIDRRO_EL0 读取线程指针，原生 Windows ARM64 后端暂未提供这项能力。
+`./build/iuwp.exe ./build/environment` 验证两张客体只读通信页、24 MHz Mach 时基、gettimeofday 和主线程本地存储。成功退出码为 0。x64 后端可用 TPIDRRO_EL0 读取当前客体线程指针，原生 Windows ARM64 后端暂未提供这项能力。
 
 `./build/iuwp.exe ./build/sysctl` 验证按名称和编号读取系统参数、长度探测和缓冲区错误。页大小、启动时间、CPU 数量、内存与缓存行大小来自客体通信页。ARM 能力位描述当前启用的基础 SIMD 与指针认证。此接口仅提供已实现的只读项，未指定的设备与固件字段返回 ENOENT。
 

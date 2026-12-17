@@ -138,15 +138,10 @@ class Engine final : public Memory {
             if (reason != Switch::wait) ready.push_back(current);
         }
         auto collect = [&] {
-            auto next = process.locks.expire();
-            auto& completed = process.locks.completed;
-            while (!completed.empty()) {
-                auto [thread, result] = completed.front();
-                completed.pop_front();
+            return process.pollWaits([&](size_t thread, Result result) {
                 contexts[thread].resumed = result;
                 ready.push_back(thread);
-            }
-            return next;
+            });
         };
         auto next = collect();
         if (reason != Switch::rotate && !idle.empty() && process.workPending()) {
@@ -272,15 +267,15 @@ class Engine final : public Memory {
         }
         auto result = process.syscall(number, args);
         if (trace) {
-            if (process.locks.blocking) std::fprintf(stderr, " -> waiting thread=%zu\n", current + 1);
+            if (process.waiting()) std::fprintf(stderr, " -> waiting thread=%zu\n", current + 1);
             else std::fprintf(stderr, " -> %s%llx\n", result.error ? "errno " : "",
                               (unsigned long long)result.value);
         }
         setResult(result);
-        if (std::exchange(process.locks.blocking, false)) action = Switch::wait;
+        if (process.waiting()) action = Switch::wait;
         else if (process.workerReturned()) action = Switch::park;
         else if (!idle.empty() && process.workPending()) action = Switch::start;
-        else if (!process.locks.completed.empty()) action = Switch::rotate;
+        else if (process.wakePending()) action = Switch::rotate;
         if (process.exited || action != Switch::none) check(uc_emu_stop(uc));
     }
     static void onInterrupt(uc_engine* uc, uint32_t code, void* data) noexcept {

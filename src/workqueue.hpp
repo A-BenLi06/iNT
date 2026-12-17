@@ -35,7 +35,7 @@ private:
     enum : uint16_t {
         add = 1, remove = 2, enable = 4, disable = 8, oneshot = 16, clear = 32,
         receipt = 64, dispatch = 128, specific = 256, dispatch2 = dispatch | specific,
-        eventError = 0x4000
+        vanished = 0x200, eventError = 0x4000
     };
     static constexpr uint32_t trigger = 0x01000000, dataMask = 0x00ffffff;
     struct Config {
@@ -116,6 +116,7 @@ private:
         if (it == notes.end()) {
             if (!(e.flags & add)) return ENOENT_;
             if (notes.size() >= 4096) return ENOMEM_;
+            if ((e.flags & vanished) && (e.flags & dispatch2) != dispatch2) return EINVAL_;
             if (e.filter == -8 && !p.ports.canReceive(e.ident)) return ENOENT_;
             if (!qos(e.qos)) e.qos = manager;
             if (e.filter == -10) e.fflags &= dataMask;
@@ -180,7 +181,8 @@ private:
             return !inspectQueue(p, n.event, owned) && !owned;
         }
         return n.enabled && (n.active || n.deleting ||
-               (n.event.filter == -8 && p.ports.messageSize(n.event.ident)));
+               (n.event.filter == -8 && (p.ports.messageSize(n.event.ident) ||
+               ((n.event.flags & vanished) && !p.ports.canReceive(n.event.ident)))));
     }
     struct Bucket { uint32_t priority; uint64_t loop; };
     template<class P>
@@ -197,6 +199,9 @@ private:
     }
 
 public:
+    static bool shouldReceive(const Event& e) {
+        return e.filter == -8 && !(e.flags & (remove | vanished));
+    }
     bool takeReturn() { return std::exchange(returning, false); }
     template<class P>
     bool pending(P& p) const { return opened && (!requests.empty() || readyClass(p).priority); }
@@ -232,6 +237,15 @@ private:
                 n.active = false;
                 continue;
             }
+            // EV_VANISHED on registration requests a future notification.
+            // It must never be echoed with an ordinary message.
+            if (!n.deleting && e.filter == -8 && (e.flags & vanished) && !p.ports.canReceive(e.ident)) {
+                e = {e.ident, e.filter, dispatch2 | vanished | oneshot, e.qos, e.udata, 0, 0, 0, {}};
+                n.enabled = false;
+                n.deleting = true;
+                continue;
+            }
+            e.flags &= ~vanished;
             if (n.deleting) e.flags = dispatch2 | remove | oneshot;
             if (n.deleting || ((e.flags & oneshot) && (e.flags & dispatch2) != dispatch2)) {
                 notes.erase(current);
@@ -291,7 +305,7 @@ public:
             uint64_t low = a[5], high = low + left;
             auto events = collect(p, loop, 0, capacity);
             for (auto& e : events)
-                if (e.filter == -8 && !(e.flags & remove)) p.ports.deliver(p, e, high, low, flags & 8);
+                if (shouldReceive(e)) p.ports.deliver(p, e, high, low, flags & 8);
             left = high - low;
             if (a[6]) p.copyOut(a[6], &left, sizeof left);
             if (!events.empty()) p.copyOut(a[3], events.data(), events.size() * sizeof(Event));

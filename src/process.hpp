@@ -45,6 +45,7 @@ class Process {
     struct Page { unsigned prot, maximum; bool releasable; };
     Memory& memory;
     Workqueue work;
+    Ulocks locks;
     size_t current = 0;
     struct ThreadState {
         uint64_t tsd = 0, qos = 0, stack = 0;
@@ -426,7 +427,22 @@ class Process {
 public:
     // One Windows app process hosts one guest. PID 1 is reserved for launchd.
     explicit Process(Memory& mem) : ports(GetCurrentProcessId()), memory(mem) {}
-    Ulocks locks;
+    bool waiting() const { return locks.blocking || ports.blocking; }
+    bool wakePending() const { return !locks.completed.empty() || ports.receiverReady(); }
+    template<class Notify>
+    auto pollWaits(Notify notify) {
+        ports.blocking = locks.blocking = false;
+        auto next = ports.pollReceivers(*this, [&](size_t thread, uint32_t value) {
+            notify(thread, Result{value});
+        });
+        next = std::min(next, locks.expire());
+        while (!locks.completed.empty()) {
+            auto [index, result] = locks.completed.front();
+            locks.completed.pop_front();
+            notify(index, result);
+        }
+        return next;
+    }
     size_t threadLimit() const { return threads.size(); }
     uint64_t synchronization() const { return ports.kernel.synchronization; }
     uint64_t restartPC(uint64_t pc) const { return ports.kernel.restartPC(pc); }
@@ -490,7 +506,7 @@ public:
             }
             auto bottom = top - 32 * 1024;
             for (auto& e : events)
-                if (e.filter == -8 && !(e.flags & 2)) ports.deliver(*this, e, top, bottom);
+                if (Workqueue::shouldReceive(e)) ports.deliver(*this, e, top, bottom);
             memory.write(list, events.data(), events.size() * sizeof(Workqueue::Event));
         }
         return {thread.workqueueStart, top & ~15ull,

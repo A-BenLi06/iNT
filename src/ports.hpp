@@ -3,10 +3,13 @@
 #include "kernel/ipc_types.h"
 #include "mig.hpp"
 #include <array>
+#include <chrono>
 #include <cstring>
 #include <cstdio>
 #include <deque>
 #include <map>
+#include <optional>
+#include <utility>
 #include <vector>
 
 namespace iuwp {
@@ -25,6 +28,10 @@ class Ports {
     struct Port {
         uint32_t sends = 0;
         uint32_t sequence = 0;
+        uint32_t transit = 0; // queue that currently holds this receive right
+        bool movable = true;
+        uint32_t makeCount = 0, inFlight = 0;
+        uint32_t noSenders = 0, backup = 0;
         uint32_t limit = 5;
         uint64_t context = 0;
         bool guarded = false;
@@ -33,9 +40,21 @@ class Ports {
     struct Header {
         uint32_t bits, size, remote, local, voucher, id;
     };
+    using Clock = std::chrono::steady_clock;
+    struct ReceiveWait {
+        size_t thread;
+        idroid::ipc::MsgArgs message;
+        uint64_t auxBuffer;
+        uint32_t auxCapacity;
+        Clock::time_point deadline;
+    };
+    std::deque<ReceiveWait> receivers;
     static_assert(sizeof(Header) == 24);
     std::map<uint32_t, Port> ports;
     std::map<uint32_t, uint32_t> sendOnce;
+    std::map<uint32_t, uint32_t> deadNames;
+    struct NameRequest { uint32_t target = 0; bool sendPossible = false; };
+    std::map<uint32_t, NameRequest> deathNotices;
     std::map<uint32_t, uint32_t> kernelSends;
     std::map<uint32_t, uint32_t> semaphores;
     uint32_t threadName = 0, restrictedName = 0;
@@ -45,11 +64,13 @@ class Ports {
     enum : uint32_t {
         success = 0, invalidAddress = 1, invalidArgument = 4, shortage = 6,
         invalidName = 15, invalidRight = 17, unsupported = 46,
-        moveSend = 17, copySend = 19, makeSend = 20
+        moveReceive = 16, moveSend = 17, copySend = 19, makeSend = 20,
+        complexMessage = 0x80000000u
     };
 
     uint32_t newName() {
-        if (ports.size() + kernelSends.size() + sendOnce.size() >= 4096 || next > UINT32_MAX - 256) return 0;
+        if (ports.size() + kernelSends.size() + sendOnce.size() + deadNames.size() >= 4096 ||
+            next > UINT32_MAX - 256) return 0;
         auto name = next;
         next += 256;
         return name;
@@ -72,15 +93,225 @@ class Ports {
     void discard(const Envelope& envelope) {
         auto& bytes = envelope.bytes;
         // Drop a never-delivered semaphore when its reply port is destroyed.
-        if (bytes.size() == 40 && (field<uint32_t>(bytes.data()) & 0x80000000u)) {
+        if (!envelope.local && bytes.size() == 40 && (field<uint32_t>(bytes.data()) & complexMessage)
+            && field<uint32_t>(bytes.data() + 36) == (moveSend << 16)) {
             auto name = field<uint32_t>(bytes.data() + 28);
             if (!kernelSends.contains(name)) semaphores.erase(name);
         }
         queued -= bytes.size() + envelope.aux.size();
     }
 
+    // Mach notifications are sent by the kernel using one send-once right.
+    // A port-destroyed notification carries the receive right instead of NDR.
+    bool notify(uint32_t target, uint32_t id, uint32_t value) {
+        if (!target || !ports.contains(target)) return false;
+        bool backup = id == 69;
+        uint32_t size = backup ? 40 : id == 71 ? 24 : 36;
+        if (queued + size > (4u << 20)) return false;
+        uint32_t words[] = {(18u << 8) | (backup ? complexMessage : 0), size, 0, target, 0, id,
+                            backup ? 1u : 0u, backup ? value : 1u, backup ? 0u : value, moveReceive << 16};
+        std::vector<uint8_t> bytes(size);
+        std::memcpy(bytes.data(), words, size);
+        ports.at(target).queue.push_back({std::move(bytes), {}});
+        queued += size;
+        return true;
+    }
+
+    void checkSenders(Port& port) {
+        if (!port.sends && !port.inFlight && port.noSenders)
+            notify(std::exchange(port.noSenders, 0u), 70, port.makeCount);
+    }
+
+    void nameGone(uint32_t name, bool dead) {
+        if (auto it = deathNotices.find(name); it != deathNotices.end()) {
+            if (notify(it->second.target, dead ? 72u : 65u, name) && dead) ++deadNames[name];
+            deathNotices.erase(it);
+        }
+    }
+    void writable(uint32_t name) {
+        auto it = deathNotices.find(name);
+        if (it != deathNotices.end() && it->second.sendPossible) {
+            notify(it->second.target, 66, name);
+            deathNotices.erase(it);
+        }
+    }
+
     template<class Guest>
-    uint32_t send(Guest& guest, idroid::ipc::MsgArgs m, std::vector<uint8_t> aux) {
+    uint32_t requestNotification(Guest& guest, const Args& a) {
+        if (a[0] != idroid::ipc::kTaskName || !a[1] || a[1] >= UINT32_MAX) return invalidArgument;
+        if (!guest.accessible(a[6], 4, 2)) return invalidAddress;
+        auto name = uint32_t(a[1]), kind = uint32_t(a[2]), target = uint32_t(a[4]);
+        auto it = ports.find(name);
+        if (it == ports.end() && !kernelSends.contains(name) && !deadNames.contains(name)) return invalidName;
+        if (it != ports.end() && it->second.transit && !it->second.sends) return invalidName;
+        auto once = sendOnce.find(target);
+        bool consumeOnce = target && a[5] == 18;
+        if (target) {
+            if (a[5] == 18 && once != sendOnce.end()) target = once->second;
+            else if (a[5] != 21 || !canReceive(target)) return invalidRight;
+        }
+        uint32_t* slot = nullptr;
+        if (kind == 70 || kind == 69) {
+            if (kind == 69 && uint32_t(a[3])) return 18; // KERN_INVALID_VALUE
+            if (!canReceive(name)) return invalidRight;
+            slot = kind == 70 ? &it->second.noSenders : &it->second.backup;
+        } else if (kind == 72 || kind == 66) {
+            if (kind == 72 && target && deadNames.contains(name)) return invalidArgument;
+            slot = &deathNotices[name].target;
+        } else return invalidArgument;
+        uint32_t previous = 0;
+        if (*slot && ports.contains(*slot)) {
+            previous = newName();
+            if (!previous) return shortage;
+            sendOnce[previous] = *slot;
+        }
+        *slot = target;
+        if (consumeOnce) sendOnce.erase(once);
+        if (kind == 70 && a[3] <= it->second.makeCount) checkSenders(it->second);
+        if (kind == 66 || kind == 72) {
+            if (!target) deathNotices.erase(name);
+            else if (deadNames.contains(name)) nameGone(name, true);
+            else {
+                deathNotices.at(name).sendPossible = kind == 66 && uint32_t(a[3]);
+                if (it == ports.end() || it->second.queue.size() < it->second.limit) writable(name);
+            }
+        }
+        guest.copyOut(a[6], &previous, 4);
+        return success;
+    }
+
+    // The receive right follows the containing message until copyout. Validate
+    // every descriptor and aggregate move counts before modifying any name.
+    uint32_t transfer(std::vector<uint8_t>& bytes, uint32_t remote, bool movingDestination,
+                      std::optional<uint32_t> packedCount) {
+        using namespace idroid::ipc;
+        if (bytes.size() < 28) return MACH_SEND_INVALID_DATA;
+        auto count = field<uint32_t>(bytes.data() + 24);
+        if ((packedCount && count != *packedCount) || count > (bytes.size() - 28) / 12)
+            return MACH_SEND_INVALID_DATA;
+        struct Change { unsigned sends = 0, held = 0, made = 0; bool receive = false; };
+        std::map<uint32_t, Change> changes;
+        if (movingDestination) changes[remote].sends = 1;
+        for (size_t i = 0; i < count; ++i) {
+            auto desc = bytes.data() + 28 + 12 * i;
+            if (desc[11] != 0) return MACH_SEND_INVALID_DATA; // only inline port descriptors
+            auto name = field<uint32_t>(desc);
+            if (!name || name == UINT32_MAX) {
+                if (desc[10] == makeSend || desc[10] == copySend) desc[10] = moveSend;
+                if (desc[10] != moveSend && desc[10] != moveReceive) return MACH_SEND_INVALID_RIGHT;
+                continue;
+            }
+            auto found = ports.find(name);
+            if (found == ports.end()) return MACH_SEND_INVALID_RIGHT;
+            auto& port = found->second;
+            auto& delta = changes[name];
+            switch (desc[10]) {
+            case moveReceive:
+                if (port.transit || delta.receive || !port.movable) return MACH_SEND_INVALID_RIGHT;
+                // No cycles in chains of rights held inside other messages.
+                for (auto target = remote; target; target = ports.at(target).transit)
+                    if (target == name) return MACH_SEND_INVALID_RIGHT;
+                delta.receive = true;
+                break;
+            case makeSend:
+                if (port.transit || delta.receive) return MACH_SEND_INVALID_RIGHT;
+                ++delta.made;
+                ++delta.held;
+                desc[10] = moveSend;
+                break;
+            case copySend: case moveSend:
+                if (port.sends <= delta.sends) return MACH_SEND_INVALID_RIGHT;
+                ++delta.held;
+                if (desc[10] == moveSend) ++delta.sends;
+                desc[10] = moveSend;
+                break;
+            default: return MACH_SEND_INVALID_RIGHT;
+            }
+        }
+        for (auto& [name, delta] : changes) {
+            auto& port = ports.at(name);
+            port.sends -= delta.sends;
+            port.inFlight += delta.held;
+            port.makeCount += delta.made;
+            if (delta.receive) {
+                port.transit = remote;
+                port.guarded = false;
+                port.context = 0;
+                port.sequence = port.makeCount = 0;
+            }
+            if (port.transit && !port.sends) nameGone(name, false);
+        }
+        return success;
+    }
+
+    static uint32_t descriptors(const Envelope& e) {
+        return (e.local || field<uint32_t>(e.bytes.data() + 20) == 69) &&
+               (field<uint32_t>(e.bytes.data()) & complexMessage)
+            ? field<uint32_t>(e.bytes.data() + 24) : 0;
+    }
+    void destroy(uint32_t name) {
+        // Drain iteratively, including undelivered receive rights. Guest input
+        // controls the depth of this ownership tree.
+        std::vector<uint32_t> pending{name};
+        while (!pending.empty()) {
+            auto it = ports.find(pending.back());
+            pending.pop_back();
+            if (it == ports.end()) continue;
+            auto& port = it->second;
+            auto backup = std::exchange(port.backup, 0u);
+            if (backup != it->first && canReceive(backup) && notify(backup, 69, it->first)) {
+                port.transit = backup;
+                port.guarded = false;
+                port.context = 0;
+                port.sequence = port.makeCount = 0;
+                if (!port.sends) nameGone(it->first, false);
+                continue;
+            }
+            // Detach before discarding messages. Releasing a send-once right
+            // can itself enqueue a notification addressed to this port.
+            auto detached = ports.extract(it);
+            auto dying = detached.key();
+            auto& old = detached.mapped();
+            if (old.sends) deadNames[dying] = old.sends;
+            nameGone(dying, old.sends != 0);
+            notify(old.noSenders, 71, 0);
+            for (auto& e : old.queue) {
+                if (e.local && e.bytes[0] == 18) notify(field<uint32_t>(e.bytes.data() + 8), 71, 0);
+                for (size_t i = 0; i < descriptors(e); ++i) {
+                    auto desc = e.bytes.data() + 28 + 12 * i;
+                    if (desc[10] == moveReceive) pending.push_back(field<uint32_t>(desc));
+                    else if (auto found = ports.find(field<uint32_t>(desc)); found != ports.end()) {
+                        --found->second.inFlight;
+                        checkSenders(found->second);
+                    }
+                }
+                discard(e);
+            }
+        }
+    }
+    void copyout(Envelope& envelope, bool drop) {
+        for (size_t i = 0; i < descriptors(envelope); ++i) {
+            auto desc = envelope.bytes.data() + 28 + 12 * i;
+            auto name = field<uint32_t>(desc);
+            if (!name || name == UINT32_MAX) continue;
+            auto it = ports.find(name);
+            if (it == ports.end()) {
+                uint32_t dead = UINT32_MAX;
+                std::memcpy(desc, &dead, 4);
+            } else if (desc[10] == moveReceive) {
+                if (drop) destroy(name);
+                else it->second.transit = 0;
+            } else {
+                --it->second.inFlight;
+                if (!drop && it->second.sends < 65535) ++it->second.sends;
+                checkSenders(it->second);
+            }
+        }
+    }
+
+    template<class Guest>
+    uint32_t send(Guest& guest, idroid::ipc::MsgArgs m, std::vector<uint8_t> aux,
+                  std::optional<uint32_t> count) {
         using namespace idroid::ipc;
         if (m.send_size < sizeof(Header) || m.send_size % 4 || m.send_size > 65536)
             return MACH_SEND_INVALID_DATA;
@@ -96,7 +327,7 @@ class Ports {
                 expected |= 0x80000000u;
             if (m.bits != expected) return MACH_SEND_INVALID_HEADER;
             auto reply = ports.find(m.local);
-            if (reply == ports.end()) return MACH_SEND_INVALID_RIGHT;
+            if (reply == ports.end() || reply->second.transit) return MACH_SEND_INVALID_RIGHT;
             if (reply->second.queue.size() >= reply->second.limit) return MACH_SEND_TIMED_OUT;
             std::vector<uint8_t> request(m.send_size);
             if (!guest.copyIn(m.buf, request.data(), request.size())) return MACH_SEND_INVALID_DATA;
@@ -128,7 +359,7 @@ class Ports {
         constexpr uint32_t moveOnce = 18, makeOnce = 21;
         auto destination = m.bits & 255;
         auto reply = (m.bits >> 8) & 255;
-        if ((m.bits & 0xffff0000) || (reply && reply != makeOnce) || bool(m.local) != bool(reply))
+        if ((m.bits & 0x7fff0000) || (reply && reply != makeOnce) || bool(m.local) != bool(reply))
             return MACH_SEND_INVALID_HEADER;
         if (reply && !canReceive(m.local)) return MACH_SEND_INVALID_RIGHT;
         auto once = sendOnce.find(m.remote);
@@ -137,6 +368,7 @@ class Ports {
         auto it = ports.find(remote);
         if (it == ports.end()) return MACH_SEND_INVALID_DEST;
         auto& port = it->second;
+        if (destination == makeSend && port.transit) return MACH_SEND_INVALID_RIGHT;
         if (destination != moveOnce && destination != makeSend &&
             ((destination != copySend && destination != moveSend) || !port.sends))
             return MACH_SEND_INVALID_RIGHT;
@@ -144,14 +376,17 @@ class Ports {
             return MACH_SEND_TIMED_OUT;
         std::vector<uint8_t> bytes(m.send_size);
         if (!guest.copyIn(m.buf, bytes.data(), bytes.size())) return MACH_SEND_INVALID_DATA;
+        if (m.bits & complexMessage) {
+            if (auto error = transfer(bytes, remote, destination == moveSend, count)) return error;
+        } else if (destination == moveSend) --port.sends;
         // Keep the reply target private until the receiver acquires its send-once name.
         auto bits = ((destination == moveOnce ? moveOnce : moveSend) << 8) | (reply ? moveOnce : 0);
-        Header delivered{bits, m.send_size, m.local, remote, 0, m.id};
+        Header delivered{bits | (m.bits & complexMessage), m.send_size, m.local, remote, 0, m.id};
         std::memcpy(bytes.data(), &delivered, sizeof delivered);
         queued += m.send_size + aux.size();
         port.queue.push_back({std::move(bytes), std::move(aux), m.voucher, true});
-        if (destination == moveSend) --port.sends;
         if (destination == moveOnce) sendOnce.erase(once);
+        if (destination == moveSend) checkSenders(port);
         return success;
     }
 
@@ -160,7 +395,7 @@ class Ports {
                      uint64_t auxBuffer = 0, uint32_t auxCapacity = 0, bool linear = false) {
         using namespace idroid::ipc;
         auto it = ports.find(m.rcv_name);
-        if (it == ports.end()) return MACH_RCV_INVALID_NAME;
+        if (it == ports.end() || it->second.transit) return MACH_RCV_INVALID_NAME;
         auto& q = it->second.queue;
         if (q.empty()) return MACH_RCV_TIMED_OUT;
         auto& envelope = q.front();
@@ -184,7 +419,7 @@ class Ports {
             bool local = envelope.local;
             if (local && bytes[0] == 18) {
                 auto target = field<uint32_t>(bytes.data() + 8);
-                auto name = canReceive(target) ? newName() : UINT32_MAX;
+                auto name = ports.contains(target) ? newName() : UINT32_MAX;
                 if (!name) return MACH_RCV_INVALID_DATA;
                 if (name != UINT32_MAX) sendOnce.emplace(name, target);
                 std::memcpy(bytes.data() + 8, &name, 4);
@@ -198,8 +433,8 @@ class Ports {
             uint32_t trailer[] = {0, trailerBytes, it->second.sequence, uid, pid ? gid : 1u,
                                   uid, uid, gid, uid, gid, pid, local ? selfPid : 0u, pid ? 1u : 0u,
                                   uint32_t(context), uint32_t(context >> 32), 0, 0};
-            // Only kernel replies can carry a port descriptor. Install the
-            // send right on delivery, not while the message is queued.
+            // Install transferred rights only when the message leaves the queue.
+            copyout(envelope, false);
             if (!local && size >= 40 && (field<uint32_t>(bytes.data()) & 0x80000000u) &&
                 field<uint32_t>(bytes.data() + 24) == 1 && field<uint32_t>(bytes.data() + 36) == (17u << 16))
                 copySendRight(field<uint32_t>(bytes.data() + 28));
@@ -217,9 +452,14 @@ class Ports {
                 else guest.copyOut(auxBuffer, &empty, sizeof empty);
             }
         }
+        if (small) {
+            if (envelope.local && bytes[0] == 18) notify(field<uint32_t>(bytes.data() + 8), 71, 0);
+            copyout(envelope, true);
+        }
         ++it->second.sequence;
         discard(envelope);
         q.pop_front();
+        if (q.size() < it->second.limit) writable(m.rcv_name);
         return small ? MACH_RCV_TOO_LARGE : MACH_MSG_SUCCESS;
     }
 
@@ -289,22 +529,67 @@ class Ports {
             m.rcv_name = uint32_t(a[4]);
         }
         if (m.options & 1)
-            if (auto code = send(guest, m, std::move(aux))) return code;
+            if (auto code = send(guest, m, std::move(aux), packed ? std::optional(uint32_t(a[5])) : std::nullopt))
+                return code;
         if (receiveBuffer) m.buf = receiveBuffer;
         if ((m.options & 2) && (m.options & vectorOption) &&
             (!uint32_t(a[6]) || (uint32_t(a[6]) == 2 && (!auxBuffer || auxCapacity < 8))))
             return 0x10004013;
-        if (m.options & 2) return receive(guest, m, auxBuffer, auxCapacity);
+        if (m.options & 2) {
+            auto result = receive(guest, m, auxBuffer, auxCapacity);
+            if (result != MACH_RCV_TIMED_OUT || !guest.memory.hasThreadPointer()) return result;
+            auto deadline = Clock::time_point::max();
+            if (m.options & 0x100) { // MACH_RCV_TIMEOUT
+                auto ms = uint32_t(a[packed ? 7 : 5]);
+                if (!ms) return result;
+                deadline = Clock::now() + std::chrono::milliseconds(ms);
+            }
+            // The send phase has completed, including any moved rights. Only
+            // retry receive when the destination changes or the timeout fires.
+            receivers.push_back({guest.current, m, auxBuffer, auxCapacity, deadline});
+            blocking = true;
+        }
         return success;
     }
 
 public:
+    bool blocking = false;
+    bool receiverReady() const {
+        for (auto& w : receivers) {
+            auto name = w.message.rcv_name;
+            if (!canReceive(name) || messageSize(name) || w.deadline <= Clock::now()) return true;
+        }
+        return false;
+    }
+    template<class Guest, class Notify>
+    Clock::time_point pollReceivers(Guest& guest, Notify notify) {
+        using namespace idroid::ipc;
+        auto next = Clock::time_point::max();
+        for (auto it = receivers.begin(); it != receivers.end();) {
+            auto name = it->message.rcv_name;
+            uint32_t result;
+            if (!canReceive(name)) result = MACH_RCV_PORT_DIED;
+            else if (messageSize(name)) result = receive(guest, it->message, it->auxBuffer, it->auxCapacity);
+            else if (it->deadline <= Clock::now()) result = MACH_RCV_TIMED_OUT;
+            else {
+                next = std::min(next, it->deadline);
+                ++it;
+                continue;
+            }
+            notify(it->thread, result);
+            it = receivers.erase(it);
+        }
+        return next;
+    }
     static uint32_t trailerSize(uint32_t options) {
         constexpr uint32_t sizes[] = {8, 12, 20, 52, 60};
         auto elements = (options >> 24) & 15;
         return elements < std::size(sizes) ? sizes[elements] : 68;
     }
-    bool canReceive(uint64_t name) const { return name <= UINT32_MAX && ports.contains(uint32_t(name)); }
+    bool canReceive(uint64_t name) const {
+        auto it = ports.find(uint32_t(name));
+        return name <= UINT32_MAX && it != ports.end() && !it->second.transit;
+    }
     size_t messageSize(uint64_t name) const {
         if (!canReceive(name)) return 0;
         auto& messages = ports.at(uint32_t(name)).queue;
@@ -370,6 +655,7 @@ public:
         using namespace idroid::ipc;
         switch (number) {
         case M_task_self_trap: return copySendRight(kTaskName);
+        case M__kernelrpc_mach_port_request_notification_trap: return requestNotification(guest, a);
         case M_mach_generate_activity_id: {
             if (a[0] != kTaskName || !kernelSends.contains(kTaskName)) return invalidArgument;
             auto count = std::max(1u, uint32_t(a[1]));
@@ -461,8 +747,10 @@ public:
             auto& port = ports.at(name);
             port.context = a[2];
             port.guarded = opts.flags & contextGuard;
+            port.movable = !(opts.flags & 0x80); // MPO_IMMOVABLE_RECEIVE
             if (opts.flags & queueLimit) port.limit = opts.limit;
             if (opts.flags & insertSend) port.sends = 1;
+            port.makeCount = port.sends;
             guest.copyOut(a[3], &name, sizeof name);
             return success;
         }
@@ -483,12 +771,27 @@ public:
         default: return unsupported;
         }
         if (a[0] != kTaskName) return invalidArgument;
+        if (auto dead = deadNames.find(uint32_t(a[1])); dead != deadNames.end()) {
+            if (number == M__kernelrpc_mach_port_type_trap) {
+                uint32_t type = TYPE_DEAD_NAME;
+                return guest.copyOut(a[2], &type, sizeof type) ? success : invalidAddress;
+            }
+            int64_t delta = -1;
+            if (number == M__kernelrpc_mach_port_mod_refs_trap && a[2] == 4) delta = int32_t(a[3]);
+            else if (number != M__kernelrpc_mach_port_deallocate_trap) return invalidRight;
+            auto count = dead->second + delta;
+            if (count < 0 || count > 65535) return invalidArgument;
+            if (count) dead->second = uint32_t(count);
+            else deadNames.erase(dead);
+            return success;
+        }
         if (auto once = sendOnce.find(uint32_t(a[1])); once != sendOnce.end()) {
             if (number == M__kernelrpc_mach_port_type_trap) {
                 uint32_t type = TYPE_SEND_ONCE;
                 return guest.copyOut(a[2], &type, sizeof type) ? success : invalidAddress;
             }
             if (number != M__kernelrpc_mach_port_deallocate_trap) return invalidRight;
+            notify(once->second, 71, 0);
             sendOnce.erase(once);
             return success;
         }
@@ -504,6 +807,7 @@ public:
             if (refs < 0 || refs > 65535) return invalidArgument;
             send->second = uint32_t(refs);
             if (!refs) {
+                nameGone(send->first, false);
                 semaphores.erase(send->first);
                 if (send->first == threadName) threadName = 0;
                 if (send->first == restrictedName) restrictedName = 0;
@@ -515,30 +819,37 @@ public:
         if (it == ports.end()) return invalidName;
         auto& p = it->second;
         if (number == M__kernelrpc_mach_port_type_trap) {
-            uint32_t type = TYPE_RECEIVE | (p.sends ? TYPE_SEND : 0u);
+            uint32_t type = (p.transit ? 0u : TYPE_RECEIVE) | (p.sends ? TYPE_SEND : 0u);
+            if (!type) return invalidName;
             return guest.copyOut(a[2], &type, sizeof type) ? success : invalidAddress;
         }
         if (number == M__kernelrpc_mach_port_destruct_trap) {
+            if (p.transit) return invalidRight;
             if (p.guarded && a[3] != p.context) return invalidArgument;
-            if (-int64_t(int32_t(a[2])) != p.sends) return invalidRight;
-            for (const auto& bytes : p.queue) discard(bytes);
-            ports.erase(it);
+            auto refs = int64_t(p.sends) + int32_t(a[2]);
+            if (refs < 0 || refs > p.sends) return invalidRight;
+            p.sends = uint32_t(refs);
+            destroy(it->first);
         } else if (number == M__kernelrpc_mach_port_insert_right_trap) {
+            if (p.transit) return invalidRight;
             if (a[1] != a[2] || a[3] != makeSend) return invalidArgument;
             if (p.sends >= 65534) return shortage;
             ++p.sends;
+            ++p.makeCount;
         } else if (number == M__kernelrpc_mach_port_deallocate_trap) {
             if (!p.sends) return invalidRight;
             --p.sends;
+            checkSenders(p);
         } else if (!a[2]) { // MACH_PORT_RIGHT_SEND
             if (!p.sends) return invalidRight;
             auto refs = int64_t(p.sends) + int32_t(a[3]);
             if (refs < 0 || refs > 65535) return invalidArgument;
             p.sends = uint32_t(refs);
+            checkSenders(p);
         } else {
-            if (a[2] != 1 || int32_t(a[3]) != -1 || p.sends || p.guarded) return unsupported;
-            for (const auto& bytes : p.queue) discard(bytes);
-            ports.erase(it);
+            if (a[2] != 1 || int32_t(a[3]) != -1 || p.guarded) return unsupported;
+            if (p.transit) return invalidRight;
+            destroy(it->first);
         }
         return success;
     }

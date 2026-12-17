@@ -35,7 +35,9 @@ try {
         foreach ($sample in 'dispatch', 'graphics', 'display') {
             Invoke-BuildTool $zig cc -target aarch64-ios -c -O2 -ffreestanding -mno-red-zone -fno-stack-protector "tests/system/$sample.c" -o "build/$sample.o"
         }
-        Invoke-BuildTool $zig clang -target arm64-apple-ios17.0 -c -O2 -ffreestanding -mno-red-zone -fno-stack-protector tests/system/foundation.m -o build/foundation.o
+        foreach ($sample in 'foundation', 'uikit') {
+            Invoke-BuildTool $zig clang -target arm64-apple-ios17.0 -c -O2 -ffreestanding -mno-red-zone -fno-stack-protector "tests/system/$sample.m" -o "build/$sample.o"
+        }
         foreach ($unit in 'add', 'import', 'init', 'start') {
             Invoke-BuildTool $zig cc -target aarch64-ios -c -O2 -ffreestanding -mno-red-zone -fno-stack-protector "tests/framework/$unit.c" -o "build/$unit.o"
         }

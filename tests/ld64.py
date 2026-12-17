@@ -48,9 +48,10 @@ if __name__ == "__main__":
                     "tests/system/libSystem.tbd", "tests/system/CoreGraphics.tbd"], cwd=ROOT, check=True)
     subprocess.run([*link, "-o", "build/display", "-e", "_main", "build/display.o",
                     "tests/system/libSystem.tbd", "tests/system/BackBoardServices.tbd"], cwd=ROOT, check=True)
-    subprocess.run([*link, "-o", "build/foundation", "-e", "_main", "build/foundation.o",
-                    "tests/system/libSystem.tbd", "tests/system/objc.tbd", "tests/system/Foundation.tbd"],
-                   cwd=ROOT, check=True)
+    for sample, frameworks in (("foundation", []), ("uikit", ["tests/system/UIKit.tbd"])):
+        subprocess.run([*link, "-o", f"build/{sample}", "-e", "_main", f"build/{sample}.o",
+                        "tests/system/libSystem.tbd", "tests/system/objc.tbd", "tests/system/Foundation.tbd",
+                        *frameworks], cwd=ROOT, check=True)
     subprocess.run([*link, "-o", "build/cache", "-e", "_main", "build/cache.o"],
                    cwd=ROOT, check=True)
     subprocess.run([*link, "-dylib", "-o", "build/libcached.dylib", "-install_name",
