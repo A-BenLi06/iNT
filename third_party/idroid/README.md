@@ -4,6 +4,7 @@ Files from [tiann/iDroid](https://github.com/tiann/iDroid/tree/a64df1cec9600a74c
 
 - kernel/macho.h and tests/host/machotest.cpp provide the Mach-O command reader and its upstream regression tests. Replaced the compiler-specific memcpy builtin with standard C++ memcpy on 2026-12-15 for MSVC.
 - kernel/vm.h, kernel/path.h and kernel/darwin.h supply guest address ranges, page size, path limit, errno values and mmap flags. The Linux host implementations are not linked.
+- src/necp.hpp, src/interfaces.hpp and src/workqueue.hpp adapt the NECP client, loopback interface records and socket event rules from kernel/bsd_net.cpp, kernel/bsd_if.cpp and kernel/kevent.cpp. The Windows port uses IP Helper for destination lookups and Winsock readiness in the guest scheduler. tests/guest/necp.c adapts tests/abi/necp.c with additional guard, workloop and route checks.
 - On 2026-12-16, inlined is_heap_tag from kernel/vm.cpp in kernel/vm.h. The Mach VM fast paths in src/process.hpp adapt kernel/mach.cpp and kernel/vm.cpp to the common Windows and Unicorn page table.
 - kernel/gen/trap_names.inc supplies the generated BSD and Mach syscall IDs.
 - src/network.hpp adapts the select bitset conversion and readiness counting from kernel/bsd_fs.cpp. Local datagram pairs use bounded per-process queues for CFSocket wakeups.

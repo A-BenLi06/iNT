@@ -48,6 +48,7 @@ class Process {
     friend class Ports;
     friend class Sysctls;
     friend class Network;
+    friend class Necp;
     Sysctls sysctls;
     Ports ports;
     Files files;
@@ -699,15 +700,15 @@ class Process {
                     const uint64_t* offset = nullptr, const uint64_t* guard = nullptr) {
         using namespace idroid::darwin;
         if (!files.allowed(fd, writing)) return {EBADF_, true};
+        if (files.socket(fd)) {
+            if (offset) return {ESPIPE_, true};
+            return network.transfer(*this, fd, {{addr, length}}, writing, 0, 0, guard);
+        }
         if (writing) {
             auto valid = files.checkGuard(fd, true, guard);
             if (valid.error) return valid;
         }
         bool console = writing && files.console(fd);
-        if (files.socket(fd)) {
-            if (offset) return {ESPIPE_, true};
-            return network.transfer(*this, fd, {{addr, length}}, writing);
-        }
         if (offset && (*offset > INT64_MAX || length > INT64_MAX - *offset)) return {EINVAL_, true};
         if (!length) return {0};
         if (!accessible(addr, length, writing ? 1 : 2)) return {EFAULT_, true};
@@ -1479,6 +1480,7 @@ public:
             exited = true;
             status = int(a[0] & 255);
             return {0};
+        case B_necp_open: case B_necp_client_action:
         case B_socket: case B_connect: case B_connect_nocancel: case B_connectx:
         case B_socketpair: case B_select: case B_select_nocancel: case B_ioctl:
         case B_getsockname: case B_getpeername: case B_getsockopt: case B_setsockopt:
@@ -1575,6 +1577,19 @@ public:
             return transfer(a[0], a[2], a[3], true, number == B_guarded_pwrite_np ? &a[4] : nullptr, &guard);
         }
         case B_dup: return files.duplicate(int(a[0]));
+        case B_change_fdguard_np: {
+            // XNU kern_guarded.c. fdflagsp is an in/out pointer. Return the
+            // previous close flags before switching guard ownership.
+            uint64_t old, next;
+            uint32_t flags = 0;
+            if ((a[1] && !copyIn(a[1], &old, sizeof old)) ||
+                (a[3] && !copyIn(a[3], &next, sizeof next)) ||
+                (a[5] && !copyIn(a[5], &flags, sizeof flags))) return {EFAULT_, true};
+            if (!files.contains(a[0])) return {EBADF_, true};
+            auto previous = files.descriptorFlags(a[0]);
+            if (a[5] && !copyOut(a[5], &previous, sizeof previous)) return {EFAULT_, true};
+            return files.changeGuard(a[0], a[1] ? &old : nullptr, a[2], a[3] ? &next : nullptr, a[4], flags);
+        }
         case B_close: case B_close_nocancel: case B_guarded_close_np: {
             uint64_t guard;
             bool guarded = number == B_guarded_close_np;

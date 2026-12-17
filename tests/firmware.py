@@ -710,6 +710,21 @@ class Firmware(unittest.TestCase):
                                        capture_output=True, timeout=20)
                     self.assertEqual((p.returncode, p.stdout, p.stderr), (0, f"{identifier}\n/App\n".encode(), b""))
 
+    def test_installed_urlsession(self):
+        from network import json_server
+
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            ipa = folder / "Session.ipa"
+            identifier = "org.iuwp.urlsession"
+            package(ipa, identifier, image=(BUILD / "urlsession").read_bytes())
+            cli = [sys.executable, ROOT / "tools/ipa.py", "--library", folder / "apps"]
+            subprocess.run([*cli, "install", ipa], capture_output=True, check=True, timeout=20)
+            with json_server(session=True, named=True) as port:
+                p = subprocess.run([*cli, "run", "--sysroot", SYSROOT, "--network", "loopback", identifier, port, "localhost"],
+                                   capture_output=True, timeout=30)
+                self.assertEqual((p.returncode, p.stdout), (0, b"urlsession ok\n"), p.stderr[-1500:])
+
     def test_installed_stream(self):
         from network import json_server
 

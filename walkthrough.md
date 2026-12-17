@@ -642,3 +642,15 @@ Windows x64 加 iOS 27.3 实测两个普通线程同时运行并经 ulock 等待
 复用 ioswine NetProbe 的预连接流和 Foundation JSON 检查。Windows x64 配 iOS 27.3 上，NSOutputStream 发送 HTTP 请求，NSInputStream 读到 EOF，NSJSONSerialization 校验唯一字段成功。另将样例作为 IPA 安装，在同一个应用库先后验证默认禁用、单次回环、恢复默认禁用。使用 CFStreamCreatePairWithSocketToHost 直接传数字 IP 的独立对照仍在请求建立前超时，日志有未支持的 necp_open、necp_client_action 和本地服务套接字调用。不能据此声称 URLSession、HTTPS 或联网书源可用。
 
 ./build.ps1 -Test -Arm64 -Library 成功，x64 和 ARM64 桌面应用库均生成。无固件构建中的 Python 用例通过 108 项，另 3 项需系统目录的网络用例在带固件的 9 组网络测试中均通过。40 项固件回归加单独新增的已安装流测试共 41 项通过。另测框架、原子写入、偏好设置、SQLite 共 7 项，最小化还原关窗，以及原版 Aidoku v0.9-4 在新库安装、切换标签和保存设置后重启，均通过。Win32 系统剪贴板因隔离窗口站不可用跳过，内存及快捷键测试通过。WSM 的 2 项 Rust 测试和 13 项 Mach-O 对照通过。重新打包离线验证 ZIP，校验 30 个文件、许可及解压后脚本和二进制，在 x64 复跑 10 项执行检查与 6 项无固件网络检查。Windows ARM64 仅交叉编译及 PE 检查，未真机运行。
+
+## 2026-12-18 05:22:02 UTC+08:00
+
+### 接通原版 URLSession、自行建连的 CFStream 和本机名称解析
+
+复现上一轮 ioswine NetProbe 的超时和 URLSession 的 -1003 后，依次追到网络路径评估、描述符保护、连接完成通知和本地名称解析。沿用 iDroid a64df1ce 的 NECP、接口列表与 kevent 行为，参考 ioswine 6abc931e 的端点、事件和 DNS-SD 报文，适配 Windows IP Helper 和 Winsock。按打开对象保存客户端、流和未读结果，按描述符校验 guard。工作队列重启读写通知时重新检查就绪状态，连接通知保留未消费的 SO_ERROR，区分对端半关闭和本端关闭。
+
+在 iOS 27.3 上实测 libsystem_dnssd 通过 /var/run/mDNSResponder 发送 GetAddrInfo，命令最后一个字节用 SCM_RIGHTS 附加状态套接字。按 ioswine 的共享连接报文实现来宾进程内的流套接字与应答，只接受虚拟状态通道，保留短读剩余数据和请求上下文。来宾只读 hosts 和本地 DNS-SD 只提供 localhost 的 A 与 AAAA。默认关闭网络，loopback 仅能访问回环，client 可查询数字 IP 的 Windows 路由和 MTU。用 192.0.2.1 查询路由得到 MTU 1500，没有向它发起连接。
+
+Windows x64 配 iOS 27.3 的 16 组网络测试全部通过。原版 URLSession 自行请求 127.0.0.1、::1 和 localhost，校验 HTTP 状态与 JSON。另验证 HTTP 302 切换端口和主机名后读完分块响应，以及拒绝连接时的 SO_ERROR 61 与 NSURLErrorDomain 回调。本机观察到框架错误 -1005。原版 ioswine NetProbe 的 URLSession 与直接 CFStream 均收到 HTTP 200，独立 nw_connection 进入 ready。原版下载测试从 localhost 收齐 1048593 字节。未验证通用 DNS、HTTPS、公网或联网书源。
+
+./build.ps1 -Test -Arm64 -Library 构建成功，生成两个桌面应用库。无固件 Python 测试通过 111 项，隔离窗口站不可用导致 Win32 系统剪贴板跳过，内存及快捷键测试通过。42 项固件回归均通过，包含将样例安装为 IPA 后走 localhost。另测框架、原子写入、偏好设置、SQLite 共 7 项，最小化还原关窗，以及 Aidoku v0.9-4 全新安装、切换标签和重启保留设置，均通过。重新构建 WSM，2 项 Rust 测试和 13 项 Mach-O 对照通过。双架构验证包共 32 个文件，核对许可、CRC 和解压后的二进制，在 x64 离线复跑 10 项执行检查和 9 组网络测试。Windows ARM64 已交叉编译并核对 PE，尚未真机运行。

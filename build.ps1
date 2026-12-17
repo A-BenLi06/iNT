@@ -27,11 +27,11 @@ try {
                  'src/main.cpp', 'src/desktop.cpp', '-luser32', '-lgdi32', '-lbcrypt', '-lntdll', '-lole32', '-luuid')
     function Build-TranslatedHost($architecture, $target, $exe) {
         ./tools/build-unicorn.ps1 -ZigPath $zig -Architecture $architecture
-        Invoke-BuildTool $zig c++ -target $target @desktop "-Ibuild/$architecture/include" src/unicorn.cpp "build/$architecture/unicorn.a" -lws2_32 -lwinmm -o $exe
+        Invoke-BuildTool $zig c++ -target $target @desktop "-Ibuild/$architecture/include" src/unicorn.cpp "build/$architecture/unicorn.a" -lws2_32 -liphlpapi -lwinmm -o $exe
     }
     Build-TranslatedHost x64 x86_64-windows-gnu build/iuwp.exe
     if ($Arm64) {
-        Invoke-BuildTool $zig c++ -target aarch64-windows-gnu @desktop -DIUWP_NATIVE_BACKEND src/native.cpp -lws2_32 -o build/iuwp-native-arm64.exe
+        Invoke-BuildTool $zig c++ -target aarch64-windows-gnu @desktop -DIUWP_NATIVE_BACKEND src/native.cpp -lws2_32 -liphlpapi -o build/iuwp-native-arm64.exe
         Build-TranslatedHost arm64 aarch64-windows-gnu build/iuwp-arm64.exe
     }
     foreach ($source in Get-ChildItem tests/guest/*.c) {
@@ -48,10 +48,10 @@ try {
     }
     if ($Test -or $Sysroot) {
         Invoke-BuildTool $zig cc -target aarch64-ios -c -O2 -ffreestanding -mno-red-zone -fno-stack-protector tests/system/guest.c -o build/system.o
-        foreach ($sample in 'dispatch', 'mutex', 'condition', 'exclusive', 'after', 'runloop', 'graphics', 'display', 'cas', 'frontboard', 'present', 'arenas', 'account', 'network', 'netwait', 'pthread') {
+        foreach ($sample in 'dispatch', 'mutex', 'condition', 'exclusive', 'after', 'runloop', 'graphics', 'display', 'cas', 'frontboard', 'present', 'arenas', 'account', 'network', 'netwait', 'pthread', 'interfaces') {
             Invoke-BuildTool $zig cc -target aarch64-ios -c -O2 -ffreestanding -mno-red-zone -fno-stack-protector "tests/system/$sample.c" -o "build/$sample.o"
         }
-        foreach ($sample in 'foundation', 'bundle', 'persistence', 'defaults', 'listing', 'uikit', 'offscreen', 'views', 'symbol', 'stream') {
+        foreach ($sample in 'foundation', 'bundle', 'persistence', 'defaults', 'listing', 'uikit', 'offscreen', 'views', 'symbol', 'stream', 'urlsession') {
             Invoke-BuildTool $zig clang -target arm64-apple-ios17.0 -isystem "$packages/ziglang/lib/include" -c -O2 -ffreestanding -mno-red-zone -fno-stack-protector "tests/system/$sample.m" -o "build/$sample.o"
         }
         Invoke-BuildTool $zig clang -target arm64-apple-ios17.0 -c -O2 -ffreestanding -fblocks -mno-red-zone -fno-stack-protector tests/system/trampoline.m -o build/trampoline.o
@@ -85,7 +85,7 @@ try {
         Invoke-BuildTool ./build/volume.exe
         Invoke-BuildTool $zig c++ -std=c++20 -O2 -Wall -Wextra -Ithird_party/idroid tests/flock.cpp -o build/test-flock.exe
         Invoke-BuildTool ./build/test-flock.exe
-        Invoke-BuildTool $zig c++ -std=c++20 -O2 -Wall -Wextra -Isrc -Ithird_party/idroid tests/native_memory.cpp -lbcrypt -lws2_32 -o build/native-memory.exe
+        Invoke-BuildTool $zig c++ -std=c++20 -O2 -Wall -Wextra -Isrc -Ithird_party/idroid tests/native_memory.cpp -lbcrypt -lws2_32 -liphlpapi -o build/native-memory.exe
         Invoke-BuildTool ./build/native-memory.exe
         Invoke-BuildTool $zig c++ -std=c++20 -O2 -Wall -Wextra -municode -Ithird_party/idroid tests/codesign.cpp -lbcrypt -o build/codesign.exe
         Invoke-BuildTool ./build/codesign.exe build/signed-probe

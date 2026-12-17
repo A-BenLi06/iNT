@@ -21,6 +21,7 @@
 
 namespace iuwp {
 class GuestSocket;
+class Necp;
 enum class NetworkMode { off, loopback, client };
 
 struct Result {
@@ -96,6 +97,7 @@ class Files {
         uint64_t signedStart = 0, signedLength = 0, cursor = 0;
         Directory directory{};
         std::shared_ptr<GuestSocket> socket;
+        std::shared_ptr<Necp> necp;
         bool nonblocking = false;
     };
     struct File {
@@ -121,6 +123,8 @@ class Files {
     std::map<FileId, std::string> known;
     static constexpr FileId appDirectory{0, 3}; // device 0 also holds null and console
     static constexpr FileId passwdId{0, 4};
+    static constexpr FileId hostsId{0, 5};
+    static constexpr std::string_view hosts = "127.0.0.1 localhost\n::1 localhost\n";
     // Darwin's file-based account lookup needs a home for the mobile UID.
     // The records live entirely in the guest and never name Windows users.
     static constexpr std::string_view passwd =
@@ -164,6 +168,7 @@ public:
     void mount(const Mounts& paths) {
         mounts = paths;
         if (hasHome() && !mounts.sysroot.empty()) known[passwdId] = "/etc/passwd";
+        if (paths.network != NetworkMode::off) known[hostsId] = "/etc/hosts";
         if (!mounts.runtime.empty())
             remember(mounts.runtime / Mounts::uiLibrary,
                      std::string(Mounts::runtimeRoot) + std::string(Mounts::uiLibrary));
@@ -313,11 +318,12 @@ public:
         if (!writable && (flags & O_TRUNC_)) return {EINVAL_, true};
         uint64_t fd = 0;
         while (files.contains(fd)) ++fd;
-        if (hasHome() && !mounts.sysroot.empty() && (path == "/etc/passwd" || path == "/private/etc/passwd")) {
+        bool localHosts = mounts.network != NetworkMode::off && (path == "/etc/hosts" || path == "/private/etc/hosts");
+        if (localHosts || (hasHome() && !mounts.sysroot.empty() && (path == "/etc/passwd" || path == "/private/etc/passwd"))) {
             if (writable || (flags & O_CREAT_)) return {EROFS_, true};
             if (flags & O_DIRECTORY_) return {ENOTDIR_, true};
             File file{nullptr, readable, false, true, false, name, flags};
-            file.contents = passwd;
+            file.contents = localHosts ? hosts : passwd;
             files.emplace(fd, std::move(file));
             return {fd};
         }
@@ -419,12 +425,16 @@ public:
         return {fd};
     }
 
-    Result addSocket(std::shared_ptr<GuestSocket> socket) {
+    Result addSocket(std::shared_ptr<GuestSocket> socket, std::shared_ptr<Necp> necp = {}) {
         using namespace idroid::darwin;
         if (files.size() >= descriptorLimit) return {EMFILE_, true};
         uint64_t fd = 0;
         while (files.contains(fd)) ++fd;
-        File file{nullptr, true, true, false, 0, {}, O_RDWR_};
+        File file{nullptr, !necp, !necp, false, 0, {}, O_RDWR_};
+        if (necp) {
+            file.flags |= O_CLOFORK_ | O_CLOEXEC_;
+            file.description->necp = std::move(necp);
+        }
         file.description->socket = std::move(socket);
         files.emplace(fd, std::move(file));
         return {fd};
@@ -432,6 +442,10 @@ public:
     std::shared_ptr<GuestSocket> socket(uint64_t fd) const {
         auto it = files.find(fd);
         return it == files.end() ? nullptr : it->second.description->socket;
+    }
+    std::shared_ptr<Necp> necp(uint64_t fd) const {
+        auto it = files.find(fd);
+        return it == files.end() ? nullptr : it->second.description->necp;
     }
     bool nonblocking(uint64_t fd) const { return files.at(fd).description->nonblocking; }
 
@@ -453,6 +467,33 @@ public:
         file.guard = guard;
         file.guardFlags = flags;
     }
+    uint32_t descriptorFlags(uint64_t fd) const {
+        auto flags = files.at(fd).flags;
+        return (flags & idroid::darwin::O_CLOEXEC_ ? 1 : 0) | (flags & idroid::darwin::O_CLOFORK_ ? 2 : 0);
+    }
+    Result changeGuard(uint64_t fd, const uint64_t* old, uint32_t oldFlags,
+                       const uint64_t* next, uint32_t newFlags, uint32_t requested) {
+        using namespace idroid::darwin;
+        auto& file = files.at(fd);
+        if (file.guard) {
+            if (!old || !oldFlags) return {EINVAL_, true};
+            if (*old != file.guard || oldFlags != file.guardFlags) return {EPERM_, true};
+        } else if (old || oldFlags || !next) return {EINVAL_, true};
+        if (next) {
+            if (!*next || !(newFlags & 2) || (newFlags & ~31u)) return {EINVAL_, true};
+            if (file.guardFlags & 1) file.flags &= ~O_CLOFORK_;
+            if ((newFlags & 1) || (old && (requested & 2))) file.flags |= O_CLOFORK_;
+            file.flags |= O_CLOEXEC_;
+            setGuard(fd, *next, newFlags);
+        } else {
+            if (newFlags) return {EINVAL_, true};
+            file.flags &= ~(O_CLOEXEC_ | O_CLOFORK_);
+            if (requested & 1) file.flags |= O_CLOEXEC_;
+            if (requested & 2) file.flags |= O_CLOFORK_;
+            setGuard(fd, 0, 0);
+        }
+        return {0};
+    }
     Result checkGuard(uint64_t fd, bool writing, const uint64_t* guard) const {
         using namespace idroid::darwin;
         if (!files.contains(fd)) return {EBADF_, true};
@@ -462,6 +503,9 @@ public:
         if (guard ? (!file.guard || file.guard != *guard) : (file.guardFlags & (writing ? 16u : 1u)))
             return {EPERM_, true};
         return {0};
+    }
+    bool canSendFd(uint64_t fd) const {
+        return files.contains(fd) && !(files.at(fd).guardFlags & 4); // GUARD_SOCKET_IPC
     }
     bool contains(uint64_t fd) const { return files.contains(fd); }
     // The workqueue only borrows this handle until closeDescriptor.
@@ -480,7 +524,7 @@ public:
         if (!files.contains(fd)) return {EBADF_, true};
         auto& f = files.at(fd);
         switch (cmd) {
-        case 1: return {bool(f.flags & O_CLOEXEC_)}; // F_GETFD
+        case 1: return {f.description->necp ? descriptorFlags(fd) : uint32_t(bool(f.flags & O_CLOEXEC_))}; // F_GETFD
         case 2: // F_SETFD
             if (f.guard && !(arg & 1)) return {EPERM_, true};
             f.flags = (f.flags & ~O_CLOEXEC_) | (arg & 1 ? O_CLOEXEC_ : 0);
@@ -494,7 +538,7 @@ public:
             return {0};
         case 51: case 85: return sync(fd); // F_FULLFSYNC, F_BARRIERFSYNC
         case 50: case 102: // F_GETPATH / F_GETPATH_NOFIRMLINK
-            if (f.description->socket) return {EBADF_, true};
+            if (f.description->socket || f.description->necp) return {EBADF_, true};
             if (f.name.size() >= 1024) return {ENAMETOOLONG_, true};
             path = f.name;
             return {0};
@@ -646,7 +690,7 @@ public:
                 out.nlink = 1;
             } else if (!files.at(fd).contents.empty()) {
                 out.mode = 0100444;
-                out.ino = passwdId.second;
+                out.ino = files.at(fd).contents == hosts ? hostsId.second : passwdId.second;
                 out.nlink = 1;
                 out.size = int64_t(files.at(fd).contents.size());
                 out.blocks = (out.size + 511) / 512;
@@ -842,7 +886,7 @@ public:
         using namespace idroid::darwin;
         if (!files.contains(fd)) return {EBADF_, true};
         if (origin > 2) return {EINVAL_, true};
-        if (socket(fd)) return {ESPIPE_, true};
+        if (socket(fd) || necp(fd)) return {ESPIPE_, true};
         if (device(fd)) return {0};
         auto& file = files.at(fd);
         if (!file.contents.empty()) {

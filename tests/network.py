@@ -1,8 +1,9 @@
 """Loopback only. Exercise Darwin TCP from actual ARM64 Mach-O binaries."""
 import argparse
-from contextlib import contextmanager
+from contextlib import contextmanager, ExitStack
 from pathlib import Path
 import re
+import select
 import socket
 import subprocess
 import sys
@@ -22,36 +23,51 @@ RESPONSE = b"HTTP/1.0 200 OK\r\nConnection: close\r\nContent-Length: 13\r\n\r\ni
 
 
 @contextmanager
-def server(request, reply, ipv6=False):
-    with socket.socket(socket.AF_INET6 if ipv6 else socket.AF_INET) as listener:
+def server(request, reply, ipv6=False, *, session=False, named=False):
+    with ExitStack() as stack:
+        listener = stack.enter_context(socket.socket(socket.AF_INET6 if ipv6 else socket.AF_INET))
         listener.bind(("::1" if ipv6 else "127.0.0.1", 0))
-        listener.listen(1)
-        listener.settimeout(.1)
+        listeners = [listener]
+        if named:  # Let Apple's resolver and address selection choose the family.
+            other = stack.enter_context(socket.socket(socket.AF_INET6))
+            other.bind(("::1", listener.getsockname()[1]))
+            listeners.append(other)
+        for sock in listeners:
+            sock.listen(1)
         stop = threading.Event()
         received = bytearray()
         errors = []
 
+        def matches():
+            if not session:
+                return received == request
+            host = "localhost" if named else "[::1]" if ipv6 else "127.0.0.1"
+            authority = f"host: {host}:{listener.getsockname()[1]}".encode()
+            return (received.startswith(request) and received.endswith(b"\r\n\r\n") and
+                    authority in received.lower().split(b"\r\n"))
+
         def respond():
             try:
                 while not stop.is_set():
-                    try:
-                        conn, _ = listener.accept()
+                    ready, _, _ = select.select(listeners, [], [], .1)
+                    if ready:
+                        conn, _ = ready[0].accept()
                         break
-                    except TimeoutError:
-                        continue
                 else:
                     return
                 with conn:
                     conn.settimeout(8)
-                    while len(received) < len(request):
+                    while len(received) < (16384 if session else len(request)):
                         data = conn.recv(4096)
                         if not data:
                             break
                         received.extend(data)
+                        if session and b"\r\n\r\n" in received:
+                            break
                     if reply is None:
                         stop.wait(8)
-                    elif received == request:
-                        if request == HTTP:
+                    elif matches():
+                        if request == HTTP or session:
                             conn.sendall(reply[:-6])
                             time.sleep(.04)
                             conn.sendall(reply[-6:])
@@ -69,16 +85,18 @@ def server(request, reply, ipv6=False):
             thread.join()
         if errors:
             raise errors[0]
-        if received != request:
+        if not matches():
             raise AssertionError(f"unexpected client data {received!r}")
 
 
-def json_server():
+def json_server(*, session=False, ipv6=False, named=False):
     request = b"GET /fixture.json HTTP/1.0\r\nHost: localhost\r\nConnection: close\r\n\r\n"
     body = b'{"fixture":"ioswine-loopback-v1"}'
     reply = (b"HTTP/1.0 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n"
              b"Content-Length: %d\r\n\r\n" % len(body)) + body
-    return server(request, reply)
+    if session:
+        request = b"GET /fixture.json HTTP/1.1\r\n"
+    return server(request, reply, ipv6, session=session, named=named)
 
 
 class Network(unittest.TestCase):
@@ -106,6 +124,75 @@ class Network(unittest.TestCase):
     def test_local_wakeup_pair(self):
         p = self.guest("socketpair")
         self.assertEqual(p.stdout, b"socketpair ok\n")
+
+    def test_network_policy(self):
+        p = self.guest("necp")
+        self.assertEqual(p.stdout, b"necp ok\n")
+
+    def test_local_dns_service(self):
+        p = self.guest("dnssd")
+        self.assertEqual(p.stdout, b"dnssd ok\n")
+        self.assertIn(b"/var/run/mDNSResponder", p.stderr)
+
+    def test_client_route(self):
+        p = self.guest("necp", "route", mode="client")
+        self.assertNotIn(b"socket[97]", p.stderr)
+        self.assertNotIn(b"connect", p.stderr)
+        if p.stdout == b"route unavailable\n":
+            self.assertIn(b"interface=0 mtu=0", p.stderr)
+        else:
+            self.assertEqual(p.stdout, b"route ok\n")
+            self.assertRegex(p.stderr, rb"interface=4 mtu=[1-9]\d*")
+
+    def test_loopback_interface(self):
+        if not SYSROOT:
+            self.skipTest("requires --sysroot")
+        p = self.guest("interfaces", system=True)
+        self.assertEqual(p.stdout, b"interfaces ok\n")
+
+    def test_urlsession(self):
+        if not SYSROOT:
+            self.skipTest("requires --sysroot")
+        for endpoint in ("4", "6", "localhost"):
+            named = endpoint == "localhost"
+            with self.subTest(endpoint=endpoint), json_server(session=True, ipv6=endpoint == "6", named=named) as port:
+                p = self.guest("urlsession", port, endpoint, system=True)
+                self.assertEqual(p.stdout, b"urlsession ok\n")
+                self.assertIn(b"necp_client_action[502]", p.stderr)
+                self.assertIn(b"connectx[447]", p.stderr)
+                self.assertRegex(p.stderr, rb"filter=-13 [^\r\n]*err=0\)")
+                if named:
+                    self.assertIn(b"/var/run/mDNSResponder", p.stderr)
+                    self.assertIn(b"sendmsg_nocancel[402]", p.stderr)
+
+    def test_urlsession_refused(self):
+        if not SYSROOT:
+            self.skipTest("requires --sysroot")
+        with socket.socket() as unused:
+            unused.bind(("127.0.0.1", 0))
+            p = self.guest("urlsession", str(unused.getsockname()[1]), system=True, code=9)
+            self.assertIn(b"connectx[447]", p.stderr)
+            self.assertIn(b"SO_ERROR=61", p.stderr)
+            self.assertEqual(p.stdout, b"")
+
+    def test_urlsession_redirect(self):
+        if not SYSROOT:
+            self.skipTest("requires --sysroot")
+        # Force a new connection and a name lookup in the same data task.
+        # Both the redirect and the final chunked response arrive in parts.
+        request = b"GET /fixture.json HTTP/1.1\r\n"
+        chunks = (b'{"fixture":"', b'ioswine-loop', b'back-v1"}')
+        response = (b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n"
+                    b"Transfer-Encoding: chunked\r\n\r\n" +
+                    b"".join(b"%x\r\n" % len(c) + c + b"\r\n" for c in chunks) + b"0\r\n\r\n")
+        with server(request, response, session=True, named=True) as target:
+            redirect = (b"HTTP/1.1 302 Found\r\nConnection: close\r\nContent-Length: 0\r\n"
+                        b"Location: http://localhost:%s/fixture.json\r\n\r\n" % target.encode())
+            with server(request, redirect, session=True) as source:
+                p = self.guest("urlsession", source, system=True)
+                self.assertEqual(p.stdout, b"urlsession ok\n")
+                self.assertGreaterEqual(p.stderr.count(b"connectx[447]"), 2)
+                self.assertIn(b"/var/run/mDNSResponder", p.stderr)
 
     def test_preconnected_stream(self):
         if not SYSROOT:

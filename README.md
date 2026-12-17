@@ -335,18 +335,20 @@ BackBoard 的 HID 服务使用独立的连接，能接受事件投递管理器�
 
 翻译宿主、`tools/ipa.py run` 和桌面快捷方式默认关闭来宾网络。启动单个应用时可在程序名或应用标识前加 `--network loopback`，仅允许 IPv4 的 127.0.0.0/8 和 IPv6 的 ::1。快捷方式脚本使用 `-Network loopback`。本机其他服务也可能监听这些地址。对需要连接其他数字 IP 的可信程序可显式选 `client`，该选项允许访问局域网和公网。桌面应用库的默认启动方式保持关闭。
 
-已接入 Darwin TCP 客户端的连接、地址查询、部分套接字选项、阻塞与非阻塞收发、`poll`、`select`、半关闭和 `dup`。等待数据时会让出虚拟 CPU。CFSocket 用来唤醒线程的 Unix 数据报套接字对只在来宾进程内交换消息。以下测试只在本机创建临时服务，不需要外部站点。
+已接入 Darwin TCP 客户端的连接、地址查询、部分套接字选项、阻塞与非阻塞收发、`poll`、`select`、半关闭和 `dup`。等待数据时会让出虚拟 CPU。Network.framework 可通过 NECP 查询路径，再由工作队列报告连接、可读和可写事件。回环接口为 `lo0`。`client` 模式还可向 Windows 查询指定数字 IP 的路由和 MTU，不向来宾列出宿主网卡。
+
+来宾的只读 `/etc/hosts` 和进程内的 `/var/run/mDNSResponder` 只提供 `localhost` 的 IPv4、IPv6 记录。DNS-SD 查询用虚拟流套接字对回传状态，CFSocket 用虚拟数据报套接字对唤醒线程。这些通道均不连接宿主的本地套接字。以下测试只在本机创建临时服务，另用文档示例地址查询路由，不向它发起连接。
 
 ```powershell
 .venv/Scripts/python.exe tests/network.py
 .venv/Scripts/python.exe tests/network.py --sysroot .cache/sysroot
 ```
 
-第二条命令另用 iOS 27.3 的 libSystem 发出 HTTP 请求，并检查主线程阻塞读取期间 libdispatch 工作线程能否在同一连接上写入。[预连接流测试](tests/system/stream.m)把已经连到本机的 TCP 套接字交给 `CFStreamCreatePairWithSocket`，通过 NSOutputStream 和 NSInputStream 请求数据，再用 NSJSONSerialization 解析和校验完整响应。
+第二条命令加载 iOS 27.3 系统库，验证 libSystem 和 libdispatch 的并发收发。[预连接流测试](tests/system/stream.m)把已经连到本机的 TCP 套接字交给 `CFStreamCreatePairWithSocket`。[URLSession 测试](tests/system/urlsession.m)让 Apple 框架自行连接 `127.0.0.1`、`[::1]` 和 `localhost`。服务端检查 HTTP 请求行和 Host 头，分两次写入响应。来宾在完成回调中检查 HTTP 200，再由 NSJSONSerialization 解析和核对 JSON。另有用例检查未监听端口的连接错误。
 
-`Firmware.test_installed_stream` 将同一个测试程序封装成 IPA。它验证默认启动时禁用网络，指定 `--network loopback` 的一次启动可以读取 JSON，下次普通启动恢复禁用。
+`Network.test_urlsession_redirect` 检查同一个任务从数字地址收到 HTTP 302 后，能否自行解析 `localhost`、连接第二个端口并读完分块编码的 JSON。`Firmware.test_installed_urlsession` 将测试程序封装成 IPA，验证安装后通过 `localhost` 请求 JSON。`Firmware.test_installed_stream` 验证默认启动时禁用网络，指定 `--network loopback` 的一次启动可以读取 JSON，下次普通启动恢复禁用。
 
-尚未支持通用域名解析、UDP、监听服务和完整的 Network.framework。由 CFStream 自行建立到主机的连接仍有缺失的网络服务，尚未验证 URLSession、HTTPS 和联网书源。实验性原生宿主不能启用网络。
+目前只验证了本机 HTTP 和部分 Network.framework 接口。尚未支持通用域名解析、UDP 和监听服务，HTTPS、公网访问和联网书源仍待验证。实验性原生宿主不能启用网络。
 
 ### Windows ARM64
 
@@ -354,7 +356,7 @@ BackBoard 的 HID 服务使用独立的连接，能接受事件投递管理器�
 
 ### 双架构离线验证
 
-在完成 `./build.ps1 -Test -Arm64` 的构建机上运行下面的命令，生成 `build/iUWP-desktop-check.zip`。它包含测试宿主、十个自编译的 ARM64 Mach-O 程序、一个 ARM64e 测试模板及配套动态库、验证脚本和第三方说明。验证无需 IPA 或 Apple 固件。解压后可另行运行 `python tests/network.py` 做 TCP 回环和进程内套接字对测试。
+在完成 `./build.ps1 -Test -Arm64` 的构建机上运行下面的命令，生成 `build/iUWP-desktop-check.zip`。它包含测试宿主、十二个自编译的 ARM64 Mach-O 程序、一个 ARM64e 测试模板及配套动态库、验证脚本和第三方说明。验证无需 IPA 或 Apple 固件。解压后可另行运行 `python tests/network.py` 做 TCP 回环、进程内套接字对、NECP 和本地 DNS-SD 测试。
 
 ```powershell
 .venv/Scripts/python.exe tests/arm64.py --pack

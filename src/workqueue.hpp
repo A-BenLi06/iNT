@@ -55,6 +55,10 @@ private:
         Clock::duration interval{};
         std::optional<SyncWait> waiter{};
         std::optional<DirectoryWatch> watch{};
+        uint32_t observed = 0, pending = 0;
+        int64_t bytes = 0;
+        bool gone = false, eof = false;
+        bool network() const { return event.filter == -1 || event.filter == -2 || event.filter == -13; }
     };
     struct Worker { uint32_t priority, eventClass; uint64_t loop; };
     std::map<size_t, Worker> running;
@@ -195,7 +199,8 @@ private:
     template<class P>
     uint32_t change(P& p, uint64_t loop, Event e, const SyncWait *continuation) {
         using namespace idroid::darwin;
-        if (e.filter != -10 && e.filter != -8 && e.filter != -17 && e.filter != -7 && e.filter != -4)
+        bool network = e.filter == -1 || e.filter == -2 || e.filter == -13;
+        if (e.filter != -10 && e.filter != -8 && e.filter != -17 && e.filter != -7 && e.filter != -4 && !network)
             return ENOTSUP_;
         auto it = std::find_if(notes.begin(), notes.end(), [&](const Note& n) {
             return n.loop == loop && n.event.filter == e.filter && n.event.ident == e.ident
@@ -266,6 +271,22 @@ private:
             else *it = timer;
             return 0;
         }
+        if (network && (e.flags & add)) {
+            if (!p.files.contains(e.ident)) return EBADF_;
+            if (p.files.necp(e.ident)) {
+                if (e.filter != -1) return EINVAL_;
+            } else if (!p.files.socket(e.ident)) return ENOTSUP_;
+            if ((e.flags & vanished) && (e.flags & dispatch2) != dispatch2) return EINVAL_;
+            if (it == notes.end() && notes.size() >= 4096) return ENOMEM_;
+            bool enabled = !(e.flags & disable) && (it == notes.end() || it->enabled || (e.flags & enable));
+            e.flags &= ~(enable | disable | receipt);
+            if (!qos(e.qos)) e.qos = manager;
+            Note n{e, enabled, false, false, loop};
+            if (p.files.socket(e.ident)) n.deadline = Time::min();
+            if (it == notes.end()) notes.push_back(std::move(n));
+            else *it = std::move(n);
+            return 0;
+        }
         bool activate = e.filter == -10 && (e.fflags & trigger);
         if (it == notes.end()) {
             if (!(e.flags & add)) return ENOENT_;
@@ -285,6 +306,13 @@ private:
         if (n.deleting || e.filter == -7) return 0;
         if (n.watch) {
             if (e.flags & enable) n.deadline = Time::min(); // Include changes while disabled.
+            return 0;
+        }
+        if (network) {
+            if (e.flags & enable) {
+                n.deadline = Time::min();
+                if (e.filter != -13) n.observed = 0;
+            }
             return 0;
         }
         if (e.filter == -8) {
@@ -340,6 +368,23 @@ private:
     // Ordinary requests remain runnable while the callback processes its list.
     template<class P>
     static bool active(Note& n, P& p) {
+        if (n.network() && n.enabled && !n.deleting) {
+            if (n.gone) return true;
+            auto fd = n.event.ident;
+            uint32_t state = 0;
+            if (auto session = p.files.necp(fd)) state = session->unread();
+            else if (auto socket = p.files.socket(fd)) {
+                n.deadline = Clock::now() + std::chrono::milliseconds(4);
+                state = socket->events(n.event.filter, n.event.fflags, n.event.data, n.bytes, n.eof);
+            }
+            // Like iDroid's kevent.cpp, report all requested SOCK levels
+            // when a new bit appears. Recheck on collection: a busy bucket
+            // may have allowed another guest thread to drain the socket.
+            n.observed &= state;
+            n.pending = state;
+            bool edge = n.event.filter == -13 || (n.event.flags & (clear | dispatch | oneshot)) == clear;
+            return edge ? (state & ~n.observed) != 0 : state != 0;
+        }
         if (n.watch && n.enabled && !n.deleting) {
             auto now = Clock::now();
             if (n.deadline <= now && !n.watch->gone && !n.watch->deleted) {
@@ -377,6 +422,13 @@ public:
     void closeDescriptor(uint64_t fd) {
         for (auto it = notes.begin(); it != notes.end();) {
             auto& n = *it;
+            if (n.network() && n.event.ident == fd) {
+                if (!(n.event.flags & vanished)) {
+                    it = notes.erase(it);
+                    continue;
+                }
+                n.gone = true;
+            }
             if (n.watch && n.event.ident == fd) {
                 if (!(n.event.flags & vanished)) {
                     it = notes.erase(it);
@@ -391,7 +443,7 @@ public:
     Time nextTimer() const {
         auto next = Time::max();
         if (opened) for (auto& n : notes)
-            if (n.enabled && (n.event.filter == -7 || (n.watch && !n.watch->gone && !n.watch->deleted)) &&
+            if (n.enabled && (n.event.filter == -7 || n.network() || (n.watch && !n.watch->gone && !n.watch->deleted)) &&
                 n.deadline < next && available(n))
                 next = n.deadline;
         return next;
@@ -430,6 +482,16 @@ private:
             auto& n = *current;
             if (n.loop != loop || !active(n, p) || (!loop && eventClass(n.event.qos) != c)) continue;
             auto& e = events.emplace_back(n.event);
+            if (n.network()) {
+                e.data = n.bytes;
+                e.flags &= ~add;
+                e.fflags = e.filter == -13 ? n.pending & e.fflags : 0;
+                if (n.eof && e.filter != -13)
+                    if (auto socket = p.files.socket(e.ident)) e.fflags = socket->error;
+                if (n.eof) e.flags |= 0x8000;
+                n.observed = n.pending;
+                n.pending = 0;
+            }
             if (e.filter == -17) {
                 n.active = false;
                 continue;
@@ -450,7 +512,7 @@ private:
             // EV_VANISHED on registration requests a future notification.
             // It must never be echoed with an ordinary message.
             if (!n.deleting && (e.flags & vanished) &&
-                ((e.filter == -8 && !p.ports.receivable(e.ident)) || (n.watch && n.watch->gone))) {
+                ((e.filter == -8 && !p.ports.receivable(e.ident)) || (n.watch && n.watch->gone) || n.gone)) {
                 e = {e.ident, e.filter, dispatch2 | vanished | oneshot, e.qos, e.udata, 0, 0, 0, {}};
                 n.enabled = false;
                 n.deleting = true;

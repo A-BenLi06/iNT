@@ -6,6 +6,7 @@
 #include "kernel/commpage.h"
 #include "ports.hpp"
 #include "files.hpp"
+#include "interfaces.hpp"
 
 namespace iuwp {
 class Sysctls {
@@ -76,6 +77,26 @@ public:
             name = {buffer.data(), size_t(length)};
             while (!name.empty() && !name.back()) name.remove_suffix(1);
         }
+        auto reply = [&](std::span<const uint8_t> data, bool numeric) -> Result {
+            if (a[4] || a[5]) return {EPERM_, true};
+            if (!a[3]) return a[2] ? Result{EFAULT_, true} : Result{0};
+            uint64_t capacity = 0, length = data.size();
+            bool truncated = false;
+            if (a[2]) {
+                if (!guest.copyIn(a[3], &capacity, sizeof capacity)) return {EFAULT_, true};
+                // Darwin allows a 32-bit reader for a representable 64-bit number.
+                if (numeric && length == 8 && capacity == 4 && field<uint64_t>(data.data()) <= INT32_MAX) length = 4;
+                if (capacity < length && numeric) return {ENOMEM_, true};
+                truncated = capacity < length;
+                length = std::min(capacity, length);
+                if (length && !guest.copyOut(a[2], data.data(), length)) return {EFAULT_, true};
+            }
+            if (!guest.copyOut(a[3], &length, sizeof length)) return {EFAULT_, true};
+            return truncated ? Result{ENOMEM_, true} : Result{0};
+        };
+        if (!byName && guest.network.mode != NetworkMode::off) {
+            if (auto interfaces = interfaceList(std::span(oid).first(count))) return reply(*interfaces, false);
+        }
         for (auto& entry : entries) {
             uint64_t words = entry.oid[1] ? 2 : 1;
             if (byName || nameToOid) {
@@ -87,22 +108,7 @@ public:
                     [&](uint64_t dst, const void* src, size_t size) { return guest.copyOut(dst, src, size); });
                 return {uint64_t(err), err != 0};
             }
-            if (a[4] || a[5]) return {EPERM_, true};
-            if (!a[3]) return a[2] ? Result{EFAULT_, true} : Result{0};
-            uint64_t capacity = 0, length = entry.data.size();
-            bool truncated = false;
-            if (a[2]) {
-                if (!guest.copyIn(a[3], &capacity, sizeof capacity)) return {EFAULT_, true};
-                // Darwin allows a 32-bit reader for a representable 64-bit number.
-                if (entry.numeric && length == 8 && capacity == 4 &&
-                    field<uint64_t>(entry.data.data()) <= INT32_MAX) length = 4;
-                if (capacity < length && entry.numeric) return {ENOMEM_, true};
-                truncated = capacity < length;
-                length = std::min(capacity, length);
-                if (length && !guest.copyOut(a[2], entry.data.data(), length)) return {EFAULT_, true};
-            }
-            if (!guest.copyOut(a[3], &length, sizeof length)) return {EFAULT_, true};
-            return truncated ? Result{ENOMEM_, true} : Result{0};
+            return reply(entry.data, entry.numeric);
         }
         return {ENOENT_, true};
     }
