@@ -2,8 +2,10 @@
 #include "cache.hpp"
 #include "files.hpp"
 #include "sysroot.hpp"
+#include "pointer.hpp"
 #include <cstdio>
 #include <fstream>
+#include <memory>
 #include <string>
 #include <cwchar>
 #include <cerrno>
@@ -53,12 +55,28 @@ int wmain(int argc, wchar_t** argv) {
     iuwp::Display display;
     std::string bundleIdentifier;
     const wchar_t* framePath = nullptr;
+    std::optional<iuwp::PointerPosition> tap;
     uint64_t instructions = 0;
     uint32_t timeout = 0;
     const wchar_t *dyld = nullptr, *home = nullptr, *cache = nullptr, *sysroot = nullptr;
     while (first < argc) {
         auto arg = std::wstring_view(argv[first]);
         if (arg == L"--trace") { trace = true; ++first; continue; }
+        if (arg == L"--tap" && first + 1 < argc) {
+            wchar_t* end = nullptr;
+            const auto input = argv[first + 1];
+            auto x = std::wcstof(input, &end);
+            const auto second = end != input && *end == L',' ? end + 1 : nullptr;
+            auto y = second ? std::wcstof(second, &end) : -1.f;
+            if (tap || end == second || *end ||
+                !(x >= 0 && x < 1 && y >= 0 && y < 1)) {
+                std::fprintf(stderr, "expected one --tap X,Y with image fractions in [0,1)\n");
+                return 125;
+            }
+            tap = {x, y};
+            first += 2;
+            continue;
+        }
         if (arg == L"--frame" && first + 1 < argc) {
             framePath = argv[first + 1];
             first += 2;
@@ -114,8 +132,8 @@ int wmain(int argc, wchar_t** argv) {
         else if (arg == L"--sysroot") sysroot = argv[first++];
         else cache = argv[first++];
     }
-    if (argc <= first || (framePath && !display.available())) {
-        std::fprintf(stderr, "usage: iuwp [--trace] [--timeout-ms N] [--instruction-limit N] [--display WIDTHxHEIGHT[@SCALE] [--frame FILE.bmp]] [--bundle-id ID] [--sysroot <dir>] [--dyld <MH_DYLINKER>] [--cache <dyld_shared_cache>] [--home <dir>] <ARM64 Mach-O> [args...]\n");
+    if (argc <= first || (framePath && !display.available()) || (tap && !framePath)) {
+        std::fprintf(stderr, "usage: iuwp [--trace] [--timeout-ms N] [--instruction-limit N] [--display WIDTHxHEIGHT[@SCALE] [--frame FILE.bmp [--tap X,Y]]] [--bundle-id ID] [--sysroot <dir>] [--dyld <MH_DYLINKER>] [--cache <dyld_shared_cache>] [--home <dir>] <ARM64 Mach-O> [args...]\n");
         return 125;
     }
     try {
@@ -130,7 +148,18 @@ int wmain(int argc, wchar_t** argv) {
         image.trace = trace;
         iuwp::Mounts paths;
         paths.display = display;
-        if (framePath) paths.present = [framePath](iuwp::Frame frame) { saveFrame(framePath, frame); };
+        if (framePath) {
+            auto queue = std::make_shared<iuwp::PointerQueue>();
+            paths.present = [framePath, queue, tap](iuwp::Frame frame) mutable {
+                saveFrame(framePath, frame);
+                if (tap) {
+                    queue->push(IUWP_POINTER_DOWN, 1, *tap);
+                    queue->push(IUWP_POINTER_UP, 1, *tap);
+                    tap.reset();
+                }
+            };
+            paths.pollPointer = [queue] { return queue->poll(); };
+        }
         paths.bundleIdentifier = bundleIdentifier;
         paths.instructionLimit = instructions;
         paths.timeoutMs = timeout;

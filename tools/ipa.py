@@ -88,7 +88,7 @@ def install(library, path):
 
 
 def run(library, identifier, args, dyld, cache=None, sysroot=None, *, display=None, frame=None,
-        trace=False, timeout_ms=None, instruction_limit=None):
+        trace=False, timeout_ms=None, instruction_limit=None, tap=None):
     home = location(library, identifier)
     record = json.loads((home / "current.json").read_text(encoding="utf-8"))
     if record["identifier"] != identifier or not re.fullmatch("[0-9a-f]{32}", record["version"]):
@@ -98,7 +98,7 @@ def run(library, identifier, args, dyld, cache=None, sysroot=None, *, display=No
     if trace:
         command.append("--trace")
     for option, value in (("--display", display), ("--frame", frame), ("--timeout-ms", timeout_ms),
-                          ("--instruction-limit", instruction_limit)):
+                          ("--instruction-limit", instruction_limit), ("--tap", tap)):
         if value is not None:
             command.extend([option, str(value)])
     if sysroot:
@@ -123,6 +123,7 @@ def main():
     launch.add_argument("--sysroot", type=Path)
     launch.add_argument("--display")
     launch.add_argument("--frame", type=Path)
+    launch.add_argument("--tap", help="send one tap after the first frame using X,Y image fractions")
     launch.add_argument("--trace", action="store_true")
     launch.add_argument("--timeout-ms", type=int)
     launch.add_argument("--instruction-limit", type=int)
@@ -135,7 +136,7 @@ def main():
             return 0
         return run(cli.library, cli.identifier, cli.args, cli.dyld, cli.cache, cli.sysroot,
                    display=cli.display, frame=cli.frame, trace=cli.trace, timeout_ms=cli.timeout_ms,
-                   instruction_limit=cli.instruction_limit)
+                   instruction_limit=cli.instruction_limit, tap=cli.tap)
     except (OSError, ValueError, EOFError, RuntimeError, KeyError, TypeError,
             zipfile.BadZipFile, xml.parsers.expat.ExpatError, struct.error, zlib.error, OverflowError) as error:
         print(f"iuwp: {error}", file=sys.stderr)

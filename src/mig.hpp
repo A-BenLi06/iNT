@@ -4,6 +4,7 @@
 #include "image.hpp"
 #include "display.hpp"
 #include "guest/present.h"
+#include <bit>
 #include "../third_party/ioswine/xpcwire.hpp"
 #include "kernel/gen/mig_names.inc"
 #include "kernel/ipc_types.h"
@@ -91,10 +92,18 @@ public:
     uint32_t displayPort = 0, renderPort = 0, frontBoardPort = 0, hidPort = 0, presentPort = 0;
     bool boardEndpoint(uint32_t name) const { return name && (name == frontBoardPort || name == hidPort); }
     Present present;
+    PollPointer pollPointer;
     // The display bridge is local to this task. Never expose a guest
     // pointer to the UI thread, or copy the unused end of a padded row.
     template<class Read>
     std::vector<uint8_t> submit(const idroid::ipc::MsgArgs& m, Bytes request, Read read) {
+        if (m.id == IUWP_POLL_POINTER) {
+            if (request.size() != 24) return response(m, badArguments);
+            static_assert(sizeof(IuwpPointer) == 24 && offsetof(IuwpPointer, time_ns) == 16);
+            auto event = pollPointer ? pollPointer() : std::nullopt;
+            auto words = std::bit_cast<std::array<uint32_t, 6>>(event.value_or(IuwpPointer{}));
+            return response(m, 0, words);
+        }
         if (m.id != IUWP_PRESENT_FRAME) return response(m, badId);
         if (request.size() != 56 || request[28] != 1) return response(m, badArguments);
         uint64_t address = field<uint64_t>(request.data() + 32);

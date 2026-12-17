@@ -1,7 +1,9 @@
 #pragma once
+#include "guest/present.h"
 #include <cmath>
 #include <cstdint>
 #include <functional>
+#include <optional>
 #include <vector>
 
 namespace iuwp {
@@ -10,6 +12,7 @@ struct Frame {
     std::vector<uint8_t> bgra;
 };
 using Present = std::function<void(Frame)>;
+using PollPointer = std::function<std::optional<IuwpPointer>()>;
 
 // Logical window bounds in points and the corresponding pixel scale.
 // A command-line launch has no window unless a display is explicitly supplied.

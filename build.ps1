@@ -22,7 +22,12 @@ try {
     New-Item -ItemType Directory -Force build | Out-Null
 
     # The wheel ships an MSVC static archive. Generate a MinGW import library for its DLL.
-    Copy-Item "$unicorn/lib/unicorn.dll" build/
+    # A running guest keeps the DLL open. Only replace it if the wheel changed.
+    $runtimeDll = "$unicorn/lib/unicorn.dll"
+    if (!(Test-Path -LiteralPath build/unicorn.dll -PathType Leaf) -or
+        (Get-FileHash -LiteralPath $runtimeDll).Hash -ne (Get-FileHash -LiteralPath build/unicorn.dll).Hash) {
+        Copy-Item -LiteralPath $runtimeDll -Destination build/
+    }
     Invoke-BuildTool $zig dlltool -m i386:x86-64 -d src/unicorn.def -l build/unicorn.lib
     Invoke-BuildTool $zig c++ -std=c++20 -O2 -Wall -Wextra -municode -Ithird_party/idroid "-I$unicorn/include" src/main.cpp src/unicorn.cpp build/unicorn.lib -lbcrypt -o build/iuwp.exe
     if ($Arm64) {
@@ -57,7 +62,7 @@ try {
         Invoke-BuildTool ./build/machotest.exe
         Invoke-BuildTool $zig c++ -std=c++20 -O2 third_party/idroid/tests/host/sysctltest.cpp -o build/sysctltest.exe
         Invoke-BuildTool ./build/sysctltest.exe
-        foreach ($unit in 'xpcwire', 'scene') {
+        foreach ($unit in 'xpcwire', 'scene', 'pointer') {
             Invoke-BuildTool $zig c++ -std=c++20 -O2 -Wall -Wextra "tests/$unit.cpp" -o "build/$unit.exe"
             Invoke-BuildTool "./build/$unit.exe"
         }

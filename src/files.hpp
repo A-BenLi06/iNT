@@ -30,6 +30,7 @@ struct Mounts {
     std::string cacheName, executableName, bundleIdentifier;
     Display display;
     Present present;
+    PollPointer pollPointer;
     uint64_t instructionLimit = 0;
     uint32_t timeoutMs = 0;
 

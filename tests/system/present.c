@@ -2,7 +2,8 @@
 #include "../../src/guest/present.h"
 #include <stdint.h>
 
-int main(void) {
+int main(int argc, char **argv) {
+    (void)argv;
     // Little-endian BGRA8. Each row of the second frame has a padding word
     // that must be absent from the tightly packed, top-down bitmap.
     static const uint32_t first[] = {0xff000000, 0xffffffff};
@@ -27,5 +28,16 @@ int main(void) {
     if (iuwp_submit_frame(last, 16385, 1, 16385 * 4) != invalid_argument) return 10;
     if (iuwp_submit_frame(last, 1, 16385, 4) != invalid_argument) return 11;
     if (iuwp_submit_frame(last, 4096, 4097, 4096 * 4) != invalid_argument) return 12;
+
+    // A null output pointer must not consume the first queued event.
+    if (iuwp_poll_pointer(0) != -1) return 13;
+    IuwpPointer down, up;
+    if (argc > 1) {
+        if (iuwp_poll_pointer(&down) != 1 || down.phase != IUWP_POINTER_DOWN ||
+            down.x != .25f || down.y != .75f || !down.time_ns) return 14;
+        if (iuwp_poll_pointer(&up) != 1 || up.phase != IUWP_POINTER_UP ||
+            up.x != .25f || up.y != .75f || up.id != down.id || up.time_ns < down.time_ns) return 15;
+    }
+    if (iuwp_poll_pointer(&down) != 0) return 16;
     return 0;
 }

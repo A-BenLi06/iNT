@@ -907,13 +907,14 @@ public:
     bool trace = false;
     explicit Ports(uint32_t pid) : selfPid(pid) {}
     KernelMessages kernel;
-    void setDisplay(Display display, std::string_view bundle = {}, Present present = {}) {
+    void setDisplay(Display display, std::string_view bundle = {}, Present present = {}, PollPointer poll = {}) {
         kernel.display = display;
         if (display.available()) {
             kernel.displayPort = newName();
             kernel.renderPort = newName();
             if (present) {
                 kernel.present = std::move(present);
+                kernel.pollPointer = std::move(poll);
                 kernel.presentPort = newName();
             }
             if (!bundle.empty()) {

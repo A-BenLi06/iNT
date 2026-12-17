@@ -8,7 +8,8 @@ namespace iuwp {
 int run(const Image&, Bytes, std::span<const std::string>, const Mounts&);
 
 int launch(const std::wstring& installed, const std::wstring& local,
-           const std::wstring& cache, std::string& output, Display display, Present present) {
+           const std::wstring& cache, std::string& output, Display display, Present present,
+           PollPointer pollPointer) {
     auto bundle = fs::path(installed) / L"Guest";
     auto home = fs::path(local) / L"Data";
     for (auto dir : {L"Documents", L"Library", L"tmp"}) fs::create_directories(home / dir);
@@ -24,6 +25,7 @@ int launch(const std::wstring& installed, const std::wstring& local,
         throw std::runtime_error("missing bundle identifier");
     paths.display = display;
     paths.present = std::move(present);
+    paths.pollPointer = std::move(pollPointer);
     paths.executableName = std::string(Mounts::app) + name;
     auto root = fs::path(cache) / L"SystemRoot";
     bool dynamic = fs::exists(root);

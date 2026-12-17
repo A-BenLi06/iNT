@@ -265,3 +265,9 @@ UIKit 创建 IOHID 队列端口时已正确设置容量，queuePort 断言消失
 在 Windows 10 x64 注册独立开发包「iUWP · UIKit」0.1.0.1，使用本地 iOS 27.3 系统目录。实测 UIApplicationMain、didFinishLaunching、makeKeyAndVisible、didBecomeActive 和实际窗口绘制。样例的 --snapshot 在提交窗口后主动退出，UWP 保留画面。截图保存在 build/uwp-window.jpg。命令行回归独立检查启动日志和 320 × 480 位图的七组像素。
 
 并行运行多份固件诊断时，首次回归在激活后达到 180 秒时限。保持时限与指令数不变，减少并行负载后执行 ./build.ps1 -Test -Arm64 -AppContainer -Sysroot .cache/sysroot，17 项运行时、9 项 IPA、23 项缓存、17 项真实固件和 18 项 AppContainer 测试通过。另用临时客体确认提交帧后真实主循环可继续接收三次定时器回调。ARM64 仅检查 PE。
+
+## 2026-12-17 20:11:24 UTC+08:00
+
+为每次运行建立独立的单指队列。参考 ioswine 的 touch_input.c，把 XAML 内的真实客户区和等比缩放后的图像换算成归一化坐标。捕获、移出、丢失捕获和调整窗口大小均保留手势结束语义。队列预留终止位置，连续移动合并，事件带单调时间戳。复用显示服务和同一个 Mach 消息传输函数，客体可以非阻塞读取。命令行与 IPA 启动器增加 --tap X,Y 用于复测首帧后的一次点击。构建时先比对 DLL，避免已加载相同文件时无谓覆盖。
+
+Zig 队列测试覆盖留白和临界坐标、取消、移动合并、饱和与回绕。MSVC 语法检查通过。完整回归 17 项固件测试包含空队列、无效坐标、按下和抬起、同一触点和时间顺序。此提交只建立事件传输，向 UIKit 投递以及独立开发包实测另行验证。

@@ -67,6 +67,15 @@ class Firmware(unittest.TestCase):
             offset, = struct.unpack_from("<I", data, 10)
             self.assertEqual(struct.unpack("<6I", data[offset:]),
                              (0xffff0000, 0xff00ff00, 0xff0000ff, 0x80402010, 0xff123456, 0))
+            p = subprocess.run([*runner, "--frame", path, "--tap", "0.25,0.75", BUILD / "present", "tap"],
+                               capture_output=True, timeout=20)
+            self.assertEqual((p.returncode, p.stdout, p.stderr), (0, b"", b""))
+            for spec in ("0.25", ",0.75", "0.25,", "-0.1,0", "0,1", "0,nan", "0,0,0"):
+                with self.subTest(tap=spec):
+                    p = subprocess.run([*runner, "--frame", path, "--tap", spec, BUILD / "present"],
+                                       capture_output=True, timeout=20)
+                    self.assertEqual(p.returncode, 125)
+                    self.assertIn(b"--tap", p.stderr)
 
     def test_frontboard(self):
         runner = [BUILD / "iuwp.exe", "--sysroot", SYSROOT, "--display", "393x852@3"]

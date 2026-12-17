@@ -651,7 +651,7 @@ public:
         cache = image.cache;
         loadDynamicRegion(paths);
         ports.kernel = {image.allImages, bool(image.auth), ports.selfPid};
-        ports.setDisplay(paths.display, paths.bundleIdentifier, paths.present);
+        ports.setDisplay(paths.display, paths.bundleIdentifier, paths.present, paths.pollPointer);
         for (auto address : {kCommpage, kCommpageRo}) {
             if (cache && cache->overlaps(address, kPage))
                 throw std::runtime_error("shared cache overlaps commpage");

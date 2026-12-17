@@ -22,17 +22,29 @@ typedef struct {
     uint32_t ndr[2];
     int32_t result;
 } Reply;
+// MIG packs the event at byte 36 rather than its native eight-byte alignment.
+#pragma pack(push, 4)
+typedef struct { Reply base; IuwpPointer event; } PointerReply;
+#pragma pack(pop)
+typedef union {
+    Request request;
+    Reply reply;
+    PointerReply pointer;
+    unsigned char receive[sizeof(PointerReply) + 8]; // Include the default Mach trailer.
+} Message;
 _Static_assert(sizeof(Header) == 24 && sizeof(Request) == 56 && offsetof(Request, address) == 32 &&
                offsetof(Request, width) == 40 && offsetof(Request, format) == 52, "display request ABI");
 _Static_assert(sizeof(Reply) == 36 && offsetof(Reply, result) == 32, "display reply ABI");
+_Static_assert(sizeof(IuwpPointer) == 24 && offsetof(IuwpPointer, time_ns) == 16 &&
+               sizeof(PointerReply) == 60 && offsetof(PointerReply, event) == 36, "pointer reply ABI");
 
 enum {
     copy_send = 19, make_send_once = 21, receive_right = 1,
     send_msg = 1, receive_msg = 2, receive_timeout = 0x100
 };
 
-int iuwp_submit_frame(const void *bgra, unsigned width, unsigned height, unsigned stride) {
-    if (!bgra || !width || !height || width > stride / 4 || !bootstrap_port || !mach_task_self_) return -1;
+static int exchange(Message *message, uint32_t id, uint32_t send_size, uint32_t reply_size) {
+    if (!bootstrap_port || !mach_task_self_) return -1;
     uint32_t server = 0;
     int status = bootstrap_look_up(bootstrap_port, IUWP_DISPLAY_SERVICE, &server);
     if (status) return status;
@@ -43,24 +55,37 @@ int iuwp_submit_frame(const void *bgra, unsigned width, unsigned height, unsigne
         return -1;
     }
 
-    // The local service copies the guest buffer before replying. The request
-    // storage also fits a simple reply followed by its eight-byte Mach trailer.
-    union { Request request; Reply reply; } message;
-    message.request = (Request){
-        {copy_send | (make_send_once << 8), sizeof(Request), server, reply, 0, IUWP_PRESENT_FRAME},
-        {0, 1}, (uintptr_t)bgra, width, height, stride, IUWP_BGRA_PREMULTIPLIED
-    };
-    status = mach_msg(&message, send_msg | receive_msg | receive_timeout, sizeof(Request),
-                      sizeof message, reply, 1000, 0);
+    message->request.header = (Header){copy_send | (make_send_once << 8), send_size, server, reply, 0, id};
+    status = mach_msg(message, send_msg | receive_msg | receive_timeout, send_size,
+                      sizeof *message, reply, 1000, 0);
     if (!status) {
-        const Header *h = &message.reply.header;
-        if (h->id != IUWP_PRESENT_FRAME + 100 || h->size != sizeof(Reply) ||
+        const Header *h = &message->reply.header;
+        if (h->id != id + 100 || h->size < sizeof(Reply) ||
             h->remote || h->local != reply || (h->bits & 0x80000000u) ||
-            message.reply.ndr[0] || message.reply.ndr[1] != 1) status = -1;
-        else status = message.reply.result;
+            message->reply.ndr[0] || message->reply.ndr[1] != 1 ||
+            h->size != (message->reply.result ? sizeof(Reply) : reply_size)) status = -1;
+        else status = message->reply.result;
     }
     int release = mach_port_mod_refs(mach_task_self_, reply, receive_right, -1);
     int deallocate = mach_port_deallocate(mach_task_self_, server);
     if (status) return status;
     return release ? release : deallocate;
+}
+
+int iuwp_submit_frame(const void *bgra, unsigned width, unsigned height, unsigned stride) {
+    if (!bgra || !width || !height || width > stride / 4) return -1;
+    Message message;
+    message.request = (Request){{0}, {0, 1}, (uintptr_t)bgra, width, height, stride, IUWP_BGRA_PREMULTIPLIED};
+    return exchange(&message, IUWP_PRESENT_FRAME, sizeof(Request), sizeof(Reply));
+}
+
+int iuwp_poll_pointer(IuwpPointer *event) {
+    Message message;
+    if (!event || exchange(&message, IUWP_POLL_POINTER, sizeof(Header), sizeof(PointerReply))) return -1;
+    IuwpPointer value = message.pointer.event;
+    if (!value.phase) return 0;
+    if (value.phase > IUWP_POINTER_CANCEL ||
+        !(value.x >= 0 && value.x <= 1 && value.y >= 0 && value.y <= 1)) return -1;
+    *event = value;
+    return 1;
 }

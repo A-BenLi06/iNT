@@ -1,8 +1,9 @@
 #include <windows.h>
-#include "../src/display.hpp"
+#include "../src/pointer.hpp"
 #undef GetCurrentTime  // winbase.h macro conflicts with IStoryboard::GetCurrentTime
 #include <winrt/Windows.ApplicationModel.h>
 #include <winrt/Windows.ApplicationModel.Activation.h>
+#include <winrt/Windows.Devices.Input.h>
 #include <winrt/Windows.Foundation.h>
 #include <winrt/Windows.Foundation.Collections.h>
 #include <winrt/Windows.Graphics.Display.h>
@@ -10,10 +11,12 @@
 #include <winrt/Windows.Storage.Streams.h>
 #include <winrt/Windows.UI.h>
 #include <winrt/Windows.UI.Core.h>
+#include <winrt/Windows.UI.Input.h>
 #include <winrt/Windows.UI.ViewManagement.h>
 #include <winrt/Windows.UI.Xaml.h>
 #include <winrt/Windows.UI.Xaml.Controls.h>
 #include <winrt/Windows.UI.Xaml.Controls.Primitives.h>
+#include <winrt/Windows.UI.Xaml.Input.h>
 #include <winrt/Windows.UI.Xaml.Interop.h>
 #include <winrt/Windows.UI.Xaml.Markup.h>
 #include <winrt/Windows.UI.Xaml.Media.h>
@@ -29,7 +32,8 @@
 
 namespace iuwp {
 int launch(const std::wstring& installed, const std::wstring& local,
-           const std::wstring& cache, std::string& output, Display display, Present present);
+           const std::wstring& cache, std::string& output, Display display, Present present,
+           PollPointer pollPointer);
 
 using namespace winrt;
 using namespace Windows::UI::Xaml;
@@ -74,8 +78,53 @@ struct App : ApplicationT<App, Markup::IXamlMetadataProvider> {
     Button restart{nullptr};
     ProgressRing busy{nullptr};
     bool running = false;
+    std::shared_ptr<PointerQueue> pointers;
+
+    void cancelPointer() {
+        if (!pointers) return;
+        if (auto id = pointers->contact()) {
+            pointers->push(IUWP_POINTER_CANCEL, *id);
+            image.ReleasePointerCaptures();
+        }
+    }
+
+    void pointerEvent(uint32_t phase, Input::PointerRoutedEventArgs const& args) {
+        using Windows::Devices::Input::PointerDeviceType;
+        if (!pointers || !bitmap) return;
+        auto pointer = args.Pointer();
+        auto id = pointer.PointerId();
+        if (phase == IUWP_POINTER_CANCEL) {
+            if (pointers->push(phase, id)) args.Handled(true);
+            return;
+        }
+        bool press = phase == IUWP_POINTER_DOWN;
+        auto active = pointers->contact();
+        if (press ? active.has_value() : active != id) return;
+        auto point = args.GetCurrentPoint(image);
+        auto type = pointer.PointerDeviceType();
+        if (press) {
+            if (type == PointerDeviceType::Mouse) {
+                if (!point.Properties().IsLeftButtonPressed()) return;
+            } else if (type != PointerDeviceType::Touch || !point.Properties().IsPrimary()) return;
+        } else if (type == PointerDeviceType::Mouse && !point.Properties().IsLeftButtonPressed()) {
+            // Releasing the left button while another button is held is a move.
+            phase = IUWP_POINTER_UP;
+        }
+        auto p = point.Position();
+        auto position = mapPointer(image.ActualWidth(), image.ActualHeight(),
+                                   bitmap.PixelWidth(), bitmap.PixelHeight(), p.X, p.Y, !press);
+        if (!position) {
+            if (!press) cancelPointer();
+            return;
+        }
+        if (press && !image.CapturePointer(pointer)) return;
+        bool accepted = pointers->push(phase, id, *position);
+        if (!accepted || phase == IUWP_POINTER_UP) image.ReleasePointerCapture(pointer);
+        if (accepted) args.Handled(true);
+    }
 
     void showText(hstring const& text) {
+        cancelPointer();
         image.Visibility(Visibility::Collapsed);
         image.Source(nullptr);
         bitmap = nullptr;
@@ -97,6 +146,7 @@ struct App : ApplicationT<App, Markup::IXamlMetadataProvider> {
             auto width = int32_t(frame->width), height = int32_t(frame->height);
             bool first = !bitmap;
             if (first || bitmap.PixelWidth() != width || bitmap.PixelHeight() != height) {
+                cancelPointer();
                 bitmap = WriteableBitmap(width, height);
                 image.Source(bitmap);
             }
@@ -131,6 +181,8 @@ struct App : ApplicationT<App, Markup::IXamlMetadataProvider> {
         // measured XAML client area after the root has joined the visual tree.
         auto scale = Windows::Graphics::Display::DisplayInformation::GetForCurrentView().RawPixelsPerViewPixel();
         Display display{float(root.ActualWidth()), float(root.ActualHeight()), float(scale)};
+        pointers = std::make_shared<PointerQueue>();
+        PollPointer poll = [queue = pointers] { return queue->poll(); };
         auto frames = std::make_shared<Frames>();
         Present present = [frames, weak = get_weak(), dispatcher = Window::Current().Dispatcher()](iuwp::Frame frame) {
             if (!frames->submit(frame)) return;
@@ -142,7 +194,8 @@ struct App : ApplicationT<App, Markup::IXamlMetadataProvider> {
         std::string text;
         int status = 125;
         try {
-            status = launch(installed.c_str(), local.c_str(), cache.c_str(), text, display, std::move(present));
+            status = launch(installed.c_str(), local.c_str(), cache.c_str(), text, display,
+                            std::move(present), std::move(poll));
         } catch (hresult_error const& e) {
             text += to_string(e.message());
         } catch (std::exception const& e) {
@@ -158,6 +211,8 @@ struct App : ApplicationT<App, Markup::IXamlMetadataProvider> {
         // The continuation may run before the last queued callback. Drain
         // once and retire this launch before the restart button is enabled.
         refresh(*frames, true);
+        cancelPointer();
+        pointers.reset();
         if (status || (!bitmap && output.Text().empty())) {
             while (!text.empty() && (text.back() == '\n' || text.back() == '\r')) text.pop_back();
             if (text.empty()) text = std::to_string(status);
@@ -185,6 +240,19 @@ struct App : ApplicationT<App, Markup::IXamlMetadataProvider> {
             image = Controls::Image();
             image.Stretch(Media::Stretch::Uniform);
             image.Visibility(Visibility::Collapsed);
+            auto handler = [weak = get_weak()](uint32_t phase) {
+                return [weak, phase](auto&&, auto const& args) {
+                    if (auto app = weak.get()) app->pointerEvent(phase, args);
+                };
+            };
+            image.PointerPressed(handler(IUWP_POINTER_DOWN));
+            image.PointerMoved(handler(IUWP_POINTER_MOVE));
+            image.PointerReleased(handler(IUWP_POINTER_UP));
+            image.PointerCanceled(handler(IUWP_POINTER_CANCEL));
+            image.PointerCaptureLost(handler(IUWP_POINTER_CANCEL));
+            image.SizeChanged([weak = get_weak()](auto&&, auto&&) {
+                if (auto app = weak.get()) app->cancelPointer();
+            });
             root.Children().Append(image);
             surface = Grid();
             surface.Padding({24, 20, 24, 20});
