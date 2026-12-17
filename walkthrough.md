@@ -618,3 +618,9 @@ PowerShell 7 执行 ./build.ps1 -Test -Arm64 -Library 成功。常规 Python 用
 网络默认关闭。宿主、IPA 启动器和快捷方式可选仅回环或任意数字 IP 的 TCP 客户端，原生实验后端不开放。补充回环 HTTP、拒绝连接、权限、超时、文件描述符、错误读取和调度回归，直接测试加入双架构离线包。
 
 Windows x64 下使用本地 iOS 27.3 系统目录，tests/network.py 的 7 组测试通过。日志确认主线程等待 read 后，真实 libdispatch 工作线程在同一连接发送，主线程恢复。另用本地 ioswine NetProbe 验证数字地址 getaddrinfo 及 Apple Foundation 解析本地 HTTP 200 JSON。只测试了回环，CFStream 的普通 pthread 创建还未接通。WSM 重新链接后 2 个 Rust 测试及 13 个 Mach-O 对照通过。两个 ARM64 宿主已交叉编译，未实机执行。
+
+## 2026-12-18 04:43:34 UTC+08:00
+
+### 修正独立内存测试的链接依赖
+
+完整构建发现 tests/native_memory.cpp 通过 windows_memory.hpp 引入共享 Process 的传输路径，也引用了 Winsock。给该测试可执行文件补上 ws2_32。按构建脚本单独编译并运行 native-memory.exe，映射、陷阱及资源清理测试通过。
