@@ -1,0 +1,995 @@
+//! Unified 16 KiB guest virtual memory manager for WSM (Phase 2).
+//!
+//! Decouples Apple Silicon's 16 KiB (`0x4000`) guest page granularity from Windows' 64 KiB
+//! allocation granularity and maintains a sparse 128 MiB reserved `page_table` (on-demand
+//! `MEM_COMMIT` per 4 KiB host page) for `x86sim/dynarmic` inline fast-path accesses.
+
+use std::collections::{BTreeMap, HashMap};
+use std::ffi::c_void;
+use std::fs::File;
+use std::path::Path;
+use std::sync::Arc;
+
+pub const GUEST_PAGE_SHIFT: usize = 14;
+pub const GUEST_PAGE_SIZE: u64 = 1 << GUEST_PAGE_SHIFT; // 16 KiB (0x4000)
+pub const GUEST_PAGE_MASK: u64 = GUEST_PAGE_SIZE - 1;
+
+pub const PAGE_TABLE_ADDR_BITS: usize = 38; // 256 GiB virtual address space
+pub const PAGE_TABLE_ENTRIES: usize = 1 << (PAGE_TABLE_ADDR_BITS - GUEST_PAGE_SHIFT); // 16M entries
+pub const PAGE_TABLE_BYTES: usize = PAGE_TABLE_ENTRIES * std::mem::size_of::<*mut c_void>(); // 128 MiB
+
+pub const GUEST_VA_MIN: u64 = 0x1_0000_0000; // Above __PAGEZERO (4 GiB)
+pub const GUEST_VA_MAX: u64 = 0x30_0000_0000; // 192 GiB limit
+
+pub const DEFAULT_ALLOC_START: u64 = 0x3_1000_0000;
+pub const DEFAULT_ALLOC_END: u64 = 0x4_0000_0000;
+pub const HEAP_ALLOC_START: u64 = 0x5_0000_0000;
+pub const HEAP_ALLOC_END: u64 = 0x7_8000_0000;
+pub const COMMPAGE_WINDOW_START: u64 = 0xF_C000_0000;
+pub const COMMPAGE_WINDOW_END: u64 = 0x10_0000_0000;
+pub const HIGH_ALLOC_START: u64 = 0x10_0000_0000;
+
+pub const MAIN_STACK_TOP: u64 = 0x1_7000_0000;
+pub const MAIN_STACK_SIZE: u64 = 8 * 1024 * 1024; // 8 MiB
+pub const MAIN_STACK_BASE: u64 = MAIN_STACK_TOP - MAIN_STACK_SIZE;
+pub const MAIN_STACK_GUARD: u64 = MAIN_STACK_BASE - GUEST_PAGE_SIZE;
+
+pub const SHARED_REGION_BASE_ARM64: u64 = 0x1_8000_0000;
+
+pub const PROT_NONE: u32 = 0x0;
+pub const PROT_READ: u32 = 0x1;
+pub const PROT_WRITE: u32 = 0x2;
+pub const PROT_EXEC: u32 = 0x4;
+
+#[inline]
+pub const fn align_down_16k(addr: u64) -> u64 {
+    addr & !GUEST_PAGE_MASK
+}
+
+#[inline]
+pub const fn align_up_16k(addr: u64) -> u64 {
+    (addr + GUEST_PAGE_MASK) & !GUEST_PAGE_MASK
+}
+
+/// Fault recorded when guest code accesses an unmapped or non-permitted page.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct VmFault {
+    pub addr: u64,
+    pub is_write: bool,
+    pub is_exec: bool,
+}
+
+/// Read-only memory-mapped host file (e.g., `dyld_shared_cache_arm64e` subcaches) backed by
+/// Win32 `CreateFileMappingW` + `MapViewOfFile` so multi-GiB caches use zero private RAM.
+pub struct MappedFile {
+    ptr: *const u8,
+    len: usize,
+    #[cfg(windows)]
+    mapping_handle: windows_sys::Win32::Foundation::HANDLE,
+    _file: File,
+}
+
+unsafe impl Send for MappedFile {}
+unsafe impl Sync for MappedFile {}
+
+impl MappedFile {
+    #[cfg(windows)]
+    pub fn open_readonly(path: impl AsRef<Path>) -> Result<Arc<Self>, String> {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+        use windows_sys::Win32::System::Memory::{
+            CreateFileMappingW, FILE_MAP_READ, MapViewOfFile, PAGE_READONLY,
+        };
+
+        let file = File::open(path.as_ref())
+            .map_err(|e| format!("open '{}': {e}", path.as_ref().display()))?;
+        let len = file
+            .metadata()
+            .map_err(|e| format!("metadata '{}': {e}", path.as_ref().display()))?
+            .len() as usize;
+        if len == 0 {
+            return Err(format!("cannot mmap empty file '{}'", path.as_ref().display()));
+        }
+
+        let raw_handle = file.as_raw_handle() as windows_sys::Win32::Foundation::HANDLE;
+        let mapping = unsafe {
+            CreateFileMappingW(raw_handle, std::ptr::null(), PAGE_READONLY, 0, 0, std::ptr::null())
+        };
+        if mapping.is_null() || mapping == INVALID_HANDLE_VALUE {
+            return Err(format!(
+                "CreateFileMappingW failed for '{}'",
+                path.as_ref().display()
+            ));
+        }
+
+        let view = unsafe { MapViewOfFile(mapping, FILE_MAP_READ, 0, 0, 0) };
+        if view.Value.is_null() {
+            unsafe { CloseHandle(mapping) };
+            return Err(format!(
+                "MapViewOfFile failed for '{}'",
+                path.as_ref().display()
+            ));
+        }
+
+        Ok(Arc::new(Self {
+            ptr: view.Value as *const u8,
+            len,
+            mapping_handle: mapping,
+            _file: file,
+        }))
+    }
+
+    #[cfg(not(windows))]
+    pub fn open_readonly(path: impl AsRef<Path>) -> Result<Arc<Self>, String> {
+        Err(format!("MappedFile requires Windows: {}", path.as_ref().display()))
+    }
+
+    pub fn as_slice(&self) -> &[u8] {
+        unsafe { std::slice::from_raw_parts(self.ptr, self.len) }
+    }
+
+    pub fn len(&self) -> usize {
+        self.len
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+}
+
+impl Drop for MappedFile {
+    fn drop(&mut self) {
+        #[cfg(windows)]
+        unsafe {
+            use windows_sys::Win32::Foundation::CloseHandle;
+            use windows_sys::Win32::System::Memory::{MEMORY_MAPPED_VIEW_ADDRESS, UnmapViewOfFile};
+            UnmapViewOfFile(MEMORY_MAPPED_VIEW_ADDRESS {
+                Value: self.ptr as *mut c_void,
+            });
+            CloseHandle(self.mapping_handle);
+        }
+    }
+}
+
+/// Shared backing store for one or more 16 KiB guest pages (supports shared dual-view aliases
+/// and logical COW splitting).
+#[derive(Clone)]
+pub enum PageBacking {
+    /// Owned private/shared mutable 16 KiB heap-aligned page (may be shared across aliases via `Arc`).
+    Anon(Arc<AlignedPage16K>),
+    /// Read-only view into a memory-mapped host file (offset is 16 KiB aligned or sub-file slice).
+    FileView {
+        file: Arc<MappedFile>,
+        file_offset: usize,
+        valid_len: usize,
+    },
+}
+
+/// 16 KiB aligned mutable page buffer.
+pub struct AlignedPage16K {
+    ptr: *mut u8,
+}
+
+unsafe impl Send for AlignedPage16K {}
+unsafe impl Sync for AlignedPage16K {}
+
+impl AlignedPage16K {
+    pub fn new_zeroed() -> Arc<Self> {
+        let layout = std::alloc::Layout::from_size_align(GUEST_PAGE_SIZE as usize, 4096).unwrap();
+        let ptr = unsafe { std::alloc::alloc_zeroed(layout) };
+        assert!(!ptr.is_null(), "OOM allocating 16 KiB guest page");
+        Arc::new(Self { ptr })
+    }
+
+    pub fn from_slice(src: &[u8]) -> Arc<Self> {
+        let page = Self::new_zeroed();
+        let n = src.len().min(GUEST_PAGE_SIZE as usize);
+        unsafe {
+            std::ptr::copy_nonoverlapping(src.as_ptr(), page.ptr, n);
+        }
+        page
+    }
+
+    #[inline]
+    pub fn as_ptr(&self) -> *const u8 {
+        self.ptr
+    }
+
+    #[inline]
+    pub fn as_mut_ptr(&self) -> *mut u8 {
+        self.ptr
+    }
+
+    #[inline]
+    pub fn as_slice(&self) -> &[u8] {
+        unsafe { std::slice::from_raw_parts(self.ptr, GUEST_PAGE_SIZE as usize) }
+    }
+
+    #[inline]
+    pub fn as_mut_slice(&self) -> &mut [u8] {
+        unsafe { std::slice::from_raw_parts_mut(self.ptr, GUEST_PAGE_SIZE as usize) }
+    }
+}
+
+impl Drop for AlignedPage16K {
+    fn drop(&mut self) {
+        let layout = std::alloc::Layout::from_size_align(GUEST_PAGE_SIZE as usize, 4096).unwrap();
+        unsafe { std::alloc::dealloc(self.ptr, layout) };
+    }
+}
+
+#[derive(Clone)]
+pub struct PageEntry {
+    pub prot: u32,
+    pub max_prot: u32,
+    pub cow: bool,
+    pub backing: PageBacking,
+}
+
+impl PageEntry {
+    /// Raw read pointer for this 16 KiB page (always valid for `GUEST_PAGE_SIZE` if `Anon` or
+    /// full-page `FileView`).
+    #[inline]
+    pub fn read_ptr(&self) -> Option<(*const u8, usize)> {
+        match &self.backing {
+            PageBacking::Anon(p) => Some((p.as_ptr(), GUEST_PAGE_SIZE as usize)),
+            PageBacking::FileView {
+                file,
+                file_offset,
+                valid_len,
+            } => {
+                if *file_offset >= file.len() {
+                    return None;
+                }
+                let ptr = unsafe { file.as_slice().as_ptr().add(*file_offset) };
+                Some((ptr, *valid_len))
+            }
+        }
+    }
+
+    /// Direct writable host pointer eligible for Dynarmic's inline `page_table` fast path:
+    /// only when page is `PROT_READ | PROT_WRITE`, not COW, and backed by mutable `Anon`.
+    #[inline]
+    pub fn fast_rw_ptr(&self) -> *mut c_void {
+        if (self.prot & (PROT_READ | PROT_WRITE)) == (PROT_READ | PROT_WRITE) && !self.cow {
+            if let PageBacking::Anon(ref p) = self.backing {
+                return p.as_mut_ptr() as *mut c_void;
+            }
+        }
+        std::ptr::null_mut()
+    }
+}
+
+/// Sparse 128 MiB reserved host page table (`void* page_table[1 << 24]`).
+/// Host 4 KiB pages within the table are committed on demand via `VirtualAlloc(MEM_COMMIT)`.
+struct SparsePageTable {
+    base: *mut *mut c_void,
+    committed_pages: HashMap<usize, ()>,
+}
+
+unsafe impl Send for SparsePageTable {}
+
+impl SparsePageTable {
+    #[cfg(windows)]
+    fn new() -> Self {
+        use windows_sys::Win32::System::Memory::{MEM_RESERVE, PAGE_NOACCESS, VirtualAlloc};
+        let ptr = unsafe {
+            VirtualAlloc(std::ptr::null(), PAGE_TABLE_BYTES, MEM_RESERVE, PAGE_NOACCESS)
+        };
+        assert!(!ptr.is_null(), "VirtualAlloc(MEM_RESERVE, 128 MiB) failed for guest page_table");
+        Self {
+            base: ptr as *mut *mut c_void,
+            committed_pages: HashMap::new(),
+        }
+    }
+
+    #[cfg(not(windows))]
+    fn new() -> Self {
+        Self {
+            base: std::ptr::null_mut(),
+            committed_pages: HashMap::new(),
+        }
+    }
+
+    #[inline]
+    fn as_ptr(&self) -> *mut *mut c_void {
+        self.base
+    }
+
+    fn set(&mut self, vpn: u64, host_ptr: *mut c_void) {
+        let idx = vpn as usize;
+        if idx >= PAGE_TABLE_ENTRIES || self.base.is_null() {
+            return;
+        }
+        let byte_off = idx * std::mem::size_of::<*mut c_void>();
+        let host_page_idx = byte_off >> 12;
+        if !self.committed_pages.contains_key(&host_page_idx) {
+            if host_ptr.is_null() {
+                // Uncommitted page is never dereferenced by Dynarmic? Wait: Dynarmic DOES read
+                // page_table[vpn] before checking for null! So we must commit the page-table page
+                // on first touch (or commit when setting non-null? Wait: if guest accesses an
+                // unmapped address in an uncommitted page-table page, reading page_table[vpn]
+                // would AV on Windows!).
+                // Let's commit on set(non-null) AND keep a guard? Better: see `commit_host_page`.
+                return;
+            }
+            self.commit_host_page(host_page_idx);
+        }
+        unsafe {
+            *self.base.add(idx) = host_ptr;
+        }
+    }
+
+    #[cfg(windows)]
+    fn commit_host_page(&mut self, host_page_idx: usize) {
+        use windows_sys::Win32::System::Memory::{MEM_COMMIT, PAGE_READWRITE, VirtualAlloc};
+        let addr = (self.base as usize + (host_page_idx << 12)) as *const c_void;
+        let p = unsafe { VirtualAlloc(addr, 4096, MEM_COMMIT, PAGE_READWRITE) };
+        assert!(!p.is_null(), "VirtualAlloc(MEM_COMMIT) failed for page_table page");
+        self.committed_pages.insert(host_page_idx, ());
+    }
+
+    #[cfg(not(windows))]
+    fn commit_host_page(&mut self, _host_page_idx: usize) {}
+
+    /// Commit the entire 128 MiB page table virtual range as zero-initialized demand-paged memory
+    /// (Windows only allocates physical RAM for 4 KiB pages that are actually written; untouched
+    /// committed zero pages share the OS zero page with 0 private bytes!).
+    #[cfg(windows)]
+    fn commit_all_demand_zero(&mut self) {
+        use windows_sys::Win32::System::Memory::{MEM_COMMIT, PAGE_READWRITE, VirtualAlloc};
+        let p = unsafe {
+            VirtualAlloc(self.base as *const c_void, PAGE_TABLE_BYTES, MEM_COMMIT, PAGE_READWRITE)
+        };
+        assert!(!p.is_null(), "VirtualAlloc(MEM_COMMIT, 128 MiB) failed for guest page_table");
+    }
+
+    #[cfg(not(windows))]
+    fn commit_all_demand_zero(&mut self) {}
+}
+
+impl Drop for SparsePageTable {
+    fn drop(&mut self) {
+        #[cfg(windows)]
+        if !self.base.is_null() {
+            use windows_sys::Win32::System::Memory::{MEM_RELEASE, VirtualFree};
+            unsafe { VirtualFree(self.base as *mut c_void, 0, MEM_RELEASE) };
+        }
+    }
+}
+
+/// Unified 16 KiB guest virtual memory space.
+pub struct VmSpace {
+    pages: HashMap<u64, PageEntry>,
+    page_table: SparsePageTable,
+    page_table_fully_committed: bool,
+    /// Optional dirty-code invalidation ranges accumulated for Dynarmic `InvalidateCacheRange`.
+    pending_icache_invalidations: Vec<(u64, u64)>,
+    pub last_fault: Option<VmFault>,
+    next_default_hint: u64,
+    next_heap_hint: u64,
+    next_high_hint: u64,
+    /// Track named/tagged VM regions for `mach_vm_region` queries.
+    regions: BTreeMap<u64, (u64, u32, u32)>, // base -> (size, prot, max_prot)
+}
+
+impl Default for VmSpace {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl VmSpace {
+    pub fn new() -> Self {
+        let mut page_table = SparsePageTable::new();
+        // Demand-zero commit the 128 MiB page table so Dynarmic can safely probe ANY guest VA
+        // in [0, 256 GiB) without causing a host access violation on uncommitted table pages.
+        // Windows backs untouched committed zero pages with the shared OS zero page (~0 physical RAM).
+        page_table.commit_all_demand_zero();
+        Self {
+            pages: HashMap::new(),
+            page_table,
+            page_table_fully_committed: true,
+            pending_icache_invalidations: Vec::new(),
+            last_fault: None,
+            next_default_hint: DEFAULT_ALLOC_START,
+            next_heap_hint: HEAP_ALLOC_START,
+            next_high_hint: HIGH_ALLOC_START,
+            regions: BTreeMap::new(),
+        }
+    }
+
+    pub fn page_table_ptr(&self) -> *mut *mut c_void {
+        self.page_table.as_ptr()
+    }
+
+    pub fn take_icache_invalidations(&mut self) -> Vec<(u64, u64)> {
+        std::mem::take(&mut self.pending_icache_invalidations)
+    }
+
+    fn update_page_table_entry(&mut self, vpn: u64, host_ptr: *mut c_void) {
+        let idx = vpn as usize;
+        if idx >= PAGE_TABLE_ENTRIES || self.page_table.base.is_null() {
+            return;
+        }
+        if self.page_table_fully_committed {
+            unsafe {
+                *self.page_table.base.add(idx) = host_ptr;
+            }
+        } else {
+            self.page_table.set(vpn, host_ptr);
+        }
+    }
+
+    /// Check if `[base, base + size)` is completely unmapped (and above `__PAGEZERO`).
+    pub fn is_range_free(&self, base: u64, size: u64) -> bool {
+        if base < GUEST_VA_MIN || base.checked_add(size).is_none_or(|e| e > GUEST_VA_MAX) {
+            return false;
+        }
+        // Keep Commpage reserved window protected from arbitrary allocations.
+        let end = base + size;
+        if base < COMMPAGE_WINDOW_END && end > COMMPAGE_WINDOW_START {
+            return false;
+        }
+        let start_vpn = base >> GUEST_PAGE_SHIFT;
+        let end_vpn = align_up_16k(end) >> GUEST_PAGE_SHIFT;
+        for vpn in start_vpn..end_vpn {
+            if self.pages.contains_key(&vpn) {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// Find a free 16 KiB-aligned range of `size` bytes, optionally preferring the heap arena.
+    pub fn find_free_range(&mut self, size: u64, hint: u64, is_heap: bool) -> Option<u64> {
+        let size = align_up_16k(size.max(GUEST_PAGE_SIZE));
+        if hint >= GUEST_VA_MIN {
+            let aligned = align_up_16k(hint);
+            if self.is_range_free(aligned, size) {
+                return Some(aligned);
+            }
+        }
+
+        let (start, end) = if is_heap {
+            (self.next_heap_hint, HEAP_ALLOC_END)
+        } else {
+            (self.next_default_hint, DEFAULT_ALLOC_END)
+        };
+        if let Some(addr) = self.scan_free_window(start, end, size) {
+            if is_heap {
+                self.next_heap_hint = addr + size;
+            } else {
+                self.next_default_hint = addr + size;
+            }
+            return Some(addr);
+        }
+
+        // Fallback to high overflow arena [64 GiB, 192 GiB)
+        if let Some(addr) = self.scan_free_window(self.next_high_hint, GUEST_VA_MAX, size) {
+            self.next_high_hint = addr + size;
+            return Some(addr);
+        }
+        // Full wraparound scan in high arena
+        self.scan_free_window(HIGH_ALLOC_START, GUEST_VA_MAX, size)
+    }
+
+    fn scan_free_window(&self, start: u64, end: u64, size: u64) -> Option<u64> {
+        let mut cur = align_up_16k(start);
+        while cur.checked_add(size).is_some_and(|e| e <= end) {
+            let start_vpn = cur >> GUEST_PAGE_SHIFT;
+            let num_pages = size >> GUEST_PAGE_SHIFT;
+            let mut conflict_vpn = None;
+            for i in 0..num_pages {
+                if self.pages.contains_key(&(start_vpn + i)) {
+                    conflict_vpn = Some(start_vpn + i);
+                    break;
+                }
+            }
+            match conflict_vpn {
+                None => return Some(cur),
+                Some(v) => cur = (v + 1) << GUEST_PAGE_SHIFT,
+            }
+        }
+        None
+    }
+
+    /// Map anonymous zeroed 16 KiB-aligned memory at exact `base` (replacing any existing mappings).
+    pub fn map_anon_fixed(&mut self, base: u64, size: u64, prot: u32, max_prot: u32) -> Result<u64, String> {
+        let base = align_down_16k(base);
+        let size = align_up_16k(size.max(GUEST_PAGE_SIZE));
+        if base < GUEST_VA_MIN || base.checked_add(size).is_none_or(|e| e > GUEST_VA_MAX) {
+            return Err(format!("map_anon_fixed out of guest range: {base:#x} +{size:#x}"));
+        }
+        let start_vpn = base >> GUEST_PAGE_SHIFT;
+        let count = size >> GUEST_PAGE_SHIFT;
+        for i in 0..count {
+            let vpn = start_vpn + i;
+            let page = AlignedPage16K::new_zeroed();
+            let entry = PageEntry {
+                prot,
+                max_prot: max_prot | prot,
+                cow: false,
+                backing: PageBacking::Anon(page),
+            };
+            let fast_ptr = entry.fast_rw_ptr();
+            self.pages.insert(vpn, entry);
+            self.update_page_table_entry(vpn, fast_ptr);
+        }
+        self.regions.insert(base, (size, prot, max_prot | prot));
+        self.pending_icache_invalidations.push((base, size));
+        Ok(base)
+    }
+
+    /// Map anonymous zeroed memory at any free address (or near `hint`).
+    pub fn map_anon(&mut self, hint: u64, size: u64, prot: u32, is_heap: bool) -> Result<u64, String> {
+        let size = align_up_16k(size.max(GUEST_PAGE_SIZE));
+        let base = self
+            .find_free_range(size, hint, is_heap)
+            .ok_or_else(|| format!("out of guest virtual address space for {size:#x} bytes"))?;
+        self.map_anon_fixed(base, size, prot, PROT_READ | PROT_WRITE | PROT_EXEC)
+    }
+
+    /// Map a read-only or COW slice of a `MappedFile` at exact 16 KiB-aligned `base`.
+    pub fn map_file_fixed(
+        &mut self,
+        base: u64,
+        size: u64,
+        file: Arc<MappedFile>,
+        file_offset: u64,
+        prot: u32,
+        max_prot: u32,
+        cow: bool,
+    ) -> Result<u64, String> {
+        let base = align_down_16k(base);
+        let size = align_up_16k(size.max(GUEST_PAGE_SIZE));
+        if base < GUEST_VA_MIN || base.checked_add(size).is_none_or(|e| e > GUEST_VA_MAX) {
+            return Err(format!("map_file_fixed out of guest range: {base:#x} +{size:#x}"));
+        }
+        let start_vpn = base >> GUEST_PAGE_SHIFT;
+        let count = size >> GUEST_PAGE_SHIFT;
+        for i in 0..count {
+            let vpn = start_vpn + i;
+            let foff = file_offset as usize + (i as usize) * (GUEST_PAGE_SIZE as usize);
+            let entry = if foff < file.len() {
+                let valid_len = (file.len() - foff).min(GUEST_PAGE_SIZE as usize);
+                PageEntry {
+                    prot,
+                    max_prot: max_prot | prot,
+                    cow: cow || (prot & PROT_WRITE) != 0,
+                    backing: PageBacking::FileView {
+                        file: Arc::clone(&file),
+                        file_offset: foff,
+                        valid_len,
+                    },
+                }
+            } else {
+                // Past EOF: zero-filled anonymous BSS page
+                PageEntry {
+                    prot,
+                    max_prot: max_prot | prot,
+                    cow: false,
+                    backing: PageBacking::Anon(AlignedPage16K::new_zeroed()),
+                }
+            };
+            let fast_ptr = entry.fast_rw_ptr();
+            self.pages.insert(vpn, entry);
+            self.update_page_table_entry(vpn, fast_ptr);
+        }
+        self.regions.insert(base, (size, prot, max_prot | prot));
+        self.pending_icache_invalidations.push((base, size));
+        Ok(base)
+    }
+
+    /// Map a slice of raw bytes at exact 16 KiB-aligned `base` (copies into 16 KiB `Anon` pages;
+    /// supports logical COW if `cow == true`).
+    pub fn map_bytes_fixed(
+        &mut self,
+        base: u64,
+        size: u64,
+        data: &[u8],
+        prot: u32,
+        max_prot: u32,
+        cow: bool,
+    ) -> Result<u64, String> {
+        let base = align_down_16k(base);
+        let size = align_up_16k(size.max(GUEST_PAGE_SIZE));
+        if base < GUEST_VA_MIN || base.checked_add(size).is_none_or(|e| e > GUEST_VA_MAX) {
+            return Err(format!("map_bytes_fixed out of guest range: {base:#x} +{size:#x}"));
+        }
+        let start_vpn = base >> GUEST_PAGE_SHIFT;
+        let count = size >> GUEST_PAGE_SHIFT;
+        for i in 0..count {
+            let vpn = start_vpn + i;
+            let off = (i as usize) * (GUEST_PAGE_SIZE as usize);
+            let page = if off < data.len() {
+                let end = (off + GUEST_PAGE_SIZE as usize).min(data.len());
+                AlignedPage16K::from_slice(&data[off..end])
+            } else {
+                AlignedPage16K::new_zeroed()
+            };
+            let entry = PageEntry {
+                prot,
+                max_prot: max_prot | prot,
+                cow,
+                backing: PageBacking::Anon(page),
+            };
+            let fast_ptr = entry.fast_rw_ptr();
+            self.pages.insert(vpn, entry);
+            self.update_page_table_entry(vpn, fast_ptr);
+        }
+        self.regions.insert(base, (size, prot, max_prot | prot));
+        self.pending_icache_invalidations.push((base, size));
+        Ok(base)
+    }
+
+    /// Create a shared alias of `[src_base, src_base + size)` at `dst_base` (for `mach_vm_remap`
+    /// with `copy=false` or dual-view RW/RX JIT buffers). Both virtual addresses share the same
+    /// underlying `Arc<AlignedPage16K>` physical pages!
+    pub fn map_shared_alias(
+        &mut self,
+        src_base: u64,
+        dst_base: u64,
+        size: u64,
+        dst_prot: u32,
+    ) -> Result<(), String> {
+        let src_base = align_down_16k(src_base);
+        let dst_base = align_down_16k(dst_base);
+        let size = align_up_16k(size.max(GUEST_PAGE_SIZE));
+        let count = size >> GUEST_PAGE_SHIFT;
+        for i in 0..count {
+            let src_vpn = (src_base >> GUEST_PAGE_SHIFT) + i;
+            let dst_vpn = (dst_base >> GUEST_PAGE_SHIFT) + i;
+            let Some(src_entry) = self.pages.get(&src_vpn).cloned() else {
+                return Err(format!("map_shared_alias: source page {src_vpn:#x} not mapped"));
+            };
+            let aliased = PageEntry {
+                prot: dst_prot,
+                max_prot: src_entry.max_prot | dst_prot,
+                cow: false,
+                backing: src_entry.backing,
+            };
+            let fast_ptr = aliased.fast_rw_ptr();
+            self.pages.insert(dst_vpn, aliased);
+            self.update_page_table_entry(dst_vpn, fast_ptr);
+        }
+        self.pending_icache_invalidations.push((dst_base, size));
+        Ok(())
+    }
+
+    /// Unmap `[base, base + size)` at 16 KiB page granularity.
+    pub fn unmap(&mut self, base: u64, size: u64) {
+        if size == 0 {
+            return;
+        }
+        let start = align_down_16k(base);
+        let end = align_up_16k(base.saturating_add(size));
+        let start_vpn = start >> GUEST_PAGE_SHIFT;
+        let end_vpn = end >> GUEST_PAGE_SHIFT;
+        for vpn in start_vpn..end_vpn {
+            self.pages.remove(&vpn);
+            self.update_page_table_entry(vpn, std::ptr::null_mut());
+        }
+        self.pending_icache_invalidations.push((start, end - start));
+    }
+
+    /// Update page permissions for `[base, base + size)` at 16 KiB granularity.
+    pub fn protect(&mut self, base: u64, size: u64, new_prot: u32) -> Result<(), String> {
+        if size == 0 {
+            return Ok(());
+        }
+        let start = align_down_16k(base);
+        let end = align_up_16k(base.saturating_add(size));
+        let start_vpn = start >> GUEST_PAGE_SHIFT;
+        let end_vpn = end >> GUEST_PAGE_SHIFT;
+        for vpn in start_vpn..end_vpn {
+            if let Some(entry) = self.pages.get_mut(&vpn) {
+                entry.prot = new_prot;
+                let fast_ptr = entry.fast_rw_ptr();
+                self.update_page_table_entry(vpn, fast_ptr);
+            }
+        }
+        self.pending_icache_invalidations.push((start, end - start));
+        Ok(())
+    }
+
+    /// Split a COW page into a private mutable 16 KiB `Anon` page and expose it in `page_table`.
+    fn split_cow_page(&mut self, vpn: u64) -> Option<*mut u8> {
+        let entry = self.pages.get_mut(&vpn)?;
+        if (entry.prot & PROT_WRITE) == 0 {
+            return None;
+        }
+        let new_page = match &entry.backing {
+            PageBacking::Anon(p) => AlignedPage16K::from_slice(p.as_slice()),
+            PageBacking::FileView {
+                file,
+                file_offset,
+                valid_len,
+            } => {
+                let slice = &file.as_slice()[*file_offset..*file_offset + *valid_len];
+                AlignedPage16K::from_slice(slice)
+            }
+        };
+        let ptr = new_page.as_mut_ptr();
+        entry.backing = PageBacking::Anon(new_page);
+        entry.cow = false;
+        let fast_ptr = entry.fast_rw_ptr();
+        self.update_page_table_entry(vpn, fast_ptr);
+        Some(ptr)
+    }
+
+    /// Fetch a 32-bit instruction word (requires `PROT_EXEC`).
+    #[inline]
+    pub fn fetch_code_u32(&self, vaddr: u64) -> Option<u32> {
+        if (vaddr & 3) != 0 {
+            return None;
+        }
+        let vpn = vaddr >> GUEST_PAGE_SHIFT;
+        let off = (vaddr & GUEST_PAGE_MASK) as usize;
+        let entry = self.pages.get(&vpn)?;
+        if (entry.prot & PROT_EXEC) == 0 {
+            return None;
+        }
+        let (ptr, valid_len) = entry.read_ptr()?;
+        if off + 4 <= valid_len {
+            let mut bytes = [0u8; 4];
+            unsafe {
+                std::ptr::copy_nonoverlapping(ptr.add(off), bytes.as_mut_ptr(), 4);
+            }
+            Some(u32::from_le_bytes(bytes))
+        } else {
+            Some(0)
+        }
+    }
+
+    /// Guest-permission-checked read (used by Dynarmic slow-path callbacks).
+    pub fn guest_read_bytes(&mut self, vaddr: u64, dst: &mut [u8]) -> bool {
+        let mut cur = vaddr;
+        let mut pos = 0usize;
+        while pos < dst.len() {
+            let vpn = cur >> GUEST_PAGE_SHIFT;
+            let off = (cur & GUEST_PAGE_MASK) as usize;
+            let step = (GUEST_PAGE_SIZE as usize - off).min(dst.len() - pos);
+            let Some(entry) = self.pages.get(&vpn) else {
+                self.last_fault = Some(VmFault {
+                    addr: cur,
+                    is_write: false,
+                    is_exec: false,
+                });
+                return false;
+            };
+            if (entry.prot & PROT_READ) == 0 {
+                self.last_fault = Some(VmFault {
+                    addr: cur,
+                    is_write: false,
+                    is_exec: false,
+                });
+                return false;
+            }
+            if let Some((ptr, valid_len)) = entry.read_ptr() {
+                if off < valid_len {
+                    let avail = (valid_len - off).min(step);
+                    unsafe {
+                        std::ptr::copy_nonoverlapping(ptr.add(off), dst.as_mut_ptr().add(pos), avail);
+                    }
+                    if avail < step {
+                        dst[pos + avail..pos + step].fill(0);
+                    }
+                } else {
+                    dst[pos..pos + step].fill(0);
+                }
+            } else {
+                dst[pos..pos + step].fill(0);
+            }
+            cur += step as u64;
+            pos += step;
+        }
+        true
+    }
+
+    /// Guest-permission-checked write (handles COW splitting; faults on RO or unmapped pages).
+    pub fn guest_write_bytes(&mut self, vaddr: u64, src: &[u8]) -> bool {
+        let mut cur = vaddr;
+        let mut pos = 0usize;
+        while pos < src.len() {
+            let vpn = cur >> GUEST_PAGE_SHIFT;
+            let off = (cur & GUEST_PAGE_MASK) as usize;
+            let step = (GUEST_PAGE_SIZE as usize - off).min(src.len() - pos);
+
+            let needs_cow = match self.pages.get(&vpn) {
+                None => {
+                    self.last_fault = Some(VmFault {
+                        addr: cur,
+                        is_write: true,
+                        is_exec: false,
+                    });
+                    return false;
+                }
+                Some(e) if (e.prot & PROT_WRITE) == 0 => {
+                    self.last_fault = Some(VmFault {
+                        addr: cur,
+                        is_write: true,
+                        is_exec: false,
+                    });
+                    return false;
+                }
+                Some(e) => e.cow || matches!(e.backing, PageBacking::FileView { .. }),
+            };
+
+            if needs_cow {
+                if self.split_cow_page(vpn).is_none() {
+                    self.last_fault = Some(VmFault {
+                        addr: cur,
+                        is_write: true,
+                        is_exec: false,
+                    });
+                    return false;
+                }
+            }
+
+            if let Some(PageEntry {
+                backing: PageBacking::Anon(p),
+                ..
+            }) = self.pages.get(&vpn)
+            {
+                unsafe {
+                    std::ptr::copy_nonoverlapping(
+                        src.as_ptr().add(pos),
+                        p.as_mut_ptr().add(off),
+                        step,
+                    );
+                }
+            }
+            cur += step as u64;
+            pos += step;
+        }
+        true
+    }
+
+    /// Kernel/loader read (ignores guest permission fault tracking).
+    pub fn read_bytes(&self, vaddr: u64, dst: &mut [u8]) -> bool {
+        let mut cur = vaddr;
+        let mut pos = 0usize;
+        while pos < dst.len() {
+            let vpn = cur >> GUEST_PAGE_SHIFT;
+            let off = (cur & GUEST_PAGE_MASK) as usize;
+            let step = (GUEST_PAGE_SIZE as usize - off).min(dst.len() - pos);
+            let Some(entry) = self.pages.get(&vpn) else {
+                return false;
+            };
+            if let Some((ptr, valid_len)) = entry.read_ptr() {
+                if off < valid_len {
+                    let avail = (valid_len - off).min(step);
+                    unsafe {
+                        std::ptr::copy_nonoverlapping(ptr.add(off), dst.as_mut_ptr().add(pos), avail);
+                    }
+                    if avail < step {
+                        dst[pos + avail..pos + step].fill(0);
+                    }
+                } else {
+                    dst[pos..pos + step].fill(0);
+                }
+            } else {
+                dst[pos..pos + step].fill(0);
+            }
+            cur += step as u64;
+            pos += step;
+        }
+        true
+    }
+
+    /// Kernel/loader write bypassing guest `PROT_WRITE` (used to update Commpage RW counters
+    /// or load Mach-O segments into read-only pages). Splits `FileView` pages if needed.
+    pub fn write_bytes_force(&mut self, vaddr: u64, src: &[u8]) -> bool {
+        let mut cur = vaddr;
+        let mut pos = 0usize;
+        while pos < src.len() {
+            let vpn = cur >> GUEST_PAGE_SHIFT;
+            let off = (cur & GUEST_PAGE_MASK) as usize;
+            let step = (GUEST_PAGE_SIZE as usize - off).min(src.len() - pos);
+            let is_file = match self.pages.get(&vpn) {
+                None => return false,
+                Some(e) => matches!(e.backing, PageBacking::FileView { .. }),
+            };
+            if is_file {
+                let entry = self.pages.get_mut(&vpn).unwrap();
+                let new_page = match &entry.backing {
+                    PageBacking::FileView {
+                        file,
+                        file_offset,
+                        valid_len,
+                    } => AlignedPage16K::from_slice(&file.as_slice()[*file_offset..*file_offset + *valid_len]),
+                    PageBacking::Anon(_) => unreachable!(),
+                };
+                entry.backing = PageBacking::Anon(new_page);
+                let fast_ptr = entry.fast_rw_ptr();
+                self.update_page_table_entry(vpn, fast_ptr);
+            }
+            if let Some(PageEntry {
+                backing: PageBacking::Anon(p),
+                ..
+            }) = self.pages.get(&vpn)
+            {
+                unsafe {
+                    std::ptr::copy_nonoverlapping(
+                        src.as_ptr().add(pos),
+                        p.as_mut_ptr().add(off),
+                        step,
+                    );
+                }
+            }
+            cur += step as u64;
+            pos += step;
+        }
+        true
+    }
+
+    pub fn read_u32(&self, vaddr: u64) -> Option<u32> {
+        let mut b = [0u8; 4];
+        self.read_bytes(vaddr, &mut b).then(|| u32::from_le_bytes(b))
+    }
+
+    pub fn read_u64(&self, vaddr: u64) -> Option<u64> {
+        let mut b = [0u8; 8];
+        self.read_bytes(vaddr, &mut b).then(|| u64::from_le_bytes(b))
+    }
+
+    pub fn write_u32(&mut self, vaddr: u64, val: u32) -> bool {
+        self.guest_write_bytes(vaddr, &val.to_le_bytes())
+    }
+
+    pub fn write_u64(&mut self, vaddr: u64, val: u64) -> bool {
+        self.guest_write_bytes(vaddr, &val.to_le_bytes())
+    }
+
+    pub fn read_cstring(&self, vaddr: u64, max_len: usize) -> Option<String> {
+        let mut out = Vec::new();
+        for i in 0..max_len {
+            let mut b = [0u8; 1];
+            if !self.read_bytes(vaddr + i as u64, &mut b) {
+                return None;
+            }
+            if b[0] == 0 {
+                return Some(String::from_utf8_lossy(&out).into_owned());
+            }
+            out.push(b[0]);
+        }
+        Some(String::from_utf8_lossy(&out).into_owned())
+    }
+
+    /// Query protection & region bounds for a guest address (for `mach_vm_region`).
+    pub fn query_region(&self, addr: u64) -> Option<(u64, u64, u32, u32)> {
+        let vpn = addr >> GUEST_PAGE_SHIFT;
+        if let Some(entry) = self.pages.get(&vpn) {
+            let prot = entry.prot;
+            let max_prot = entry.max_prot;
+            let mut start_vpn = vpn;
+            while start_vpn > 0
+                && self
+                    .pages
+                    .get(&(start_vpn - 1))
+                    .is_some_and(|e| e.prot == prot && e.max_prot == max_prot)
+            {
+                start_vpn -= 1;
+            }
+            let mut end_vpn = vpn + 1;
+            while self
+                .pages
+                .get(&end_vpn)
+                .is_some_and(|e| e.prot == prot && e.max_prot == max_prot)
+            {
+                end_vpn += 1;
+            }
+            return Some((
+                start_vpn << GUEST_PAGE_SHIFT,
+                (end_vpn - start_vpn) << GUEST_PAGE_SHIFT,
+                prot,
+                max_prot,
+            ));
+        }
+        // Find next mapped region above `addr`
+        let next_base = self.regions.range(addr..).next().map(|(&b, _)| b)?;
+        let (size, prot, max_prot) = self.regions[&next_base];
+        Some((next_base, size, prot, max_prot))
+    }
+}

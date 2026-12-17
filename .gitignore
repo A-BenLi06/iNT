@@ -1,6 +1,7 @@
 /target/
 /firmware/
 /runtime-out/
+/vendor/
 *.ipsw
 *.dmg
 *.aea

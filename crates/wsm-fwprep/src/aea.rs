@@ -1,5 +1,5 @@
-use std::collections::BTreeMap;
-use std::io::{Read, Write};
+use std::collections::{BTreeMap, VecDeque};
+use std::io::{Read, Seek, SeekFrom, Write};
 
 use aes::Aes256;
 use aes_gcm::aead::{Aead, KeyInit as AeadKeyInit, Payload};
@@ -11,10 +11,12 @@ use hkdf::Hkdf;
 use hmac::{Hmac, Mac};
 use p256::ecdh::diffie_hellman;
 use p256::elliptic_curve::sec1::ToEncodedPoint;
+use p256::pkcs8::DecodePrivateKey;
 use p256::{PublicKey, SecretKey};
 use sha2::{Digest, Sha256};
 
 use crate::codec::lzfse::{decompress_lzfse, decompress_lzvn};
+use crate::dmg::BlockReader;
 use crate::error::{FwprepError, Result};
 
 type HmacSha256 = Hmac<Sha256>;
@@ -33,7 +35,7 @@ pub const AEA_COMP_LZ4: u8 = b'4';
 pub const AEA_COMP_LZFSE: u8 = b'e';
 pub const AEA_COMP_LZMA: u8 = b'x';
 pub const AEA_COMP_ZLIB: u8 = b'z';
-pub const AEA_COMP_LZVN: u8 = b'n';
+pub const AEA_COMP_LZVN: u8 = b'f';
 
 #[derive(Debug, Clone)]
 pub struct AeaPrologue {
@@ -62,6 +64,28 @@ pub enum AeaKeySource {
     SymmetricKey([u8; 32]),
     /// Raw P-256 private scalar (32 bytes) for HPKE unwrapping of `com.apple.wkms.fcs-response`.
     FcsPrivateKey([u8; 32]),
+}
+
+/// Parse a PKCS#8 PEM P-256 private key (as returned by Apple `com.apple.wkms.fcs-key-url`)
+/// into a 32-byte raw private scalar.
+pub fn parse_fcs_pem_private_key(pem: &str) -> Result<[u8; 32]> {
+    let trimmed = pem.trim();
+    // Some Apple WKMS endpoints return raw base64 DER or PEM; support both.
+    let sk = if trimmed.contains("-----BEGIN") {
+        SecretKey::from_pkcs8_pem(trimmed)
+            .map_err(|e| FwprepError::invalid("aea-fcs", format!("invalid PKCS#8 PEM key: {e}")))?
+    } else {
+        let der = base64::engine::general_purpose::STANDARD
+            .decode(trimmed)
+            .map_err(|e| FwprepError::invalid("aea-fcs", format!("invalid base64 FCS key: {e}")))?;
+        SecretKey::from_pkcs8_der(&der)
+            .or_else(|_| SecretKey::from_sec1_der(&der))
+            .map_err(|e| FwprepError::invalid("aea-fcs", format!("invalid DER FCS key: {e}")))?
+    };
+    let bytes = sk.to_bytes();
+    let mut out = [0u8; 32];
+    out.copy_from_slice(&bytes);
+    Ok(out)
 }
 
 /// Parse hex or base64 encoded 32-byte key from CLI.
@@ -284,16 +308,32 @@ fn hkdf_derive(prk_ikm: &[u8], salt: &[u8], info: &[u8], out_len: usize) -> Resu
     Ok(out)
 }
 
-fn compute_hmac(key: &[u8], parts: &[&[u8]]) -> Result<[u8; 32]> {
+fn compute_aea_hmac(key: &[u8], salt_parts: &[&[u8]], payload: &[u8]) -> Result<[u8; 32]> {
     let mut mac = <HmacSha256 as Mac>::new_from_slice(key)
         .map_err(|_| FwprepError::invalid("aea", "invalid HMAC key"))?;
-    for part in parts {
+    let mut salt_len: u64 = 0;
+    for part in salt_parts {
         mac.update(part);
+        salt_len += part.len() as u64;
     }
+    mac.update(payload);
+    mac.update(&salt_len.to_le_bytes());
     let res = mac.finalize().into_bytes();
     let mut out = [0u8; 32];
     out.copy_from_slice(&res);
     Ok(out)
+}
+
+fn segment_checksum_size(checksum_algorithm: u8) -> Result<usize> {
+    match checksum_algorithm {
+        0 => Ok(0),
+        1 => Ok(8),
+        2 => Ok(32),
+        other => Err(FwprepError::unsupported(
+            "aea",
+            format!("unsupported AEA checksum algorithm {other}"),
+        )),
+    }
 }
 
 fn derive_root_keys(main_key: &[u8; 32]) -> Result<([u8; 32], [u8; 32], [u8; 16])> {
@@ -308,8 +348,8 @@ fn derive_root_keys(main_key: &[u8; 32]) -> Result<([u8; 32], [u8; 32], [u8; 16]
 }
 
 fn derive_cluster_key(main_key: &[u8; 32], cluster_index: u32) -> Result<[u8; 32]> {
-    let mut info = Vec::with_capacity(11);
-    info.extend_from_slice(b"AEA_CK_");
+    let mut info = Vec::with_capacity(10);
+    info.extend_from_slice(b"AEA_CK");
     info.extend_from_slice(&cluster_index.to_le_bytes());
     let okm = hkdf_derive(main_key, b"", &info, 32)?;
     let mut out = [0u8; 32];
@@ -332,8 +372,8 @@ fn derive_segment_keys(
     cluster_key: &[u8; 32],
     segment_index: u32,
 ) -> Result<([u8; 32], [u8; 32], [u8; 16])> {
-    let mut info = Vec::with_capacity(12);
-    info.extend_from_slice(b"AEA_SK_");
+    let mut info = Vec::with_capacity(10);
+    info.extend_from_slice(b"AEA_SK");
     info.extend_from_slice(&segment_index.to_le_bytes());
     let okm = hkdf_derive(cluster_key, b"", &info, 80)?;
     let mut hmac_key = [0u8; 32];
@@ -381,9 +421,10 @@ pub fn decrypt_aea_to_writer<W: Write>(
     pos += 112;
 
     let (root_hmac_key, root_enc_key, root_iv) = derive_root_keys(&main_key)?;
-    let root_hmac_actual = compute_hmac(
+    let root_hmac_actual = compute_aea_hmac(
         &root_hmac_key,
-        &[root_enc, cluster0_hmac_expected, &prologue.auth_data],
+        &[cluster0_hmac_expected, &prologue.auth_data],
+        root_enc,
     )?;
     if root_hmac_actual.as_slice() != root_hmac_expected {
         return Err(FwprepError::integrity(
@@ -412,6 +453,9 @@ pub fn decrypt_aea_to_writer<W: Write>(
         ));
     }
 
+    let checksum_size = segment_checksum_size(root.checksum_algorithm)?;
+    let seg_hdr_stride = 8 + checksum_size;
+
     let mut expected_cluster_hmac = [0u8; 32];
     expected_cluster_hmac.copy_from_slice(cluster0_hmac_expected);
 
@@ -420,22 +464,24 @@ pub fn decrypt_aea_to_writer<W: Write>(
 
     while total_written < root.raw_size {
         let spc = root.segments_per_cluster as usize;
-        let seg_headers_len = spc * 16; // each segment header: raw_size(u32), comp_size(u32), checksum_placeholder(u64)
-        let seg_hmacs_len = spc * 32;
+        let seg_headers_len = spc * seg_hdr_stride;
         let next_cluster_hmac_len = 32;
-        let cluster_hdr_total = seg_headers_len + seg_hmacs_len + next_cluster_hmac_len;
+        let seg_hmacs_len = spc * 32;
+        let macs_len = next_cluster_hmac_len + seg_hmacs_len;
+        let cluster_hdr_total = seg_headers_len + macs_len;
         if pos + cluster_hdr_total > aea_bytes.len() {
             return Err(FwprepError::invalid(
                 "aea",
                 format!("truncated cluster {cluster_idx} header"),
             ));
         }
-        let cluster_hdr_enc = &aea_bytes[pos..pos + cluster_hdr_total];
+        let enc_headers = &aea_bytes[pos..pos + seg_headers_len];
+        let macs = &aea_bytes[pos + seg_headers_len..pos + cluster_hdr_total];
         pos += cluster_hdr_total;
 
         let cluster_key = derive_cluster_key(&main_key, cluster_idx)?;
         let (ch_hmac_key, ch_enc_key, ch_iv) = derive_cluster_header_keys(&cluster_key)?;
-        let actual_ch_hmac = compute_hmac(&ch_hmac_key, &[cluster_hdr_enc])?;
+        let actual_ch_hmac = compute_aea_hmac(&ch_hmac_key, &[macs], enc_headers)?;
         if actual_ch_hmac != expected_cluster_hmac {
             return Err(FwprepError::integrity(
                 "aea",
@@ -443,18 +489,17 @@ pub fn decrypt_aea_to_writer<W: Write>(
             ));
         }
 
-        let mut ch_plain = cluster_hdr_enc.to_vec();
+        let mut ch_plain = enc_headers.to_vec();
         let mut ch_cipher = Aes256Ctr::new(&ch_enc_key.into(), &ch_iv.into());
         ch_cipher.apply_keystream(&mut ch_plain);
 
-        let next_hmac_off = seg_headers_len + seg_hmacs_len;
-        expected_cluster_hmac.copy_from_slice(&ch_plain[next_hmac_off..next_hmac_off + 32]);
+        expected_cluster_hmac.copy_from_slice(&macs[0..32]);
 
         for seg_idx in 0..spc {
             if total_written >= root.raw_size {
                 break;
             }
-            let sh_off = seg_idx * 16;
+            let sh_off = seg_idx * seg_hdr_stride;
             let seg_raw_size =
                 u32::from_le_bytes(ch_plain[sh_off..sh_off + 4].try_into().unwrap()) as usize;
             let seg_comp_size =
@@ -462,8 +507,8 @@ pub fn decrypt_aea_to_writer<W: Write>(
             if seg_raw_size == 0 && seg_comp_size == 0 {
                 break;
             }
-            let seg_hmac_off = seg_headers_len + seg_idx * 32;
-            let seg_hmac_expected = &ch_plain[seg_hmac_off..seg_hmac_off + 32];
+            let seg_hmac_off = 32 + seg_idx * 32;
+            let seg_hmac_expected = &macs[seg_hmac_off..seg_hmac_off + 32];
 
             if pos + seg_comp_size > aea_bytes.len() {
                 return Err(FwprepError::invalid(
@@ -475,7 +520,7 @@ pub fn decrypt_aea_to_writer<W: Write>(
             pos += seg_comp_size;
 
             let (s_hmac_key, s_enc_key, s_iv) = derive_segment_keys(&cluster_key, seg_idx as u32)?;
-            let actual_seg_hmac = compute_hmac(&s_hmac_key, &[seg_enc])?;
+            let actual_seg_hmac = compute_aea_hmac(&s_hmac_key, &[], seg_enc)?;
             if actual_seg_hmac.as_slice() != seg_hmac_expected {
                 return Err(FwprepError::integrity(
                     "aea",
@@ -487,9 +532,7 @@ pub fn decrypt_aea_to_writer<W: Write>(
             let mut seg_cipher = Aes256Ctr::new(&s_enc_key.into(), &s_iv.into());
             seg_cipher.apply_keystream(&mut seg_plain);
 
-            let decompressed = if seg_comp_size == seg_raw_size
-                && root.compression_algorithm == AEA_COMP_NONE
-            {
+            let decompressed = if seg_comp_size == seg_raw_size {
                 seg_plain
             } else {
                 decompress_segment(root.compression_algorithm, &seg_plain, seg_raw_size)?
@@ -618,7 +661,8 @@ pub fn encrypt_aea_profile1(
         let cluster_key = derive_cluster_key(&main_key, c_idx as u32)?;
         let (ch_hmac_key, ch_enc_key, ch_iv) = derive_cluster_header_keys(&cluster_key)?;
 
-        let mut seg_headers = vec![0u8; segments_per_cluster * 16];
+        let seg_hdr_stride = 8usize; // checksum_algorithm = 0 (0-byte checksum)
+        let mut seg_headers = vec![0u8; segments_per_cluster * seg_hdr_stride];
         let mut seg_hmacs = vec![0u8; segments_per_cluster * 32];
         let mut seg_ciphertexts = Vec::new();
 
@@ -647,9 +691,9 @@ pub fn encrypt_aea_profile1(
             let mut enc_seg = comp_seg;
             let mut seg_cipher = Aes256Ctr::new(&s_enc_key.into(), &s_iv.into());
             seg_cipher.apply_keystream(&mut enc_seg);
-            let seg_hmac = compute_hmac(&s_hmac_key, &[&enc_seg])?;
+            let seg_hmac = compute_aea_hmac(&s_hmac_key, &[], &enc_seg)?;
 
-            let sh_off = s_idx * 16;
+            let sh_off = s_idx * seg_hdr_stride;
             seg_headers[sh_off..sh_off + 4].copy_from_slice(&(raw_seg.len() as u32).to_le_bytes());
             seg_headers[sh_off + 4..sh_off + 8]
                 .copy_from_slice(&(enc_seg.len() as u32).to_le_bytes());
@@ -657,21 +701,20 @@ pub fn encrypt_aea_profile1(
             seg_ciphertexts.extend_from_slice(&enc_seg);
         }
 
-        let mut ch_plain =
-            Vec::with_capacity(seg_headers.len() + seg_hmacs.len() + 32);
-        ch_plain.extend_from_slice(&seg_headers);
-        ch_plain.extend_from_slice(&seg_hmacs);
-        ch_plain.extend_from_slice(&next_cluster_hmac);
-
-        let mut ch_enc = ch_plain;
+        let mut enc_headers = seg_headers;
         let mut ch_cipher = Aes256Ctr::new(&ch_enc_key.into(), &ch_iv.into());
-        ch_cipher.apply_keystream(&mut ch_enc);
+        ch_cipher.apply_keystream(&mut enc_headers);
 
-        let ch_hmac = compute_hmac(&ch_hmac_key, &[&ch_enc])?;
+        let mut macs = Vec::with_capacity(32 + seg_hmacs.len());
+        macs.extend_from_slice(&next_cluster_hmac);
+        macs.extend_from_slice(&seg_hmacs);
+
+        let ch_hmac = compute_aea_hmac(&ch_hmac_key, &[&macs], &enc_headers)?;
         next_cluster_hmac = ch_hmac;
 
-        let mut blob = Vec::with_capacity(ch_enc.len() + seg_ciphertexts.len());
-        blob.extend_from_slice(&ch_enc);
+        let mut blob = Vec::with_capacity(enc_headers.len() + macs.len() + seg_ciphertexts.len());
+        blob.extend_from_slice(&enc_headers);
+        blob.extend_from_slice(&macs);
         blob.extend_from_slice(&seg_ciphertexts);
         cluster_blobs[c_idx] = blob;
     }
@@ -689,7 +732,7 @@ pub fn encrypt_aea_profile1(
     let mut root_enc = root_plain.to_vec();
     let mut root_cipher = Aes256Ctr::new(&root_enc_key.into(), &root_iv.into());
     root_cipher.apply_keystream(&mut root_enc);
-    let root_hmac = compute_hmac(&root_hmac_key, &[&root_enc, &cluster0_hmac, &auth_data])?;
+    let root_hmac = compute_aea_hmac(&root_hmac_key, &[&cluster0_hmac, &auth_data], &root_enc)?;
 
     let mut out = Vec::new();
     out.extend_from_slice(AEA_MAGIC);
@@ -705,4 +748,376 @@ pub fn encrypt_aea_profile1(
     }
 
     Ok(out)
+}
+
+/// Parse an AEA1 prologue directly from a `Read + Seek` stream at `base_offset`
+/// without reading the entire multi-GiB container into memory.
+pub fn parse_aea_prologue_from_reader<R: Read + Seek>(
+    reader: &mut R,
+    base_offset: u64,
+) -> Result<AeaPrologue> {
+    reader.seek(SeekFrom::Start(base_offset))?;
+    let mut head = [0u8; 12];
+    reader.read_exact(&mut head)?;
+    if &head[0..4] != AEA_MAGIC {
+        return Err(FwprepError::invalid("aea", "missing AEA1 magic"));
+    }
+    let profile_and_scrypt = u32::from_le_bytes(head[4..8].try_into().unwrap());
+    let profile_id = profile_and_scrypt & 0x00FF_FFFF;
+    let scrypt_strength = (profile_and_scrypt >> 24) as u8;
+    let auth_data_len = u32::from_le_bytes(head[8..12].try_into().unwrap());
+
+    let mut auth_data = vec![0u8; auth_data_len as usize];
+    reader.read_exact(&mut auth_data)?;
+    let auth_kv = parse_auth_data_kv(&auth_data);
+
+    Ok(AeaPrologue {
+        profile_id,
+        scrypt_strength,
+        auth_data_len,
+        auth_data,
+        auth_kv,
+        header_end_offset: 12 + auth_data_len as usize,
+    })
+}
+
+#[derive(Debug, Clone)]
+struct IndexedSegment {
+    raw_offset: u64,
+    raw_size: u32,
+    file_offset: u64,
+    comp_size: u32,
+    cluster_idx: u32,
+    seg_idx: u32,
+    hmac: [u8; 32],
+}
+
+/// Streaming random-access AEA1 Profile 1 reader with LRU segment cache.
+///
+/// Works directly over a `(base_offset, range_len)` slice of a `Read + Seek` stream
+/// (such as a ZIP Stored `.dmg.aea` entry inside an IPSW), implementing both `BlockReader`
+/// and `Read + Seek` so `DmgReader::open` can mount a 10+ GiB encrypted DMG with O(1) RAM.
+pub struct AeaRandomReader<R: Read + Seek> {
+    reader: R,
+    pub prologue: AeaPrologue,
+    pub root: AeaRootHeader,
+    cluster_keys: Vec<[u8; 32]>,
+    segments: Vec<IndexedSegment>,
+    cache: VecDeque<(usize, Vec<u8>)>,
+    cache_capacity: usize,
+    cursor: u64,
+}
+
+impl<R: Read + Seek> AeaRandomReader<R> {
+    pub fn open(reader: R, key_source: &AeaKeySource) -> Result<Self> {
+        let mut r = reader;
+        let len = r.seek(SeekFrom::End(0))?;
+        Self::open_range(r, 0, len, key_source)
+    }
+
+    pub fn open_range(
+        mut reader: R,
+        base_offset: u64,
+        range_len: u64,
+        key_source: &AeaKeySource,
+    ) -> Result<Self> {
+        let range_end = base_offset
+            .checked_add(range_len)
+            .ok_or_else(|| FwprepError::invalid("aea", "range overflow"))?;
+        let prologue = parse_aea_prologue_from_reader(&mut reader, base_offset)?;
+        let sym_key = resolve_symmetric_key(&prologue, key_source)?;
+
+        let mut pos = base_offset + prologue.header_end_offset as u64;
+        if pos + 32 + 112 > range_end {
+            return Err(FwprepError::invalid("aea", "truncated salt or root header"));
+        }
+        reader.seek(SeekFrom::Start(pos))?;
+        let mut salt = [0u8; 32];
+        reader.read_exact(&mut salt)?;
+        let mut root_block = [0u8; 112];
+        reader.read_exact(&mut root_block)?;
+        pos += 32 + 112;
+
+        let mut amk_info = Vec::with_capacity(11);
+        amk_info.extend_from_slice(b"AEA_AMK");
+        amk_info.extend_from_slice(&prologue.profile_id.to_le_bytes());
+        let main_key_vec = hkdf_derive(&sym_key, &salt, &amk_info, 32)?;
+        let mut main_key = [0u8; 32];
+        main_key.copy_from_slice(&main_key_vec);
+
+        let root_hmac_expected = &root_block[0..32];
+        let root_enc = &root_block[32..80];
+        let cluster0_hmac_expected = &root_block[80..112];
+
+        let (root_hmac_key, root_enc_key, root_iv) = derive_root_keys(&main_key)?;
+        let root_hmac_actual = compute_aea_hmac(
+            &root_hmac_key,
+            &[cluster0_hmac_expected, &prologue.auth_data],
+            root_enc,
+        )?;
+        if root_hmac_actual.as_slice() != root_hmac_expected {
+            return Err(FwprepError::integrity(
+                "aea",
+                "Root Header HMAC-SHA256 verification failed (wrong key or corrupted container)",
+            ));
+        }
+
+        let mut root_plain = root_enc.to_vec();
+        let mut cipher = Aes256Ctr::new(&root_enc_key.into(), &root_iv.into());
+        cipher.apply_keystream(&mut root_plain);
+
+        let root = AeaRootHeader {
+            raw_size: u64::from_le_bytes(root_plain[0..8].try_into().unwrap()),
+            container_size: u64::from_le_bytes(root_plain[8..16].try_into().unwrap()),
+            segment_size: u32::from_le_bytes(root_plain[16..20].try_into().unwrap()),
+            segments_per_cluster: u32::from_le_bytes(root_plain[20..24].try_into().unwrap()),
+            compression_algorithm: root_plain[24],
+            checksum_algorithm: root_plain[25],
+        };
+
+        if root.segments_per_cluster == 0 || root.segment_size == 0 {
+            return Err(FwprepError::invalid(
+                "aea",
+                "invalid segment_size or segments_per_cluster == 0",
+            ));
+        }
+
+        let checksum_size = segment_checksum_size(root.checksum_algorithm)?;
+        let seg_hdr_stride = 8 + checksum_size;
+        let spc = root.segments_per_cluster as usize;
+        let seg_headers_len = spc * seg_hdr_stride;
+        let macs_len = 32 + spc * 32;
+        let cluster_hdr_total = seg_headers_len + macs_len;
+
+        let mut expected_cluster_hmac = [0u8; 32];
+        expected_cluster_hmac.copy_from_slice(cluster0_hmac_expected);
+
+        let mut cluster_keys = Vec::new();
+        let mut segments = Vec::new();
+        let mut raw_cursor = 0u64;
+        let mut cluster_idx = 0u32;
+        let mut hdr_buf = vec![0u8; cluster_hdr_total];
+
+        while raw_cursor < root.raw_size {
+            if pos + cluster_hdr_total as u64 > range_end {
+                return Err(FwprepError::invalid(
+                    "aea",
+                    format!("truncated cluster {cluster_idx} header"),
+                ));
+            }
+            reader.seek(SeekFrom::Start(pos))?;
+            reader.read_exact(&mut hdr_buf)?;
+            pos += cluster_hdr_total as u64;
+
+            let enc_headers = &hdr_buf[0..seg_headers_len];
+            let macs = &hdr_buf[seg_headers_len..cluster_hdr_total];
+
+            let cluster_key = derive_cluster_key(&main_key, cluster_idx)?;
+            let (ch_hmac_key, ch_enc_key, ch_iv) = derive_cluster_header_keys(&cluster_key)?;
+            let actual_ch_hmac = compute_aea_hmac(&ch_hmac_key, &[macs], enc_headers)?;
+            if actual_ch_hmac != expected_cluster_hmac {
+                return Err(FwprepError::integrity(
+                    "aea",
+                    format!("cluster {cluster_idx} header HMAC verification failed"),
+                ));
+            }
+
+            let mut ch_plain = enc_headers.to_vec();
+            let mut ch_cipher = Aes256Ctr::new(&ch_enc_key.into(), &ch_iv.into());
+            ch_cipher.apply_keystream(&mut ch_plain);
+
+            expected_cluster_hmac.copy_from_slice(&macs[0..32]);
+            cluster_keys.push(cluster_key);
+
+            for seg_idx in 0..spc {
+                if raw_cursor >= root.raw_size {
+                    break;
+                }
+                let sh_off = seg_idx * seg_hdr_stride;
+                let seg_raw_size =
+                    u32::from_le_bytes(ch_plain[sh_off..sh_off + 4].try_into().unwrap());
+                let seg_comp_size =
+                    u32::from_le_bytes(ch_plain[sh_off + 4..sh_off + 8].try_into().unwrap());
+                if seg_raw_size == 0 && seg_comp_size == 0 {
+                    break;
+                }
+                if pos + seg_comp_size as u64 > range_end {
+                    return Err(FwprepError::invalid(
+                        "aea",
+                        format!("truncated segment {cluster_idx}:{seg_idx}"),
+                    ));
+                }
+                let mut seg_hmac = [0u8; 32];
+                let seg_hmac_off = 32 + seg_idx * 32;
+                seg_hmac.copy_from_slice(&macs[seg_hmac_off..seg_hmac_off + 32]);
+
+                segments.push(IndexedSegment {
+                    raw_offset: raw_cursor,
+                    raw_size: seg_raw_size,
+                    file_offset: pos,
+                    comp_size: seg_comp_size,
+                    cluster_idx,
+                    seg_idx: seg_idx as u32,
+                    hmac: seg_hmac,
+                });
+                pos += seg_comp_size as u64;
+                raw_cursor += seg_raw_size as u64;
+            }
+
+            cluster_idx += 1;
+        }
+
+        Ok(Self {
+            reader,
+            prologue,
+            root,
+            cluster_keys,
+            segments,
+            cache: VecDeque::with_capacity(32),
+            cache_capacity: 32,
+            cursor: 0,
+        })
+    }
+
+    fn load_segment(&mut self, index: usize) -> Result<Vec<u8>> {
+        if let Some(pos) = self.cache.iter().position(|(i, _)| *i == index) {
+            let entry = self.cache.remove(pos).unwrap();
+            let data = entry.1.clone();
+            self.cache.push_front(entry);
+            return Ok(data);
+        }
+
+        let seg = self.segments[index].clone();
+        self.reader.seek(SeekFrom::Start(seg.file_offset))?;
+        let mut seg_enc = vec![0u8; seg.comp_size as usize];
+        self.reader.read_exact(&mut seg_enc)?;
+
+        let cluster_key = &self.cluster_keys[seg.cluster_idx as usize];
+        let (s_hmac_key, s_enc_key, s_iv) = derive_segment_keys(cluster_key, seg.seg_idx)?;
+        let actual_hmac = compute_aea_hmac(&s_hmac_key, &[], &seg_enc)?;
+        if actual_hmac != seg.hmac {
+            return Err(FwprepError::integrity(
+                "aea",
+                format!(
+                    "segment {}:{} HMAC verification failed",
+                    seg.cluster_idx, seg.seg_idx
+                ),
+            ));
+        }
+
+        let mut seg_plain = seg_enc;
+        let mut seg_cipher = Aes256Ctr::new(&s_enc_key.into(), &s_iv.into());
+        seg_cipher.apply_keystream(&mut seg_plain);
+
+        let decompressed = if seg.comp_size == seg.raw_size {
+            seg_plain
+        } else {
+            decompress_segment(
+                self.root.compression_algorithm,
+                &seg_plain,
+                seg.raw_size as usize,
+            )?
+        };
+
+        if decompressed.len() != seg.raw_size as usize {
+            return Err(FwprepError::invalid(
+                "aea",
+                format!(
+                    "segment {}:{} size mismatch: expected {}, got {}",
+                    seg.cluster_idx,
+                    seg.seg_idx,
+                    seg.raw_size,
+                    decompressed.len()
+                ),
+            ));
+        }
+
+        if self.cache.len() >= self.cache_capacity {
+            self.cache.pop_back();
+        }
+        self.cache.push_front((index, decompressed.clone()));
+        Ok(decompressed)
+    }
+}
+
+impl<R: Read + Seek> BlockReader for AeaRandomReader<R> {
+    fn total_len(&self) -> u64 {
+        self.root.raw_size
+    }
+
+    fn read_at(&mut self, offset: u64, buf: &mut [u8]) -> Result<()> {
+        if offset.saturating_add(buf.len() as u64) > self.root.raw_size {
+            return Err(FwprepError::invalid(
+                "aea",
+                format!(
+                    "read out of bounds: {offset}..{} > {}",
+                    offset + buf.len() as u64,
+                    self.root.raw_size
+                ),
+            ));
+        }
+        let mut remaining = buf.len();
+        let mut cur_off = offset;
+        let mut dst = 0usize;
+
+        while remaining > 0 {
+            let idx = self
+                .segments
+                .binary_search_by(|s| {
+                    if cur_off < s.raw_offset {
+                        std::cmp::Ordering::Greater
+                    } else if cur_off >= s.raw_offset + s.raw_size as u64 {
+                        std::cmp::Ordering::Less
+                    } else {
+                        std::cmp::Ordering::Equal
+                    }
+                })
+                .map_err(|_| FwprepError::invalid("aea", format!("unmapped offset {cur_off}")))?;
+
+            let seg_raw_offset = self.segments[idx].raw_offset;
+            let seg_raw_size = self.segments[idx].raw_size as u64;
+            let in_seg = (cur_off - seg_raw_offset) as usize;
+            let avail = (seg_raw_offset + seg_raw_size - cur_off) as usize;
+            let to_copy = remaining.min(avail);
+
+            let data = self.load_segment(idx)?;
+            buf[dst..dst + to_copy].copy_from_slice(&data[in_seg..in_seg + to_copy]);
+
+            cur_off += to_copy as u64;
+            dst += to_copy;
+            remaining -= to_copy;
+        }
+        Ok(())
+    }
+}
+
+impl<R: Read + Seek> Read for AeaRandomReader<R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if self.cursor >= self.root.raw_size || buf.is_empty() {
+            return Ok(0);
+        }
+        let avail = (self.root.raw_size - self.cursor).min(buf.len() as u64) as usize;
+        self.read_at(self.cursor, &mut buf[..avail])
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e.to_string()))?;
+        self.cursor += avail as u64;
+        Ok(avail)
+    }
+}
+
+impl<R: Read + Seek> Seek for AeaRandomReader<R> {
+    fn seek(&mut self, pos: SeekFrom) -> std::io::Result<u64> {
+        let next = match pos {
+            SeekFrom::Start(n) => n as i128,
+            SeekFrom::End(d) => self.root.raw_size as i128 + d as i128,
+            SeekFrom::Current(d) => self.cursor as i128 + d as i128,
+        };
+        if next < 0 {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "seek before start of AEA stream",
+            ));
+        }
+        self.cursor = next as u64;
+        Ok(self.cursor)
+    }
 }

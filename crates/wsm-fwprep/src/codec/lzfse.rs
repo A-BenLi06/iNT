@@ -705,19 +705,30 @@ impl<'a> FseInStream<'a> {
             accum_nbits: 0,
         };
         if nbits != 0 {
-            let nbytes = ((-nbits) + 7) / 8;
-            if nbytes < 0 || (nbytes as usize) > s.pos {
-                return Err(FwprepError::invalid("lzfse", "FSE stream init underflow"));
-            }
-            s.pos -= nbytes as usize;
+            // Apple LZFSE fse_in_init64:
+            // nbits is in [-7, 0]. Subtract 8 bytes from end (or fewer if buf < 8),
+            // load little-endian u64, and set accum_nbits = nbits + 64 (or nbytes*8 + nbits).
+            let nbytes = s.pos.min(8);
+            s.pos -= nbytes;
             let mut v = 0u64;
-            for i in 0..(nbytes as usize) {
+            for i in 0..nbytes {
                 v |= (s.buf[s.pos + i] as u64) << (i * 8);
             }
             s.accum = v;
-            s.accum_nbits = nbits + 64;
-            // For 64-bit reverse bitstream, actual available bits is nbytes*8 + nbits
-            s.accum_nbits = nbytes * 8 + nbits;
+            s.accum_nbits = (nbytes as i32) * 8 + nbits;
+        } else if s.pos >= 8 {
+            s.pos -= 8;
+            s.accum = u64::from_le_bytes(s.buf[s.pos..s.pos + 8].try_into().unwrap());
+            s.accum_nbits = 64;
+        } else {
+            let nbytes = s.pos;
+            s.pos = 0;
+            let mut v = 0u64;
+            for i in 0..nbytes {
+                v |= (s.buf[i] as u64) << (i * 8);
+            }
+            s.accum = v;
+            s.accum_nbits = (nbytes as i32) * 8;
         }
         Ok(s)
     }
@@ -803,9 +814,7 @@ fn decode_lzfse_block(
 
     // Decode LMD stream and reconstruct output
     let mut lmd_in = FseInStream::init(lmd_payload, h.lmd_bits)?;
-    let mut l_state = h.l_state as usize;
-    let mut m_state = h.m_state as usize;
-    let mut d_state = h.d_state as usize;
+    let (mut l_state, mut m_state, mut d_state) = (h.l_state as usize, h.m_state as usize, h.d_state as usize);
 
     let start_out = out.len();
     let mut lit_pos = 0usize;
@@ -847,8 +856,17 @@ fn decode_lzfse_block(
         }
     }
 
-    if lit_pos < literals.len() {
-        out.extend_from_slice(&literals[lit_pos..]);
+    // In Apple LZFSE, `n_raw_bytes` is the total output size of the block; trailing
+    // literals beyond the last LMD match (if any) are handled by the final match entry
+    // (or `m_val == 0`). Do NOT blindly append leftover literals past `n_raw_bytes`, as
+    // 4-way literal decoding can decode up to 3 padding bytes at the end of a group.
+    // Wait: if we still have fewer than n_raw_bytes, append remaining literals up to n_raw_bytes.
+    let decoded_now = out.len() - start_out;
+    if decoded_now < h.n_raw_bytes as usize && lit_pos < literals.len() {
+        let need = (h.n_raw_bytes as usize) - decoded_now;
+        let avail = literals.len() - lit_pos;
+        let take = need.min(avail);
+        out.extend_from_slice(&literals[lit_pos..lit_pos + take]);
     }
 
     let decoded = out.len() - start_out;

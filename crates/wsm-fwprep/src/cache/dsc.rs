@@ -22,12 +22,15 @@ pub struct DyldCacheHeader {
     pub images_count: u32,
     pub dyld_base_address: u64,
     pub uuid: [u8; 16],
+    pub shared_region_size: u64,
     pub mapping_with_slide_offset: u32,
     pub mapping_with_slide_count: u32,
     pub subcache_array_offset: u32,
     pub subcache_array_count: u32,
     pub images_text_offset: u64,
     pub images_text_count: u64,
+    pub dynamic_data_offset: u64,
+    pub dynamic_data_max_size: u64,
 }
 
 #[derive(Debug, Clone)]
@@ -129,6 +132,11 @@ pub fn parse_cache_header(buf: &[u8]) -> Result<DyldCacheHeader> {
 
     // Newer dyld_cache_header fields (checked against mapping_offset so older/shorter headers remain safe)
     let hdr_limit = (mapping_offset as usize).min(buf.len());
+    let shared_region_size = if hdr_limit >= 0xF0 {
+        read_u64(buf, 0xE8)
+    } else {
+        0
+    };
     let mapping_with_slide_offset = if hdr_limit >= 0x140 {
         read_u32(buf, 0x138)
     } else {
@@ -140,23 +148,41 @@ pub fn parse_cache_header(buf: &[u8]) -> Result<DyldCacheHeader> {
         0
     };
 
-    let subcache_array_offset = if hdr_limit >= 0x1C8 {
-        read_u32(buf, 0x1C0)
+    // Standard dyld_cache_header layout:
+    // - 0x188: subCacheArrayOffset (u32)
+    // - 0x18C: subCacheArrayCount (u32)
+    // - 0x1C0: imagesOffset (u32)
+    // - 0x1C4: imagesCount (u32)
+    // - 0x1F0: dynamicDataOffset (u64)
+    // - 0x1F8: dynamicDataMaxSize (u64)
+    let subcache_array_offset = if hdr_limit >= 0x190 {
+        read_u32(buf, 0x188)
     } else {
         0
     };
-    let subcache_array_count = if hdr_limit >= 0x1C8 {
-        read_u32(buf, 0x1C4)
+    let subcache_array_count = if hdr_limit >= 0x190 {
+        read_u32(buf, 0x18C)
     } else {
         0
     };
 
-    let (images_offset, images_count) = if images_count_old > 0 {
+    let (images_offset, images_count) = if hdr_limit >= 0x1C8 && read_u32(buf, 0x1C4) > 0 {
+        (read_u32(buf, 0x1C0), read_u32(buf, 0x1C4))
+    } else if images_count_old > 0 {
         (images_offset_old, images_count_old)
-    } else if hdr_limit >= 0x1D0 {
-        (read_u32(buf, 0x1C8), read_u32(buf, 0x1CC))
     } else {
         (0, 0)
+    };
+
+    let dynamic_data_offset = if hdr_limit >= 0x1F8 {
+        read_u64(buf, 0x1F0)
+    } else {
+        0
+    };
+    let dynamic_data_max_size = if hdr_limit >= 0x200 {
+        read_u64(buf, 0x1F8)
+    } else {
+        0
     };
 
     Ok(DyldCacheHeader {
@@ -167,12 +193,15 @@ pub fn parse_cache_header(buf: &[u8]) -> Result<DyldCacheHeader> {
         images_count,
         dyld_base_address,
         uuid,
+        shared_region_size,
         mapping_with_slide_offset,
         mapping_with_slide_count,
         subcache_array_offset,
         subcache_array_count,
         images_text_offset,
         images_text_count,
+        dynamic_data_offset,
+        dynamic_data_max_size,
     })
 }
 
@@ -496,19 +525,18 @@ fn apply_slide_v5(
             }
             let raw = u64::from_le_bytes(page_buf[cur..cur + 8].try_into().unwrap());
             let is_auth = ((raw >> 63) & 1) != 0;
-            // In Slide Info V5:
-            // - regular: runtimeOffset[33:0], high8[41:34], next[52:42], bind[62], auth[63]=0
+            // In Slide Info V5 (dyld_cache_slide_pointer5):
+            // - regular: runtimeOffset[33:0], high8[41:34], unused[51:42], next[62:52], auth[63]=0
             // - auth:    runtimeOffset[33:0], diversity[49:34], hasAddrDiv[50], keyIsData[51], next[62:52], auth[63]=1
             let runtime_offset = raw & ((1u64 << 34) - 1);
-            let (delta, target_vm) = if is_auth {
-                let next = ((raw >> 52) & 0x7FF) as usize;
-                (next, value_add.wrapping_add(runtime_offset))
+            let next = ((raw >> 52) & 0x7FF) as usize;
+            let target_vm = if is_auth {
+                value_add.wrapping_add(runtime_offset)
             } else {
                 let high8 = (raw >> 34) & 0xFF;
-                let next = ((raw >> 42) & 0x7FF) as usize;
-                let addr = value_add.wrapping_add(runtime_offset) | (high8 << 56);
-                (next, addr)
+                value_add.wrapping_add(runtime_offset) | (high8 << 56)
             };
+            let delta = next;
 
             page_buf[cur..cur + 8].copy_from_slice(&target_vm.to_le_bytes());
             count += 1;
@@ -555,6 +583,21 @@ impl OpenSubcache {
 pub fn prepare_shared_cache(
     main_cache_path: impl AsRef<Path>,
     out_dir: impl AsRef<Path>,
+) -> Result<CachePrepReport> {
+    prepare_shared_cache_with_options(main_cache_path, out_dir, true)
+}
+
+/// Prepare a `dyld_shared_cache_arm64e` (plus all its `.01`, `.02`, ... subcaches) with optional
+/// static PAC/TLS code rewriting.
+///
+/// When `rewrite_code` is `false` (default for Phase 2 `x86sim/dynarmic` execution, which natively
+/// executes arm64e PAuth and `TPIDR*_EL0`), only Slide-0 pointer rebasing is performed so all
+/// `__TEXT` sections—including `libcorecrypto.dylib` FIPS self-test hashes—remain untouched.
+/// Even when `rewrite_code` is `true`, `libcorecrypto.dylib` is always skipped.
+pub fn prepare_shared_cache_with_options(
+    main_cache_path: impl AsRef<Path>,
+    out_dir: impl AsRef<Path>,
+    rewrite_code: bool,
 ) -> Result<CachePrepReport> {
     let main_cache_path = main_cache_path.as_ref();
     let out_dir = out_dir.as_ref();
@@ -641,66 +684,72 @@ pub fn prepare_shared_cache(
         total_rebased_pointers += rebased;
     }
 
-    // Step 2: Locate Mach-O code sections across all images and rewrite arm64e PAC/TLS instructions
+    // Step 2: Locate Mach-O code sections across all images and optionally rewrite arm64e PAC/TLS instructions.
+    // Always skip libcorecrypto.dylib because its startup FIPS integrity check hashes its own __TEXT.
     let mut patches: Vec<InstructionPatch> = Vec::new();
     let mut rewrite_stats = RewriteStats::default();
 
-    for img in &images {
-        // Find which subcache contains the image's Mach-O header
-        let Some(owner_idx) = open_caches
-            .iter()
-            .position(|sc| sc.vm_to_file_offset(img.address).is_some())
-        else {
-            continue;
-        };
-        let hdr_file_off = open_caches[owner_idx]
-            .vm_to_file_offset(img.address)
-            .unwrap();
-
-        // Read enough of the Mach-O header + load commands (up to 64 KiB, clamped to file len)
-        let file_len = open_caches[owner_idx].file.metadata()?.len();
-        let read_len = (64 * 1024usize).min((file_len.saturating_sub(hdr_file_off)) as usize);
-        if read_len < 32 {
-            continue;
-        }
-        let mut hdr_buf = vec![0u8; read_len];
-        open_caches[owner_idx]
-            .file
-            .seek(SeekFrom::Start(hdr_file_off))?;
-        open_caches[owner_idx].file.read_exact(&mut hdr_buf)?;
-
-        let Ok(code_sections) = find_macho64_code_sections(&hdr_buf) else {
-            continue;
-        };
-
-        for sec in code_sections {
-            // Find which subcache maps sec.vm_addr (usually same subcache, may differ in split caches)
-            let Some(sec_owner_idx) = open_caches
+    if rewrite_code {
+        for img in &images {
+            if img.path.contains("libcorecrypto") {
+                continue;
+            }
+            // Find which subcache contains the image's Mach-O header
+            let Some(owner_idx) = open_caches
                 .iter()
-                .position(|sc| sc.vm_to_file_offset(sec.vm_addr).is_some())
+                .position(|sc| sc.vm_to_file_offset(img.address).is_some())
             else {
                 continue;
             };
-            let sec_file_off = open_caches[sec_owner_idx]
-                .vm_to_file_offset(sec.vm_addr)
+            let hdr_file_off = open_caches[owner_idx]
+                .vm_to_file_offset(img.address)
                 .unwrap();
-            let sec_file_len = open_caches[sec_owner_idx].file.metadata()?.len();
-            if sec_file_off + sec.size > sec_file_len {
+
+            // Read enough of the Mach-O header + load commands (up to 64 KiB, clamped to file len)
+            let file_len = open_caches[owner_idx].file.metadata()?.len();
+            let read_len = (64 * 1024usize).min((file_len.saturating_sub(hdr_file_off)) as usize);
+            if read_len < 32 {
                 continue;
             }
-            let mut sec_buf = vec![0u8; sec.size as usize];
-            open_caches[sec_owner_idx]
+            let mut hdr_buf = vec![0u8; read_len];
+            open_caches[owner_idx]
                 .file
-                .seek(SeekFrom::Start(sec_file_off))?;
-            open_caches[sec_owner_idx].file.read_exact(&mut sec_buf)?;
+                .seek(SeekFrom::Start(hdr_file_off))?;
+            open_caches[owner_idx].file.read_exact(&mut hdr_buf)?;
 
-            let before = patches.len();
-            rewrite_code_slice(&mut sec_buf, sec.vm_addr, &mut patches, &mut rewrite_stats);
-            if patches.len() > before {
+            let Ok(code_sections) = find_macho64_code_sections(&hdr_buf) else {
+                continue;
+            };
+
+            for sec in code_sections {
+                // Find which subcache maps sec.vm_addr (usually same subcache, may differ in split caches)
+                let Some(sec_owner_idx) = open_caches
+                    .iter()
+                    .position(|sc| sc.vm_to_file_offset(sec.vm_addr).is_some())
+                else {
+                    continue;
+                };
+                let sec_file_off = open_caches[sec_owner_idx]
+                    .vm_to_file_offset(sec.vm_addr)
+                    .unwrap();
+                let sec_file_len = open_caches[sec_owner_idx].file.metadata()?.len();
+                if sec_file_off + sec.size > sec_file_len {
+                    continue;
+                }
+                let mut sec_buf = vec![0u8; sec.size as usize];
                 open_caches[sec_owner_idx]
                     .file
                     .seek(SeekFrom::Start(sec_file_off))?;
-                open_caches[sec_owner_idx].file.write_all(&sec_buf)?;
+                open_caches[sec_owner_idx].file.read_exact(&mut sec_buf)?;
+
+                let before = patches.len();
+                rewrite_code_slice(&mut sec_buf, sec.vm_addr, &mut patches, &mut rewrite_stats);
+                if patches.len() > before {
+                    open_caches[sec_owner_idx]
+                        .file
+                        .seek(SeekFrom::Start(sec_file_off))?;
+                    open_caches[sec_owner_idx].file.write_all(&sec_buf)?;
+                }
             }
         }
     }

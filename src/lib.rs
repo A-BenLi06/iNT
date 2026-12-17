@@ -1,8 +1,17 @@
-//! WSM's first execution boundary. The code image is immutable, data is separate.
+//! WSM's execution boundary: Phase 0 Interpreter & Baseline JIT alongside Phase 2
+//! unified 16 KiB virtual memory, `x86sim/dynarmic` backend, and real Mach-O / `dyld` runtime.
 mod arm;
+pub mod commpage;
 mod darwin;
 #[cfg(all(windows, target_arch = "x86_64"))]
+pub mod dynarmic;
+#[cfg(all(windows, target_arch = "x86_64"))]
 mod jit;
+pub mod loader;
+#[cfg(all(windows, target_arch = "x86_64"))]
+pub mod runtime;
+pub mod vfs;
+pub mod vm;
 
 pub use darwin::Darwin;
 
@@ -54,6 +63,8 @@ pub enum Engine {
     Interpreter,
     #[cfg(all(windows, target_arch = "x86_64"))]
     Jit,
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    Dynarmic,
 }
 
 pub struct Machine {
@@ -96,6 +107,10 @@ impl Machine {
 
     /// Execute at most 'budget' guest instructions. None means the timeslice ended.
     pub fn run(&mut self, engine: Engine, mut budget: u64) -> Result<Option<i32>, String> {
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        if matches!(engine, Engine::Dynarmic) {
+            return self.run_with_dynarmic(budget);
+        }
         while budget != 0 {
             let pc = self.cpu.pc;
             let words = pc
@@ -134,12 +149,115 @@ impl Machine {
                         block.run(&mut self.cpu, &mut self.memory, &mut budget, words)?
                     }
                 }
+                #[cfg(all(windows, target_arch = "x86_64"))]
+                Engine::Dynarmic => unreachable!("handled by run_with_dynarmic"),
             };
             if let Some(imm) = svc
                 && let Some(exit) = self.kernel.svc(&mut self.cpu, &mut self.memory, imm)?
             {
                 return Ok(Some(exit));
             }
+        }
+        Ok(None)
+    }
+
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    fn run_with_dynarmic(&mut self, budget: u64) -> Result<Option<i32>, String> {
+        use crate::commpage::HostClock;
+        use crate::dynarmic::{DynarmicCpu, StepExit, ThreadContext};
+        use crate::vm::{PROT_EXEC, PROT_READ, PROT_WRITE, VmSpace, align_down_16k, align_up_16k};
+
+        let mut vm = VmSpace::new();
+        let clock = HostClock::new();
+
+        // Map code pages (RX)
+        let text_bytes: Vec<u8> = self.text.iter().flat_map(|w| w.to_le_bytes()).collect();
+        let text_page = align_down_16k(self.entry);
+        let text_off = (self.entry - text_page) as usize;
+        let text_map_size = align_up_16k(text_off as u64 + text_bytes.len() as u64);
+        vm.map_anon_fixed(
+            text_page,
+            text_map_size,
+            PROT_READ | PROT_WRITE,
+            PROT_READ | PROT_WRITE | PROT_EXEC,
+        )?;
+        vm.write_bytes_force(self.entry, &text_bytes);
+        vm.protect(text_page, text_map_size, PROT_READ | PROT_EXEC)?;
+
+        // Map data pages (RW) when memory is above __PAGEZERO (or mirror at GUEST_VA_MIN offset)
+        let data_relocated = !self.memory.data.is_empty() && self.memory.base < vm::GUEST_VA_MIN;
+        let data_base = self.memory.base;
+        if !self.memory.data.is_empty() && !data_relocated {
+            let dp = align_down_16k(data_base);
+            let doff = (data_base - dp) as usize;
+            let dsize = align_up_16k(doff as u64 + self.memory.data.len() as u64);
+            vm.map_anon_fixed(dp, dsize, PROT_READ | PROT_WRITE, PROT_READ | PROT_WRITE)?;
+            vm.write_bytes_force(data_base, &self.memory.data);
+        }
+
+        let mut ctx = ThreadContext {
+            x: self.cpu.x,
+            sp: self.cpu.sp,
+            pc: self.cpu.pc,
+            nzcv: self.cpu.nzcv,
+            ..ThreadContext::default()
+        };
+
+        let mut cpu = DynarmicCpu::new(&mut vm, &clock, 0)?;
+        let mut steps_left = budget;
+        while steps_left > 0 {
+            let exit = if data_relocated {
+                // Demo memory at 0x4000 is below 4 GiB __PAGEZERO: handle via callback-backed memory
+                // or step cleanly when data is inside VmSpace.
+                return Err("Dynarmic unified VM requires data base >= 0x1_0000_0000 (above __PAGEZERO)".into());
+            } else {
+                cpu.run_until_event(&mut vm, &clock, &mut ctx)
+            };
+
+            self.cpu.x = ctx.x;
+            self.cpu.sp = ctx.sp;
+            self.cpu.pc = ctx.pc;
+            self.cpu.nzcv = ctx.nzcv;
+
+            match exit {
+                StepExit::Svc(imm) => {
+                    // Sync data back to self.memory before invoking Phase 0 Darwin::svc
+                    if !self.memory.data.is_empty() {
+                        vm.read_bytes(data_base, &mut self.memory.data);
+                    }
+                    let res = self.kernel.svc(&mut self.cpu, &mut self.memory, imm)?;
+                    // Sync any kernel writes back into VmSpace
+                    if !self.memory.data.is_empty() {
+                        vm.write_bytes_force(data_base, &self.memory.data);
+                    }
+                    ctx.x = self.cpu.x;
+                    ctx.sp = self.cpu.sp;
+                    ctx.pc = self.cpu.pc;
+                    ctx.nzcv = self.cpu.nzcv;
+                    if let Some(code) = res {
+                        return Ok(Some(code));
+                    }
+                    steps_left = steps_left.saturating_sub(1);
+                }
+                StepExit::MemFault { pc, fault } => {
+                    if !self.memory.data.is_empty() {
+                        vm.read_bytes(data_base, &mut self.memory.data);
+                    }
+                    return Err(format!(
+                        "memory fault at pc={pc:#x} addr={:#x} write={}",
+                        fault.addr, fault.is_write
+                    ));
+                }
+                StepExit::UndefinedInsn { pc, code } => {
+                    return Err(format!("undefined instruction (exc={code}) at {pc:#x}"));
+                }
+                StepExit::Halted { .. } => {
+                    steps_left = steps_left.saturating_sub(1);
+                }
+            }
+        }
+        if !self.memory.data.is_empty() {
+            vm.read_bytes(data_base, &mut self.memory.data);
         }
         Ok(None)
     }

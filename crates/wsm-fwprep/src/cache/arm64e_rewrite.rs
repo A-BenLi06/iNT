@@ -213,10 +213,16 @@ pub fn rewrite_arm64e_instruction(insn: u32) -> Option<(u32, PatchKind)> {
                 // LDUR Xt, [Xn, #simm9]: 0xF840_0000 | (imm9 << 12) | (rn << 5) | rt
                 let ldur = 0xF840_0000 | (imm9_u << 12) | (rn << 5) | rt;
                 return Some((ldur, PatchKind::LdraaLdrabToLdr));
-            } else {
+            } else if rn != rt && rn != 31 {
                 // LDR Xt, [Xn, #simm9]!: 0xF840_0C00 | (imm9 << 12) | (rn << 5) | rt
+                // (Skip direct rewrite if rn == rt since pre-index writeback with rn==rt is UNPREDICTABLE)
                 let ldr_pre = 0xF840_0C00 | (imm9_u << 12) | (rn << 5) | rt;
                 return Some((ldr_pre, PatchKind::LdraaLdrabToLdr));
+            } else {
+                return Some((
+                    encode_svc(SVC_IMM_LDRAA_FALLBACK),
+                    PatchKind::LdraaLdrabToSvcFallback,
+                ));
             }
         } else {
             // Out of 9-bit signed range (e.g. negative offset < -256 or pre-index >= 256):

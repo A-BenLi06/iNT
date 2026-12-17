@@ -1,0 +1,470 @@
+//! High-performance AArch64/arm64e CPU backend powered by `x86sim/dynarmic` (0BSD).
+
+use std::ffi::c_void;
+
+use wsm_dynarmic_sys as ffi;
+
+use crate::commpage::{APPLE_TIMEBASE_HZ, HostClock};
+use crate::vm::{PAGE_TABLE_ADDR_BITS, VmFault, VmSpace};
+
+/// Complete EL0 AArch64/arm64e thread register state.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ThreadContext {
+    pub x: [u64; 31],
+    pub sp: u64,
+    pub pc: u64,
+    pub nzcv: u32,
+    pub v: [[u64; 2]; 32],
+    pub fpcr: u32,
+    pub fpsr: u32,
+    pub tpidr_el0: u64,
+    pub tpidrro_el0: u64,
+}
+
+impl Default for ThreadContext {
+    fn default() -> Self {
+        Self {
+            x: [0; 31],
+            sp: 0,
+            pc: 0,
+            nzcv: 0,
+            v: [[0; 2]; 32],
+            fpcr: 0,
+            fpsr: 0,
+            tpidr_el0: 0,
+            tpidrro_el0: 0,
+        }
+    }
+}
+
+/// Reason `DynarmicCpu::run_until_event` returned control to the WSM runtime.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StepExit {
+    /// Guest executed `SVC #imm16` (PC already points to the instruction after `SVC`).
+    Svc(u16),
+    /// Precise memory fault at `pc` accessing `fault.addr`.
+    MemFault { pc: u64, fault: VmFault },
+    /// Undefined/unallocated instruction or breakpoint exception at `pc`.
+    UndefinedInsn { pc: u64, code: u32 },
+    /// Single-step or halt requested externally.
+    Halted { reason: u32 },
+}
+
+/// Callback state shared between Rust and the `wsm-dynarmic-sys` C++ bridge.
+struct CallbackBridge {
+    jit: *mut ffi::WsmDynarmicJit,
+    vm: *mut VmSpace,
+    clock: *const HostClock,
+    pending_exit: Option<StepExit>,
+}
+
+/// AArch64/arm64e execution engine backed by `x86sim/dynarmic`.
+pub struct DynarmicCpu {
+    jit: *mut ffi::WsmDynarmicJit,
+    bridge: Box<CallbackBridge>,
+    /// Heap-pinned TLS slots so Dynarmic's inline `MRS/MSR TPIDR*_EL0` pointers stay valid.
+    tpidr_el0: Box<u64>,
+    tpidrro_el0: Box<u64>,
+}
+
+impl DynarmicCpu {
+    pub fn new(vm: &mut VmSpace, clock: &HostClock, interpret_threshold: usize) -> Result<Self, String> {
+        let mut tpidr_el0 = Box::new(0u64);
+        let tpidrro_el0 = Box::new(0u64);
+
+        let mut bridge = Box::new(CallbackBridge {
+            jit: std::ptr::null_mut(),
+            vm: vm as *mut VmSpace,
+            clock: clock as *const HostClock,
+            pending_exit: None,
+        });
+
+        let bridge_ptr = (&mut *bridge as *mut CallbackBridge) as *mut c_void;
+        let cfg = ffi::WsmDynarmicConfig {
+            callbacks: ffi::WsmDynarmicCallbacks {
+                user_data: bridge_ptr,
+                memory_read_code: Some(cb_memory_read_code),
+                memory_read_8: cb_memory_read_8,
+                memory_read_16: cb_memory_read_16,
+                memory_read_32: cb_memory_read_32,
+                memory_read_64: cb_memory_read_64,
+                memory_read_128: cb_memory_read_128,
+                memory_write_8: cb_memory_write_8,
+                memory_write_16: cb_memory_write_16,
+                memory_write_32: cb_memory_write_32,
+                memory_write_64: cb_memory_write_64,
+                memory_write_128: cb_memory_write_128,
+                call_svc: Some(cb_call_svc),
+                exception_raised: Some(cb_exception_raised),
+                ic_operation: Some(cb_ic_operation),
+                get_cntpct: Some(cb_get_cntpct),
+            },
+            page_table: vm.page_table_ptr(),
+            page_table_address_space_bits: PAGE_TABLE_ADDR_BITS,
+            tpidr_el0_ptr: &mut *tpidr_el0 as *mut u64,
+            tpidrro_el0_ptr: &*tpidrro_el0 as *const u64,
+            cntfrq_el0: APPLE_TIMEBASE_HZ,
+            interpret_threshold,
+            code_cache_size: 64 * 1024 * 1024,
+            check_halt_on_memory_access: 1,
+        };
+
+        let jit = unsafe { ffi::wsm_dynarmic_create(&cfg) };
+        if jit.is_null() {
+            return Err("wsm_dynarmic_create returned null".into());
+        }
+        bridge.jit = jit;
+
+        Ok(Self {
+            jit,
+            bridge,
+            tpidr_el0,
+            tpidrro_el0,
+        })
+    }
+
+    pub fn load_context(&mut self, ctx: &ThreadContext) {
+        unsafe {
+            ffi::wsm_dynarmic_set_regs(self.jit, ctx.x.as_ptr());
+            ffi::wsm_dynarmic_set_sp(self.jit, ctx.sp);
+            ffi::wsm_dynarmic_set_pc(self.jit, ctx.pc);
+            ffi::wsm_dynarmic_set_pstate(self.jit, ctx.nzcv);
+            ffi::wsm_dynarmic_set_fpcr(self.jit, ctx.fpcr);
+            ffi::wsm_dynarmic_set_fpsr(self.jit, ctx.fpsr);
+            for (i, v) in ctx.v.iter().enumerate() {
+                ffi::wsm_dynarmic_set_vec(self.jit, i, v[0], v[1]);
+            }
+        }
+        *self.tpidr_el0 = ctx.tpidr_el0;
+        *self.tpidrro_el0 = ctx.tpidrro_el0;
+    }
+
+    pub fn store_context(&self, ctx: &mut ThreadContext) {
+        unsafe {
+            ffi::wsm_dynarmic_get_regs(self.jit, ctx.x.as_mut_ptr());
+            ctx.sp = ffi::wsm_dynarmic_get_sp(self.jit);
+            ctx.pc = ffi::wsm_dynarmic_get_pc(self.jit);
+            ctx.nzcv = ffi::wsm_dynarmic_get_pstate(self.jit);
+            ctx.fpcr = ffi::wsm_dynarmic_get_fpcr(self.jit);
+            ctx.fpsr = ffi::wsm_dynarmic_get_fpsr(self.jit);
+            for i in 0..32 {
+                let mut lo = 0u64;
+                let mut hi = 0u64;
+                ffi::wsm_dynarmic_get_vec(self.jit, i, &mut lo, &mut hi);
+                ctx.v[i] = [lo, hi];
+            }
+        }
+        ctx.tpidr_el0 = *self.tpidr_el0;
+        ctx.tpidrro_el0 = *self.tpidrro_el0;
+    }
+
+    #[inline]
+    pub fn set_tpidrro_el0(&mut self, val: u64) {
+        *self.tpidrro_el0 = val;
+    }
+
+    #[inline]
+    pub fn get_tpidrro_el0(&self) -> u64 {
+        *self.tpidrro_el0
+    }
+
+    #[inline]
+    pub fn set_tpidr_el0(&mut self, val: u64) {
+        *self.tpidr_el0 = val;
+    }
+
+    #[inline]
+    pub fn get_tpidr_el0(&self) -> u64 {
+        *self.tpidr_el0
+    }
+
+    pub fn invalidate_cache_range(&mut self, vaddr: u64, size: u64) {
+        if size > 0 {
+            unsafe {
+                ffi::wsm_dynarmic_invalidate_cache_range(self.jit, vaddr, size);
+            }
+        }
+    }
+
+    pub fn clear_cache(&mut self) {
+        unsafe {
+            ffi::wsm_dynarmic_clear_cache(self.jit);
+        }
+    }
+
+    /// Flush any pending VM code invalidations and execute guest code until SVC, fault, or exception.
+    pub fn run_until_event(
+        &mut self,
+        vm: &mut VmSpace,
+        clock: &HostClock,
+        ctx: &mut ThreadContext,
+    ) -> StepExit {
+        // Re-bind live pointers in case caller moved VmSpace/HostClock on the stack.
+        self.bridge.vm = vm as *mut VmSpace;
+        self.bridge.clock = clock as *const HostClock;
+        self.bridge.pending_exit = None;
+        vm.last_fault = None;
+
+        for (base, size) in vm.take_icache_invalidations() {
+            self.invalidate_cache_range(base, size);
+        }
+
+        self.load_context(ctx);
+        let reason = unsafe {
+            ffi::wsm_dynarmic_clear_halt(
+                self.jit,
+                ffi::HALT_STEP
+                    | ffi::HALT_MEMORY_ABORT
+                    | ffi::HALT_USER_DEFINED_1
+                    | ffi::HALT_USER_DEFINED_2,
+            );
+            ffi::wsm_dynarmic_run(self.jit)
+        };
+        self.store_context(ctx);
+
+        if let Some(exit) = self.bridge.pending_exit.take() {
+            return exit;
+        }
+        if let Some(fault) = vm.last_fault.take() {
+            return StepExit::MemFault { pc: ctx.pc, fault };
+        }
+        StepExit::Halted { reason }
+    }
+
+    /// Execute a single guest instruction via Dynarmic's Step() API.
+    pub fn step_one(
+        &mut self,
+        vm: &mut VmSpace,
+        clock: &HostClock,
+        ctx: &mut ThreadContext,
+    ) -> StepExit {
+        self.bridge.vm = vm as *mut VmSpace;
+        self.bridge.clock = clock as *const HostClock;
+        self.bridge.pending_exit = None;
+        vm.last_fault = None;
+
+        for (base, size) in vm.take_icache_invalidations() {
+            self.invalidate_cache_range(base, size);
+        }
+
+        self.load_context(ctx);
+        let reason = unsafe {
+            ffi::wsm_dynarmic_clear_halt(
+                self.jit,
+                ffi::HALT_STEP
+                    | ffi::HALT_MEMORY_ABORT
+                    | ffi::HALT_USER_DEFINED_1
+                    | ffi::HALT_USER_DEFINED_2,
+            );
+            ffi::wsm_dynarmic_step(self.jit)
+        };
+        self.store_context(ctx);
+
+        if let Some(exit) = self.bridge.pending_exit.take() {
+            return exit;
+        }
+        if let Some(fault) = vm.last_fault.take() {
+            return StepExit::MemFault { pc: ctx.pc, fault };
+        }
+        StepExit::Halted { reason }
+    }
+}
+
+impl Drop for DynarmicCpu {
+    fn drop(&mut self) {
+        if !self.jit.is_null() {
+            unsafe {
+                ffi::wsm_dynarmic_destroy(self.jit);
+            }
+            self.jit = std::ptr::null_mut();
+        }
+    }
+}
+
+#[inline]
+unsafe fn bridge_mut<'a>(user_data: *mut c_void) -> &'a mut CallbackBridge {
+    unsafe { &mut *(user_data as *mut CallbackBridge) }
+}
+
+unsafe fn trigger_mem_abort(b: &mut CallbackBridge) {
+    // Do NOT snapshot PC here — Dynarmic updates jit_state.pc to the exact faulting
+    // instruction inside EmitCheckMemoryAbort right after this callback returns!
+    // run_until_event() reads vm.last_fault and the precise post-abort ctx.pc.
+    unsafe {
+        ffi::wsm_dynarmic_halt(b.jit, ffi::HALT_MEMORY_ABORT);
+    }
+}
+
+unsafe extern "C" fn cb_memory_read_code(
+    user_data: *mut c_void,
+    vaddr: u64,
+    out_insn: *mut u32,
+) -> u8 {
+    let b = unsafe { bridge_mut(user_data) };
+    let vm = unsafe { &*b.vm };
+    if let Some(word) = vm.fetch_code_u32(vaddr) {
+        unsafe { *out_insn = word };
+        1
+    } else {
+        0
+    }
+}
+
+unsafe extern "C" fn cb_memory_read_8(user_data: *mut c_void, vaddr: u64) -> u8 {
+    let b = unsafe { bridge_mut(user_data) };
+    let vm = unsafe { &mut *b.vm };
+    let mut buf = [0u8; 1];
+    if vm.guest_read_bytes(vaddr, &mut buf) {
+        buf[0]
+    } else {
+        unsafe { trigger_mem_abort(b) };
+        0
+    }
+}
+
+unsafe extern "C" fn cb_memory_read_16(user_data: *mut c_void, vaddr: u64) -> u16 {
+    let b = unsafe { bridge_mut(user_data) };
+    let vm = unsafe { &mut *b.vm };
+    let mut buf = [0u8; 2];
+    if vm.guest_read_bytes(vaddr, &mut buf) {
+        u16::from_le_bytes(buf)
+    } else {
+        unsafe { trigger_mem_abort(b) };
+        0
+    }
+}
+
+unsafe extern "C" fn cb_memory_read_32(user_data: *mut c_void, vaddr: u64) -> u32 {
+    let b = unsafe { bridge_mut(user_data) };
+    let vm = unsafe { &mut *b.vm };
+    let mut buf = [0u8; 4];
+    if vm.guest_read_bytes(vaddr, &mut buf) {
+        u32::from_le_bytes(buf)
+    } else {
+        unsafe { trigger_mem_abort(b) };
+        0
+    }
+}
+
+unsafe extern "C" fn cb_memory_read_64(user_data: *mut c_void, vaddr: u64) -> u64 {
+    let b = unsafe { bridge_mut(user_data) };
+    let vm = unsafe { &mut *b.vm };
+    let mut buf = [0u8; 8];
+    if vm.guest_read_bytes(vaddr, &mut buf) {
+        u64::from_le_bytes(buf)
+    } else {
+        unsafe { trigger_mem_abort(b) };
+        0
+    }
+}
+
+unsafe extern "C" fn cb_memory_read_128(
+    user_data: *mut c_void,
+    vaddr: u64,
+    out_lo: *mut u64,
+    out_hi: *mut u64,
+) {
+    let b = unsafe { bridge_mut(user_data) };
+    let vm = unsafe { &mut *b.vm };
+    let mut buf = [0u8; 16];
+    if vm.guest_read_bytes(vaddr, &mut buf) {
+        unsafe {
+            *out_lo = u64::from_le_bytes(buf[0..8].try_into().unwrap());
+            *out_hi = u64::from_le_bytes(buf[8..16].try_into().unwrap());
+        }
+    } else {
+        unsafe {
+            *out_lo = 0;
+            *out_hi = 0;
+            trigger_mem_abort(b);
+        }
+    }
+}
+
+unsafe extern "C" fn cb_memory_write_8(user_data: *mut c_void, vaddr: u64, value: u8) {
+    let b = unsafe { bridge_mut(user_data) };
+    let vm = unsafe { &mut *b.vm };
+    if !vm.guest_write_bytes(vaddr, &[value]) {
+        unsafe { trigger_mem_abort(b) };
+    }
+}
+
+unsafe extern "C" fn cb_memory_write_16(user_data: *mut c_void, vaddr: u64, value: u16) {
+    let b = unsafe { bridge_mut(user_data) };
+    let vm = unsafe { &mut *b.vm };
+    if !vm.guest_write_bytes(vaddr, &value.to_le_bytes()) {
+        unsafe { trigger_mem_abort(b) };
+    }
+}
+
+unsafe extern "C" fn cb_memory_write_32(user_data: *mut c_void, vaddr: u64, value: u32) {
+    let b = unsafe { bridge_mut(user_data) };
+    let vm = unsafe { &mut *b.vm };
+    if !vm.guest_write_bytes(vaddr, &value.to_le_bytes()) {
+        unsafe { trigger_mem_abort(b) };
+    }
+}
+
+unsafe extern "C" fn cb_memory_write_64(user_data: *mut c_void, vaddr: u64, value: u64) {
+    let b = unsafe { bridge_mut(user_data) };
+    let vm = unsafe { &mut *b.vm };
+    if !vm.guest_write_bytes(vaddr, &value.to_le_bytes()) {
+        unsafe { trigger_mem_abort(b) };
+    }
+}
+
+unsafe extern "C" fn cb_memory_write_128(user_data: *mut c_void, vaddr: u64, lo: u64, hi: u64) {
+    let b = unsafe { bridge_mut(user_data) };
+    let vm = unsafe { &mut *b.vm };
+    let mut buf = [0u8; 16];
+    buf[0..8].copy_from_slice(&lo.to_le_bytes());
+    buf[8..16].copy_from_slice(&hi.to_le_bytes());
+    if !vm.guest_write_bytes(vaddr, &buf) {
+        unsafe { trigger_mem_abort(b) };
+    }
+}
+
+unsafe extern "C" fn cb_call_svc(user_data: *mut c_void, swi: u32) {
+    let b = unsafe { bridge_mut(user_data) };
+    b.pending_exit = Some(StepExit::Svc(swi as u16));
+    unsafe {
+        ffi::wsm_dynarmic_halt(b.jit, ffi::HALT_USER_DEFINED_1);
+    }
+}
+
+unsafe extern "C" fn cb_exception_raised(user_data: *mut c_void, pc: u64, code: u32) {
+    let b = unsafe { bridge_mut(user_data) };
+    if code == ffi::EXC_NO_EXECUTE_FAULT {
+        b.pending_exit = Some(StepExit::MemFault {
+            pc,
+            fault: VmFault {
+                addr: pc,
+                is_write: false,
+                is_exec: true,
+            },
+        });
+    } else {
+        b.pending_exit = Some(StepExit::UndefinedInsn { pc, code });
+    }
+    unsafe {
+        ffi::wsm_dynarmic_halt(b.jit, ffi::HALT_USER_DEFINED_2);
+    }
+}
+
+unsafe extern "C" fn cb_ic_operation(user_data: *mut c_void, op: u32, vaddr: u64) {
+    let b = unsafe { bridge_mut(user_data) };
+    unsafe {
+        if op == 0 {
+            // IC IVAU: invalidate 64-byte cache line
+            ffi::wsm_dynarmic_invalidate_cache_range(b.jit, vaddr & !63, 64);
+        } else {
+            ffi::wsm_dynarmic_clear_cache(b.jit);
+        }
+    }
+}
+
+unsafe extern "C" fn cb_get_cntpct(user_data: *mut c_void) -> u64 {
+    let b = unsafe { bridge_mut(user_data) };
+    let clock = unsafe { &*b.clock };
+    clock.now_ticks_24mhz()
+}

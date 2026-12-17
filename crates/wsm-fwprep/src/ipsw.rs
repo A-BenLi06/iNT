@@ -48,6 +48,21 @@ impl IpswArchive {
         Ok(buf)
     }
 
+    /// Return `(data_start_offset, uncompressed_size)` if the entry is stored uncompressed
+    /// (`CompressionMethod::Stored`), allowing direct streaming random access without extracting
+    /// multi-GiB files to disk or RAM.
+    pub fn stored_entry_range(&mut self, name: &str) -> Result<Option<(u64, u64)>> {
+        let entry = self
+            .archive
+            .by_name(name)
+            .map_err(|_| FwprepError::NotFound(format!("IPSW entry '{name}'")))?;
+        if entry.compression() == zip::CompressionMethod::Stored {
+            Ok(Some((entry.data_start(), entry.size())))
+        } else {
+            Ok(None)
+        }
+    }
+
     /// Stream-extract a potentially multi-GiB entry (System DMG / Cryptex AEA) to disk
     /// without buffering the whole payload in RAM.
     pub fn extract_entry_to_file(&mut self, name: &str, dest: impl AsRef<Path>) -> Result<PathBuf> {

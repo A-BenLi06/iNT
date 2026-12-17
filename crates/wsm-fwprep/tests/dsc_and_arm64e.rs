@@ -98,9 +98,9 @@ fn dsc_multi_subcache_slide_v3_v5_and_arm64e_rewrite() {
     // mappingWithSlideOffset = 0x200, count = 2
     main_buf[0x138..0x13C].copy_from_slice(&0x200u32.to_le_bytes());
     main_buf[0x13C..0x140].copy_from_slice(&2u32.to_le_bytes());
-    // subCacheArrayOffset = 0x280, count = 1 (v2 entry: 56 bytes)
-    main_buf[0x1C0..0x1C4].copy_from_slice(&0x280u32.to_le_bytes());
-    main_buf[0x1C4..0x1C8].copy_from_slice(&1u32.to_le_bytes());
+    // subCacheArrayOffset = 0x280, count = 1 (v2 entry: 56 bytes) at standard offset 0x188/0x18C
+    main_buf[0x188..0x18C].copy_from_slice(&0x280u32.to_le_bytes());
+    main_buf[0x18C..0x190].copy_from_slice(&1u32.to_le_bytes());
 
     // Mapping 0: TEXT (file 0..PAGE, vm region_base..+PAGE, no slide)
     write_mapping(&mut main_buf, 0x200, region_base, PAGE as u64, 0, 0, 0);
@@ -170,7 +170,7 @@ fn dsc_multi_subcache_slide_v3_v5_and_arm64e_rewrite() {
     // Page 1 (DATA): Slide V5 auth pointer at 0x08 -> delta=1 -> plain pointer at 0x10
     // V5 auth: auth[63]=1, next[62:52]=1, diversity[49:34]=0x1337, runtimeOffset[33:0]=0x2200
     let v5_auth: u64 = (1u64 << 63) | (1u64 << 52) | (0x1337u64 << 34) | 0x2200;
-    // V5 regular: auth[63]=0, next[52:42]=0, runtimeOffset[33:0]=0x3300
+    // V5 regular: auth[63]=0, next[62:52]=0, runtimeOffset[33:0]=0x3300
     let v5_plain: u64 = 0x3300;
     sub_buf[PAGE + 0x08..PAGE + 0x10].copy_from_slice(&v5_auth.to_le_bytes());
     sub_buf[PAGE + 0x10..PAGE + 0x18].copy_from_slice(&v5_plain.to_le_bytes());

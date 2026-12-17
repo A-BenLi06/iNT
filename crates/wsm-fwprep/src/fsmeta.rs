@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use sha2::{Digest, Sha256};
 
-use crate::apfs::{ApfsNode, S_IFDIR, S_IFLNK, S_IFMT, S_IFREG};
+use crate::apfs::{ApfsNode, ApfsNodeMeta, S_IFDIR, S_IFLNK, S_IFMT, S_IFREG};
 use crate::error::{FwprepError, Result};
 
 pub const FSMETA_MAGIC: &[u8; 8] = b"WSMFS001";
@@ -277,6 +277,225 @@ fn sanitize_segment(seg: &str, collision_tag: Option<&str>) -> String {
         clean.push_str(&suffix);
     }
     clean
+}
+
+/// Incremental streaming rootfs materializer that writes files directly to `rootfs/`
+/// without buffering all payloads in memory, while tracking Windows NTFS case collisions
+/// and lossless `FsMetaEntry` metadata.
+pub struct StreamingRootfsMaterializer {
+    rootfs_dir: PathBuf,
+    used_host_names: HashMap<(String, String), String>,
+    dir_host_map: HashMap<String, String>,
+    entries: BTreeMap<String, FsMetaEntry>,
+    pub stats: MaterializeStats,
+}
+
+impl StreamingRootfsMaterializer {
+    pub fn new(rootfs_dir: impl AsRef<Path>) -> Result<Self> {
+        let rootfs_dir = rootfs_dir.as_ref().to_path_buf();
+        fs::create_dir_all(&rootfs_dir)?;
+        let mut dir_host_map = HashMap::new();
+        dir_host_map.insert("/".to_string(), String::new());
+        Ok(Self {
+            rootfs_dir,
+            used_host_names: HashMap::new(),
+            dir_host_map,
+            entries: BTreeMap::new(),
+            stats: MaterializeStats::default(),
+        })
+    }
+
+    pub fn from_existing(rootfs_dir: impl AsRef<Path>, existing: FsMetaIndex) -> Result<Self> {
+        let mut mat = Self::new(rootfs_dir)?;
+        for e in existing.entries {
+            mat.stats.total_entries += 1;
+            if e.is_dir() {
+                mat.stats.dirs += 1;
+                mat.dir_host_map
+                    .insert(e.guest_path.clone(), e.host_rel_path.clone());
+            } else if e.is_symlink() {
+                mat.stats.symlinks += 1;
+            } else if e.is_file() {
+                mat.stats.files += 1;
+            }
+            if !e.host_rel_path.is_empty() {
+                let (parent_host, host_seg) = match e.host_rel_path.rfind('/') {
+                    Some(i) => (&e.host_rel_path[..i], &e.host_rel_path[i + 1..]),
+                    None => ("", e.host_rel_path.as_str()),
+                };
+                let (_, guest_seg) = split_parent(&e.guest_path);
+                if host_seg != guest_seg {
+                    mat.stats.remapped_host_names += 1;
+                }
+                mat.used_host_names.insert(
+                    (parent_host.to_ascii_lowercase(), host_seg.to_ascii_lowercase()),
+                    guest_seg.to_string(),
+                );
+            }
+            mat.entries.insert(e.guest_path.clone(), e);
+        }
+        Ok(mat)
+    }
+
+    pub fn has_guest_path(&self, guest_path: &str) -> bool {
+        let norm = normalize_guest_path(guest_path);
+        self.entries.contains_key(&norm)
+    }
+
+    /// Register an additional guest path pointing to the same materialized `host_rel_path`
+    /// and metadata as `source_guest_path` without duplicating file data on disk.
+    pub fn add_alias(&mut self, alias_guest_path: &str, source_guest_path: &str) {
+        let alias = normalize_guest_path(alias_guest_path);
+        if self.entries.contains_key(&alias) {
+            return;
+        }
+        let src = normalize_guest_path(source_guest_path);
+        if let Some(existing) = self.entries.get(&src).cloned() {
+            let mut aliased = existing;
+            aliased.guest_path = alias.clone();
+            self.stats.total_entries += 1;
+            if aliased.is_dir() {
+                self.stats.dirs += 1;
+            } else if aliased.is_symlink() {
+                self.stats.symlinks += 1;
+            } else if aliased.is_file() {
+                self.stats.files += 1;
+            }
+            self.entries.insert(alias, aliased);
+        }
+    }
+
+    pub fn add_node(
+        &mut self,
+        guest_path: &str,
+        meta: &ApfsNodeMeta,
+        write_payload: Option<&mut dyn FnMut(&mut dyn Write) -> Result<u64>>,
+    ) -> Result<()> {
+        let norm = normalize_guest_path(guest_path);
+        if norm == "/" {
+            if !self.entries.contains_key("/") {
+                self.stats.total_entries += 1;
+                self.stats.dirs += 1;
+            }
+            self.entries.insert(
+                "/".to_string(),
+                FsMetaEntry {
+                    guest_path: "/".to_string(),
+                    host_rel_path: String::new(),
+                    symlink_target: String::new(),
+                    mode: meta.mode,
+                    uid: meta.uid,
+                    gid: meta.gid,
+                    bsd_flags: meta.bsd_flags,
+                    size: 0,
+                    xattrs: meta.xattrs.clone(),
+                },
+            );
+            return Ok(());
+        }
+
+        if meta.is_symlink() {
+            if !self.entries.contains_key(&norm) {
+                self.stats.total_entries += 1;
+                self.stats.symlinks += 1;
+            }
+            self.entries.insert(
+                norm.clone(),
+                FsMetaEntry {
+                    guest_path: norm,
+                    host_rel_path: String::new(),
+                    symlink_target: meta.symlink_target.clone().unwrap_or_default(),
+                    mode: meta.mode,
+                    uid: meta.uid,
+                    gid: meta.gid,
+                    bsd_flags: meta.bsd_flags,
+                    size: meta.size,
+                    xattrs: meta.xattrs.clone(),
+                },
+            );
+            return Ok(());
+        }
+
+        let (parent_guest, seg) = split_parent(&norm);
+        let parent_host_rel = resolve_or_create_parent_host_rel(
+            parent_guest,
+            &mut self.dir_host_map,
+            &mut self.used_host_names,
+            &self.rootfs_dir,
+        )?;
+
+        let host_rel_path = if let Some(existing) = self.entries.get(&norm) {
+            existing.host_rel_path.clone()
+        } else {
+            let parent_key = parent_host_rel.to_ascii_lowercase();
+            let seg_lower = seg.to_ascii_lowercase();
+            let collision = self
+                .used_host_names
+                .get(&(parent_key.clone(), seg_lower))
+                .is_some_and(|existing| existing != seg);
+
+            let host_seg = if collision || needs_windows_sanitization(seg) {
+                self.stats.remapped_host_names += 1;
+                sanitize_segment(seg, Some(&norm))
+            } else {
+                seg.to_string()
+            };
+
+            self.used_host_names
+                .insert((parent_key, host_seg.to_ascii_lowercase()), seg.to_string());
+
+            if parent_host_rel.is_empty() {
+                host_seg
+            } else {
+                format!("{parent_host_rel}/{host_seg}")
+            }
+        };
+
+        let host_abs = self.rootfs_dir.join(&host_rel_path);
+        let mut final_size = meta.size;
+
+        if meta.is_dir() {
+            if !self.entries.contains_key(&norm) {
+                self.stats.total_entries += 1;
+                self.stats.dirs += 1;
+            }
+            fs::create_dir_all(&host_abs)?;
+            self.dir_host_map.insert(norm.clone(), host_rel_path.clone());
+        } else if meta.is_file() {
+            if !self.entries.contains_key(&norm) {
+                self.stats.total_entries += 1;
+                self.stats.files += 1;
+            }
+            if let Some(p) = host_abs.parent() {
+                fs::create_dir_all(p)?;
+            }
+            let mut f = File::create(&host_abs)?;
+            if let Some(cb) = write_payload {
+                final_size = cb(&mut f)?;
+            }
+        }
+
+        self.entries.insert(
+            norm.clone(),
+            FsMetaEntry {
+                guest_path: norm,
+                host_rel_path,
+                symlink_target: String::new(),
+                mode: meta.mode,
+                uid: meta.uid,
+                gid: meta.gid,
+                bsd_flags: meta.bsd_flags,
+                size: final_size,
+                xattrs: meta.xattrs.clone(),
+            },
+        );
+        Ok(())
+    }
+
+    pub fn finish(self) -> (FsMetaIndex, MaterializeStats) {
+        let entries: Vec<FsMetaEntry> = self.entries.into_values().collect();
+        (FsMetaIndex { entries }, self.stats)
+    }
 }
 
 /// Materialize merged APFS nodes (System + Cryptex1,SystemOS) onto Windows `rootfs/`

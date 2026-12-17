@@ -2,19 +2,29 @@
 
 WSM 研究如何在 Windows x64 上执行 Apple Silicon 版 macOS 用户程序。项目借鉴 iDroid 的用户态架构，独立实现 AArch64 执行器和 Darwin 内核接口。运行无需虚拟机、WSL 或 reims-vGPU；**当前自带测试指令片段无需固件，但 WSM 正式运行 macOS 用户空间必须由用户在本地提供官方 Apple Silicon macOS IPSW 固件**（用于提取 `/usr/lib/dyld`、`dyld_shared_cache`、`launchd`、`WindowServer` 与系统框架），仓库本身不分发任何 Apple 专有文件。
 
-**目前能运行内置的自编 ARM64 指令片段。** 示例通过 `svc #0x80` 取得任务端口、写出一行文字并退出，Windows x64 上会对比解释器和 JIT 的执行结果。当前只有一个任务，取指区与数据区分离。尚不能装载 Mach-O、执行 arm64e 系统程序或启动 macOS 桌面。
+**当前已完成 Phase 0、Phase 1 与 Phase 2**：内置解释器、基线 JIT 与 **`x86sim/dynarmic`**（`0BSD`）三后端对照自检，具备 16 KiB 统一客体虚拟内存、ARM64 Commpage v3、24 MHz QPC 时钟、`GuestVfs`、Mach-O / `dyld_shared_cache` 预映射装载器与单进程 Darwin BSD / Mach / `mach_msg2` / MIG 运行时，可通过真实 `/usr/lib/dyld` 与 `libSystem.B.dylib` 运行官方 macOS arm64e 命令行程序（`/bin/echo`、`/bin/pwd`、`/bin/ls`）。
 
 ## 在 Windows x64 运行
 
 本机使用 Rust 1.90.0 和 MSVC x64 工具链验证。在仓库根目录执行以下命令。
 
 ```powershell
-cargo run --locked --release
-cargo test --workspace --locked --release --all-targets
-cargo run --locked --release --example loop
+cargo run --release
+cargo test --workspace --release --all-targets
+cargo run --release --example loop
 ```
 
-第一条运行[示例程序](src/main.rs)，第二条覆盖 Phase 0 解码、端口、消息、[双执行器对照测试](tests/execution.rs)以及 Phase 1 `wsm-fwprep` 全链路合成夹具测试，第三条测量两条 A64 指令构成的倒计时循环。其他平台仅提供解释执行，测量结果不能代表真实应用或 QEMU TCG 的性能。
+第一条运行[三后端对照示例](src/main.rs)（`Interpreter` / `Baseline Jit` / `x86sim/dynarmic`），第二条覆盖 Phase 0 解码、端口、消息、Phase 1 `wsm-fwprep` 以及 Phase 2 统一虚拟内存、`x86sim/dynarmic`（LSE/LDAPR/PAuth/`FJCVTZS`/精确缺页）与 Mach-O/MIG 集成测试，第三条测量倒计时循环。
+
+## Phase 2：运行真实 macOS arm64e 命令行程序
+
+使用 `wsm-fwprep` 从本地官方 IPSW 预处理得到 `runtime-out/` 后，可通过 `wsm run` 启动真实 `/usr/lib/dyld` 与 `libSystem.B.dylib`：
+
+```powershell
+cargo run --release -- run --runtime .\runtime-out /bin/echo "hello from real macOS arm64e on x86sim/dynarmic!"
+cargo run --release -- run --runtime .\runtime-out --cwd /System/Library /bin/pwd -P
+cargo run --release -- run --runtime .\runtime-out /bin/ls /bin
+```
 
 ## Phase 1：官方固件拉取与离线预处理（`wsm-fwprep`）
 

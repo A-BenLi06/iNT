@@ -36,12 +36,21 @@ enum Commands {
         /// Target Apple Silicon board or device class (default: j313ap / MacBookAir10,1)
         #[arg(long, default_value = "j313ap")]
         board: String,
-        /// Optional 32-byte AEA symmetric key (64-char hex or base64) for Cryptex1,SystemOS
+        /// Optional 32-byte AEA symmetric key (64-char hex or base64) for AEA images
         #[arg(long)]
         aea_key: Option<String>,
+        /// Optional PKCS#8 PEM P-256 private key file for Apple WKMS FCS unwrapping
+        #[arg(long)]
+        fcs_key_pem: Option<PathBuf>,
         /// Optional pre-decrypted Cryptex1,SystemOS .dmg override for offline workflows
         #[arg(long)]
         cryptex_dmg: Option<PathBuf>,
+        /// Enable legacy static arm64e PAC/TLS code rewriting (disabled by default for Dynarmic)
+        #[arg(long, default_value_t = false)]
+        rewrite_code: bool,
+        /// Reuse existing extracted System OS rootfs/ and fsmeta.bin, refreshing Cryptex + cache + manifest
+        #[arg(long, default_value_t = false)]
+        skip_system_os: bool,
     },
 
     /// Extract APFS rootfs/ and fsmeta.bin from an IPSW or standalone DMG files
@@ -122,7 +131,10 @@ fn run(cli: Cli) -> wsm_fwprep::error::Result<()> {
             out,
             board,
             aea_key,
+            fcs_key_pem,
             cryptex_dmg,
+            rewrite_code,
+            skip_system_os,
         } => {
             let parsed_key = match aea_key {
                 Some(s) => Some(parse_aea_key_str(&s)?),
@@ -133,7 +145,10 @@ fn run(cli: Cli) -> wsm_fwprep::error::Result<()> {
                 out_dir: out.clone(),
                 board,
                 aea_key: parsed_key,
+                fcs_key_pem,
                 cryptex_dmg_override: cryptex_dmg,
+                rewrite_code,
+                skip_system_os,
             })?;
             println!(
                 "Prepared macOS {} ({}) for {} -> {}",

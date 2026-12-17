@@ -114,7 +114,10 @@ fn end_to_end_synthetic_ipsw_install_and_verify() {
         out_dir: out_dir.clone(),
         board: "j313ap".to_string(),
         aea_key: Some(sym_key),
+        fcs_key_pem: None,
         cryptex_dmg_override: None,
+        rewrite_code: false,
+        skip_system_os: false,
     })
     .expect("run_install on synthetic IPSW");
 

@@ -1,0 +1,323 @@
+//! Phase 2 verification suite for unified 16 KiB `VmSpace` and `x86sim/dynarmic` backend.
+
+#![cfg(all(windows, target_arch = "x86_64"))]
+
+use wsm::commpage::{COMMPAGE_RO_BASE, HostClock};
+use wsm::dynarmic::{DynarmicCpu, StepExit, ThreadContext};
+use wsm::loader::map_commpage;
+use wsm::vm::{
+    GUEST_PAGE_SIZE, PROT_EXEC, PROT_READ, PROT_WRITE, VmSpace,
+};
+use wsm::{Engine, Machine, Memory};
+
+const SVC_80: u32 = 0xD400_1001; // svc #0x80
+
+fn map_code(vm: &mut VmSpace, base: u64, words: &[u32]) {
+    let bytes: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
+    vm.map_anon_fixed(
+        base,
+        GUEST_PAGE_SIZE,
+        PROT_READ | PROT_WRITE,
+        PROT_READ | PROT_WRITE | PROT_EXEC,
+    )
+    .unwrap();
+    vm.write_bytes_force(base, &bytes);
+    vm.protect(base, GUEST_PAGE_SIZE, PROT_READ | PROT_EXEC)
+        .unwrap();
+}
+
+#[test]
+fn three_backends_agree_on_registers_flags_memory_and_svc() {
+    let text_base = 0x1_0000_0000u64;
+    let data_base = 0x1_0002_0000u64;
+    let words = [
+        // x1 = data_base (0x1_0002_0000) using MOVZ + ADD (imm, lsl #12): 0x20 << 12 = 0x20000
+        0xD2C0_0021, // movz x1, #0x1, lsl #32
+        0x9140_8021, // add  x1, x1, #0x20, lsl #12
+        // x2 = 10, x3 = 0
+        0xD280_0142, // movz x2, #10
+        0xD280_0003, // movz x3, #0
+        // loop: x3 += 3; x2 -= 1; b.ne loop
+        0x9100_0C63, // add x3, x3, #3
+        0xF100_0442, // subs x2, x2, #1
+        0x54FF_FFC1, // b.ne -8
+        // str x3, [x1]
+        0xF900_0023, // str x3, [x1]
+        // ldr x4, [x1]
+        0xF940_0024, // ldr x4, [x1]
+        // exit(0)
+        0xD280_0000, // movz x0, #0
+        0xD280_0030, // movz x16, #1
+        SVC_80,
+    ];
+
+    let run = |engine: Engine| -> Machine {
+        let mem = Memory::new(data_base, 16384);
+        let mut m = Machine::new(text_base, &words, mem).unwrap();
+        assert_eq!(m.run(engine, 10_000).unwrap(), Some(0));
+        m
+    };
+
+    let interp = run(Engine::Interpreter);
+    let jit = run(Engine::Jit);
+    let dynarmic = run(Engine::Dynarmic);
+
+    assert_eq!(interp.cpu.x[3], 30);
+    assert_eq!(interp.cpu.x[4], 30);
+    assert_eq!(jit.cpu, interp.cpu);
+    assert_eq!(jit.memory, interp.memory);
+    assert_eq!(dynarmic.cpu, interp.cpu);
+    assert_eq!(dynarmic.memory, interp.memory);
+}
+
+#[test]
+fn dynarmic_lse_atomics_ldapr_pauth_fjcvtzs_tls_and_cntvct() {
+    let mut vm = VmSpace::new();
+    let clock = HostClock::new();
+
+    let code_base = 0x1_0004_0000u64;
+    let data_base = 0x1_0008_0000u64;
+    let func_addr = code_base + 0x100;
+
+    vm.map_anon_fixed(
+        data_base,
+        GUEST_PAGE_SIZE,
+        PROT_READ | PROT_WRITE,
+        PROT_READ | PROT_WRITE,
+    )
+    .unwrap();
+    vm.write_u64(data_base, 100);
+    vm.write_u64(data_base + 16, 0xDEAD_BEEF_CAFE_BABE);
+
+    // Main code at code_base:
+    let main_words: [u32; 21] = [
+        // 1. PACIASP / AUTIASP (arm64e hints -> NOP in canonical mode)
+        0xD503_233F, // paciasp
+        0xD503_23BF, // autiasp
+        // 2. XPACI X10 (strip top 16 bits of X10)
+        0xDAC1_43EA, // xpaci x10
+        // 3. PACGA X11, X12, X13
+        0x9ACD_318B, // pacga x11, x12, x13
+        // 4. LSE CASAL X1, X2, [X0] (expected X1=100, desired X2=250 at [data_base])
+        0xC8E1_FC02, // casal x1, x2, [x0]
+        // 5. LSE LDADDAL X3, X4, [X0] (add X3=5 -> returns old 250 in X4, mem becomes 255)
+        0xF8E3_0004, // ldaddal x3, x4, [x0]
+        // 6. ARMv8.3 LDAPR X5, [X0] (load-acquire RCpc -> 255)
+        0xF8BF_C005, // ldapr x5, [x0]
+        // 7. LDRAA X6, [X0, #16] (S=0, imm9=2, W=0, Rn=0, Rt=6 -> loads 0xDEAD_BEEF_CAFE_BABE)
+        0xF820_2406, // ldraa x6, [x0, #16]
+        // 8. Inline MRS X7, TPIDRRO_EL0 and MRS X8, TPIDR_EL0
+        0xD53B_D067, // mrs x7, tpidrro_el0
+        0xD53B_D048, // mrs x8, tpidr_el0
+        // 9. MSR TPIDR_EL0, X9
+        0xD51B_D049, // msr tpidr_el0, x9
+        // 10. MRS X14, CNTVCT_EL0 (24 MHz QPC monotonic clock)
+        0xD53B_E04E, // mrs x14, cntvct_el0
+        // 11. FJCVTZS W15, D0 (D0 = 42.0 -> W15 = 42, Z = 1)
+        0x1E7E_000F, // fjcvtzs w15, d0
+        // Capture NZCV in X16 via MRS X16, NZCV
+        0xD53B_4210, // mrs x16, nzcv
+        // 12. BLRAA X19, X20 (call func_addr which does RETAA)
+        0xD73F_0A74, // blraa x19, x20
+        // 13. SVC #0x80 to finish
+        SVC_80,
+        0xD503_201F,
+        0xD503_201F,
+        0xD503_201F,
+        0xD503_201F,
+        0xD503_201F,
+    ];
+
+    // Callee at func_addr (+0x100): movz x21, #0x1234; retaa
+    let callee_words: [u32; 2] = [
+        0xD282_4695, // movz x21, #0x1234
+        0xD65F_0BFF, // retaa
+    ];
+
+    vm.map_anon_fixed(
+        code_base,
+        GUEST_PAGE_SIZE,
+        PROT_READ | PROT_WRITE,
+        PROT_READ | PROT_WRITE | PROT_EXEC,
+    )
+    .unwrap();
+    let main_bytes: Vec<u8> = main_words.iter().flat_map(|w| w.to_le_bytes()).collect();
+    let callee_bytes: Vec<u8> = callee_words.iter().flat_map(|w| w.to_le_bytes()).collect();
+    vm.write_bytes_force(code_base, &main_bytes);
+    vm.write_bytes_force(func_addr, &callee_bytes);
+    vm.protect(code_base, GUEST_PAGE_SIZE, PROT_READ | PROT_EXEC)
+        .unwrap();
+
+    let mut ctx = ThreadContext::default();
+    ctx.pc = code_base;
+    ctx.sp = data_base + 0x2000;
+    ctx.x[0] = data_base;
+    ctx.x[1] = 100;
+    ctx.x[2] = 250;
+    ctx.x[3] = 5;
+    ctx.x[9] = 0xCAFE_0000_0000_1234;
+    ctx.x[10] = 0xABCD_0001_0004_0000; // tagged pointer for XPACI
+    ctx.x[12] = 0x1111_2222_3333_4444;
+    ctx.x[13] = 0x5555_6666_7777_8888;
+    ctx.x[19] = func_addr;
+    ctx.x[20] = 0;
+    ctx.v[0] = [42.0f64.to_bits(), 0];
+    ctx.tpidrro_el0 = 0x1_5000_0000;
+    ctx.tpidr_el0 = 0x1_6000_0000;
+
+    let mut cpu = DynarmicCpu::new(&mut vm, &clock, 0).unwrap();
+    let exit = cpu.run_until_event(&mut vm, &clock, &mut ctx);
+    assert_eq!(exit, StepExit::Svc(0x80));
+
+    assert_eq!(ctx.x[10], 0x0000_0001_0004_0000, "XPACI strips top 16 bits");
+    assert_eq!(ctx.x[11] & 0xFFFF_FFFF, 0, "PACGA clears low 32 bits");
+    assert_ne!(ctx.x[11] >> 32, 0, "PACGA writes 32-bit hash in high half");
+    assert_eq!(ctx.x[1], 100, "CASAL returns old value 100");
+    assert_eq!(ctx.x[4], 250, "LDADDAL returns old value 250");
+    assert_eq!(ctx.x[5], 255, "LDAPR reads updated value 255");
+    assert_eq!(vm.read_u64(data_base), Some(255));
+    assert_eq!(ctx.x[6], 0xDEAD_BEEF_CAFE_BABE, "LDRAA loads at +16");
+    assert_eq!(ctx.x[7], 0x1_5000_0000, "inline MRS TPIDRRO_EL0");
+    assert_eq!(ctx.x[8], 0x1_6000_0000, "inline MRS TPIDR_EL0");
+    assert_eq!(ctx.tpidr_el0, 0xCAFE_0000_0000_1234, "inline MSR TPIDR_EL0");
+    assert!(ctx.x[14] > 0, "CNTVCT_EL0 returns non-zero 24 MHz QPC ticks");
+    assert_eq!(ctx.x[15], 42, "FJCVTZS converts 42.0 -> 42");
+    assert_eq!(ctx.x[16] & 0xF000_0000, 0x4000_0000, "FJCVTZS sets Z=1 for exact int32");
+    assert_eq!(ctx.x[21], 0x1234, "BLRAA + RETAA roundtrip");
+}
+
+#[test]
+fn precise_pagezero_and_commpage_ro_write_faults_preserve_prior_stores() {
+    let mut vm = VmSpace::new();
+    let clock = HostClock::new();
+    map_commpage(&mut vm, &clock).unwrap();
+
+    let code_base = 0x1_0010_0000u64;
+    let data_base = 0x1_0012_0000u64;
+    vm.map_anon_fixed(
+        data_base,
+        GUEST_PAGE_SIZE,
+        PROT_READ | PROT_WRITE,
+        PROT_READ | PROT_WRITE,
+    )
+    .unwrap();
+
+    // 1. Store sentinel to data_base, then attempt illegal write to RO Commpage at PC = code_base + 4
+    let words = [
+        0xF900_0001, // str x1, [x0]     (PC = code_base + 0, succeeds)
+        0xF900_0041, // str x1, [x2]     (PC = code_base + 4, faults on RO Commpage!)
+        SVC_80,
+    ];
+    map_code(&mut vm, code_base, &words);
+
+    let mut ctx = ThreadContext::default();
+    ctx.pc = code_base;
+    ctx.x[0] = data_base;
+    ctx.x[1] = 0x1122_3344_5566_7788;
+    ctx.x[2] = COMMPAGE_RO_BASE + 0x10;
+
+    let mut cpu = DynarmicCpu::new(&mut vm, &clock, 0).unwrap();
+    let exit = cpu.run_until_event(&mut vm, &clock, &mut ctx);
+    match exit {
+        StepExit::MemFault { pc, fault } => {
+            assert_eq!(pc, code_base + 4, "precise fault PC on Commpage write");
+            assert_eq!(fault.addr, COMMPAGE_RO_BASE + 0x10);
+            assert!(fault.is_write);
+        }
+        other => panic!("expected MemFault on RO Commpage write, got {other:?}"),
+    }
+    assert_eq!(
+        vm.read_u64(data_base),
+        Some(0x1122_3344_5566_7788),
+        "prior store before fault must not be lost"
+    );
+
+    // 2. Reading from __PAGEZERO (0x1000) must also fault with exact PC
+    ctx.pc = code_base;
+    ctx.x[2] = 0x1000;
+    let words2 = [
+        0xF940_0043, // ldr x3, [x2]     (PC = code_base + 0, faults on __PAGEZERO)
+        SVC_80,
+    ];
+    map_code(&mut vm, code_base, &words2);
+    let exit2 = cpu.run_until_event(&mut vm, &clock, &mut ctx);
+    match exit2 {
+        StepExit::MemFault { pc, fault } => {
+            assert_eq!(pc, code_base);
+            assert_eq!(fault.addr, 0x1000);
+            assert!(!fault.is_write);
+        }
+        other => panic!("expected MemFault on __PAGEZERO read, got {other:?}"),
+    }
+}
+
+#[test]
+fn vm_16k_split_shared_alias_icache_invalidation_and_cow() {
+    let mut vm = VmSpace::new();
+    let clock = HostClock::new();
+
+    // 1. Allocate 64 KiB (4 x 16 KiB pages), then replace only page #1 (offset +0x4000) via MAP_FIXED
+    let base = 0x1_0020_0000u64;
+    vm.map_anon_fixed(base, 64 * 1024, PROT_READ | PROT_WRITE, PROT_READ | PROT_WRITE)
+        .unwrap();
+    vm.write_u64(base + 0x0000, 0xAAAA);
+    vm.write_u64(base + 0x4000, 0xBBBB);
+    vm.write_u64(base + 0x8000, 0xCCCC);
+    vm.map_anon_fixed(
+        base + 0x4000,
+        GUEST_PAGE_SIZE,
+        PROT_READ | PROT_WRITE,
+        PROT_READ | PROT_WRITE,
+    )
+    .unwrap();
+    assert_eq!(vm.read_u64(base + 0x0000), Some(0xAAAA));
+    assert_eq!(vm.read_u64(base + 0x4000), Some(0));
+    assert_eq!(vm.read_u64(base + 0x8000), Some(0xCCCC));
+
+    // 2. Shared dual-view alias (RW view at rw_va, RX view at rx_va) + InvalidateCacheRange
+    let rw_va = 0x1_0024_0000u64;
+    let rx_va = 0x1_0028_0000u64;
+    vm.map_anon_fixed(
+        rw_va,
+        GUEST_PAGE_SIZE,
+        PROT_READ | PROT_WRITE,
+        PROT_READ | PROT_WRITE | PROT_EXEC,
+    )
+    .unwrap();
+    vm.map_shared_alias(rw_va, rx_va, GUEST_PAGE_SIZE, PROT_READ | PROT_EXEC)
+        .unwrap();
+
+    // Write `movz x0, #1; svc #0x80` through rw_va and execute at rx_va
+    let prog1: [u32; 2] = [0xD280_0020, SVC_80];
+    vm.guest_write_bytes(rw_va, &prog1.iter().flat_map(|w| w.to_le_bytes()).collect::<Vec<_>>());
+    let mut cpu = DynarmicCpu::new(&mut vm, &clock, 0).unwrap();
+    let mut ctx = ThreadContext::default();
+    ctx.pc = rx_va;
+    assert_eq!(cpu.run_until_event(&mut vm, &clock, &mut ctx), StepExit::Svc(0x80));
+    assert_eq!(ctx.x[0], 1);
+
+    // Patch to `movz x0, #2; svc #0x80` through rw_va, invalidate rx_va, re-execute!
+    let prog2: [u32; 2] = [0xD280_0040, SVC_80];
+    vm.guest_write_bytes(rw_va, &prog2.iter().flat_map(|w| w.to_le_bytes()).collect::<Vec<_>>());
+    cpu.invalidate_cache_range(rx_va, GUEST_PAGE_SIZE);
+    ctx.pc = rx_va;
+    assert_eq!(cpu.run_until_event(&mut vm, &clock, &mut ctx), StepExit::Svc(0x80));
+    assert_eq!(ctx.x[0], 2);
+
+    // 3. Logical COW page split: writing to a COW page creates a private copy and updates data
+    let cow_va = 0x1_0030_0000u64;
+    let init_bytes = vec![0x5Au8; GUEST_PAGE_SIZE as usize];
+    vm.map_bytes_fixed(
+        cow_va,
+        GUEST_PAGE_SIZE,
+        &init_bytes,
+        PROT_READ | PROT_WRITE,
+        PROT_READ | PROT_WRITE,
+        true,
+    )
+    .unwrap();
+    assert_eq!(vm.read_u32(cow_va), Some(0x5A5A_5A5A));
+    assert!(vm.write_u32(cow_va, 0x1234_5678));
+    assert_eq!(vm.read_u32(cow_va), Some(0x1234_5678));
+    assert_eq!(vm.read_u32(cow_va + 4), Some(0x5A5A_5A5A));
+}
