@@ -323,7 +323,8 @@ class Ports {
         if (kernelSends.contains(m.remote)) {
             constexpr uint32_t makeSendOnce = 21;
             uint32_t expected = copySend | (makeSendOnce << 8);
-            if (m.id == idroid::gen::MIG_semaphore_destroy || m.id == idroid::gen::MIG_mach_vm_map)
+            if (m.id == idroid::gen::MIG_semaphore_destroy || m.id == idroid::gen::MIG_mach_vm_map ||
+                m.id == idroid::gen::MIG_mach_vm_remap || m.id == idroid::gen::MIG_mach_vm_remap_new)
                 expected |= 0x80000000u;
             if (m.bits != expected) return MACH_SEND_INVALID_HEADER;
             auto reply = ports.find(m.local);
@@ -342,6 +343,8 @@ class Ports {
                 return success;
             }, [&](auto& addr, auto... args) {
                 return guest.mapAnonymous(addr, args...);
+            }, [&](auto&... args) {
+                return guest.remap(args...);
             });
             if (trace && m.remote == KernelMessages::bootstrap && request.size() >= 24) {
                 auto name = ioswine::xpc::lookupName(Bytes(request).subspan(24));

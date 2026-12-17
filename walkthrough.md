@@ -197,3 +197,9 @@ Windows 实测 iPhone14,7 的 iOS 27.3（24C69）镜像，提取 dyld 及 87 个
 从 iDroid 的 kevent 定时器移植时间单位与期限处理，对照 XNU 补上绝对时间的单次投递、禁用重设和过期间隔计数。把最近的定时器与 Mach 接收和 ulock 的超时放进同一个调度循环，无可运行线程时仍能到期启动工作线程。
 
 实测 iOS 27.3 原版 libdispatch 调用 dispatch_after_f 设置 500 毫秒期限，主线程进入 ulock_wait2，定时器回调由工作线程执行并唤醒主线程，输出 after ok。完整回归通过，含 7 项真实固件测试及 14 项 AppContainer 测试。UIKit 越过定时器注册后需要独立的 libobjc-trampolines.dylib。
+
+## 2026-12-17 19:00:02 UTC+08:00
+
+从同版 Cryptex1,SystemOS 卷单独提取 libobjc-trampolines.dylib。参考 iDroid 的 codesign_parse.h 和 MIG 实现，使用 BCrypt 核对只读库中 CodeDirectory 的 SHA-256 分页摘要，按实际代码范围回答 dyld 的 fcntl 查询。只确认内容与嵌入摘要一致，不验证 CMS 信任链或签名者。支持同任务 mach_vm_remap 和 remap_new 的私有复制、权限交集、未对齐地址与失败保留目标。将路径读取改为按页分段，先规范化重复斜杠再选挂载点，保留越界拒绝。
+
+自编译签名样例和固件库均通过逐页篡改测试。真实 libobjc 成功加载独立库，重映射 48 KiB 代码，创建并调用捕获变量的 Block 方法后释放，输出 trampoline 42。全套通过，含 16 项运行时、8 项 IPA、22 项缓存与系统目录、8 项固件和 15 项 AppContainer。延长单次本地诊断的运行时间后，UIKit 继续到 CoreEmoji 资源定位，正式宿主执行上限保持不变。

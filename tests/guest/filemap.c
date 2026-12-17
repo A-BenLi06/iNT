@@ -31,6 +31,10 @@ int main(void) {
     if (byname.dev != byfd.dev || byname.ino != byfd.ino || !byfd.ino ||
         byname.size != byfd.size || byfd.size <= 32 || (byname.mode & 0222)) return 3;
     if (call(339, fd, 1, 0, 0, 0, 0) != -14) return 4;
+    if (call(338, (word)"//App///Frameworks//libadd.dylib", (word)&byname, 0, 0, 0, 0) ||
+        byname.ino != byfd.ino || byname.dev != byfd.dev) return 21;
+    if (call(338, (word)"/App/Frameworks/libadd.dylib/", (word)&byname, 0, 0, 0, 0) != -20) return 22;
+    if (call(338, (word)"//App/../Data/", (word)&byname, 0, 0, 0, 0) != -13) return 23;
     if (call(199, fd, 7, 0, 0, 0, 0) != 7) return 5;
     u32 header[8];
     if (pread_at(fd, header, sizeof header, 0) != sizeof header ||

@@ -6,6 +6,7 @@
 #include "ulock.hpp"
 #include "sysctl.hpp"
 #include "files.hpp"
+#include "codesign.hpp"
 #include "kernel/commpage.h"
 #include <bcrypt.h>
 #include <array>
@@ -189,11 +190,23 @@ class Process {
                     int32_t dir = idroid::darwin::AT_FDCWD_) {
         using namespace idroid::darwin;
         std::string path;
-        for (size_t i = 0; i < idroid::path::kMax; ++i) {
-            char ch;
-            if (!copyIn(addr + i, &ch, 1)) return {EFAULT_, true};
-            if (!ch) return files.open(path, flags, metadata, dir);
-            path += ch;
+        // Stop at each page boundary so a terminator in the final readable
+        // byte never requires access to the following page.
+        char chunk[256];
+        while (path.size() < idroid::path::kMax) {
+            auto count = std::min<size_t>({sizeof chunk, kPage - addr % kPage, idroid::path::kMax - path.size()});
+            if (!copyIn(addr, chunk, count)) return {EFAULT_, true};
+            auto end = std::find(chunk, chunk + count, '\0');
+            path.append(chunk, end);
+            if (end != chunk + count) {
+                if (ports.trace) {
+                    auto label = path;
+                    for (auto& c : label) if (static_cast<unsigned char>(c) < 32 || c == 127) c = '?';
+                    std::fprintf(stderr, " path=%s", label.c_str());
+                }
+                return files.open(path, flags, metadata, dir);
+            }
+            addr += count;
         }
         return {ENAMETOOLONG_, true};
     }
@@ -289,12 +302,18 @@ class Process {
         if (ports.trace) std::fprintf(stderr, " addr=%llx size=%llx mask=%llx flags=%x prot=%u/%u",
             (unsigned long long)address, (unsigned long long)length, (unsigned long long)mask,
             flags, prot, maximum);
-        constexpr uint32_t overwrite = 0x4000;
-        if (flags & ~(0xff000001u | overwrite)) return krUnsupported;
-        if ((flags & overwrite) && (flags & 1)) return krArgument;
         if (prot > 3 || maximum > 7 || (prot & ~maximum)) return krProtection;
         if (!length || length > UINT64_MAX - (kPage - 1)) return krArgument;
         auto size = round_up(length);
+        if (auto error = prepareMapping(address, size, mask, flags)) return error;
+        reserve(address, size, prot, {}, true, maximum & 3);
+        return krSuccess;
+    }
+
+    uint32_t prepareMapping(uint64_t& address, uint64_t size, uint64_t mask, uint32_t flags) {
+        constexpr uint32_t overwrite = 0x4000;
+        if (flags & ~(0xff000001u | overwrite)) return krUnsupported;
+        if ((flags & overwrite) && (flags & 1)) return krArgument;
         if (size > maxMapped || (!(flags & overwrite) && size > maxMapped - pages.size() * kPage))
             return krSpace;
         if (mask >= guest_hi()) return krSpace;
@@ -319,7 +338,45 @@ class Process {
                 }
             } else if (it != pages.end() && it->first < address + size) return krSpace;
         }
-        reserve(address, size, prot, {}, true, maximum & 3);
+        return krSuccess;
+    }
+
+    uint32_t remap(uint64_t& address, uint64_t length, uint64_t mask, uint32_t flags,
+                   uint64_t source, bool copy, bool modern, uint32_t& prot, uint32_t& maximum) {
+        if (ports.trace) std::fprintf(stderr, " remap=%llx->%llx size=%llx mask=%llx flags=%x copy=%d prot=%u/%u",
+            (unsigned long long)source, (unsigned long long)address, (unsigned long long)length,
+            (unsigned long long)mask, flags, int(copy), prot, maximum);
+        constexpr uint32_t returnData = 0x100000;
+        auto offset = modern || (flags & returnData) ? source % kPage : 0;
+        source = round_down(source);
+        if (!length || length > maxMapped - offset) return krArgument;
+        auto size = round_up(length + offset);
+        if (!range_in_guest(source, size)) return krAddress;
+        uint32_t current = 7, limit = 7;
+        bool mutableSource = false;
+        for (auto p = source; p < source + size; p += kPage) {
+            if (!pages.contains(p) && !pageIn(p, 0)) return krAddress;
+            auto& page = pages.at(p);
+            current &= page.prot;
+            limit &= page.maximum;
+            mutableSource |= (page.maximum & 2) != 0;
+        }
+        if (!(current & 1)) return krProtection;
+        if (!modern) {
+            prot = current;
+            maximum = limit;
+        }
+        if (maximum > 7 || (maximum & 6) == 6 || (prot & ~maximum) ||
+            ((maximum & 4) && (!(limit & 4) || !memory.canMapGuestCode())) ||
+            (!copy && ((prot & ~current) || (maximum & ~limit)))) return krProtection;
+        // An immutable source has no writes to propagate. Mutable shared
+        // aliases require shared backing pages, so only allow private copies.
+        if (!copy && mutableSource) return krUnsupported;
+        std::vector<uint8_t> data(size);
+        memory.read(source, data.data(), data.size());
+        if (auto error = prepareMapping(address, size, mask, flags & ~returnData)) return error;
+        reserve(address, size, prot, data, true, maximum);
+        address += offset;
         return krSuccess;
     }
 
@@ -368,6 +425,36 @@ class Process {
         return krSuccess;
     }
 
+    Result validateLibrary(uint64_t fd, uint32_t command, uint64_t arg) {
+        using namespace idroid::darwin;
+        if (!files.allowed(fd, false)) return {EBADF_, true};
+        if (!files.readOnlyMount(fd)) return {EACCES_, true};
+        // F_ADDFILESIGS_RETURN and F_CHECK_LV both begin with the file offset
+        // of the selected architecture. Only trusted read-only mounts can load
+        // guest libraries. CodeDirectory hashes check integrity, not identity.
+        uint64_t fields[3];
+        if (!copyIn(arg, fields, sizeof fields)) return {EFAULT_, true};
+        auto [start, offset, size] = fields;
+        if (command == 98)
+            return files.registeredCode(fd, start) ? Result{0} : Result{EACCES_, true};
+        if (!accessible(arg, sizeof start, 2)) return {EFAULT_, true};
+        if (offset > maxMapped || !size || size > maxMapped - offset) return {EINVAL_, true};
+        stat64_ info{};
+        auto status = files.stat(fd, info);
+        if (status.error) return status;
+        if (info.size < 0 || start > uint64_t(info.size) || offset + size > uint64_t(info.size) - start)
+            return {EINVAL_, true};
+        std::vector<uint8_t> bytes(offset + size);
+        auto read = files.readAt(fd, start, bytes.data(), DWORD(bytes.size()));
+        if (read.error) return read;
+        if (read.value != bytes.size()) return {EIO_, true};
+        auto limit = signedRange(bytes, offset, size);
+        if (!limit) return {EACCES_, true};
+        if (!copyOut(arg, &*limit, sizeof *limit)) return {EFAULT_, true};
+        files.registerCode(fd, start, *limit);
+        return {0};
+    }
+
     Result allocate(const Args& a) {
         using namespace idroid::darwin;
         constexpr unsigned mapUnix03 = 0x40000;
@@ -382,6 +469,7 @@ class Process {
         bool executable = a[2] & 4;
         if (executable && ((a[2] & 2) || !file || !files.readOnlyMount(a[4]) || !memory.canMapGuestCode()))
             return {EACCES_, true};
+        if (executable && !files.allowsCodeRange(a[4], a[5], round_up(a[1]))) return {EACCES_, true};
         auto size = round_up(a[1]);
         auto base = fixed ? a[0] : freeRange(size, a[0], kPage, !file);
         if (!base) return {ENOMEM_, true};
@@ -662,6 +750,7 @@ public:
         case B_openat: case B_openat_nocancel: return openFile(a[1], uint32_t(a[2]), false, int32_t(a[0]));
         case B_fstatat64: return statFile(a[1], a[2], true, int32_t(a[0]));
         case B_fcntl: case B_fcntl_nocancel: {
+            if (a[1] == 97 || a[1] == 98) return validateLibrary(a[0], uint32_t(a[1]), a[2]);
             std::string path;
             auto result = files.control(a[0], uint32_t(a[1]), a[2], path);
             if (!path.empty() && !copyOut(a[2], path.c_str(), path.size() + 1)) return {EFAULT_, true};

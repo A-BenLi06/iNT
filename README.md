@@ -64,6 +64,8 @@ x64 命令行可加 `--cache <主缓存路径>`，子缓存按主文件声明的
 ```powershell
 ./tools/build-firmware.ps1
 ./build/iuwp-firmware.exe -out .cache/sysroot/usr/lib/dyld $ipsw usr/lib/dyld
+$lib = 'usr/lib/libobjc-trampolines.dylib'
+./build/iuwp-firmware.exe -volume 'Cryptex1,SystemOS' -out ".cache/sysroot/$lib" $ipsw $lib
 $dir = 'System/Library/Caches/com.apple.dyld'
 ./build/iuwp-firmware.exe -volume 'Cryptex1,SystemOS' -cache-set -out ".cache/sysroot/System/Cryptexes/OS/$dir" $ipsw $dir
 ```
@@ -89,6 +91,8 @@ $dir = 'System/Library/Caches/com.apple.dyld'
 第三个程序通过 libdispatch 的全局队列提交两次异步回调，用信号量检查结果，并核对工作线程与主线程的身份、端口和线程局部存储。预期输出 `dispatch ok`。x64 宿主在同一颗虚拟 CPU 上轮转主线程和最多 32 个工作线程。已支持工作线程复用、用户事件、部分 Mach 端口与工作循环事件，以及进程内 ulock 的比较等待、唤醒和超时。普通 pthread 创建、跨进程同步和其他事件过滤器仍待实现。
 
 第四个程序用 `dispatch_after_f` 安排半秒后的回调。主线程通过 ulock 等待，工作线程确认到达截止时间后唤醒主线程，预期输出 `after ok`。工作队列定时器可使用相对间隔、日历时间和 Mach 时钟。当前实现没有模拟设备休眠或节能合并策略。
+
+如果系统目录含独立的 `usr/lib/libobjc-trampolines.dylib`，固件测试还会运行 `build/trampoline`。程序将带捕获变量的 Block 转为 Objective-C 方法，在原栈帧返回后调用并释放它，预期输出 `trampoline 42`。缺少该库时单独跳过此项。加载时会核对嵌入 CodeDirectory 的 SHA-256 代码页哈希，不验证 CMS 证书链、签名者身份或授权。仍需自备可信文件。
 
 指定 `-Sysroot` 还会运行 `tests/system/graphics.c`，调用原版 CoreGraphics 绘制 128 × 128 的离屏位图。测试读取 BGRA 像素，检查圆内外颜色、边缘混合和面积，并将原始像素加上 BMP 文件头保存到 `build/coregraphics.bmp`。这个程序不创建屏幕窗口。
 
@@ -135,6 +139,8 @@ x64 翻译后端在启用缓存或加载 ARM64e 程序时使用 Unicorn 的 ARM6
 客体通过 `/App/` 只读访问包内文件，通过 `/Data/` 或相对路径访问按包标识区分的可写目录。支持基本的 open、read、write、lseek、close、pread、stat64、lstat64 和 fstat64。文件标识、大小和时间取自 Windows，权限按挂载方式与只读标志折算。当前导入工具直接启动桌面 x64 宿主，仅用于可信开发包，不提供系统级安全隔离。
 
 客体可用 MAP_PRIVATE 读取按页对齐的文件区间，以 MAP_FIXED 替换自己预留的动态映射。文件内容在映射时复制，只有最后一页允许不足一页，写入私有页不改原文件。x64 翻译后端允许从只读应用包和系统目录映射可执行代码。暂不支持共享写回和原生后端动态加载代码。
+
+同一任务的 `mach_vm_remap` 和 `mach_vm_remap_new` 支持复制可读页面、保留源页权限限制和按字节偏移返回地址。可执行目标只能来自允许执行的源映射。未实现可写页面之间的共享别名。
 
 应用模式下可以加载包内的 ARM64 动态库。支持 `@executable_path`、`@loader_path`、主程序及当前库的 `@rpath`，按依赖顺序执行初始化器。支持经典 LC_DYLD_INFO 指针重定位与绑定、普通导出符号、重导出，以及 PTR_64 和 PTR_64_OFFSET 链式修复。暂不支持弱符号合并。切片选择和指针修复逻辑来自 [ioswine](third_party/ioswine/README.md)，命令结构复用 [x86Sim](third_party/x86sim/README.md)。
 

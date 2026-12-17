@@ -38,6 +38,7 @@ try {
         foreach ($sample in 'foundation', 'uikit') {
             Invoke-BuildTool $zig clang -target arm64-apple-ios17.0 -c -O2 -ffreestanding -mno-red-zone -fno-stack-protector "tests/system/$sample.m" -o "build/$sample.o"
         }
+        Invoke-BuildTool $zig clang -target arm64-apple-ios17.0 -c -O2 -ffreestanding -fblocks -mno-red-zone -fno-stack-protector tests/system/trampoline.m -o build/trampoline.o
         foreach ($unit in 'add', 'import', 'init', 'start') {
             Invoke-BuildTool $zig cc -target aarch64-ios -c -O2 -ffreestanding -mno-red-zone -fno-stack-protector "tests/framework/$unit.c" -o "build/$unit.o"
         }
@@ -53,6 +54,8 @@ try {
         Invoke-BuildTool ./build/sysctltest.exe
         Invoke-BuildTool $zig c++ -std=c++20 -O2 -Wall -Wextra -Isrc -Ithird_party/idroid tests/native_memory.cpp -lbcrypt -o build/native-memory.exe
         Invoke-BuildTool ./build/native-memory.exe
+        Invoke-BuildTool $zig c++ -std=c++20 -O2 -Wall -Wextra -municode -Ithird_party/idroid tests/codesign.cpp -lbcrypt -o build/codesign.exe
+        Invoke-BuildTool ./build/codesign.exe build/signed-probe
         Invoke-BuildTool .venv/Scripts/python.exe tests/runtime.py
         Invoke-BuildTool .venv/Scripts/python.exe tests/ipa.py
         Invoke-BuildTool .venv/Scripts/python.exe tests/cache.py

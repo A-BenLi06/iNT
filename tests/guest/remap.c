@@ -1,0 +1,95 @@
+#include "calls.h"
+
+typedef unsigned u32;
+enum {
+    page = 16384, anywhere = 1, overwrite = 0x4000, inherit_copy = 1,
+    remap_old = 4813, remap_new = 4821, read = 1, rw = 3, rwx = 7,
+    invalid_address = 1, protection_failure = 2
+};
+
+// MIG uses four-byte alignment even for the 64-bit source and reply addresses.
+#pragma pack(push, 4)
+typedef struct {
+    u32 bits, size, remote, local, voucher, id;
+    u32 descriptors, source_task, reserved, disposition;
+    u32 ndr[2];
+    word target, length, mask;
+    u32 flags;
+    word source;
+    u32 copy;
+    union {
+        u32 inheritance;
+        struct { u32 current, maximum, inheritance; } modern;
+    } args;
+} Request;
+typedef struct {
+    u32 bits, size, remote, local, voucher, id, ndr[2], code;
+    word target;
+    u32 current, maximum;
+} Reply;
+#pragma pack(pop)
+_Static_assert(sizeof(Request) == 100 && sizeof(Reply) == 52, "mach_vm_remap MIG layout");
+
+static u32 task, port;
+static union { Request request; Reply reply; } message;
+
+static u32 remap(u32 id, word target, word source, word length, u32 flags, u32 current, u32 maximum) {
+    u32 size = id == remap_new ? sizeof(Request) : sizeof(Request) - 8;
+    message.request = (Request){
+        .bits = 0x80000000u | 19 | (21 << 8), .size = size, .remote = task, .local = port, .id = id,
+        .descriptors = 1, .source_task = task, .disposition = 19 << 16, .ndr = {0, 1},
+        .target = target, .length = length, .flags = flags, .source = source, .copy = 1,
+        .args.modern = {current, maximum, inherit_copy}
+    };
+    if (id == remap_old) message.request.args.inheritance = inherit_copy;
+    if (call(-31, (word)&message, 3, size, sizeof message, port, 0)) return ~0u;
+    Reply *r = &message.reply;
+    if (r->id != id + 100 || r->local != port || r->size != (r->code ? 36 : sizeof *r)) return ~0u;
+    return r->code;
+}
+
+int main(void) {
+    task = call(-28, 0, 0, 0, 0, 0, 0);
+    port = call(-26, 0, 0, 0, 0, 0, 0);
+    word base = 0;
+    if (!task || !port || call(-10, task, (word)&base, 2 * page, anywhere, 0, 0)) return 1;
+    volatile unsigned char *src = (volatile unsigned char *)base;
+    src[0] = 12;
+    src[page - 3] = 23;
+    src[page + 4] = 34;
+
+    if (remap(remap_old, 0, base, 2 * page, anywhere, 0, 0)) return 2;
+    word target = message.reply.target;
+    if (!target || target == base || target % page ||
+        message.reply.current != rw || message.reply.maximum != rw) return 3;
+    volatile unsigned char *dst = (volatile unsigned char *)target;
+    if (dst[0] != 12 || dst[page + 4] != 34) return 4;
+    src[0] = 45;
+    dst[page + 4] = 56;
+    if (dst[0] != 12 || src[page + 4] != 34) return 5;
+
+    // remap_new implies VM_FLAGS_RETURN_DATA_ADDR. Eight bytes straddle two pages.
+    if (remap(remap_new, 0, base + page - 3, 8, anywhere, read, rw)) return 6;
+    word address = message.reply.target;
+    if (address % page != page - 3 || message.reply.current != read || message.reply.maximum != rw)
+        return 7;
+    volatile unsigned char *data = (volatile unsigned char *)address;
+    if (data[0] != 23 || data[7] != 34) return 8;
+    if (call(-14, task, address, 8, 0, rw, 0)) return 9;
+    data[0] = 67;
+    if (src[page - 3] != 23 || call(-12, task, address, 8, 0, 0, 0)) return 10;
+
+    // Legacy remap reports the intersection of the source page protections.
+    if (call(-14, task, base + page, page, 1, read, 0)) return 11;
+    if (remap(remap_old, 0, base, 2 * page, anywhere, 0, 0) ||
+        message.reply.current != read || message.reply.maximum != read) return 12;
+    if (call(-12, task, message.reply.target, 2 * page, 0, 0, 0)) return 13;
+
+    // Failed fixed replacements must preserve both pages of the original target.
+    if (remap(remap_new, target, base, page, overwrite, rw, rwx) != protection_failure ||
+        dst[0] != 12 || dst[page + 4] != 56) return 14;
+    if (call(-12, task, base + page, page, 0, 0, 0)) return 15;
+    if (remap(remap_old, target, base, 2 * page, overwrite, 0, 0) != invalid_address ||
+        dst[0] != 12 || dst[page + 4] != 56) return 16;
+    return 0;
+}

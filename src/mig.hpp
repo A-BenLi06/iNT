@@ -93,9 +93,9 @@ public:
     KernelMessages(Image::Code images, bool pac, uint32_t process)
         : allImages(images), arm64e(pac), pid(process) {}
 
-    template<class Create, class Destroy, class Map>
+    template<class Create, class Destroy, class Map, class Remap>
     std::vector<uint8_t> reply(const idroid::ipc::MsgArgs& m, Bytes request,
-                               Create createSemaphore, Destroy destroySemaphore, Map map) {
+                               Create createSemaphore, Destroy destroySemaphore, Map map, Remap remap) {
         using namespace idroid::ipc;
         using namespace idroid::gen;
         if (m.remote == taskVoucher && m.id == MIG_mach_voucher_attr_command) {
@@ -145,6 +145,24 @@ public:
                           field<uint32_t>(args + 24), field<uint32_t>(args + 40), field<uint32_t>(args + 44));
             if (kr) return response(m, kr);
             uint32_t out[] = {uint32_t(address), uint32_t(address >> 32)};
+            return response(m, 0, out);
+        }
+        if ((m.id == MIG_mach_vm_remap || m.id == MIG_mach_vm_remap_new) && m.remote == kTaskName) {
+            bool modern = m.id == MIG_mach_vm_remap_new;
+            if (request.size() != (modern ? 100u : 92u) || field<uint32_t>(request.data() + 24) != 1 ||
+                request[38] != 19 || request[39] != 0 || request[44] != 1) return response(m, badArguments);
+            if (field<uint32_t>(request.data() + 28) != kTaskName ||
+                field<uint32_t>(request.data() + request.size() - 4) > 2) return response(m, invalidArgument);
+            auto args = request.data() + 48;
+            auto address = field<uint64_t>(args), length = field<uint64_t>(args + 8);
+            auto mask = field<uint64_t>(args + 16), source = field<uint64_t>(args + 28);
+            auto flags = field<uint32_t>(args + 24);
+            bool copy = field<uint32_t>(args + 36) != 0;
+            uint32_t prot = modern ? field<uint32_t>(args + 40) : 0;
+            uint32_t maximum = modern ? field<uint32_t>(args + 44) : 0;
+            auto kr = remap(address, length, mask, flags, source, copy, modern, prot, maximum);
+            if (kr) return response(m, kr);
+            uint32_t out[] = {uint32_t(address), uint32_t(address >> 32), prot, maximum};
             return response(m, 0, out);
         }
         if (m.id == MIG_semaphore_create && m.remote == kTaskName) {

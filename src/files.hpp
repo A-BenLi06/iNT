@@ -61,6 +61,7 @@ class Files {
         bool readable, writable, readOnlyMount, console = false;
         std::string name{};
         uint32_t flags = 0;
+        uint64_t signedStart = 0, signedLength = 0;
     };
     std::map<uint64_t, File> files{
         {0, {nullptr, true, false, false, false, "/dev/null"}},
@@ -130,6 +131,16 @@ public:
             }
         } else name = path;
         if (name.size() >= idroid::path::kMax) return {ENAMETOOLONG_, true};
+        // Darwin treats repeated separators as one. Normalize before mount
+        // selection so //App and //Data cannot fall through to the sysroot.
+        size_t used = 0;
+        for (auto ch : name)
+            if (ch != '/' || !used || name[used - 1] != '/') name[used++] = ch;
+        name.resize(used);
+        if (used > 1 && name.back() == '/') {
+            flags |= O_DIRECTORY_;
+            name.pop_back();
+        }
         path = name;
         if (files.size() >= 256) return {EMFILE_, true};
         auto mode = flags & O_ACCMODE_;
@@ -179,7 +190,9 @@ public:
                                           flags & O_TRUNC_ ? CREATE_ALWAYS : OPEN_ALWAYS;
         DWORD attributes = FILE_FLAG_OPEN_REPARSE_POINT;
         if (metadata || (flags & O_DIRECTORY_)) attributes |= FILE_FLAG_BACKUP_SEMANTICS;
-        auto h = CreateFileW(host.c_str(), access, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+        // Keep the bytes of a validated image stable for the life of this descriptor.
+        auto sharing = FILE_SHARE_READ | FILE_SHARE_DELETE | (readOnlyMount && !metadata ? 0 : FILE_SHARE_WRITE);
+        auto h = CreateFileW(host.c_str(), access, sharing,
                              nullptr, disposition, attributes, nullptr);
         if (h == INVALID_HANDLE_VALUE) return failure();
         if (flags & O_DIRECTORY_) {
@@ -218,6 +231,22 @@ public:
 
     bool readOnlyMount(uint64_t fd) const {
         return files.contains(fd) && files.at(fd).readOnlyMount;
+    }
+
+    void registerCode(uint64_t fd, uint64_t start, uint64_t length) {
+        auto& f = files.at(fd);
+        f.signedStart = start;
+        f.signedLength = length;
+    }
+    bool registeredCode(uint64_t fd, uint64_t start) const {
+        auto& f = files.at(fd);
+        return f.signedLength && start == f.signedStart;
+    }
+    bool allowsCodeRange(uint64_t fd, uint64_t offset, uint64_t length) const {
+        auto& f = files.at(fd);
+        if (!f.signedLength) return true; // also used for unsigned development images
+        return offset >= f.signedStart && length <= f.signedLength &&
+               offset - f.signedStart <= f.signedLength - length;
     }
 
     bool console(uint64_t fd) const { return files.at(fd).console; }
@@ -281,8 +310,8 @@ public:
         return {uint64_t(pos.QuadPart)};
     }
 
-    // Guest descriptors currently belong to one thread. Preserve the file
-    // position even on a short read or a Windows error.
+    // Guest syscalls run serially. Preserve the file position even on a short
+    // read or a Windows error.
     Result readAt(uint64_t fd, uint64_t offset, void* dest, DWORD count) {
         using namespace idroid::darwin;
         if (!allowed(fd, false)) return {EBADF_, true};

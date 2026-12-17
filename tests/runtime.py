@@ -47,6 +47,10 @@ class Runtime(unittest.TestCase):
         self.assertEqual(p.returncode, 125)
         self.assertIn(b"UC_ERR_WRITE_PROT", p.stderr)
 
+    def test_remap(self):
+        p = run("remap")
+        self.assertEqual((p.returncode, p.stdout, p.stderr), (0, b"", b""))
+
     def test_mach_ports(self):
         p = run("ports")
         self.assertEqual((p.returncode, p.stdout, p.stderr), (0, b"ipc ok\n", b""))
