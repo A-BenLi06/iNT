@@ -476,14 +476,21 @@ class Process {
     Result allocate(const Args& a) {
         using namespace idroid::darwin;
         constexpr unsigned mapUnix03 = 0x40000;
-        if (!a[1] || a[1] > maxMapped || a[2] > 7 || !(a[3] & MAP_PRIVATE_) ||
-            (a[3] & ~uint64_t(MAP_PRIVATE_ | MAP_FIXED_ | MAP_ANON_ | MAP_NORESERVE_ | mapUnix03)))
+        bool shared = a[3] & MAP_SHARED_;
+        if (!a[1] || a[1] > maxMapped || a[2] > 7 || shared == bool(a[3] & MAP_PRIVATE_) ||
+            (a[3] & ~uint64_t(MAP_SHARED_ | MAP_PRIVATE_ | MAP_FIXED_ | MAP_ANON_ | MAP_NORESERVE_ | mapUnix03)))
             return {EINVAL_, true};
         bool fixed = a[3] & MAP_FIXED_, file = !(a[3] & MAP_ANON_);
         if ((fixed && (a[0] % kPage || !range_in_guest(a[0], a[1]))) ||
             (file ? a[5] % kPage : a[5])) return {EINVAL_, true};
         if (file && !files.allowed(a[4], false)) return {EBADF_, true};
         if (file && files.device(a[4])) return {ENXIO_, true};
+        // Immutable guest resources can share their contents without a dirty
+        // page protocol. Never grant write access to the resulting pages.
+        if (shared) {
+            if (!file || !files.readOnlyMount(a[4])) return {ENOTSUP_, true};
+            if (a[2] & 2) return {EACCES_, true};
+        }
         bool executable = a[2] & 4;
         if (executable && ((a[2] & 2) || !file || !files.readOnlyMount(a[4]) || !memory.canMapGuestCode()))
             return {EACCES_, true};
@@ -512,7 +519,7 @@ class Process {
         }
         if (replaced && machChange({idroid::ipc::kTaskName, base, size}, true) != krSuccess)
             return {EACCES_, true};
-        reserve(base, size, unsigned(a[2]), bytes, true, executable ? 5 : 3);
+        reserve(base, size, unsigned(a[2]), bytes, true, executable ? 5 : shared ? 1 : 3);
         return {base};
     }
 

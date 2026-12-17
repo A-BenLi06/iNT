@@ -1,5 +1,6 @@
 """Optional integration tests. Supply a locally extracted Apple system directory."""
 import math
+import plistlib
 import struct
 import subprocess
 import sys
@@ -11,6 +12,23 @@ from ipa import BUILD, ROOT, package
 
 
 class Firmware(unittest.TestCase):
+    def test_render_displays(self):
+        runner = [BUILD / "iuwp.exe", "--sysroot", SYSROOT]
+        p = subprocess.run([*runner, BUILD / "cas"], capture_output=True, timeout=20)
+        self.assertEqual((p.returncode, p.stdout, p.stderr), (2, b"", b""))
+        args = [*runner, "--display", "393x852@3", BUILD / "cas"]
+        p = subprocess.run(args, capture_output=True, timeout=20)
+        self.assertEqual((p.returncode, p.stderr), (0, b""))
+        self.assertEqual(plistlib.loads(p.stdout), [])
+        p = subprocess.run([*args, "unmap"], capture_output=True, timeout=20)
+        self.assertEqual(p.returncode, 125)
+        self.assertIn(b"UC_ERR_READ_UNMAPPED", p.stderr)
+
+    def test_run_loop(self):
+        p = subprocess.run([BUILD / "iuwp.exe", "--sysroot", SYSROOT, BUILD / "runloop"],
+                           capture_output=True, timeout=20)
+        self.assertEqual((p.returncode, p.stdout, p.stderr), (0, b"runloop ok\n", b""))
+
     def test_trampoline(self):
         dylib = SYSROOT / "usr/lib/libobjc-trampolines.dylib"
         if not dylib.is_file():

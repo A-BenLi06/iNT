@@ -86,6 +86,7 @@ $resources = 'System/Library/PrivateFrameworks/CoreEmoji.framework'
 ./build/iuwp.exe --sysroot .cache/sysroot ./build/foundation 'Straße 你好'
 ./build/iuwp.exe --sysroot .cache/sysroot ./build/dispatch
 ./build/iuwp.exe --sysroot .cache/sysroot ./build/after
+./build/iuwp.exe --sysroot .cache/sysroot ./build/runloop
 ```
 
 预期输出 `IUWPProbe 42 - 你好`。程序通过动态绑定调用 Apple 的内存分配、主线程查询、格式化和输出函数。它注册 Objective-C 根类和方法，通过 objc_msgSend 验证回调、类初始化和返回值。测试用的 TBD 只有符号声明。指定 `-Sysroot` 还会安装计数器 IPA 并连续运行两次，验证同一个数据目录中的计数递增。已有构建时可单独运行 `.venv/Scripts/python tests/firmware.py .cache/sysroot`。排查问题时加 `--trace` 可在标准错误流查看 x64 宿主的客体系统调用、寄存器和中止原因，日志可能含应用数据。
@@ -96,13 +97,15 @@ $resources = 'System/Library/PrivateFrameworks/CoreEmoji.framework'
 
 第四个程序用 `dispatch_after_f` 安排半秒后的回调。主线程通过 ulock 等待，工作线程确认到达截止时间后唤醒主线程，预期输出 `after ok`。工作队列定时器可使用相对间隔、日历时间和 Mach 时钟。当前实现没有模拟设备休眠或节能合并策略。
 
+第五个程序在原版 CoreFoundation 主运行循环中注册 250 毫秒的一次性定时器。测试验证回调在主循环内按期触发一次，调用 `CFRunLoopStop` 后循环返回停止状态，预期输出 `runloop ok`。
+
 如果系统目录含独立的 `usr/lib/libobjc-trampolines.dylib`，固件测试还会运行 `build/trampoline`。程序将带捕获变量的 Block 转为 Objective-C 方法，在原栈帧返回后调用并释放它，预期输出 `trampoline 42`。缺少该库时单独跳过此项。加载时会核对嵌入 CodeDirectory 的 SHA-256 代码页哈希，不验证 CMS 证书链、签名者身份或授权。仍需自备可信文件。
 
 指定 `-Sysroot` 还会运行 `tests/system/graphics.c`，调用原版 CoreGraphics 绘制 128 × 128 的离屏位图。测试读取 BGRA 像素，检查圆内外颜色、边缘混合和面积，并将原始像素加上 BMP 文件头保存到 `build/coregraphics.bmp`。这个程序不创建屏幕窗口。
 
-Windows 宿主预先分配应用的 HOME，客体以 `/Data` 访问。没有启动 Apple 的 launchd、MobileContainerManager 或其他系统守护进程。已支持部分 Mach 时钟、信号量、voucher、线程注册及内存接口。同进程 Mach 消息支持向量、辅助数据、一次性回复权、阻塞接收和内联端口描述符，可传递接收权和普通发送权。已覆盖无发送者、端口销毁、死亡名称、队列恢复可写和未用发送一次权的通知。消息外部缓冲区、跨进程转移和完整 XPC 服务仍待实现。
+Windows 宿主预先分配应用的 HOME，客体以 `/Data` 访问。没有启动 Apple 的 launchd、MobileContainerManager 或其他系统守护进程。已支持部分 Mach 时钟、信号量、voucher、线程注册及内存接口。只读挂载中的文件支持只读 `MAP_SHARED`，包括 CoreEmoji 的位图资源。尚不支持写回共享映射。同进程 Mach 消息支持向量、辅助数据、一次性回复权、阻塞接收和内联端口描述符，可传递接收权和普通发送权。已覆盖无发送者、端口销毁、死亡名称、队列恢复可写和未用发送一次权的通知。应用间消息外部缓冲区、跨进程转移和完整 XPC 服务仍待实现。
 
-UWP 启动客体时，使用当前窗口的逻辑尺寸和像素比例提供主屏信息。命令行可用 `--display 390x844@3` 指定宽、高及缩放比例，省略 `@比例` 时为 1，不传 `--display` 时无屏幕。测试程序 `build/display` 通过 iOS 27.3 的 BackBoardServices 客户端发起 XPC 查询。宿主的本地 bootstrap 仅向客体提供已注册的服务，当前只实现了主屏信息查询，不含图层合成或触摸输入。
+UWP 启动客体时，使用当前窗口的逻辑尺寸和像素比例提供主屏信息。命令行可用 `--display 390x844@3` 指定宽、高及缩放比例，省略 `@比例` 时为 1，不传 `--display` 时无屏幕。测试程序 `build/display` 通过 iOS 27.3 的 BackBoardServices 客户端发起 XPC 查询。启用屏幕后，QuartzCore 还能查询渲染服务管理的显示器列表。目前没有接入合成器，列表为空。`build/cas` 验证接收缓冲区过小时可以重试，每份列表有独立的客体内存，释放后不能再读取。尚无图层合成或触摸输入。
 
 可单独跟踪 UIKit 的启动过程。请安装测试构建生成的 IPA，以便 Foundation 能从应用包的 `Info.plist` 读取实际标识。开发探针已能进入原版 `UIApplicationMain` 并查询屏幕，尚未执行 `UIApplicationDelegate` 的启动回调或显示窗口。它不计入自动回归的通过项目。
 

@@ -22,6 +22,7 @@ class Ports {
         uint32_t voucher = 0;
         bool local = false;
         bool bootstrap = false;
+        std::vector<uint8_t> outOfLine{};
     };
     struct Vector { uint64_t data, receive; uint32_t sendSize, receiveSize; };
     static_assert(sizeof(Vector) == 24);
@@ -133,7 +134,7 @@ class Ports {
             auto name = field<uint32_t>(bytes.data() + 28);
             if (!kernelSends.contains(name)) semaphores.erase(name);
         }
-        queued -= bytes.size() + envelope.aux.size();
+        queued -= bytes.size() + envelope.aux.size() + envelope.outOfLine.size();
     }
 
     // Mach notifications are sent by the kernel using one send-once right.
@@ -434,8 +435,9 @@ class Ports {
             if (reply->second.queue.size() >= reply->second.limit) return MACH_SEND_TIMED_OUT;
             std::vector<uint8_t> request(m.send_size);
             if (!guest.copyIn(m.buf, request.data(), request.size())) return MACH_SEND_INVALID_DATA;
-            if (queued + 88 > (4u << 20)) return MACH_SEND_TIMED_OUT;
-            auto bytes = kernel.reply(m, request, [&](uint32_t count) {
+            if (queued + 108 > (4u << 20)) return MACH_SEND_TIMED_OUT;
+            std::vector<uint8_t> outOfLine;
+            auto bytes = kernel.reply(m, request, outOfLine, [&](uint32_t count) {
                 auto name = semaphores.size() < 4096 ? newName() : 0;
                 if (name) semaphores.emplace(name, count);
                 return name;
@@ -458,9 +460,13 @@ class Ports {
                 std::fprintf(stderr, " mig=%u ndr=%u arg0=%u arg1=%u kr=%d", m.id,
                     unsigned(request[28]), field<uint32_t>(request.data() + 32),
                     field<uint32_t>(request.data() + 36), field<int32_t>(bytes.data() + 32));
-            if (queued + bytes.size() > (4u << 20)) return MACH_SEND_TIMED_OUT;
-            queued += bytes.size();
-            reply->second.queue.push_back({std::move(bytes), {}, 0, false, m.remote == KernelMessages::bootstrap});
+            if (trace && m.remote == kernel.renderPort)
+                std::fprintf(stderr, " render_mig=%u ool=%zu", m.id, outOfLine.size());
+            auto cost = bytes.size() + outOfLine.size();
+            if (queued + cost > (4u << 20)) return MACH_SEND_TIMED_OUT;
+            queued += cost;
+            reply->second.queue.push_back({std::move(bytes), {}, 0, false,
+                                           m.remote == KernelMessages::bootstrap, std::move(outOfLine)});
             return success;
         }
         constexpr uint32_t moveOnce = 18, makeOnce = 21;
@@ -522,6 +528,7 @@ class Ports {
             if (auxBuffer && !guest.copyOut(auxBuffer, &auxSize, 4)) return MACH_RCV_INVALID_DATA;
             return MACH_RCV_TOO_LARGE;
         }
+        bool bodyError = false;
         if (!small) {
             if (!guest.accessible(m.buf, size + trailerBytes, 2)) return MACH_RCV_INVALID_DATA;
             if (auxBuffer && !guest.accessible(auxBuffer, auxSize ? auxSize : 8, 2))
@@ -545,6 +552,16 @@ class Ports {
                                   uint32_t(context), uint32_t(context >> 32), 0, 0};
             // Install transferred rights only when the message leaves the queue.
             copyout(envelope, false);
+            if (!envelope.outOfLine.empty()) {
+                auto& data = envelope.outOfLine;
+                uint64_t address = 0;
+                if (guest.mapAnonymous(address, data.size(), 0, 1, 3, 3)) {
+                    bodyError = true;
+                    address = 0;
+                    std::memset(bytes.data() + 40, 0, 4);
+                } else guest.copyOut(address, data.data(), data.size());
+                std::memcpy(bytes.data() + 28, &address, sizeof address);
+            }
             if (!local && size >= 40 && (field<uint32_t>(bytes.data()) & 0x80000000u) &&
                 field<uint32_t>(bytes.data() + 24) == 1 && field<uint32_t>(bytes.data() + 36) == (17u << 16))
                 copySendRight(field<uint32_t>(bytes.data() + 28));
@@ -575,6 +592,7 @@ class Ports {
             auto pos = std::find(list.begin(), list.end(), member);
             std::rotate(pos, pos + 1, list.end());
         }
+        if (bodyError) return 0x1000400c; // MACH_RCV_BODY_ERROR
         return small ? MACH_RCV_TOO_LARGE : MACH_MSG_SUCCESS;
     }
 
@@ -781,7 +799,10 @@ public:
     KernelMessages kernel;
     void setDisplay(Display display) {
         kernel.display = display;
-        if (display.available()) kernel.displayPort = newName();
+        if (display.available()) {
+            kernel.displayPort = newName();
+            kernel.renderPort = newName();
+        }
     }
     bool isSelfThread(uint64_t name) const { return name && name == threadName; }
     uint32_t currentThread() const { return threadName; }

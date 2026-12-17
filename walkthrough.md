@@ -229,3 +229,9 @@ getdirentries64 从 Windows 目录句柄按批读取并转换成 Darwin 目录�
 按 XNU 的 mach_port_get_attributes 和 mach_port_set_attributes 为 trap -40、MIG 3217 和 3218 提供同一个实时端口状态。查询实际队列长度、上限和持有的通知权；提高已满队列的上限时投递可写通知。独立测试通过，验证短缓冲区、端口集合、发送一次权、队列满和扩展标志。尚未实现跨进程优先级提升。
 
 UIKit 创建 IOHID 队列端口时已正确设置容量，queuePort 断言消失。实测主线程进入运行循环的端口集等待，仍未触发应用代理启动回调。跟踪中出现 FrontBoard、IOHID 和多次 CARenderServer 服务查找。
+
+## 2026-12-17 19:19:49 UTC+08:00
+
+复用 ioswine 的显示列表协议并核对 iOS 27.3 QuartzCore 的消息 40232。没有挂接合成器时只提供空列表。将服务回复的外部缓冲区保留在队列中，成功接收时才映射到客体，覆盖短缓冲重试、不同映射互不影响及释放后读故障。只读挂载支持不可提权写入的 MAP_SHARED，使 CoreEmoji 位图能够加载。加入原版 CoreFoundation 主运行循环的一次性定时器验证。
+
+完整构建通过 17 项运行时、9 项 IPA、22 项缓存、11 项本地固件和 18 项 AppContainer 检查。Windows ARM64 仅验证交叉编译与 PE。UIKit 探针查询一次渲染服务，随后主线程等待事件，尚无窗口。

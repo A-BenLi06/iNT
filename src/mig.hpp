@@ -21,7 +21,9 @@ class KernelMessages {
     // Inline lookup replies follow ioswine libsystem_kernel/src/launchd.c.
     std::vector<uint8_t> lookup(const idroid::ipc::MsgArgs& m, Bytes request) const {
         auto name = ioswine::xpc::lookupName(request.subspan(24));
-        auto port = name && *name == "com.apple.backboard.display.services" ? displayPort : 0u;
+        uint32_t port = 0;
+        if (name && *name == "com.apple.backboard.display.services") port = displayPort;
+        if (name && *name == "com.apple.CARenderServer") port = renderPort;
         auto body = port ? ioswine::xpc::reply(0, true, pid, 1) : ioswine::xpc::reply(name ? 124 : 22);
         uint32_t size = uint32_t(body.size()) + (port ? 40u : 24u);
         uint32_t header[] = {(18u << 8) | (port ? 0x80000000u : 0u), size, 0, m.local, 0, 0x20000000,
@@ -82,7 +84,7 @@ public:
     static constexpr uint32_t systemClock = 0x403, calendarClock = 0x303;
     static constexpr uint32_t bootstrap = 0x503;
     static constexpr uint32_t taskVoucher = 0x603;
-    uint32_t displayPort = 0;
+    uint32_t displayPort = 0, renderPort = 0;
     Display display;
     Image::Code allImages{};
     bool arm64e = false;
@@ -97,7 +99,7 @@ public:
     // at most 17 natural_t values, including mach_port_info_ext_t's padding.
     using PortInfo = std::array<uint32_t, 17>;
     template<class Create, class Destroy, class Map, class Remap, class Attributes>
-    std::vector<uint8_t> reply(const idroid::ipc::MsgArgs& m, Bytes request,
+    std::vector<uint8_t> reply(const idroid::ipc::MsgArgs& m, Bytes request, std::vector<uint8_t>& outOfLine,
                                Create createSemaphore, Destroy destroySemaphore, Map map, Remap remap,
                                Attributes attributes) {
         using namespace idroid::ipc;
@@ -129,6 +131,28 @@ public:
             // No assigned persona and no permission to adopt one.
             uint32_t payload[] = {4, command == 3 ? UINT32_MAX : 0};
             return response(m, 0, payload);
+        }
+        if (renderPort && m.remote == renderPort) {
+            // ioswine bks.c, CASGetDisplays. No compositor-owned displays
+            // are attached. The local view's bounds come from BackBoard.
+            if (m.id != 40232) return response(m, badId);
+            if (request.size() != 36 || (m.bits & 0x80000000u)) return response(m, badArguments);
+            if (field<uint32_t>(request.data() + 32)) return response(m, 5);
+            // Binary plist containing one empty array at offset 8, with
+            // single-byte object references and an offset table at byte 9.
+            outOfLine.resize(42);
+            std::memcpy(outOfLine.data(), "bplist00", 8);
+            outOfLine[8] = 0xa0;
+            outOfLine[9] = 8;
+            outOfLine[16] = outOfLine[17] = outOfLine[25] = 1;
+            outOfLine[41] = 9;
+            auto count = uint32_t(outOfLine.size());
+            // The receiver acquires the mapping only at successful copyout.
+            uint32_t words[] = {0x80001200, 56, 0, m.local, 0, m.id + 100, 1,
+                                0, 0, 0x01000101, count, 0, 1, count};
+            std::vector<uint8_t> bytes(sizeof words);
+            std::memcpy(bytes.data(), words, sizeof words);
+            return bytes;
         }
         if (displayPort && m.remote == displayPort) {
             // iOS 27.3 BackBoardServices BKSDisplayServicesStart, main screen info.
