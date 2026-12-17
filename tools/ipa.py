@@ -77,8 +77,43 @@ def checked(path):
     return entry
 
 
+def directory(path, *, create=False):
+    try:
+        entry = checked(path)
+    except FileNotFoundError:
+        if not create:
+            raise
+        try:
+            path.mkdir()
+        except FileExistsError:
+            pass  # A concurrent launch may have created it. Validate it too.
+        entry = checked(path)
+    if not stat.S_ISDIR(entry.st_mode):
+        raise ValueError(f"expected a directory at {path.name}")
+
+
+def check_library(library, *, create=False):
+    # Check every component before creating anything below it. Recursive
+    # mkdir could otherwise follow a junction above a missing library.
+    root = Path(os.path.abspath(library))
+    for path in (*reversed(root.parents), root):
+        directory(path, create=create)
+
+
+def prepare_data(home):
+    """Fill missing container directories on install and on older apps' first launch."""
+    # Matches ioswine tools/qrun. Preserve the existing home across updates.
+    data = home / "data"
+    directory(data, create=True)
+    for name in ("Documents", "Library", "tmp"):
+        directory(data / name, create=True)
+    for name in ("Application Support", "Caches", "Preferences", "SharedResources"):
+        directory(data / "Library" / name, create=True)
+    return data
+
+
 def installation(home, identifier=None):
-    checked(home)
+    directory(home)
     manifest = home / "current.json"
     if checked(manifest).st_size > 65536:
         raise ValueError("oversized installation record")
@@ -103,10 +138,8 @@ def install(library, path, *, new_only=False, expected_id=None):
             raise ValueError("the selected IPA no longer matches the confirmed application")
         name = component(info["CFBundleExecutable"])
         home = location(library, bundle)
-        library.mkdir(parents=True, exist_ok=True)
-        checked(library)
-        home.mkdir(exist_ok=True)
-        checked(home)
+        check_library(library, create=True)
+        directory(home, create=True)
         current = home / "current.json"
         if new_only and os.path.lexists(current):
             print(bundle)
@@ -145,11 +178,7 @@ def install(library, path, *, new_only=False, expected_id=None):
             record = dict(identifier=bundle, executable=name, version=version)
             manifest = Path(tmp) / "current.json"
             manifest.write_text(json.dumps(record), encoding="utf-8")
-            data = home / "data"
-            data.mkdir(exist_ok=True)
-            checked(data)
-            for subdir in ("Documents", "Library", "tmp"):
-                (data / subdir).mkdir(exist_ok=True)
+            prepare_data(home)
             stage.rename(home / version)
             if new_only:
                 try:
@@ -265,7 +294,7 @@ def catalog(library, preferred=None):
         ctypes.windll.kernel32.GetUserDefaultLocaleName(default, len(default))
         preferred = default.value
     try:
-        checked(library)
+        check_library(library)
         homes = sorted(library.iterdir())
     except FileNotFoundError:
         homes = []
@@ -276,8 +305,7 @@ def catalog(library, preferred=None):
             record, folder = installation(home)
             checked(folder)
             data = home / "data"
-            if not stat.S_ISDIR(checked(data).st_mode):
-                raise ValueError("invalid data directory")
+            directory(data)
             plist = folder / "Info.plist"
             if checked(plist).st_size > MAX_PLIST:
                 raise ValueError("oversized Info.plist")
@@ -321,13 +349,12 @@ def run(library, identifier, args, dyld, cache=None, sysroot=None, *, host=None,
         display=None, frame=None, trace=False, timeout_ms=None, instruction_limit=None, tap=None,
         uikit=False, auto_uikit=False, type_text=None, keys=(), pick_file=None, guest_env=(), cancel_picker=False):
     home = location(library, identifier)
-    checked(library)
+    check_library(library)
     record, folder = installation(home, identifier)
     if auto_uikit:
         # Decide using the exact version selected for this launch, even when
         # another instance has installed an update since the library was read.
         checked(folder)
-        checked(home / "data")
         uikit = not embedded_display(folder / record["executable"])
     if type_text is not None and (not uikit or not frame or not type_text):
         raise ValueError("--type-text requires nonempty text, a UIKit runtime and --frame")
@@ -358,7 +385,7 @@ def run(library, identifier, args, dyld, cache=None, sysroot=None, *, host=None,
         command.extend(["--dyld", dyld])
     if cache:
         command.extend(["--cache", cache])
-    tail = ["--home", home / "data", folder / record["executable"], *args]
+    tail = ["--home", prepare_data(home), folder / record["executable"], *args]
     if uikit:
         with tempfile.TemporaryDirectory(prefix="iuwp-ui-") as tmp:
             runtime = Path(tmp)

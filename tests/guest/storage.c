@@ -8,8 +8,18 @@ static long read_file(int fd, char *bytes, word n) {
 }
 static long close_file(int fd) { return call(6, fd, 0, 0, 0, 0, 0); }
 
+static int has_variable(char **envp, const char *value) {
+    for (; *envp; ++envp) {
+        const char *a = *envp, *b = value;
+        while (*a && *a == *b) { ++a; ++b; }
+        if (!*a && !*b) return 1;
+    }
+    return 0;
+}
+
 int main(int argc, char **argv, char **envp) {
-    if (argc < 1 || argv[0][0] != '/' || !envp[0] || envp[0][0] != 'H') return 1;
+    if (argc < 1 || argv[0][0] != '/' || !has_variable(envp, "HOME=/Data") ||
+        !has_variable(envp, "CFFIXED_USER_HOME=/Data") || !has_variable(envp, "TMPDIR=/Data/tmp/")) return 1;
     if (open_file("/App/title.txt", 1) != -30) return 2;
     if (call(33, (word)"/App", 5, 0, 0, 0, 0) || call(33, (word)"/App/title.txt", 4, 0, 0, 0, 0) ||
         call(33, (word)"/App/title.txt", 2, 0, 0, 0, 0) != -30 ||

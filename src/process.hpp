@@ -865,8 +865,11 @@ public:
         for (auto& arg : args) pointers.push_back(push(arg.c_str(), arg.size() + 1));
         pointers.push_back(0);
         if (!paths.home.empty()) {
-            auto home = "HOME=" + std::string(Mounts::data.substr(0, Mounts::data.size() - 1));
-            pointers.push_back(push(home.c_str(), home.size() + 1));
+            // Keep libc and Core Foundation on the same guest-only paths
+            // as the container prepared by the launcher (ioswine tools/qrun).
+            auto home = std::string(Mounts::data.substr(0, Mounts::data.size() - 1));
+            for (const auto& entry : {"HOME=" + home, "CFFIXED_USER_HOME=" + home, "TMPDIR=" + home + "/tmp/"})
+                pointers.push_back(push(entry.c_str(), entry.size() + 1));
         }
         if (files.hasRuntime()) {
             // ioswine's local keyboard path. The out-of-process keyboard

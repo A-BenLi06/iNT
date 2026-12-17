@@ -410,3 +410,7 @@ Windows 10 x64 实测从 build/EditProbe.lnk 启动，Windows 拼音输入“你
 ## 2026-12-17 23:59:06 UTC+08:00
 
 按照 Apple dyld 的 DyldProcessConfig 与 iDroid 的 amfi_check_dyld_policy_self 布局，在挂载应用包时允许客体自己处理 @executable_path、@loader_path 和 @rpath，仅 UIKit 运行时保留原有路径变量位。继续按挂载边界解析，校验代码签名和可执行映射。增加独立 Mach-O 和 IPA 回归，实际 iOS 系统 dyld 在 x64 宿主上通过直接路径、搜索路径、两层依赖及缺失依赖共 4 项。原版 Aidoku v0.9-4 已加载 AsyncDisplayKit 并进入应用初始化，Core Data 和首帧尚未通过。
+
+## 2026-12-18 00:00:17 UTC+08:00
+
+复用 ioswine tools/qrun 的应用容器布局，安装和启动时按需补齐 Library 下的 Application Support、Caches、Preferences 和 SharedResources，保留已有文档及设置，列出应用时不写入。逐层检查库和目录，拒绝联接、链接和文件冲突。客体 HOME、CFFIXED_USER_HOME 与 TMPDIR 统一指向 /Data 的对应路径并保留变量名。Windows x64 上 21 个 IPA 用例、环境参数测试、应用目录测试和 4 个动态依赖用例通过。Aidoku 已创建两个 SQLite 文件，打开数据库尚缺文件系统信息查询。

@@ -241,6 +241,97 @@ class Installation(unittest.TestCase):
             self.assertIn(reason, result.stderr)
         return result.stdout
 
+    def test_data_directories(self):
+        identifier = "org.iuwp.upgrade"
+        package(self.ipa, identifier)
+        self.invoke("install", self.ipa)
+        data = launcher.location(self.library, identifier) / "data"
+        children = [data / "Library" / name for name in
+                    ("Application Support", "Caches", "Preferences", "SharedResources")]
+        for folder in [data / "Documents", data / "tmp", *children]:
+            self.assertTrue(folder.is_dir(), folder)
+
+        # Simulate an older install. Listing is read-only, running repairs
+        # missing directories, and later updates retain application data.
+        for folder in children:
+            folder.rmdir()
+        saved = data / "Documents" / "existing.bin"
+        saved.write_bytes(b"saved")
+        self.invoke("list")
+        self.assertTrue(all(not folder.exists() for folder in children))
+        self.invoke("run", identifier)
+        self.assertTrue(all(folder.is_dir() for folder in children))
+        store = data / "Library/Application Support/state.bin"
+        store.write_bytes(b"existing state")
+        (data / "Library/Caches").rmdir()
+        self.invoke("install", self.ipa)
+        self.assertTrue(all(folder.is_dir() for folder in children))
+        self.assertEqual(saved.read_bytes(), b"saved")
+        self.assertEqual(store.read_bytes(), b"existing state")
+
+    def test_data_directory_conflict(self):
+        identifier = "org.iuwp.conflict"
+        package(self.ipa, identifier)
+        self.invoke("install", self.ipa)
+        home = launcher.location(self.library, identifier)
+        before = (home / "current.json").read_bytes()
+        conflict = home / "data/Library/Preferences"
+        conflict.rmdir()
+        conflict.write_bytes(b"keep me")
+        self.invoke("run", identifier, code=125, reason=b"expected a directory")
+        self.invoke("install", self.ipa, code=125, reason=b"expected a directory")
+        self.assertEqual((home / "current.json").read_bytes(), before)
+        self.assertEqual(conflict.read_bytes(), b"keep me")
+
+    def test_data_directory_symlink(self):
+        identifier = "org.iuwp.symlink"
+        package(self.ipa, identifier)
+        home = launcher.location(self.library, identifier)
+        data = home / "data"
+        data.mkdir(parents=True)
+        outside = self.library.parent / "outside"
+        outside.mkdir()
+        try:
+            (data / "Library").symlink_to(outside, target_is_directory=True)
+        except OSError as error:
+            if error.winerror != 1314:  # ERROR_PRIVILEGE_NOT_HELD
+                raise
+            self.skipTest(str(error))
+        self.invoke("install", self.ipa, code=125, reason=b"unexpected link")
+        self.assertFalse((home / "current.json").exists())
+        self.assertEqual(list(outside.iterdir()), [])
+
+    def test_data_directory_junctions(self):
+        import _winapi
+        identifier = "org.iuwp.link"
+        package(self.ipa, identifier)
+        self.invoke("install", self.ipa)
+        home = launcher.location(self.library, identifier)
+        before = (home / "current.json").read_bytes()
+        outside = self.library.parent / "outside"
+        outside.mkdir()
+        original = home / "original"
+        for name in ("data", "data/Library", "data/Library/Application Support", "data/tmp"):
+            with self.subTest(name=name):
+                link = home / name
+                link.rename(original)
+                _winapi.CreateJunction(str(outside), str(link))
+                try:
+                    self.invoke("run", identifier, code=125, reason=b"unexpected link")
+                    self.invoke("install", self.ipa, code=125, reason=b"unexpected link")
+                    self.assertEqual((home / "current.json").read_bytes(), before)
+                    self.assertEqual(list(outside.iterdir()), [])
+                finally:
+                    link.rmdir()
+                    original.rename(link)
+
+        # Reject a redirected ancestor before creating a new library under it.
+        parent = self.library.parent / "redirect"
+        _winapi.CreateJunction(str(outside), str(parent))
+        self.library = parent / "missing"
+        self.invoke("install", self.ipa, code=125, reason=b"unexpected link")
+        self.assertEqual(list(outside.iterdir()), [])
+
     def test_update(self):
         for identifier in ("org.iuwp.one", "org.iuwp.two"):
             package(self.ipa, identifier)
