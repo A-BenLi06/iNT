@@ -81,7 +81,7 @@ if __name__ == "__main__":
     for sample in ("cas", "frontboard", "arenas", "account"):
         subprocess.run([*link, "-o", f"build/{sample}", "-e", "_main", f"build/{sample}.o",
                         "tests/system/libSystem.tbd"], cwd=ROOT, check=True)
-    for sample in ("network", "netwait"):
+    for sample in ("network", "netwait", "pthread"):
         subprocess.run([*link, "-o", f"build/{sample}", "-e", "_main", f"build/{sample}.o",
                         f"tests/system/{sample}.tbd"], cwd=ROOT, check=True)
     subprocess.run([*link, "-o", "build/present", "-e", "_main", "build/present.o", "build/submit.o",

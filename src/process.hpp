@@ -37,6 +37,7 @@ public:
     virtual void mapShared(uint64_t, uint64_t, unsigned, void*) {
         throw std::runtime_error("shared file mapping unavailable");
     }
+    virtual bool supportsPthreads() const { return false; }
     virtual void threadPointer(uint64_t) { throw std::runtime_error("guest TLS unavailable"); }
     virtual ~Memory() = default;
 };
@@ -66,9 +67,16 @@ class Process {
     struct ThreadState {
         uint64_t tsd = 0, qos = 0, stack = 0;
         uint32_t port = 0;
-        uint64_t workInterval = 0;
+        uint64_t workInterval = 0, identifier = 0;
     };
-    std::array<ThreadState, 33> threads{};
+    // Workqueue slots retain their stack and TLS between upcalls. Ordinary
+    // pthreads use a separate range and bring their own libpthread stack.
+    static constexpr size_t firstPthread = 33;
+    std::array<ThreadState, firstPthread + 32> threads{};
+    uint64_t nextThreadId = firstPthread + 1;
+    size_t pendingPthread = 0;
+    Args pthreadArguments{};
+    bool retired = false;
     uint64_t nextInterval = 0x10000;
     uint64_t nextInstance = 1;
     std::set<uint64_t> liveInstances;
@@ -154,6 +162,46 @@ class Process {
         uint64_t threadStart = 0, workqueueStart = 0, size = 0;
         uint32_t tsdOffset = 0, portOffset = 0;
     } thread;
+
+    // iDroid kernel/threads.cpp bsdthread_create. libpthread supplies the
+    // stack, pthread_t and entry trampoline in the custom-start ABI.
+    Result createPthread(const Args& a) {
+        using namespace idroid::darwin;
+        constexpr uint32_t custom = 0x01000000, suspended = 0x20000000, tsdSet = 0x10000000;
+        if (!memory.supportsPthreads()) return {ENOSYS_, true};
+        auto flags = uint32_t(a[4]);
+        if (!thread.size || !(flags & custom) || !a[0] || a[2] < 16 || (a[2] & 15))
+            return {EINVAL_, true};
+        if (flags & suspended) return {ENOTSUP_, true};
+        if (!accessible(a[2] - 16, 16, 3) ||
+            !accessible(a[3], uint64_t(thread.tsdOffset) + thread.portOffset + 8, 3)) return {EFAULT_, true};
+        size_t index = firstPthread;
+        while (index < threads.size() && threads[index].tsd) ++index;
+        if (index == threads.size()) return {EAGAIN_, true};
+        uint64_t port = ports.createThreadPort();
+        if (!port) return {EAGAIN_, true};
+        auto& state = threads[index];
+        state.identifier = nextThreadId++;
+        state.port = uint32_t(port);
+        state.tsd = a[3] + thread.tsdOffset;
+        state.qos = flags & 0x00ffffff;
+        memory.write(state.tsd + thread.portOffset, &port, sizeof port);
+        pthreadArguments = {a[3], port, a[0], a[1], a[2], flags | tsdSet};
+        pendingPthread = index;
+        return {a[3]};
+    }
+
+    Result terminatePthread(const Args& a) {
+        using namespace idroid::darwin;
+        if (current < firstPthread) return {ENOSYS_, true};
+        if (a[2] && !ports.isSelfThread(uint32_t(a[2]))) return {EINVAL_, true};
+        if (a[0] && a[1]) machChange({idroid::ipc::kTaskName, a[0], a[1]}, true);
+        if (a[3]) ports.trap(*this, idroid::gen::M_semaphore_signal_trap, {a[3]});
+        ports.retireThreadPort();
+        threads[current] = {};
+        retired = true;
+        return {0};
+    }
 
     Result registerThread(const Args& a) {
         using namespace idroid::darwin;
@@ -1170,6 +1218,9 @@ public:
         return next;
     }
     size_t threadLimit() const { return threads.size(); }
+    size_t workerEnd() const { return firstPthread; }
+    size_t newPthread() const { return pendingPthread; }
+    bool pthreadExited() { return std::exchange(retired, false); }
     uint64_t synchronization() const { return ports.kernel.synchronization; }
     uint64_t restartPC(uint64_t pc) const { return ports.kernel.restartPC(pc); }
     bool workPending() { return work.pending(*this); }
@@ -1183,6 +1234,10 @@ public:
     }
 
     struct Upcall { uint64_t pc, sp; Args args; };
+    Upcall startPthread() {
+        pendingPthread = 0;
+        return {thread.threadStart, pthreadArguments[4], pthreadArguments};
+    }
     Upcall startWorker() {
         // Darwin pthread layout and priority conversion follow iDroid threads.cpp.
         constexpr uint64_t stackSize = 512 * 1024, pthreadOffset = 12 * 1024;
@@ -1561,6 +1616,8 @@ public:
             return {ENOTSUP_, true};
         }
         case B_bsdthread_register: return registerThread(a);
+        case B_bsdthread_create: return createPthread(a);
+        case B_bsdthread_terminate: return terminatePthread(a);
         case B_psynch_mutexwait: case B_psynch_mutexdrop:
             if (!memory.hasThreadPointer()) return {ENOSYS_, true};
             return locks.mutex(current, number == B_psynch_mutexdrop, a);
@@ -1597,7 +1654,7 @@ public:
             if (!randomBytes(bytes.data(), ULONG(a[1]))) return {EIO_, true};
             return copyOut(a[0], bytes.data(), a[1]) ? Result{0} : Result{EFAULT_, true};
         }
-        case B_thread_selfid: return {current + 1};
+        case B_thread_selfid: return {threads[current].identifier ? threads[current].identifier : current + 1};
         case B_gettimeofday: {
             auto us = wallMicros();
             auto ticks = absolute_time();

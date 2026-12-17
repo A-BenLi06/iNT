@@ -150,7 +150,7 @@ class Engine final : public Memory {
     std::deque<size_t> ready, idle;
     size_t current = 0;
     uint64_t quantumLeft = 0;
-    enum class Switch { none, start, park, rotate, wait };
+    enum class Switch { none, start, park, rotate, wait, retire };
     Switch action = Switch::none;
 
     void setResult(Result result) {
@@ -164,7 +164,7 @@ class Engine final : public Memory {
         if (reason == Switch::park) {
             if (!current) throw std::runtime_error("cannot park main thread");
             idle.push_front(current);
-        } else {
+        } else if (reason != Switch::retire) {
             contexts[current].save(uc);
             contexts[current].synchronization = process.synchronization();
             if (reason != Switch::wait) ready.push_back(current);
@@ -177,6 +177,7 @@ class Engine final : public Memory {
         };
         auto next = collect();
         for (;;) {
+            if (process.newPthread()) break;
             auto timer = idle.empty() ? Clock::time_point::max() : process.nextTimer();
             next = std::min(next, timer);
             if (!idle.empty() && (reason != Switch::rotate || timer <= Clock::now()) && process.workPending())
@@ -190,14 +191,17 @@ class Engine final : public Memory {
             std::this_thread::sleep_until(wake);
             next = collect();
         }
-        current = idle.front();
-        idle.pop_front();
+        auto pthread = process.newPthread();
+        current = pthread ? pthread : idle.front();
+        if (!pthread) idle.pop_front();
         check(uc_context_restore(uc, initial.cpu.get()));
         process.switchThread(current);
-        auto call = process.startWorker();
+        auto call = pthread ? process.startPthread() : process.startWorker();
         for (size_t i = 0; i < call.args.size(); ++i) set(UC_ARM64_REG_X0 + int(i), call.args[i]);
         set(UC_ARM64_REG_SP, call.sp);
-        if (trace) std::fprintf(stderr, "worker=%zu flags=%llx events=%llu\n", current,
+        if (trace && pthread) std::fprintf(stderr, "pthread=%zu port=%llx\n", current,
+            (unsigned long long)call.args[1]);
+        if (trace && !pthread) std::fprintf(stderr, "worker=%zu flags=%llx events=%llu\n", current,
             (unsigned long long)call.args[4], (unsigned long long)call.args[5]);
         quantumLeft = 65536;
         return call.pc;
@@ -343,6 +347,8 @@ class Engine final : public Memory {
         }
         setResult(result);
         if (process.waiting()) action = Switch::wait;
+        else if (process.pthreadExited()) action = Switch::retire;
+        else if (process.newPthread()) action = Switch::start;
         else if (process.workerReturned()) action = Switch::park;
         else if (!idle.empty() && process.workPending()) action = Switch::start;
         else if (process.wakePending()) action = Switch::rotate;
@@ -410,6 +416,7 @@ public:
     Engine& operator=(const Engine&) = delete;
 
     bool hasThreadPointer() const override { return true; }
+    bool supportsPthreads() const override { return true; }
     bool canMapGuestCode() const override { return true; }
     bool supportsSharedFiles() const override { return true; }
     void mapShared(uint64_t base, uint64_t length, unsigned prot, void* view) override {
@@ -469,7 +476,7 @@ public:
         uc_hook budget;
         check(uc_hook_add(uc, &budget, UC_HOOK_BLOCK, reinterpret_cast<void*>(countBlock), this, 1, 0));
         initial.save(uc);
-        for (size_t index = 1; index < contexts.size(); ++index) idle.push_back(index);
+        for (size_t index = 1; index < process.workerEnd(); ++index) idle.push_back(index);
         // Interactive sessions follow the lifetime of the window. Explicit
         // limits stay absolute even across waits, input and thread switches.
         deadline = paths.interactive ? steady_clock::time_point::max() : steady_clock::now() + seconds(system ? 15 : 5);

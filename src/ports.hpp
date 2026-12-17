@@ -985,6 +985,16 @@ public:
         if (!threadName) threadName = newName();
         return copySendRight(threadName);
     }
+    uint32_t createThreadPort() { return copySendRight(newName()); }
+    void retireThreadPort() {
+        // Drop libpthread's own reference. Other send rights turn into
+        // dead names, so an old port can never identify the next thread.
+        auto name = std::exchange(threadName, 0u);
+        auto right = kernelSends.extract(name);
+        if (!right) return;
+        if (right.mapped() > 1) deadNames[name] = right.mapped() - 1;
+        nameGone(name, true);
+    }
     static constexpr uint32_t MACH_RCV_INVALID_DATA = 0x10004008;
     template<class Guest>
     uint32_t trap(Guest& guest, int64_t number, const Args& a) {

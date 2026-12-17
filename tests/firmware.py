@@ -620,6 +620,15 @@ class Firmware(unittest.TestCase):
                            capture_output=True, timeout=20)
         self.assertEqual((p.returncode, p.stdout, p.stderr), (0, b"dispatch ok\n", b""))
 
+    def test_pthread_create_join(self):
+        p = subprocess.run([HOST, "--sysroot", SYSROOT, "--trace", BUILD / "pthread"],
+                           capture_output=True, timeout=25)
+        self.assertEqual((p.returncode, p.stdout), (0, b"pthread ok\n"), p.stderr[-1500:])
+        self.assertEqual(p.stderr.count(b"bsdthread_create[360]"), 42)
+        self.assertEqual(p.stderr.count(b"bsdthread_terminate[361]"), 42)
+        ports = re.findall(rb"pthread=\d+ port=([0-9a-f]+)", p.stderr)
+        self.assertEqual(len(set(ports)), 42)
+
     def test_firstfit_mutex(self):
         p = subprocess.run([HOST, "--sysroot", SYSROOT, "--trace", BUILD / "mutex"],
                            capture_output=True, timeout=20)

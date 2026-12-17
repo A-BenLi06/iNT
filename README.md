@@ -285,7 +285,9 @@ $symbols = Get-Content ./tools/firmware/uikit.paths | Where-Object { $_ -like '*
 
 第二个程序用 Objective-C 的自动释放池和 Foundation 的 NSString 转换大小写，预期输出 `STRASSE 你好`。翻译后端用 Unicorn 虚拟 TLB 把离散的共享缓存页映射到连续分配的内存，按客体虚拟页检查访问权限。
 
-第三个程序通过 libdispatch 的全局队列提交两次异步回调，用信号量检查结果，并核对工作线程与主线程的身份、端口和线程局部存储。预期输出 `dispatch ok`。翻译后端在同一颗虚拟 CPU 上轮转主线程和最多 32 个工作线程。已支持工作线程复用、用户事件、部分 Mach 端口与工作循环事件、进程内 ulock 和私有 psynch 互斥锁。普通 pthread 创建、跨进程同步和内核级优先级继承仍待实现。
+第三个程序通过 libdispatch 的全局队列提交两次异步回调，用信号量检查结果，并核对工作线程与主线程的身份、端口和线程局部存储。预期输出 `dispatch ok`。翻译后端在同一颗虚拟 CPU 上轮转主线程、最多 32 个工作队列线程和 32 个普通 pthread。已支持工作线程复用、用户事件、部分 Mach 端口与工作循环事件、进程内 ulock 和私有 psynch 互斥锁。跨进程同步和内核级优先级继承仍待实现。
+
+`Firmware.test_pthread_create_join` 使用原版 libpthread 创建两个同时存活的普通线程，等待它们退出，再连续创建和回收 40 次。每次启动都使用 libpthread 提供的栈和线程局部存储，并分配新的 Mach 端口和线程 ID。当前支持正常启动和 join，尚不支持挂起启动或由主线程先退出的程序。
 
 可通过 `.venv/Scripts/python.exe tests/firmware.py .cache/sysroot Firmware.test_firstfit_mutex` 验证真实锁竞争。主线程持锁，把任务提交给 libdispatch 工作线程。工作线程等到主线程解锁后更新共享值，通过 Mach 信号量通知主线程。回归测试还覆盖互斥锁的提前唤醒与公平排队、信号量的超时与销毁，以及工作循环按等待线程端口唤醒。
 

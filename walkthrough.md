@@ -624,3 +624,11 @@ Windows x64 下使用本地 iOS 27.3 系统目录，tests/network.py 的 7 组�
 ### 修正独立内存测试的链接依赖
 
 完整构建发现 tests/native_memory.cpp 通过 windows_memory.hpp 引入共享 Process 的传输路径，也引用了 Winsock。给该测试可执行文件补上 ws2_32。按构建脚本单独编译并运行 native-memory.exe，映射、陷阱及资源清理测试通过。
+
+## 2026-12-18 04:46:48 UTC+08:00
+
+### 在 Unicorn 调度器中运行普通 Darwin pthread
+
+实测 ioswine NetProbe 到 CFStream 打开时，原版 Foundation 通过 bsdthread_create 创建普通线程，单靠工作队列无法启动。参照固定版本 iDroid kernel/threads.cpp 的创建和退出参数，使用 libpthread 提供的栈、线程入口和 TSD 地址，为普通线程单独保留 32 个可复用上下文。每次创建分配新线程 ID 和 Mach 端口，退出时释放请求的栈范围、通知信号量并回收发送权。原生和 WSM 探针没有启用该调度能力。
+
+Windows x64 加 iOS 27.3 实测两个普通线程同时运行并经 ulock 等待 join，再串行复用 40 次。验证 42 次创建退出和不同的线程端口、返回值、TLS、主线程恢复。普通线程、dispatch、条件变量、互斥锁、独占存储切换和定时器共六项，以及 TCP 七组回归通过。预连接 CFStream 已进入写请求阶段，CFSocket 还需本地唤醒套接字对和 select。
