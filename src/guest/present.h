@@ -8,6 +8,7 @@
 #define IUWP_POLL_INPUT 3u
 #define IUWP_COPY_TEXT 4u
 #define IUWP_PASTE_TEXT 5u
+#define IUWP_PICK_DOCUMENT 6u
 #define IUWP_BGRA_PREMULTIPLIED 1u
 
 #define IUWP_POINTER_DOWN 1u
@@ -33,6 +34,8 @@ typedef struct {
 #define IUWP_KEY_PASTE 8u
 
 #define IUWP_CLIPBOARD_UNITS 16384u
+#define IUWP_DOCUMENT_PATH 1024u
+#define IUWP_DOCUMENT_TYPES 512u
 
 // Exactly one of pointer.phase and key is nonzero for a queued event.
 // A text event contains length UTF-16 code units, without a terminator.
@@ -58,6 +61,11 @@ int iuwp_poll_input(IuwpInput *event);
 // Copy returns zero on success. Paste returns the number of units or -1.
 int iuwp_copy_text(const uint16_t *text, uint32_t length);
 int iuwp_paste_text(uint16_t *text, uint32_t capacity);
+
+// Use an IUWP_DOCUMENT_PATH byte buffer. Semicolon-separated extensions
+// or "" for any file. Return the UTF-8 guest
+// path length excluding NUL, 0 for cancellation and -1 for a protocol error.
+int iuwp_pick_document(const char *extensions, char *path, uint32_t capacity);
 
 #ifdef __cplusplus
 }

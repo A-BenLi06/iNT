@@ -390,3 +390,11 @@ Windows 10 x64 实测从 build/EditProbe.lnk 启动，Windows 拼音输入“你
 执行 pwsh -NoProfile -File tools/wsm/build.ps1 通过。两项 Rust 测试验证 ARM64 写入两份文件映射的隔离、只读异常和 64 位 CAS。10 个项目既有客体与新增跨页数据客体在 Unicorn 和 Dynarmic 上的退出码、标准输出及错误输出全部一致，涉及中文参数、内存、Mach 消息、工作线程唤醒和定时器。跨页写入后原始 Mach-O 逐字节未变。
 
 实验仅支持可信 ARM64 直接执行和系统调用处的协作调度，未验证 arm64e、dyld、UIKit 或 Windows ARM64。默认构建及桌面后端保持原样。上游许可和构建步骤见 tools/wsm/README.md。
+
+## 2026-12-17 23:48:10 UTC+08:00
+
+- 接入 Windows 桌面文档选择。参考 Megler 的 PickerHost，将 IFileOpenDialog 放在所属窗口的 STA 线程上，用户确认后才由工作线程复制。借鉴 ioswine 6abc931e37d9c687ef03eb7d73f2ecf081ef236a 的 document_picker_delivery 与 document_picker_placeholder，按每次 UIKit 呈现去重，调用 UIKit 的选取或取消流程。没有替换应用方法、改写应用二进制或内置固件地址。
+- 主机只通过本地显示服务返回当前应用的 /Data/tmp/Inbox/r<随机标识>/<原文件名>。按 UTType 的首选扩展名过滤，选择后再次核对。逐级用目录句柄打开普通本地文件，对重解析点、网络路径、超长名称和超过 1 GiB 的文件拒绝导入。副本只读，同名文件分开存放，复制失败回滚新建对象。暂不支持原地打开、目录、导出和多选。
+- 固定上游原版 DocumentPickerProbe 输入并校验哈希。为自动化新增 --pick-file 和 --cancel-picker，等待异步选择请求及关闭，避免过早捕获。--guest-env 只转发显式参数，保留宿主设置的 HOME 等变量。
+- Windows 10 x64 桌面实测打开系统对话框，自动出现 *.txt 过滤器，选择“中文 文档.txt”后应用报告 pick=1、fileURL=1、bytes=17、exact=1，原件和副本的 SHA-256 相同。第二次原地打开请求收到一次取消，两次返回后按钮均响应且 modal=0。另测 .dat 文件返回一次取消，未产生副本。已在本地样例库安装并创建 build/DocumentPickerProbe.lnk。
+- ./build.ps1 -Test -Library -Arm64 -Sysroot .cache/sysroot 通过。21 项运行时、17 项安装、10 项目录、6 项图标、27 项缓存和 28 项固件共 109 项 Python 测试通过。Inbox 与请求协议单测通过。两个架构的宿主和应用库已构建，ARM64 仅核对 PE，真实系统剪贴板独立站测试仍因本机权限跳过。

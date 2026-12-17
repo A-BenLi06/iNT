@@ -25,6 +25,24 @@ struct PendingInput : IuwpInput {
     ClipboardAction clipboard;
 };
 using PollInput = std::function<std::optional<PendingInput>()>;
+// Only the staged guest path crosses into the display service.
+using PickDocument = std::function<std::optional<std::string>(std::string_view)>;
+
+inline bool validDocumentTypes(std::string_view types) {
+    if (types.empty()) return true;
+    bool start = true;
+    for (char c : types) {
+        if (c == ';') {
+            if (start) return false;
+            start = true;
+        } else {
+            if (!(c >= 'a' && c <= 'z') && !(c >= 'A' && c <= 'Z') && !(c >= '0' && c <= '9') &&
+                c != '-' && c != '_' && c != '+' && !(c == '.' && !start)) return false;
+            start = false;
+        }
+    }
+    return !start;
+}
 
 // Logical window bounds in points and the corresponding pixel scale.
 // A command-line launch has no window unless a display is explicitly supplied.

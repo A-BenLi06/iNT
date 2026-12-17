@@ -319,7 +319,7 @@ def stage_uikit(folder, runtime):
 
 def run(library, identifier, args, dyld, cache=None, sysroot=None, *, host=None, window=False,
         display=None, frame=None, trace=False, timeout_ms=None, instruction_limit=None, tap=None,
-        uikit=False, auto_uikit=False, type_text=None, keys=()):
+        uikit=False, auto_uikit=False, type_text=None, keys=(), pick_file=None, guest_env=(), cancel_picker=False):
     home = location(library, identifier)
     checked(library)
     record, folder = installation(home, identifier)
@@ -333,6 +333,8 @@ def run(library, identifier, args, dyld, cache=None, sysroot=None, *, host=None,
         raise ValueError("--type-text requires nonempty text, a UIKit runtime and --frame")
     if keys and (not uikit or not frame or window):
         raise ValueError("--key requires a UIKit runtime and --frame")
+    if (pick_file is not None or cancel_picker) and (not uikit or not frame or window):
+        raise ValueError("--pick-file and --cancel-picker require a UIKit runtime and --frame")
     command = [host or default_host(), "--bundle-id", identifier]
     if window:
         command.append("--window")
@@ -344,6 +346,12 @@ def run(library, identifier, args, dyld, cache=None, sysroot=None, *, host=None,
             command.extend([option, str(value)])
     for key in keys:
         command.extend(["--key", key])
+    if pick_file is not None:
+        command.extend(["--pick-file", pick_file])
+    if cancel_picker:
+        command.append("--cancel-picker")
+    for entry in guest_env:
+        command.extend(["--guest-env", entry])
     if sysroot:
         command.extend(["--sysroot", sysroot])
     if dyld:
@@ -395,6 +403,11 @@ def main(argv=None):
     launch.add_argument("--sysroot", type=Path)
     launch.add_argument("--display")
     launch.add_argument("--frame", type=Path)
+    picker = launch.add_mutually_exclusive_group()
+    picker.add_argument("--pick-file", type=Path, help="supply one local file to a UIKit import in a frame capture")
+    picker.add_argument("--cancel-picker", action="store_true", help="capture after cancelling a UIKit import")
+    launch.add_argument("--guest-env", action="append", default=[], metavar="NAME=VALUE",
+                        help="set one explicit guest environment entry, repeat for multiple entries")
     launch.add_argument("--tap", help="send one tap after the first frame using X,Y image fractions")
     launch.add_argument("--type-text", help="send test text after the first frame or optional tap (UIKit only)")
     launch.add_argument("--key", action="append", default=[], help="repeatable editing key after text, uses a private clipboard for captures")
@@ -410,15 +423,17 @@ def main(argv=None):
         if cli.action == "list":
             print(json.dumps(catalog(cli.library, cli.locale), ensure_ascii=True))
             return 0
-        if cli.window and (cli.frame is not None or cli.tap is not None or cli.type_text is not None or cli.key):
-            launch.error("--window cannot be combined with --frame, --tap, --type-text or --key")
+        if cli.window and (cli.frame is not None or cli.tap is not None or cli.type_text is not None or
+                           cli.key or cli.pick_file is not None or cli.cancel_picker):
+            launch.error("--window cannot be combined with --frame, --tap, --type-text, --key or picker scripts")
         if (cli.uikit or cli.auto_uikit) and (not cli.sysroot or not (cli.window or (cli.display and cli.frame))):
             option = "--uikit" if cli.uikit else "--auto-uikit"
             launch.error(f"{option} requires --sysroot and either --window or --display with --frame")
         return run(cli.library, cli.identifier, cli.args, cli.dyld, cli.cache, cli.sysroot,
                    host=cli.host, window=cli.window, uikit=cli.uikit, auto_uikit=cli.auto_uikit,
                    display=cli.display, frame=cli.frame, trace=cli.trace, timeout_ms=cli.timeout_ms,
-                   instruction_limit=cli.instruction_limit, tap=cli.tap, type_text=cli.type_text, keys=cli.key)
+                   instruction_limit=cli.instruction_limit, tap=cli.tap, type_text=cli.type_text, keys=cli.key,
+                   pick_file=cli.pick_file, guest_env=cli.guest_env, cancel_picker=cli.cancel_picker)
     except (OSError, ValueError, EOFError, RuntimeError, KeyError, TypeError, plistlib.InvalidFileException,
             zipfile.BadZipFile, xml.parsers.expat.ExpatError, struct.error, zlib.error, OverflowError) as error:
         if getattr(cli, "window", False) and sys.stderr is None:

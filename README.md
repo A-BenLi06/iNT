@@ -89,6 +89,25 @@ Start-Process ./build/ControlProbe.lnk
 .venv/Scripts/python.exe tests/firmware.py .cache/sysroot Firmware.test_unmodified_taplamp Firmware.test_scene_delegate_window Firmware.test_text_field Firmware.test_secure_field_shortcuts Firmware.test_readonly_field_shortcuts
 ```
 
+### 从 Windows 选择文档
+
+使用 [ioswine 的 DocumentPickerProbe](third_party/ioswine/DocumentPickerProbe/README.md) 验证 `UIDocumentPickerViewController` 的复制导入。运行 `./build.ps1 -Test` 生成样例后，首次安装并启动。
+
+```powershell
+.venv/Scripts/python.exe tools/ipa.py --library .cache/desktop-apps install build/DocumentPickerProbe.ipa
+.venv/Scripts/python.exe tools/ipa.py --library .cache/desktop-apps run --uikit --window --sysroot .cache/sysroot --display 360x780 org.ioswine.fixture.documentpickerprobe
+```
+
+点击上方 **Files**，Windows 会根据应用请求的类型显示文件筛选器。第一次请选择一个本地 `.txt` 文件，或点击「取消」。选取后，UIKit 将应用专属目录 `/Data/tmp/Inbox/<请求目录>/<原文件名>` 下的只读副本作为文件 URL 交给委托。点击中间的 **Presenter taps** 可以确认主界面恢复响应。第二次请求原地打开多个文件，宿主返回取消。第三次应用没有设置委托。
+
+目前每次只导入一个普通文件，最大 1 GiB，文件名编码后最多 255 个 UTF-8 字节。文件类型使用系统提供的首选扩展名，没有首选扩展名时允许所有文件。副本保留在应用数据目录中，同名文件分开存放。暂不支持网络共享、重解析点、文件夹、导出、批量选择和原地修改。
+
+无窗口测试可在 `--frame` 模式下指定 `--pick-file <本地文件>` 或 `--cancel-picker`，等待一次复制请求及选择器关闭后再保存画面。没有发起选择请求的应用会等到运行限时。测试脚本用 `--guest-env NAME=VALUE` 显式传入应用自己的校验开关，宿主不会自动转发 Windows 环境变量。命令行和诊断跟踪可能包含文件名，请使用测试数据。
+
+```powershell
+.venv/Scripts/python.exe tests/firmware.py .cache/sysroot Firmware.test_document_picker_copy Firmware.test_document_picker_cancel
+```
+
 ## 运行内置显示接口的桌面样例
 
 在 Windows 10 x64 上使用 PowerShell 7 和 uv。无需注册应用包、开启开发者模式或为每个应用复制系统目录。仅运行可信的未加密开发应用，桌面宿主没有提供系统级安全隔离。
@@ -301,7 +320,7 @@ BackBoard 的 HID 服务使用独立的连接，能接受事件投递管理器�
 | 双架构执行 | 两个桌面架构运行相同的 ARM64 程序，核对输出和退出码 | [离线验证](#双架构离线验证)已在 x64 运行。ARM64 待真机复测。 |
 | Darwin 兼容 | 启动原版 dyld，测试系统调用、线程、虚拟内存和 Mach IPC | x64 上已运行 iOS 27.3 的 libSystem 和 Foundation 样例。跨进程 Mach IPC 尚未完成。 |
 | 图形和交互 | 应用在独立窗口启动，输入后能看到画面变化和应用回调 | 已用 ioswine 的 TapLamp、ControlProbe、EditProbe 验证点击、控件和文本编辑。通用远程合成待实现。 |
-| Windows 集成 | 导入一次即可从桌面打开，更新后保留各应用的数据 | 已有应用库、快捷方式和独立数据目录。文本剪贴板已接入，系统剪贴板读写仍待隔离环境验证。 |
+| Windows 集成 | 导入一次即可从桌面打开，更新后保留各应用的数据 | 已有应用库、快捷方式和独立数据目录。已验证[文档副本导入](#从-windows-选择文档)。文本剪贴板已接入，系统剪贴板读写仍待隔离环境验证。 |
 
 ## 值得验证的原创方向
 

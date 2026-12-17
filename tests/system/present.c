@@ -44,5 +44,9 @@ int main(int argc, char **argv) {
     if (iuwp_copy_text(text, 2) != invalid_argument || iuwp_paste_text(text, 2) != -1) return 17;
     if (text[0] != 'x' || text[1] != 'y') return 18;
     if (iuwp_copy_text(text, 0) != -1 || iuwp_paste_text(text, IUWP_CLIPBOARD_UNITS + 1) != -1) return 19;
+    char path[IUWP_DOCUMENT_PATH];
+    if (iuwp_pick_document("txt", path, sizeof path) != -1 ||
+        iuwp_pick_document(0, path, sizeof path) != -1 ||
+        iuwp_pick_document("txt", path, 1) != -1) return 20;
     return 0;
 }

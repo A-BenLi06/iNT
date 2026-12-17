@@ -56,12 +56,21 @@ class Launcher(unittest.TestCase):
 
     def test_window_conflicts(self):
         for option, value in (("--frame", "out.bmp"), ("--tap", "0.5,0.5"), ("--type-text", "example"),
-                              ("--key", "copy")):
+                              ("--key", "copy"), ("--pick-file", "sample.txt")):
             with self.subTest(option=option), mock.patch("sys.stderr", new_callable=io.StringIO) as errors:
                 with self.assertRaises(SystemExit) as caught:
                     launcher.main([*self.cli, "--window", option, value, self.identifier])
                 self.assertEqual(caught.exception.code, 2)
                 self.assertIn("--window cannot be combined", errors.getvalue())
+                self.start.assert_not_called()
+
+    def test_picker_arguments(self):
+        for options in (["--window", "--cancel-picker"],
+                        ["--pick-file", "sample.txt", "--cancel-picker"]):
+            with self.subTest(options=options), mock.patch("sys.stderr", new_callable=io.StringIO):
+                with self.assertRaises(SystemExit) as caught:
+                    launcher.main([*self.cli, *options, self.identifier])
+                self.assertEqual(caught.exception.code, 2)
                 self.start.assert_not_called()
 
     def test_window_without_console(self):

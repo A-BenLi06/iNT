@@ -934,7 +934,7 @@ public:
     explicit Ports(uint32_t pid) : selfPid(pid) {}
     KernelMessages kernel;
     void setDisplay(Display display, std::string_view bundle = {}, Present present = {},
-                    PollPointer poll = {}, PollInput input = {}) {
+                    PollPointer poll = {}, PollInput input = {}, PickDocument pick = {}) {
         kernel.display = display;
         if (display.available()) {
             kernel.displayPort = newName();
@@ -943,6 +943,7 @@ public:
                 kernel.present = std::move(present);
                 kernel.pollPointer = std::move(poll);
                 kernel.pollInput = std::move(input);
+                kernel.pickDocument = std::move(pick);
                 kernel.presentPort = newName();
             }
             if (!bundle.empty()) {

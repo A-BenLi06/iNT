@@ -2,6 +2,7 @@
 import io
 import math
 import plistlib
+import stat
 import struct
 import subprocess
 import sys
@@ -12,7 +13,7 @@ from pathlib import Path
 
 from PIL import Image, ImageChops
 
-from ipa import HOST, BUILD, ROOT, package
+from ipa import HOST, BUILD, ROOT, launcher, package
 
 
 class Firmware(unittest.TestCase):
@@ -133,6 +134,55 @@ class Firmware(unittest.TestCase):
         self.assertEqual(len(copies), 1)
         self.assertIn(b" kr=0 ", copies[0])
         self.assertNotIn(b" mig=5 ndr=", p.stderr)
+
+    def document_picker(self, root, *options):
+        library = root / "apps"
+        cli = [sys.executable, ROOT / "tools/ipa.py", "--library", library]
+        install = subprocess.run([*cli, "install", BUILD / "DocumentPickerProbe.ipa"],
+                                 capture_output=True, check=True)
+        identifier = install.stdout.strip().decode("ascii")
+        frame = root / "picker.bmp"
+        p = subprocess.run([*cli, "run", "--auto-uikit", "--sysroot", SYSROOT, "--display", "360x780",
+                            "--instruction-limit", "2600000000", "--frame", frame, "--tap", "0.5,0.15625",
+                            *options, identifier], capture_output=True, timeout=190)
+        self.assertEqual((p.returncode, p.stderr), (0, b""), p.stdout)
+        with Image.open(frame, formats=["BMP"]) as image:
+            self.assertEqual(image.size, (360, 780))
+        prefix = b"DocumentPickerProbe: "
+        events = [line[len(prefix):] for line in p.stdout.splitlines() if line.startswith(prefix)]
+        self.assertIn(b"open=1 asCopy=1 multiple=0 delegate=1 cancels=0 picks=0", events)
+        self.assertIn(b"initialized=1 open=1", events)
+        callbacks = [line for line in events if line.startswith((b"cancel=", b"pick=", b"copy "))]
+        inbox = launcher.location(library, identifier) / "data/tmp/Inbox"
+        return callbacks, inbox
+
+    def test_document_picker_cancel(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            callbacks, inbox = self.document_picker(Path(tmp), "--cancel-picker")
+            self.assertEqual(callbacks, [b"cancel=1 open=1 current=1"])
+            self.assertEqual([p for p in inbox.rglob("*") if p.is_file()], [])
+
+    def test_document_picker_copy(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            source = root / "选择 文档.txt"
+            payload = b"ioswine picker\0\xff\n"
+            source.write_bytes(payload)
+            before = source.stat()
+            callbacks, inbox = self.document_picker(root, "--pick-file", source,
+                                                     "--guest-env", "IOSWINE_DOCPICKER_FIXTURE_BYTES=1")
+            self.assertEqual(callbacks, [b"pick=1 open=1 current=1 urls=1", b"copy fileURL=1 bytes=17 exact=1"])
+            copies = [p for p in inbox.rglob("*") if p.is_file()]
+            self.assertEqual(len(copies), 1, copies)
+            copy = copies[0]
+            self.assertEqual(copy.parent.parent, inbox)
+            self.assertTrue(copy.parent.match("r*"))
+            self.assertFalse(copy.samefile(source))
+            self.assertTrue(copy.stat().st_file_attributes & stat.FILE_ATTRIBUTE_READONLY)
+            self.assertEqual(copy.read_bytes(), payload)
+            self.assertEqual(source.read_bytes(), payload)
+            self.assertEqual(source.stat().st_mtime_ns, before.st_mtime_ns)
+            self.assertEqual(source.stat().st_file_attributes, before.st_file_attributes)
 
     def test_scene_delegate_window(self):
         # ControlProbe owns a custom UIWindow through its scene delegate.

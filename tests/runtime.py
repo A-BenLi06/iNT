@@ -20,6 +20,25 @@ def run(image, *args):
 
 
 class Runtime(unittest.TestCase):
+    def test_guest_environment_arguments(self):
+        for options in (["--guest-env", "NO_VALUE"], ["--guest-env", "=missing"],
+                        ["--guest-env", "HOME=/App"], ["--guest-env", "DYLD_INSERT_LIBRARIES=other"],
+                        ["--guest-env", "NAME=a", "--guest-env", "NAME=b"]):
+            with self.subTest(options=options):
+                guest = subprocess.run([HOST, *options, BUILD / "hello"], capture_output=True, timeout=10)
+                self.assertNotEqual(guest.returncode, 0)
+                self.assertIn(b"--guest-env", guest.stderr)
+                self.assertEqual(guest.stdout, b"")
+
+    def test_document_picker_requires_capture(self):
+        for options in (["--cancel-picker"], ["--pick-file", "abc.txt"],
+                        ["--pick-file", "a.txt", "--pick-file", "b.txt"]):
+            with self.subTest(options=options):
+                guest = subprocess.run([HOST, *options, BUILD / "hello"], capture_output=True, timeout=10)
+                self.assertNotEqual(guest.returncode, 0)
+                self.assertIn(b"--pick-file", guest.stderr)
+                self.assertEqual(guest.stdout, b"")
+
     def test_desktop_lifetime_and_limits(self):
         # Create a real Win32 window without bringing it to the foreground.
         start = subprocess.STARTUPINFO()

@@ -1,0 +1,139 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "../src/files.hpp"
+#include "../src/document.hpp"
+#include <winioctl.h>
+#include <cstdio>
+#include <fstream>
+
+namespace fs = std::filesystem;
+using namespace iuwp;
+#define CHECK(condition) do { if (!(condition)) { std::printf("Inbox check failed at %d\n", __LINE__); return __LINE__; } } while (false)
+
+struct Fixture {
+    fs::path root;
+    ~Fixture() {
+        std::error_code ec;
+        fs::remove_all(root, ec);
+    }
+};
+
+static std::string bytes(const fs::path& file) {
+    std::ifstream in(file, std::ios::binary);
+    return std::string(std::istreambuf_iterator<char>{in}, {});
+}
+
+int main() {
+    auto root = fs::temp_directory_path() / (L"iUWP-Inbox-" + std::to_wstring(GetCurrentProcessId()) +
+                                             L"-" + std::to_wstring(GetTickCount64()));
+    CHECK(fs::create_directory(root));
+    Fixture cleanup{root};
+    auto home = root / L"应用 数据", box = home / "tmp" / "Inbox";
+    auto source = root / L"文档 \U0001f642.txt";
+    CHECK(acceptsDocument(source, "md;TXT") && acceptsDocument(source, ""));
+    CHECK(acceptsDocument(L"archive.tar.gz", "tar.gz"));
+    CHECK(!acceptsDocument(source, "md") && !acceptsDocument(L"txt", "txt"));
+    for (auto bad : {"*.*", "../foo", ";txt", "txt;", "a;;b", "txt|*.exe", "txt;*.txt"})
+        CHECK(!acceptsDocument(source, bad));
+    CHECK(fs::create_directory(home));
+    std::string payload(150000, '\0');
+    for (size_t i = 0; i < payload.size(); ++i) payload[i] = char(i);
+    CHECK(std::ofstream(source, std::ios::binary) << payload);
+    auto attrs = GetFileAttributesW(source.c_str());
+    Mounts paths;
+    paths.home = home;
+    Files guest;
+    guest.mount(paths);
+    constexpr std::string_view prefix = "/Data/tmp/Inbox/r";
+    std::string previous;
+    for (unsigned pass = 0; pass < 2; ++pass) {
+        auto path = importDocument(home, source);
+        CHECK(path && path->starts_with(prefix) && *path != previous);
+        auto id = path->substr(prefix.size(), 16);
+        CHECK(id.size() == 16 && id.find_first_not_of("0123456789abcdef") == id.npos);
+        CHECK(path->substr(prefix.size() + 16) == "/文档 \U0001f642.txt");
+        auto copy = box / ("r" + id) / source.filename();
+        CHECK(fs::is_regular_file(copy) && fs::hard_link_count(copy) == 1 && !fs::equivalent(source, copy));
+        CHECK(GetFileAttributesW(copy.c_str()) & FILE_ATTRIBUTE_READONLY);
+        CHECK(std::distance(fs::directory_iterator(copy.parent_path()), fs::directory_iterator{}) == 1);
+        auto opened = guest.open(*path, idroid::darwin::O_RDONLY_);
+        CHECK(!opened.error);
+        std::string result(payload.size(), '\0');
+        auto read = guest.readAt(opened.value, 0, result.data(), DWORD(result.size()));
+        CHECK(!read.error && read.value == payload.size() && result == payload);
+        CHECK(!guest.close(opened.value).error);
+        CHECK(guest.open(*path, idroid::darwin::O_WRONLY_).error);
+        CHECK(bytes(source) == payload && GetFileAttributesW(source.c_str()) == attrs);
+        CHECK(SetFileAttributesW(copy.c_str(), FILE_ATTRIBUTE_NORMAL));
+        previous = *path;
+        if (!pass) {
+            payload.clear();
+            CHECK(std::ofstream(source, std::ios::binary));
+        }
+    }
+
+    auto other = root / "other";
+    CHECK(fs::create_directory(other));
+    CHECK(!importDocument(other, root) && !importDocument(other, root / "missing"));
+    CHECK(!importDocument(other, root / "other" / ".." / source.filename()));
+    CHECK(!importDocument(other, fs::path(source.native() + L"::$DATA")));
+    auto longName = root / (std::wstring(86, L'文') + L".txt");
+    CHECK(std::ofstream(longName, std::ios::binary));
+    CHECK(!importDocument(other, longName));
+    CHECK(!importDocument(other / ".." / "other", source));
+    CHECK(!importDocument({}, source) && !importDocument(other, {}));
+    CHECK(fs::is_empty(other));
+
+    // Fail during the second chunk. Drop only the newly created request.
+    CHECK(std::ofstream(source, std::ios::binary) << std::string(131072, 'z'));
+    {
+        inbox::Entry locked;
+        locked.handle = CreateFileW(source.c_str(), GENERIC_READ, FILE_SHARE_READ,
+                                    nullptr, OPEN_EXISTING, 0, nullptr);
+        CHECK(locked.handle != INVALID_HANDLE_VALUE && LockFile(locked.handle, 65536, 0, 1, 0));
+        CHECK(!importDocument(other, source));
+        CHECK(fs::is_empty(other));
+        CHECK(!importDocument(home, source));
+        CHECK(std::distance(fs::directory_iterator(box), fs::directory_iterator{}) == 2);
+    }
+    {
+        inbox::Entry large;
+        large.handle = CreateFileW((root / "large").c_str(), GENERIC_WRITE, FILE_SHARE_READ,
+                                   nullptr, CREATE_NEW, 0, nullptr);
+        DWORD count;
+        CHECK(large.handle != INVALID_HANDLE_VALUE);
+        CHECK(DeviceIoControl(large.handle, FSCTL_SET_SPARSE, nullptr, 0, nullptr, 0, &count, nullptr));
+        LARGE_INTEGER end{};
+        end.QuadPart = inbox::maxBytes + 1;
+        CHECK(SetFilePointerEx(large.handle, end, nullptr, FILE_BEGIN) && SetEndOfFile(large.handle));
+    }
+    CHECK(!importDocument(other, root / "large") && fs::is_empty(other));
+
+    auto link = root / "link";
+    std::error_code ec;
+    fs::create_symlink(source, link, ec);
+    if (ec) {
+        std::puts("SKIP Inbox symlink tests: symlink creation unavailable");
+    } else {
+        CHECK(!importDocument(other, link));
+        CHECK(fs::remove(link));
+        fs::create_directory_symlink(root, link);
+        CHECK(!importDocument(other, link / source.filename()));
+        CHECK(!importDocument(link / "other", source));
+        CHECK(fs::remove(link));
+        CHECK(fs::create_directory(other / "tmp"));
+        fs::create_directory_symlink(box, other / "tmp" / "Inbox");
+        CHECK(!importDocument(other, source));
+        CHECK(fs::remove(other / "tmp" / "Inbox"));
+        CHECK(std::distance(fs::directory_iterator(box), fs::directory_iterator{}) == 2);
+    }
+    // A user can select an existing file under the app's tmp folder.
+    auto local = home / "tmp" / "local.txt";
+    CHECK(std::ofstream(local, std::ios::binary) << "local");
+    auto nested = importDocument(home, local);
+    CHECK(nested && nested->starts_with(prefix));
+    auto result = home / nested->substr(Mounts::data.size());
+    CHECK(bytes(result) == "local" && !fs::equivalent(local, result));
+    CHECK(SetFileAttributesW(result.c_str(), FILE_ATTRIBUTE_NORMAL));
+    std::puts("Inbox tests passed");
+    return 0;
+}

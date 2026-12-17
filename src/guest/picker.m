@@ -1,0 +1,153 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Presentation tracking and UIKit delivery adapted from ioswine's
+// document_picker_delivery.c and document_picker_placeholder.h (MIT,
+// Copyright (c) 2026 ioswine contributors, see third_party/ioswine/LICENSE).
+#include "present.h"
+
+extern Class objc_getClass(const char *);
+extern id objc_retain(id);
+extern void objc_release(id);
+extern int open(const char *, int, ...);
+extern int close(int);
+
+__attribute__((objc_root_class))
+@interface NSObject
++ (_Bool)respondsToSelector:(SEL)selector;
+- (_Bool)respondsToSelector:(SEL)selector;
+- (_Bool)isKindOfClass:(Class)cls;
+@end
+@interface NSString : NSObject
++ (instancetype)stringWithUTF8String:(const char *)bytes;
+- (const char *)UTF8String;
+@end
+@interface NSArray : NSObject
++ (instancetype)arrayWithObject:(id)object;
+- (unsigned long)count;
+- (id)objectAtIndex:(unsigned long)index;
+@end
+@interface NSURL : NSObject
++ (instancetype)fileURLWithPath:(NSString *)path isDirectory:(_Bool)directory;
+@end
+@interface UTType : NSObject
++ (instancetype)typeWithIdentifier:(NSString *)identifier;
+- (NSString *)preferredFilenameExtension;
+@end
+@interface DOCRemoteViewController : NSObject
++ (id)serviceExtension;
+@end
+@interface UIViewController : NSObject
+- (UIViewController *)presentedViewController;
+- (UIViewController *)presentingViewController;
+- (id)presentationController;
+- (_Bool)isBeingPresented;
+- (_Bool)isBeingDismissed;
+@end
+@interface UIWindow : NSObject
+- (UIViewController *)rootViewController;
+@end
+@interface UIDocumentPickerViewController : UIViewController
+- (unsigned long)documentPickerMode;
+- (NSArray *)documentTypes;
+- (void)_callDelegateWithSelectedURLsAndDismiss:(NSArray *)urls;
+- (void)_didTapCancel;
+@end
+
+// Some UIKit versions store UTI strings even for initForOpeningContentTypes:.
+// Leave the host filter unrestricted for broad types such as public.data
+// that have no preferred extension.
+static _Bool filenameExtensions(NSArray *types, char *out) {
+    unsigned long count = [types count];
+    if (!count || count > IUWP_DOCUMENT_TYPES) return 0;
+    Class ut = objc_getClass("UTType");
+    unsigned used = 0;
+    for (unsigned long i = 0; i < count; ++i) {
+        id type = [types objectAtIndex:i];
+        if ([type isKindOfClass:objc_getClass("NSString")] &&
+            [ut respondsToSelector:@selector(typeWithIdentifier:)]) type = [ut typeWithIdentifier:type];
+        if (![type respondsToSelector:@selector(preferredFilenameExtension)]) return 0;
+        const char *ext = [[type preferredFilenameExtension] UTF8String];
+        if (!ext || !*ext) return 0;
+        if (used) out[used++] = ';';
+        while (*ext) {
+            unsigned char c = *ext++;
+            if (used >= IUWP_DOCUMENT_TYPES - 1 || c <= 32 || c == 127 || c == '.' ||
+                c == ';' || c == '*' || c == '?' || c == '/' || c == '\\' || c == ':') return 0;
+            out[used++] = (char)c;
+        }
+    }
+    out[used] = 0;
+    return 1;
+}
+
+// Accept only one staged file inside the app's per-request Inbox directory.
+static NSArray *importedURLs(const char *path, int length) {
+    static const char prefix[] = "/Data/tmp/Inbox/";
+    if (length <= 0 || (unsigned)length >= IUWP_DOCUMENT_PATH || path[length]) return 0;
+    unsigned start = sizeof prefix - 1;
+    if ((unsigned)length <= start) return 0;
+    for (unsigned i = 0; i < start; ++i) if (path[i] != prefix[i]) return 0;
+    unsigned parts = 0;
+    for (unsigned i = start; i <= (unsigned)length; ++i) {
+        unsigned char c = path[i];
+        if (i == (unsigned)length || c == '/') {
+            if (i == start || path[i - 1] == '.' || path[i - 1] == ' ') return 0;
+            start = i + 1;
+            ++parts;
+        } else if (c < 32 || c == 127 || c == '\\' || c == ':') return 0;
+    }
+    if (parts != 2) return 0;
+    int fd = open(path, 0); // The guest mount also rejects reparse points.
+    if (fd < 0) return 0;
+    close(fd);
+    NSString *name = [objc_getClass("NSString") stringWithUTF8String:path];
+    NSURL *url = name ? [objc_getClass("NSURL") fileURLWithPath:name isDirectory:0] : 0;
+    return url ? [objc_getClass("NSArray") arrayWithObject:url] : 0;
+}
+
+// Called on the main run loop. Each presentation owns one synchronous request
+// even when a picker is reused. UIKit handles completion and delegate dispatch.
+_Bool iuwp_update_picker(void *keyWindow) {
+    static id active;
+    static _Bool delivered;
+    UIViewController *top = [(UIWindow *)keyWindow rootViewController];
+    for (unsigned i = 0; i < 32; ++i) {
+        UIViewController *next = [top presentedViewController];
+        if (!next) break;
+        top = next;
+    }
+    UIDocumentPickerViewController *picker = (UIDocumentPickerViewController *)top;
+    id presentation = 0;
+    if ([picker isKindOfClass:objc_getClass("UIDocumentPickerViewController")] &&
+        [picker presentingViewController] && ![picker presentedViewController]) {
+        presentation = [picker presentationController];
+        if ([presentation presentedViewController] != picker) presentation = 0;
+    }
+    if (!presentation && [[active presentedViewController] isBeingDismissed]) return 1;
+    if (active != presentation) {
+        objc_release(active);
+        active = objc_retain(presentation);
+        delivered = 0;
+        return 1; // Allow the presentation or dismissal completion a turn.
+    }
+    if (!active) return 0;
+    if ([picker isBeingPresented] || [picker isBeingDismissed]) return 1;
+    if (delivered) return 0;
+    Class remote = objc_getClass("DOCRemoteViewController");
+    if ([remote respondsToSelector:@selector(serviceExtension)] && [remote serviceExtension]) return 0;
+    if (![picker respondsToSelector:@selector(documentPickerMode)] ||
+        ![picker respondsToSelector:@selector(_didTapCancel)]) return 0;
+    delivered = 1;
+    NSArray *urls = 0;
+    // UIDocumentPickerModeImport is the only mode that grants a private copy.
+    if ([picker documentPickerMode] == 0 &&
+        [picker respondsToSelector:@selector(_callDelegateWithSelectedURLsAndDismiss:)]) {
+        char types[IUWP_DOCUMENT_TYPES], path[IUWP_DOCUMENT_PATH];
+        if (![picker respondsToSelector:@selector(documentTypes)] ||
+            !filenameExtensions([picker documentTypes], types)) types[0] = 0;
+        int length = iuwp_pick_document(types, path, sizeof path);
+        urls = importedURLs(path, length);
+    }
+    if (urls) [picker _callDelegateWithSelectedURLsAndDismiss:urls];
+    else [picker _didTapCancel];
+    return 1;
+}

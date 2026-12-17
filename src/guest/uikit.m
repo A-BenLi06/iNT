@@ -5,6 +5,7 @@
 
 extern int iuwp_present_windows(void);
 extern void *iuwp_key_window(void);
+extern _Bool iuwp_update_picker(void *);
 extern int iuwp_deliver_pointer(void *, const IuwpPointer *);
 extern void *iuwp_touched_view(void);
 extern void *iuwp_selection_candidate(void *hit);
@@ -44,6 +45,10 @@ static void tick(CFRunLoopTimerRef timer, void *context) {
     static double nextRefresh;
     @autoreleasepool {
         UIWindow *window = contact ? contact : iuwp_key_window();
+        if (!contact && window && iuwp_update_picker(window)) {
+            needsFrame = 1;
+            return;
+        }
         // A visible scene can draw before any window becomes key. Leave
         // input queued until the scene has a target for it.
         // Give UIKit a run-loop turn between samples. Some controls commit

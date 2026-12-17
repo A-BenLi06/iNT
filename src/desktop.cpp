@@ -5,8 +5,11 @@
 #include "files.hpp"
 #include "pointer.hpp"
 #include "clipboard.hpp"
+#include "document.hpp"
+#include <shobjidl.h>
 #include <windowsx.h>
 #include <atomic>
+#include <condition_variable>
 #include <exception>
 #include <mutex>
 #include <system_error>
@@ -18,6 +21,43 @@ namespace {
 [[noreturn]] void winError(const char* operation) {
     throw std::system_error(int(GetLastError()), std::system_category(), operation);
 }
+
+// The shell dialog belongs to the owner window's STA. File I/O stays on
+// the guest worker, after the user confirms a selection.
+struct DocumentDialog {
+    HRESULT initialized = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+    IFileOpenDialog* dialog = nullptr;
+    IShellItem* item = nullptr;
+    PWSTR path = nullptr;
+    ~DocumentDialog() {
+        CoTaskMemFree(path);
+        if (item) item->Release();
+        if (dialog) dialog->Release();
+        if (SUCCEEDED(initialized)) CoUninitialize();
+    }
+
+    std::filesystem::path show(HWND owner, std::string_view types) {
+        if (FAILED(initialized) || FAILED(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER,
+                                                           IID_PPV_ARGS(&dialog)))) return {};
+        FILEOPENDIALOGOPTIONS options{};
+        if (FAILED(dialog->GetOptions(&options)) ||
+            FAILED(dialog->SetOptions(options | FOS_FORCEFILESYSTEM | FOS_FILEMUSTEXIST | FOS_PATHMUSTEXIST |
+                                      FOS_NOCHANGEDIR | FOS_DONTADDTORECENT | FOS_NODEREFERENCELINKS))) return {};
+        std::wstring pattern;
+        if (!types.empty()) {
+            pattern = L"*.";
+            for (char c : types) {
+                if (c == ';') pattern += L";*.";
+                else pattern += wchar_t(c);
+            }
+            COMDLG_FILTERSPEC filter{pattern.c_str(), pattern.c_str()};
+            if (FAILED(dialog->SetFileTypes(1, &filter))) return {};
+        }
+        if (FAILED(dialog->Show(owner)) || FAILED(dialog->GetResult(&item)) ||
+            FAILED(item->GetDisplayName(SIGDN_FILESYSPATH, &path))) return {};
+        return path;
+    }
+};
 
 struct Desktop {
     static constexpr wchar_t className[] = L"iUWP.Desktop";
@@ -31,15 +71,25 @@ struct Desktop {
     char16_t highSurrogate = 0;
     Frame image{};
     std::mutex mutex;
+    std::condition_variable picked;
+    std::optional<std::string> request;
+    std::filesystem::path selected;
     Frame pending{};
     std::atomic<bool> closing{false}, finished{false};
     std::exception_ptr guestError, windowError;
     int status = 0;
     std::thread worker;
 
-    ~Desktop() {
-        closing = true;
+    void stopWorker() {
+        {
+            std::lock_guard lock(mutex);
+            closing = true;
+        }
+        picked.notify_all();
         if (worker.joinable()) worker.join();
+    }
+    ~Desktop() {
+        stopWorker();
         if (window) DestroyWindow(window);
         if (registration) UnregisterClassW(className, instance);
         if (changed) CloseHandle(changed);
@@ -312,6 +362,19 @@ struct Desktop {
         paths.present = [this](Frame frame) { submit(std::move(frame)); };
         paths.pollPointer = [this] { return pointers.poll(); };
         paths.pollInput = [this] { return pointers.pollInput(); };
+        if (!paths.home.empty() && !paths.runtime.empty()) {
+            paths.pickDocument = [this, home = paths.home](std::string_view types) -> std::optional<std::string> {
+                std::unique_lock lock(mutex);
+                if (closing || request) return {};
+                request.emplace(types);
+                SetEvent(changed);
+                picked.wait(lock, [this] { return closing || !request; });
+                if (closing) return {};
+                auto path = std::exchange(selected, {});
+                lock.unlock();
+                return stageDocument(home, path, types);
+            };
+        }
         paths.cancelled = [this] { return closing.load(); };
         paths.interactive = true;
         worker = std::thread([this, paths = std::move(paths), guest = std::move(guest)] {
@@ -329,9 +392,11 @@ struct Desktop {
                 // later will wake us again, even if its last frame was taken.
                 bool done = finished.load();
                 Frame next{};
+                std::optional<std::string> types;
                 {
                     std::lock_guard lock(mutex);
                     std::swap(next, pending);
+                    types = request;
                 }
                 if (!next.bgra.empty()) {
                     if (image.bgra.empty()) KillTimer(window, 1);
@@ -339,6 +404,19 @@ struct Desktop {
                     image = std::move(next);
                     InvalidateRect(window, nullptr, FALSE);
                     UpdateWindow(window);
+                }
+                if (types) {
+                    std::filesystem::path choice;
+                    if (!closing && GetForegroundWindow() == window) {
+                        cancelContact();
+                        choice = DocumentDialog{}.show(window, *types);
+                    }
+                    {
+                        std::lock_guard lock(mutex);
+                        selected = std::move(choice);
+                        request.reset();
+                    }
+                    picked.notify_one();
                 }
                 if (done) {
                     cancelContact();
@@ -352,8 +430,7 @@ struct Desktop {
                 DispatchMessageW(&msg);
             }
         }
-        closing = true;
-        worker.join();
+        stopWorker();
         if (windowError) std::rethrow_exception(windowError);
         if (guestError) std::rethrow_exception(guestError);
         return status;

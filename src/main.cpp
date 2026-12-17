@@ -4,6 +4,7 @@
 #include "sysroot.hpp"
 #include "pointer.hpp"
 #include "desktop.hpp"
+#include "document.hpp"
 #include "codesign.hpp"
 #include <algorithm>
 #include <cstdio>
@@ -11,6 +12,7 @@
 #include <memory>
 #include <string>
 #include <vector>
+#include <utility>
 #include <cwchar>
 #include <cerrno>
 #ifdef _WIN32
@@ -70,6 +72,9 @@ int wmain(int argc, wchar_t** argv) {
     iuwp::Display display;
     std::string bundleIdentifier;
     const wchar_t* framePath = nullptr;
+    const wchar_t* pickedFile = nullptr;
+    bool cancelPicker = false;
+    std::vector<std::string> environment;
     const wchar_t* runtime = nullptr;
     std::u16string text;
     std::vector<uint32_t> keys;
@@ -81,6 +86,35 @@ int wmain(int argc, wchar_t** argv) {
         auto arg = std::wstring_view(argv[first]);
         if (arg == L"--trace") { trace = true; ++first; continue; }
         if (arg == L"--window") { window = true; ++first; continue; }
+        if (arg == L"--cancel-picker") { cancelPicker = true; ++first; continue; }
+        if (arg == L"--pick-file" && first + 1 < argc) {
+            if (pickedFile || !*argv[first + 1]) {
+                std::fprintf(stderr, "expected one nonempty --pick-file argument\n");
+                return 2;
+            }
+            pickedFile = argv[first + 1];
+            first += 2;
+            continue;
+        }
+        if (arg == L"--guest-env" && first + 1 < argc) {
+            std::string entry;
+            try { entry = utf8(argv[first + 1]); }
+            catch (const std::runtime_error& error) {
+                std::fprintf(stderr, "iuwp: %s\n", error.what());
+                return 2;
+            }
+            auto pos = entry.find('=');
+            auto key = entry.substr(0, pos);
+            if (!pos || pos == std::string::npos || key == "HOME" || key.starts_with("DYLD_") ||
+                key == "FEATUREFLAGS_ENABLED" || key == "FEATUREFLAGS_DISABLED" || key == "IUWP_TRACE" ||
+                std::any_of(environment.begin(), environment.end(), [&](auto& e) { return e.starts_with(key + "="); })) {
+                std::fprintf(stderr, "expected --guest-env NAME=VALUE with a unique, non-reserved name\n");
+                return 2;
+            }
+            environment.push_back(std::move(entry));
+            first += 2;
+            continue;
+        }
         if (arg == L"--uikit-runtime" && first + 1 < argc) {
             runtime = argv[first + 1];
             first += 2;
@@ -184,12 +218,17 @@ int wmain(int argc, wchar_t** argv) {
         std::fprintf(stderr, "--type-text requires --uikit-runtime and --frame\n");
         return 125;
     }
+    bool waitingForPicker = pickedFile || cancelPicker;
+    if (waitingForPicker && (!runtime || !framePath || (pickedFile && cancelPicker))) {
+        std::fprintf(stderr, "use either --pick-file or --cancel-picker with --uikit-runtime and --frame\n");
+        return 2;
+    }
     if (!keys.empty() && (!runtime || !framePath)) {
         std::fprintf(stderr, "--key requires --uikit-runtime and --frame\n");
         return 125;
     }
     if (argc <= first || (framePath && !display.available()) || (tap && !framePath)) {
-        std::fprintf(stderr, "usage: iuwp [--trace] [--timeout-ms N] [--instruction-limit N] [--window] [--display WIDTHxHEIGHT[@SCALE] [--frame FILE.bmp [--tap X,Y] [--type-text TEXT] [--key ACTION]...]] [--bundle-id ID] [--sysroot <dir>] [--uikit-runtime <dir>] [--dyld <MH_DYLINKER>] [--cache <dyld_shared_cache>] [--home <dir>] <ARM64 Mach-O> [args...]\n");
+        std::fprintf(stderr, "usage: iuwp [--trace] [--timeout-ms N] [--instruction-limit N] [--window] [--display WIDTHxHEIGHT[@SCALE] [--frame FILE.bmp [--tap X,Y] [--type-text TEXT] [--key ACTION]... [--pick-file FILE | --cancel-picker]]] [--guest-env NAME=VALUE]... [--bundle-id ID] [--sysroot <dir>] [--uikit-runtime <dir>] [--dyld <MH_DYLINKER>] [--cache <dyld_shared_cache>] [--home <dir>] <ARM64 Mach-O> [args...]\n");
         return 125;
     }
     try {
@@ -204,6 +243,7 @@ int wmain(int argc, wchar_t** argv) {
         image.trace = trace;
         iuwp::Mounts paths;
         paths.display = display;
+        paths.environment = std::move(environment);
         if (runtime) {
             if (!sysroot || !home || bundleIdentifier.empty() || (!window && !framePath))
                 throw std::runtime_error("UIKit runtime requires an installed app, a sysroot and a window or frame");
@@ -225,7 +265,7 @@ int wmain(int argc, wchar_t** argv) {
         if (framePath) {
             auto queue = std::make_shared<iuwp::PointerQueue>();
             paths.present = [framePath, queue, tap, text = std::move(text), keys = std::move(keys),
-                             &done](iuwp::Frame frame) mutable {
+                             &done, &waitingForPicker](iuwp::Frame frame) mutable {
                 saveFrame(framePath, frame);
                 if (!queue->empty()) return;
                 if (tap) {
@@ -253,7 +293,7 @@ int wmain(int argc, wchar_t** argv) {
                             throw std::runtime_error("too many --key events");
                     }
                     keys.clear();
-                } else {
+                } else if (!waitingForPicker) {
                     done = true;
                 }
             };
@@ -294,6 +334,14 @@ int wmain(int argc, wchar_t** argv) {
             }
             paths.executableName = std::string(iuwp::Mounts::app) + utf8(exe.filename().native());
             args[0] = paths.executableName;
+        }
+        if (framePath && runtime) {
+            // A script may supply one file. Subsequent requests cancel.
+            auto source = pickedFile ? std::filesystem::absolute(pickedFile) : std::filesystem::path{};
+            paths.pickDocument = [home = paths.home, file = std::move(source), &waitingForPicker](std::string_view types) mutable {
+                waitingForPicker = false;
+                return iuwp::stageDocument(home, std::exchange(file, {}), types);
+            };
         }
         auto run = [&](const iuwp::Mounts& mounts) {
             return iuwp::run(image, bytes, args, mounts);

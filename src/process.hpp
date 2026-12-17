@@ -831,7 +831,8 @@ public:
         cache = image.cache;
         loadDynamicRegion(paths);
         ports.kernel = {image.allImages, bool(image.auth), ports.selfPid};
-        ports.setDisplay(paths.display, paths.bundleIdentifier, paths.present, paths.pollPointer, paths.pollInput);
+        ports.setDisplay(paths.display, paths.bundleIdentifier, paths.present, paths.pollPointer, paths.pollInput,
+                         paths.pickDocument);
         for (auto address : {kCommpage, kCommpageRo}) {
             if (cache && cache->overlaps(address, kPage))
                 throw std::runtime_error("shared cache overlaps commpage");
@@ -878,6 +879,8 @@ public:
                 pointers.push_back(push(diagnostics, sizeof diagnostics));
             }
         }
+        for (const auto& entry : paths.environment)
+            pointers.push_back(push(entry.c_str(), entry.size() + 1));
         pointers.push_back(0);
         auto appleIndex = pointers.size();
         if (image.viaDyld && !args.empty()) {

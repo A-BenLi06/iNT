@@ -33,7 +33,7 @@ try {
     }
     Invoke-BuildTool $zig dlltool -m i386:x86-64 -d src/unicorn.def -l build/unicorn.lib
     $desktop = @('-std=c++20', '-O2', '-Wall', '-Wextra', '-municode', '-Ithird_party/idroid',
-                 'src/main.cpp', 'src/desktop.cpp', '-luser32', '-lgdi32', '-lbcrypt')
+                 'src/main.cpp', 'src/desktop.cpp', '-luser32', '-lgdi32', '-lbcrypt', '-lntdll', '-lole32', '-luuid')
     Invoke-BuildTool $zig c++ -target x86_64-windows-gnu @desktop "-I$unicorn/include" src/unicorn.cpp build/unicorn.lib -o build/iuwp.exe
     if ($Arm64) {
         Invoke-BuildTool $zig c++ -target aarch64-windows-gnu @desktop -DIUWP_NATIVE_BACKEND src/native.cpp -o build/iuwp-native-arm64.exe
@@ -83,6 +83,8 @@ try {
         Invoke-BuildTool ./build/clipboard.exe
         Invoke-BuildTool $zig c++ -std=c++20 -O2 -Wall -Wextra -Ithird_party/idroid tests/input.cpp -o build/input.exe
         Invoke-BuildTool ./build/input.exe
+        Invoke-BuildTool $zig c++ -std=c++20 -O2 -Wall -Wextra -Ithird_party/idroid tests/inbox.cpp -lntdll -lbcrypt -o build/inbox.exe
+        Invoke-BuildTool ./build/inbox.exe
         Invoke-BuildTool $zig c++ -std=c++20 -O2 -Wall -Wextra -Isrc -Ithird_party/idroid tests/native_memory.cpp -lbcrypt -o build/native-memory.exe
         Invoke-BuildTool ./build/native-memory.exe
         Invoke-BuildTool $zig c++ -std=c++20 -O2 -Wall -Wextra -municode -Ithird_party/idroid tests/codesign.cpp -lbcrypt -o build/codesign.exe

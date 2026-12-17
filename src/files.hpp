@@ -34,6 +34,8 @@ struct Mounts {
     Present present;
     PollPointer pollPointer;
     PollInput pollInput;
+    PickDocument pickDocument;
+    std::vector<std::string> environment;
     std::function<bool()> cancelled;
     bool interactive = false;
     uint64_t instructionLimit = 0;

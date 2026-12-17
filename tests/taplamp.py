@@ -37,10 +37,16 @@ UPSTREAM = {
         "UIKit.tbd": "33da6c9466526369b0957b2265c3be915149cc300a36c33fa0fbd7c9a4c55f50",
         "Foundation.tbd": "8c45ab0c44c918ce20c2fe0fac8df19611055d61973f0a28b1537390fc821455",
     },
+    "DocumentPickerProbe": {
+        "main.m": "8e2305732a3d2d11205f2d10323fc7922a70b03c2216de503dfb5c1d1bb431ce",
+        "Info.plist": "efb26147c9276fc61111f9ca20fda26f31f0201dd93e774c3eace3653df8f848",
+        "UIKit.tbd": "9fd0d73f39216e472e85452b1b81ae1da7705c0ebc4d54184020e5bb61dd74cd",
+        "UniformTypeIdentifiers.tbd": "613ff78f65f92396876bd9f7d29914412ad536d09b9635a28b00c7077098e4e6",
+    },
 }
 
 
-def check_image(image, foundation):
+def check_image(image, frameworks):
     magic, cpu, subtype, kind, count = struct.unpack_from("<5I", image)
     if (magic, cpu, subtype, kind) != (0xfeedfacf, 0x100000c, 0, 2):
         raise ValueError("expected an ARM64 Mach-O executable")
@@ -59,8 +65,8 @@ def check_image(image, foundation):
     expected = {"/System/Library/Frameworks/UIKit.framework/UIKit",
                 "/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation",
                 "/usr/lib/libobjc.A.dylib", "/usr/lib/libSystem.B.dylib"}
-    if foundation:
-        expected.add("/System/Library/Frameworks/Foundation.framework/Foundation")
+    for stub in frameworks:
+        expected.add(f"/System/Library/Frameworks/{stub.stem}.framework/{stub.stem}")
     if libraries != expected:
         raise ValueError(f"unexpected linked libraries {sorted(libraries)}")
 
@@ -68,11 +74,13 @@ def check_image(image, foundation):
 def build_app(source):
     shared = SOURCE / "TapLamp"
     inputs = UPSTREAM[source.name]
-    foundation = "Foundation.tbd" in inputs
-    stubs = ["UIKit.tbd"]
-    if foundation:
-        stubs.append("Foundation.tbd")
-    stubs.append("libobjc.tbd" if "libobjc.tbd" in inputs else shared / "libobjc.tbd")
+    frameworks = []
+    if source.name == "DocumentPickerProbe":
+        frameworks.append(source / "UniformTypeIdentifiers.tbd")
+    if source.name in ("EditProbe", "DocumentPickerProbe"):
+        # Both upstream builds use the same NetProbe Foundation stub.
+        frameworks.append(SOURCE / "EditProbe/Foundation.tbd")
+    objc = (source if "libobjc.tbd" in inputs else shared) / "libobjc.tbd"
     info = (source / "Info.plist").read_bytes()
     name = plistlib.loads(info)["CFBundleExecutable"]
     output = BUILD / f"{name}.ipa"
@@ -83,10 +91,10 @@ def build_app(source):
                         "-fno-stack-protector", "-fblocks", "-O2", "-fobjc-arc", "-c",
                         "main.m", "-o", obj], cwd=source, check=True)
         subprocess.run([*linker(), "-arch", "arm64", "-platform_version", "ios", "17.0", "17.0",
-                        "-fixup_chains", "-e", "_main", "-o", exe, obj, *stubs,
+                        "-fixup_chains", "-e", "_main", "-o", exe, obj, "UIKit.tbd", *frameworks, objc,
                         shared / "CoreFoundation.tbd", shared / "libSystem.tbd"], cwd=source, check=True)
         image = exe.read_bytes()
-        check_image(image, foundation)
+        check_image(image, frameworks)
         ipa = Path(tmp) / output.name
         with zipfile.ZipFile(ipa, "w") as archive:
             for filename, data, mode in ((name, image, 0o100755), ("Info.plist", info, 0o100644)):

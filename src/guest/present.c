@@ -33,6 +33,12 @@ typedef struct {
     uint64_t address;
     uint32_t units;
 } TextRequest;
+typedef struct {
+    Header header;
+    uint32_t ndr[2];
+    uint64_t types, path;
+    uint32_t length, capacity;
+} DocumentRequest;
 #pragma pack(pop)
 typedef union {
     Request request;
@@ -40,12 +46,14 @@ typedef union {
     PointerReply pointer;
     InputReply input;
     TextRequest text;
+    DocumentRequest document;
     PasteReply paste;
     unsigned char receive[sizeof(InputReply) + 8]; // Include the default Mach trailer.
 } Message;
 _Static_assert(sizeof(Header) == 24 && sizeof(Request) == 56 && offsetof(Request, address) == 32 &&
                offsetof(Request, width) == 40 && offsetof(Request, format) == 52, "display request ABI");
 _Static_assert(sizeof(Reply) == 36 && offsetof(Reply, result) == 32, "display reply ABI");
+_Static_assert(sizeof(DocumentRequest) == 56 && offsetof(DocumentRequest, capacity) == 52, "picker ABI");
 _Static_assert(sizeof(TextRequest) == 44 && offsetof(TextRequest, units) == 40 &&
                sizeof(PasteReply) == 40, "clipboard ABI");
 _Static_assert(sizeof(IuwpInput) == 160 && offsetof(IuwpInput, text) == 32 &&
@@ -135,4 +143,17 @@ int iuwp_paste_text(uint16_t *text, uint32_t capacity) {
     if (exchange(&message, IUWP_PASTE_TEXT, sizeof(TextRequest), sizeof(PasteReply))) return -1;
     uint32_t n = message.paste.length;
     return n && n <= capacity ? (int)n : -1;
+}
+
+int iuwp_pick_document(const char *extensions, char *path, uint32_t capacity) {
+    if (!extensions || !path || capacity != IUWP_DOCUMENT_PATH) return -1;
+    uint32_t length = 0;
+    while (length < IUWP_DOCUMENT_TYPES && extensions[length]) ++length;
+    if (length == IUWP_DOCUMENT_TYPES) return -1;
+    Message message;
+    message.document = (DocumentRequest){{0}, {0, 1}, (uintptr_t)extensions,
+                                          (uintptr_t)path, length, capacity};
+    if (exchange(&message, IUWP_PICK_DOCUMENT, sizeof(DocumentRequest), sizeof(PasteReply))) return -1;
+    uint32_t n = message.paste.length;
+    return n < capacity && !path[n] ? (int)n : -1;
 }

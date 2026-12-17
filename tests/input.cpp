@@ -94,4 +94,59 @@ int main() {
     CHECK(queue.pushKey(IUWP_KEY_CUT, {}, {[](std::u16string_view) { return false; }, {}}));
     CHECK(poll() == IUWP_KEY_CUT && submit(IUWP_COPY_TEXT, length) == 5);
     std::puts("Clipboard shortcut delivery, one-shot access and guest memory: ok");
+
+    // The guest describes acceptable file types and supplies an output
+    // buffer. Never ask the user to pick a file for malformed messages.
+    std::string filter = "txt;md";
+    constexpr uint64_t output = base + 0x4000;
+    char buffer[IUWP_DOCUMENT_PATH]{};
+    uint32_t words[14]{};
+    words[7] = 1;
+    words[8] = uint32_t(base);
+    words[10] = uint32_t(output);
+    words[12] = uint32_t(filter.size());
+    words[13] = sizeof buffer;
+    auto pick = [&](size_t size = sizeof words) {
+        idroid::ipc::MsgArgs m{};
+        m.id = IUWP_PICK_DOCUMENT;
+        m.local = 0x203;
+        auto result = kernel.submit(m, {reinterpret_cast<uint8_t*>(words), size},
+            [&](uint64_t address, void* dest, size_t n) {
+                if (address != base || n > filter.size()) return false;
+                std::memcpy(dest, filter.data(), n);
+                return true;
+            }, [&](uint64_t address, const void* src, size_t n) {
+                if (address != output || n > sizeof buffer) return false;
+                std::memcpy(buffer, src, n);
+                return true;
+            });
+        if (result.size() < 36) return -1;
+        if (auto error = field<int32_t>(&result[32])) return error;
+        return result.size() == 40 && field<uint32_t>(&result[36]) == std::strlen(buffer) ? 0 : -1;
+    };
+    CHECK(pick() == 4);
+    unsigned prompts = 0;
+    std::string staged = "/Data/tmp/Inbox/r1234567812345678/文档.txt";
+    kernel.pickDocument = [&](std::string_view types) -> std::optional<std::string> {
+        ++prompts;
+        if (types == "txt;md") return staged;
+        return {};
+    };
+    CHECK(pick(52) == -304);
+    --words[13];
+    CHECK(pick() == 4);
+    ++words[13];
+    ++words[10];
+    CHECK(pick() == 1);
+    --words[10];
+    ++words[8];
+    CHECK(pick() == 1);
+    --words[8];
+    filter[1] = '\0';
+    CHECK(pick() == 4 && !prompts);
+    filter[1] = 'x';
+    CHECK(!pick() && prompts == 1 && staged == buffer);
+    words[12] = 0;
+    CHECK(!pick() && prompts == 2 && !buffer[0]);
+    std::puts("Document picker request validation, file delivery and cancellation: ok");
 }
