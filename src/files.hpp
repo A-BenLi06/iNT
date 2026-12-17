@@ -303,6 +303,11 @@ public:
     }
 
     bool console(uint64_t fd) const { return files.at(fd).console; }
+    std::string_view leafName(uint64_t fd) const {
+        std::string_view name = files.at(fd).name;
+        if (name == "/") return name;
+        return name.substr(name.find_last_of('/') + 1);
+    }
     bool device(uint64_t fd) const {
         const auto& file = files.at(fd);
         return !file.handle && !file.virtualDirectory();

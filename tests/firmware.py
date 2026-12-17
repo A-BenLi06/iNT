@@ -261,6 +261,18 @@ class Firmware(unittest.TestCase):
         self.assertAlmostEqual(red_area, 32 ** 2 - (4 - math.pi) * 6 ** 2, delta=6)
         (BUILD / "views.png").write_bytes(png)
 
+    def test_system_font_fallback(self):
+        image, png = self.offscreen("text")
+        alpha = image.getchannel("A")
+        first = alpha.crop((0, 0, 64, 32))
+        second = alpha.crop((0, 32, 64, 64))
+        # Check both for ink and for distinct glyphs. A pair of identical
+        # LastResort replacement boxes would satisfy a nonempty test alone.
+        self.assertIsNotNone(first.getbbox())
+        self.assertIsNotNone(second.getbbox())
+        self.assertIsNotNone(ImageChops.difference(first, second).getbbox())
+        (BUILD / "uikit-text.png").write_bytes(png)
+
     def test_uikit_offscreen(self):
         actual, png = self.offscreen()
         green_area = 0

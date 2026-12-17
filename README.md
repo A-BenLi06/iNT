@@ -56,6 +56,8 @@ Start-Process ./build/ControlProbe.lnk
 
 键盘事件与点击按顺序送到 UIKit 主线程，当前取得焦点的控件处理文字、退格、回车和 Esc。Windows 输入法负责选词，提交后才把文字送入应用。暂不支持在 UIKit 控件内预览输入法组合文本或同步系统剪贴板。
 
+若输入中文后光标移动但文字缺失，请确认已按下文的清单提取同版苹方字体。运行 `.venv/Scripts/python.exe tests/firmware.py .cache/sysroot Firmware.test_system_font_fallback` 可单独验证 UIKit 能否把“中”和“文”绘制成不同的字形。
+
 `--uikit` 适用于可信、未加密的 UIKit 开发应用。启动器将独立签名的 ARM64 动态库放入本次进程的只读 `/Runtime`，由客体 dyld 加载。使用默认主应用类时，启动器为缺少 `NSPrincipalClass` 的程序生成临时 Info.plist 视图，选择本地绘制。IPA、安装目录和系统框架保持原样。应用自定义主类与显式传给 `UIApplicationMain` 的类仍优先，依赖远程合成器的程序可能无法启动。
 
 运行库在应用激活后，从主线程收集可见窗口，借助 UIKit 和 QuartzCore 呈现内容，投递单指输入。目前采用 CPU 绘制，空闲时降低刷新频率。尚未支持通用的远程 Core Animation 合成或多点触摸。需要跟踪加载与触摸时，可附加 `--trace`。
@@ -147,6 +149,8 @@ $dir = 'System/Library/Caches/com.apple.dyld'
 ```powershell
 ./build/iuwp-firmware.exe -paths -out .cache/sysroot $ipsw usr/share/icu usr/share/langid/langid.inv System/Library/PrivateFrameworks/FontServices.framework/CorePrivate/PingFangUI.ttc
 ```
+
+系统字体解析会逐层查询路径。宿主为 Darwin 的 `getattrlist` 提供名称、设备号、对象类型和标识，文件身份与 `stat64` 一致。当前只处理这组通用属性，尚未实现卷属性或扩展属性。
 
 `--sysroot` 把所选目录以只读方式提供给客体的绝对路径访问，应用包和数据目录仍单独挂载。路径中的 Windows 重解析点会被拒绝。只应选择可信的系统目录和开发应用。已在 Windows x64 上用 iOS 27.3 的原版 dyld、libSystem 和 libobjc 完成下列测试。
 

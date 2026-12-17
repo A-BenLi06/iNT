@@ -28,6 +28,31 @@ static word inode(long fd) {
     return call(339, fd, (word)stat, 0, 0, 0, 0) ? 0 : stat[1];
 }
 
+static int attributes(long dir, long lib) {
+    unsigned request[] = {5, 0x2b, 0, 0, 0, 0}; // name, device, type, object ID
+    unsigned out[32];
+    const word path = (word)"/App/Frameworks/libadd.dylib";
+    word stat[18];
+    if (call(339, lib, (word)stat, 0, 0, 0, 0)) return 15;
+    if (call(220, path, (word)request, (word)out, sizeof out, 1, 0)) return 16;
+    if (out[0] != 44 || out[1] != 24 || out[2] != 13 || out[3] != (unsigned)stat[0] ||
+        out[4] != 1 || (out[5] | ((word)out[6] << 32)) != stat[1] ||
+        !same((char *)&out[7], "libadd.dylib")) return 17;
+    if (call(220, (word)"/App/Frameworks/", (word)request, (word)out, sizeof out, 0, 0) ||
+        out[4] != 2 || (out[5] | ((word)out[6] << 32)) != inode(dir) ||
+        !same((char *)&out[7], "Frameworks")) return 18;
+    request[1] = 1;
+    out[1] = 77;
+    if (call(220, path, (word)request, (word)out, 4, 4, 0) || out[0] != 28 || out[1] != 77) return 19;
+    if (call(220, path, (word)request, (word)out, 4, 0, 0) || out[0] != 4 || out[1] != 77) return 20;
+    if (call(220, path, (word)request, 0, 4, 0, 0) != -14 ||
+        call(220, path, 0, (word)out, sizeof out, 0, 0) != -14) return 21;
+    if (call(220, (word)"/App/missing", (word)request, (word)out, sizeof out, 0, 0) != -2) return 22;
+    request[0] = 4;
+    if (call(220, path, (word)request, (word)out, sizeof out, 0, 0) != -22) return 23;
+    return 0;
+}
+
 int main(int argc, char **argv) {
     if (argc < 1) return 1;
     const char *executable = argv[0];
@@ -36,6 +61,8 @@ int main(int argc, char **argv) {
     long dir = call(5, (word)"/App/Frameworks", directory, 0, 0, 0, 0);
     long lib = call(463, dir, (word)"libadd.dylib", 0, 0, 0, 0);
     if (root < 0 || dir < 0 || lib < 0) return 2;
+    int error = attributes(dir, lib);
+    if (error) return error;
     word base = -1;
     if (list(-1, 40, &base) != -9 || list(lib, 40, &base) != -20) return 3;
     if (list(dir, 1, &base) != -22) return 4;

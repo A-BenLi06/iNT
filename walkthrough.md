@@ -351,3 +351,13 @@ Windows x64 本地 iOS 27.3 完整目录的柱状图连续五次启动并提交�
 运行 ./build.ps1 -Test -Library -Arm64 -Sysroot .cache/sysroot 成功。19 项运行时、16 项安装、10 项目录、6 项工具测试、24 项缓存和 22 项固件测试共 97 项通过，另通过宿主、快捷方式、签名和架构检查。Windows x64 实测 EditProbe 首次聚焦、连续数字、退格和输入 iUWP，应用报告光标 4，截图见 build/EditProbe-live.jpg。无窗口测试输入 Mango，核对应用回调、焦点与选区，保存 build/EditProbe.png。已安装在本地样例库并生成 build/EditProbe.lnk。两套 ARM64 宿主和应用库已构建，本机不能运行 ARM64 Windows 程序。
 
 中文已送达应用但当前版本仍缺字。用同一系统目录的独立 CoreText 探针比对，原始宿主读到的苹方描述数量为零。在临时对照构建中提供 Darwin 路径属性查询后恢复到 268 个，并能绘出中文，下一次提交将实现该查询及回归测试。
+
+## 2026-12-17 22:49:33 UTC+08:00
+
+复用固定版本 iDroid 的 kernel/bsd_fs.cpp 中 do_getattrlist 的记录布局，在 Windows 桌面宿主上用现有挂载、路径检查和 stat64 元数据实现 Darwin getattrlist 的通用属性子集。返回末级名称、设备号、对象类型和文件标识，按请求打包相对偏移与四字节对齐的变长数据。支持 FSOPT_REPORT_FULLSIZE 和短缓冲区，未实现的属性组明确返回错误。未修改应用、字体、固件或 Apple 框架。
+
+新增文件和目录的客体 ABI 测试，核对对象标识、名称、类型、短缓冲区、非法地址与不存在的路径。新增固件测试由 UIKit 绘制“中”和“文”，比较两份字形的不透明度图。用同一份系统目录和客体在修复前后的宿主运行，旧版两份图完全相同，修复后两份图有墨迹且不同。独立诊断程序中，CoreText 对苹方的描述计数从 0 变为 268。
+
+Windows 10 x64 实测从 build/EditProbe.lnk 启动，Windows 拼音输入“你好”后光标位置为 2，切换到多行文本、回车换行、输入 iUWP 后光标由 22 变为 27。按 Esc 后再输入不会写入上一个控件。窗口截图为 build/EditProbe-desktop.jpg。另用 --type-text 在单行内输入“你好 iUWP”，应用回调长度与光标均为 7，画面见 build/EditProbe-mixed.png。本机首次聚焦约需三十秒，Windows 输入法组合过程仍由系统管理。
+
+执行 ./build.ps1 -Test -Library -Arm64 -Sysroot .cache/sysroot 通过。19 项运行时、16 项安装、10 项目录、6 项图标、24 项缓存和 23 项固件测试共 98 项通过，宿主测试、签名、快捷方式与 PE 检查通过。两个架构的 WPF 应用库均已发布到本地构建目录，Windows ARM64 仍未在真机运行。

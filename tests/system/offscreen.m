@@ -13,6 +13,11 @@ __attribute__((objc_root_class))
 + (instancetype)colorWithRed:(double)r green:(double)g blue:(double)b alpha:(double)a;
 - (void)setFill;
 @end
+struct Point { double x, y; };
+@interface NSString : NSObject
++ (instancetype)stringWithUTF8String:(const char *)text;
+- (void)drawAtPoint:(struct Point)point withAttributes:(id)attributes;
+@end
 @interface UIBezierPath : NSObject
 + (instancetype)bezierPathWithOvalInRect:(CGRect)rect;
 - (void)fill;
@@ -65,6 +70,9 @@ int main(int argc, char **argv) {
         if (!UIGraphicsGetCurrentContext()) return 1;
         if (argc > 1 && argv[1][0] == 'v') {
             if (hierarchy(UIGraphicsGetCurrentContext())) return 6;
+        } else if (argc > 1 && argv[1][0] == 't') {
+            [[NSString stringWithUTF8String:"中"] drawAtPoint:(struct Point){4, 4} withAttributes:0];
+            [[NSString stringWithUTF8String:"文"] drawAtPoint:(struct Point){4, 36} withAttributes:0];
         } else {
             [[UIColor colorWithRed:0 green:0 blue:1 alpha:1] setFill];
             UIRectFill((CGRect){0, 0, 64, 64});
