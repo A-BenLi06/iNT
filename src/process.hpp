@@ -224,7 +224,12 @@ class Process {
         constexpr uint32_t firstFit = 0;
         std::memcpy(data.data() + 44, &firstFit, 4);
         if (!copyOut(a[3], data.data(), data.size())) return {EFAULT_, true};
-        thread = {a[0], a[1], a[2], tsdOffset, portOffset};
+        // ARM64e libpthread registers signed C entry points. The kernel
+        // starts the CPU directly at these PCs, without a guest BLRAA.
+        auto entry = [&](uint64_t pc) {
+            return cache && cache->auth ? cache->auth->authenticate(pc, 0, 0) : pc;
+        };
+        thread = {entry(a[0]), entry(a[1]), a[2], tsdOffset, portOffset};
         threads[current].qos = defaultPriority;
         // Fine priorities, thread control, set-self, maintenance and default QoS.
         constexpr unsigned dispatchFunction = 1, directKevent = 0x40, workloop = 0x80;

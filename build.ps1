@@ -121,6 +121,7 @@ try {
         ./tests/desktop-shortcut.ps1
         Invoke-BuildTool .venv/Scripts/python.exe tests/cache.py
         if ($Sysroot) {
+            Invoke-BuildTool .venv/Scripts/python.exe tests/arm64e_threads.py $Sysroot
             Invoke-BuildTool .venv/Scripts/python.exe tests/frameworks.py $Sysroot
             Invoke-BuildTool .venv/Scripts/python.exe tests/persistence.py $Sysroot
             Invoke-BuildTool .venv/Scripts/python.exe tests/defaults.py $Sysroot
