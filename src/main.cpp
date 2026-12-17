@@ -236,6 +236,14 @@ int wmain(int argc, wchar_t** argv) {
         _setmode(_fileno(stdout), _O_BINARY);
         _setmode(_fileno(stderr), _O_BINARY);
 #endif
+        if (pickedFile) {
+            if (!std::filesystem::is_regular_file(pickedFile))
+                throw std::runtime_error("--pick-file requires an existing regular file");
+            // The first frame is written before UIKit requests its import.
+            // Compare file identity, including case variants and hard links.
+            if (std::filesystem::exists(framePath) && std::filesystem::equivalent(pickedFile, framePath))
+                throw std::runtime_error("--frame and --pick-file must refer to different files");
+        }
         auto bytes = iuwp::readImage(argv[first]);
         auto mode = (dyld || sysroot) ? iuwp::LoadMode::dynamic :
                     (home || cache) ? iuwp::LoadMode::embedded : iuwp::LoadMode::direct;
@@ -338,9 +346,12 @@ int wmain(int argc, wchar_t** argv) {
         if (framePath && runtime) {
             // A script may supply one file. Subsequent requests cancel.
             auto source = pickedFile ? std::filesystem::absolute(pickedFile) : std::filesystem::path{};
-            paths.pickDocument = [home = paths.home, file = std::move(source), &waitingForPicker](std::string_view types) mutable {
+            paths.pickDocument = [home = paths.home, file = std::move(source), &waitingForPicker]
+                                 (std::optional<std::string_view> types) mutable -> std::optional<std::string> {
                 waitingForPicker = false;
-                return iuwp::stageDocument(home, std::exchange(file, {}), types);
+                auto choice = std::exchange(file, {});
+                if (!types) return {};
+                return iuwp::stageDocument(home, choice, *types);
             };
         }
         auto run = [&](const iuwp::Mounts& mounts) {

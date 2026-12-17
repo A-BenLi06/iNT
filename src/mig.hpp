@@ -105,6 +105,12 @@ public:
         // The action is single use and expires on the next display request,
         // including a failed transfer, a new poll or a frame submission.
         auto action = std::exchange(clipboard, {});
+        if (m.id == IUWP_DECLINE_DOCUMENT) {
+            if (request.size() != 24) return response(m, badArguments);
+            if (!pickDocument) return response(m, invalidArgument);
+            pickDocument(std::nullopt);
+            return response(m, 0);
+        }
         if (m.id == IUWP_PICK_DOCUMENT) {
             if (request.size() != 56 || field<uint32_t>(request.data() + 24) != 0 ||
                 field<uint32_t>(request.data() + 28) != 1) return response(m, badArguments);

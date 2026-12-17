@@ -146,7 +146,7 @@ _Bool iuwp_update_picker(void *keyWindow) {
             !filenameExtensions([picker documentTypes], types)) types[0] = 0;
         int length = iuwp_pick_document(types, path, sizeof path);
         urls = importedURLs(path, length);
-    }
+    } else iuwp_decline_document();
     if (urls) [picker _callDelegateWithSelectedURLsAndDismiss:urls];
     else [picker _didTapCancel];
     return 1;

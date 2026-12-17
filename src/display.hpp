@@ -26,7 +26,8 @@ struct PendingInput : IuwpInput {
 };
 using PollInput = std::function<std::optional<PendingInput>()>;
 // Only the staged guest path crosses into the display service.
-using PickDocument = std::function<std::optional<std::string>(std::string_view)>;
+// A missing filter signals a rejected mode. An empty filter permits any file.
+using PickDocument = std::function<std::optional<std::string>(std::optional<std::string_view>)>;
 
 inline bool validDocumentTypes(std::string_view types) {
     if (types.empty()) return true;

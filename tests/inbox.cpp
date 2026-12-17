@@ -85,6 +85,14 @@ int main() {
 
     // Fail during the second chunk. Drop only the newly created request.
     CHECK(std::ofstream(source, std::ios::binary) << std::string(131072, 'z'));
+    // Cancel before the second block and again just before read-only
+    // publication. Neither a partial file nor an empty directory survives.
+    for (int stop : {2, 4}) {
+        int checks = 0;
+        CHECK(!stageDocument(other, source, "txt", [&] { return ++checks == stop; }));
+        CHECK(checks == stop && fs::is_empty(other));
+    }
+    CHECK(bytes(source) == std::string(131072, 'z'));
     {
         inbox::Entry locked;
         locked.handle = CreateFileW(source.c_str(), GENERIC_READ, FILE_SHARE_READ,

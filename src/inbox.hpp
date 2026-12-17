@@ -14,6 +14,7 @@
 #include <cstdint>
 #include <deque>
 #include <filesystem>
+#include <functional>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -109,9 +110,10 @@ inline HANDLE directory(std::deque<Entry>& chain, const std::filesystem::path& p
     return parent;
 }
 
-inline bool copy(HANDLE source, HANDLE output, int64_t size) {
+inline bool copy(HANDLE source, HANDLE output, int64_t size, const std::function<bool()>& cancelled) {
     std::array<unsigned char, 65536> buffer;
     while (size > 0) {
+        if (cancelled && cancelled()) return false;
         DWORD read = 0, written = 0;
         auto chunk = DWORD(std::min<int64_t>(size, buffer.size()));
         if (!ReadFile(source, buffer.data(), chunk, &read, nullptr) || !read ||
@@ -119,9 +121,11 @@ inline bool copy(HANDLE source, HANDLE output, int64_t size) {
         size -= read;
     }
     FILE_STANDARD_INFO info{};
-    if (!FlushFileBuffers(output) ||
+    if ((cancelled && cancelled()) || !FlushFileBuffers(output) ||
         !GetFileInformationByHandleEx(output, FileStandardInfo, &info, sizeof info) || info.NumberOfLinks != 1)
         return false;
+    // Rollback can delete the temporary file until it is marked read-only.
+    if (cancelled && cancelled()) return false;
     FILE_BASIC_INFO basic{};
     basic.FileAttributes = FILE_ATTRIBUTE_READONLY;
     return SetFileInformationByHandle(output, FileBasicInfo, &basic, sizeof basic);
@@ -129,7 +133,7 @@ inline bool copy(HANDLE source, HANDLE output, int64_t size) {
 } // namespace inbox
 
 inline std::optional<std::string> importDocument(const std::filesystem::path& home,
-                                                  const std::filesystem::path& file) {
+        const std::filesystem::path& file, const std::function<bool()>& cancelled = {}) {
     auto leaf = file.filename().native();
     if (!inbox::component(leaf) || home.relative_path().empty()) return {};
     char utf8[inbox::maxLeaf];
@@ -153,7 +157,7 @@ inline std::optional<std::string> importDocument(const std::filesystem::path& ho
         !box.ensureDirectory(tmp.handle, L"Inbox") ||
         !folder.open(box.handle, std::wstring(request.begin(), request.end()), true, FILE_CREATE) ||
         !output.open(folder.handle, leaf, false, FILE_CREATE) ||
-        !inbox::copy(source.handle, output.handle, size.QuadPart)) return {};
+        !inbox::copy(source.handle, output.handle, size.QuadPart, cancelled)) return {};
     output.rollback = folder.rollback = box.rollback = tmp.rollback = false;
     return guest;
 }

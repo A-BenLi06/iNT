@@ -127,7 +127,12 @@ int main() {
     CHECK(pick() == 4);
     unsigned prompts = 0;
     std::string staged = "/Data/tmp/Inbox/r1234567812345678/文档.txt";
-    kernel.pickDocument = [&](std::string_view types) -> std::optional<std::string> {
+    unsigned refusals = 0;
+    kernel.pickDocument = [&](std::optional<std::string_view> types) -> std::optional<std::string> {
+        if (!types) {
+            ++refusals;
+            return {};
+        }
         ++prompts;
         if (types == "txt;md") return staged;
         return {};
@@ -148,5 +153,7 @@ int main() {
     CHECK(!pick() && prompts == 1 && staged == buffer);
     words[12] = 0;
     CHECK(!pick() && prompts == 2 && !buffer[0]);
+    CHECK(submit(IUWP_DECLINE_DOCUMENT) == -304 && !refusals);
+    CHECK(!submit(IUWP_DECLINE_DOCUMENT, 0, 0, 24) && refusals == 1 && prompts == 2);
     std::puts("Document picker request validation, file delivery and cancellation: ok");
 }

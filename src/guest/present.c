@@ -157,3 +157,8 @@ int iuwp_pick_document(const char *extensions, char *path, uint32_t capacity) {
     uint32_t n = message.paste.length;
     return n < capacity && !path[n] ? (int)n : -1;
 }
+
+void iuwp_decline_document(void) {
+    Message message;
+    exchange(&message, IUWP_DECLINE_DOCUMENT, sizeof(Header), sizeof(Reply));
+}

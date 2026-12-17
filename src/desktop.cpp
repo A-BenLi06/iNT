@@ -363,16 +363,18 @@ struct Desktop {
         paths.pollPointer = [this] { return pointers.poll(); };
         paths.pollInput = [this] { return pointers.pollInput(); };
         if (!paths.home.empty() && !paths.runtime.empty()) {
-            paths.pickDocument = [this, home = paths.home](std::string_view types) -> std::optional<std::string> {
+            paths.pickDocument = [this, home = paths.home]
+                                 (std::optional<std::string_view> types) -> std::optional<std::string> {
+                if (!types) return {};
                 std::unique_lock lock(mutex);
                 if (closing || request) return {};
-                request.emplace(types);
+                request.emplace(*types);
                 SetEvent(changed);
                 picked.wait(lock, [this] { return closing || !request; });
                 if (closing) return {};
                 auto path = std::exchange(selected, {});
                 lock.unlock();
-                return stageDocument(home, path, types);
+                return stageDocument(home, path, *types, [this] { return closing.load(); });
             };
         }
         paths.cancelled = [this] { return closing.load(); };

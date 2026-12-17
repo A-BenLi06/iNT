@@ -39,6 +39,20 @@ class Runtime(unittest.TestCase):
                 self.assertIn(b"--pick-file", guest.stderr)
                 self.assertEqual(guest.stdout, b"")
 
+    def test_picker_input_never_used_as_frame_output(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp) / "样本.txt"
+            source.write_bytes(b"protected")
+            alias = Path(tmp) / "capture.bmp"
+            alias.hardlink_to(source)
+            for frame in (source, alias):
+                guest = subprocess.run([HOST, "--display", "360x780", "--frame", frame,
+                                        "--uikit-runtime", tmp, "--pick-file", source, BUILD / "hello"],
+                                       capture_output=True, timeout=10)
+                self.assertNotEqual(guest.returncode, 0)
+                self.assertIn(b"--frame and --pick-file", guest.stderr)
+                self.assertEqual(source.read_bytes(), b"protected")
+
     def test_desktop_lifetime_and_limits(self):
         # Create a real Win32 window without bringing it to the foreground.
         start = subprocess.STARTUPINFO()

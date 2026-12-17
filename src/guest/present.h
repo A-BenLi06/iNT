@@ -9,6 +9,7 @@
 #define IUWP_COPY_TEXT 4u
 #define IUWP_PASTE_TEXT 5u
 #define IUWP_PICK_DOCUMENT 6u
+#define IUWP_DECLINE_DOCUMENT 7u
 #define IUWP_BGRA_PREMULTIPLIED 1u
 
 #define IUWP_POINTER_DOWN 1u
@@ -66,6 +67,8 @@ int iuwp_paste_text(uint16_t *text, uint32_t capacity);
 // or "" for any file. Return the UTF-8 guest
 // path length excluding NUL, 0 for cancellation and -1 for a protocol error.
 int iuwp_pick_document(const char *extensions, char *path, uint32_t capacity);
+// Complete an unsupported picker request without consuming a host file.
+void iuwp_decline_document(void);
 
 #ifdef __cplusplus
 }

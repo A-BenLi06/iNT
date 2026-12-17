@@ -102,7 +102,9 @@ Start-Process ./build/ControlProbe.lnk
 
 目前每次只导入一个普通文件，最大 1 GiB，文件名编码后最多 255 个 UTF-8 字节。文件类型使用系统提供的首选扩展名，没有首选扩展名时允许所有文件。副本保留在应用数据目录中，同名文件分开存放。暂不支持网络共享、重解析点、文件夹、导出、批量选择和原地修改。
 
-无窗口测试可在 `--frame` 模式下指定 `--pick-file <本地文件>` 或 `--cancel-picker`，等待一次复制请求及选择器关闭后再保存画面。没有发起选择请求的应用会等到运行限时。测试脚本用 `--guest-env NAME=VALUE` 显式传入应用自己的校验开关，宿主不会自动转发 Windows 环境变量。命令行和诊断跟踪可能包含文件名，请使用测试数据。
+无窗口测试可在 `--frame` 模式下指定 `--pick-file <本地文件>` 或 `--cancel-picker`，等选择器关闭后再完成截图。不支持的打开模式按取消处理。应用没有发起选择请求时会等到运行限时。截图输出与待导入文件必须是不同的文件，指向同一文件的硬链接也会被拒绝。复制过程中关窗会在分块之间检查取消状态并清理未完成的副本。
+
+测试脚本用 `--guest-env NAME=VALUE` 显式传入应用自己的校验开关，宿主不会自动转发 Windows 环境变量。命令行和诊断跟踪可能包含文件名，请使用测试数据。
 
 ```powershell
 .venv/Scripts/python.exe tests/firmware.py .cache/sysroot Firmware.test_document_picker_copy Firmware.test_document_picker_cancel
@@ -242,6 +244,10 @@ BackBoard 的 HID 服务使用独立的连接，能接受事件投递管理器�
 `--snapshot` 在提交第一帧后退出。`--until-tap` 等到视图收到抬起事件并提交变化后的画面再退出。上例会切换第三根柱条。固件测试使用临时应用目录，依次检查初始图、回调顺序、变化区域和重启后的完整位图。两次截图保留在 `build/window.bmp` 和 `build/tapped.bmp`。
 
 翻译后端可通过 `--timeout-ms` 和 `--instruction-limit` 分别指定总时限和指令数。上例给 UIKit 留出 180 秒和 4 亿条指令。桌面窗口默认持续运行到客体退出或用户关闭窗口。显式提供的限制在窗口模式下同样有效，等待输入不会重置限额。
+
+### Windows x64 上的 Dynarmic 实验
+
+[WSM 实验后端](tools/wsm/README.md) 把 Dynarmic 和写时复制内存接入同一套 Mach-O 解析器和 Darwin 接口。已在 x64 上用 11 个独立 ARM64 程序与 Unicorn 比较退出码、标准输出和错误输出。实验范围限于直接执行模式。使用 dyld、共享缓存或 UIKit 的应用仍由默认的 Unicorn 后端运行。
 
 ### Windows ARM64
 
