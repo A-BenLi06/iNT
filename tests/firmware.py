@@ -710,6 +710,25 @@ class Firmware(unittest.TestCase):
                                        capture_output=True, timeout=20)
                     self.assertEqual((p.returncode, p.stdout, p.stderr), (0, f"{identifier}\n/App\n".encode(), b""))
 
+    def test_installed_stream(self):
+        from network import json_server
+
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            ipa = folder / "Stream.ipa"
+            identifier = "org.iuwp.stream"
+            package(ipa, identifier, image=(BUILD / "stream").read_bytes())
+            cli = [sys.executable, ROOT / "tools/ipa.py", "--library", folder / "apps"]
+            subprocess.run([*cli, "install", ipa], capture_output=True, check=True, timeout=20)
+            # A one-off grant must not leak to the next launch. Exit 2 is
+            # stream.m's socket creation failure before any connect attempt.
+            with json_server() as port:
+                for mode, expected in (([], 2), (["--network", "loopback"], 0), ([], 2)):
+                    p = subprocess.run([*cli, "run", "--sysroot", SYSROOT, *mode, identifier, port],
+                                       capture_output=True, timeout=30)
+                    self.assertEqual((p.returncode, p.stdout),
+                                     (expected, b"" if expected else b"stream ok\n"), p.stderr[-1024:])
+
     def test_installed_ipa(self):
         with tempfile.TemporaryDirectory() as tmp:
             folder = Path(tmp)

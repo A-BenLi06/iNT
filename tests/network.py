@@ -73,6 +73,14 @@ def server(request, reply, ipv6=False):
             raise AssertionError(f"unexpected client data {received!r}")
 
 
+def json_server():
+    request = b"GET /fixture.json HTTP/1.0\r\nHost: localhost\r\nConnection: close\r\n\r\n"
+    body = b'{"fixture":"ioswine-loopback-v1"}'
+    reply = (b"HTTP/1.0 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n"
+             b"Content-Length: %d\r\n\r\n" % len(body)) + body
+    return server(request, reply)
+
+
 class Network(unittest.TestCase):
     def guest(self, name, *args, mode="loopback", system=False, timeout=15000, code=0):
         cmd = [HOST, "--trace", "--timeout-ms", str(timeout)]
@@ -94,6 +102,19 @@ class Network(unittest.TestCase):
             for mode in ("loopback", "client"):
                 with self.subTest(ipv6=ipv6, mode=mode):
                     self.http("internet", ipv6, mode, b"internet ok\n")
+
+    def test_local_wakeup_pair(self):
+        p = self.guest("socketpair")
+        self.assertEqual(p.stdout, b"socketpair ok\n")
+
+    def test_preconnected_stream(self):
+        if not SYSROOT:
+            self.skipTest("requires --sysroot")
+        with json_server() as port:
+            p = self.guest("stream", port, system=True)
+            self.assertEqual(p.stdout, b"stream ok\n")
+            self.assertIn(b"socketpair[135]", p.stderr)
+            self.assertIn(b"select[93]", p.stderr)
 
     def test_permissions(self):
         for mode in (None, "off"):

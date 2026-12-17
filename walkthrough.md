@@ -632,3 +632,13 @@ Windows x64 下使用本地 iOS 27.3 系统目录，tests/network.py 的 7 组�
 实测 ioswine NetProbe 到 CFStream 打开时，原版 Foundation 通过 bsdthread_create 创建普通线程，单靠工作队列无法启动。参照固定版本 iDroid kernel/threads.cpp 的创建和退出参数，使用 libpthread 提供的栈、线程入口和 TSD 地址，为普通线程单独保留 32 个可复用上下文。每次创建分配新线程 ID 和 Mach 端口，退出时释放请求的栈范围、通知信号量并回收发送权。原生和 WSM 探针没有启用该调度能力。
 
 Windows x64 加 iOS 27.3 实测两个普通线程同时运行并经 ulock 等待 join，再串行复用 40 次。验证 42 次创建退出和不同的线程端口、返回值、TLS、主线程恢复。普通线程、dispatch、条件变量、互斥锁、独占存储切换和定时器共六项，以及 TCP 七组回归通过。预连接 CFStream 已进入写请求阶段，CFSocket 还需本地唤醒套接字对和 select。
+
+## 2026-12-18 04:54:41 UTC+08:00
+
+### 让原版 CFStream 在预连接 TCP 上收发并验证 JSON
+
+实测普通 pthread 创建成功后，CFSocket 仍因无法创建唤醒套接字对而反复调用 select。参照 iDroid kernel/bsd_fs.cpp 处理 Darwin 的 32 位 fd_set 位图、就绪位计数和超时，与 poll 共用协作等待。AF_UNIX 数据报对在进程内用有界队列交换消息，保留报文边界、截断、窥视、双向唤醒和描述符复用语义。FIONBIO 只影响来宾的共享打开状态。没有在宿主创建额外的监听端口。
+
+复用 ioswine NetProbe 的预连接流和 Foundation JSON 检查。Windows x64 配 iOS 27.3 上，NSOutputStream 发送 HTTP 请求，NSInputStream 读到 EOF，NSJSONSerialization 校验唯一字段成功。另将样例作为 IPA 安装，在同一个应用库先后验证默认禁用、单次回环、恢复默认禁用。使用 CFStreamCreatePairWithSocketToHost 直接传数字 IP 的独立对照仍在请求建立前超时，日志有未支持的 necp_open、necp_client_action 和本地服务套接字调用。不能据此声称 URLSession、HTTPS 或联网书源可用。
+
+./build.ps1 -Test -Arm64 -Library 成功，x64 和 ARM64 桌面应用库均生成。无固件构建中的 Python 用例通过 108 项，另 3 项需系统目录的网络用例在带固件的 9 组网络测试中均通过。40 项固件回归加单独新增的已安装流测试共 41 项通过。另测框架、原子写入、偏好设置、SQLite 共 7 项，最小化还原关窗，以及原版 Aidoku v0.9-4 在新库安装、切换标签和保存设置后重启，均通过。Win32 系统剪贴板因隔离窗口站不可用跳过，内存及快捷键测试通过。WSM 的 2 项 Rust 测试和 13 项 Mach-O 对照通过。重新打包离线验证 ZIP，校验 30 个文件、许可及解压后脚本和二进制，在 x64 复跑 10 项执行检查与 6 项无固件网络检查。Windows ARM64 仅交叉编译及 PE 检查，未真机运行。

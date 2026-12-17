@@ -1480,6 +1480,7 @@ public:
             status = int(a[0] & 255);
             return {0};
         case B_socket: case B_connect: case B_connect_nocancel: case B_connectx:
+        case B_socketpair: case B_select: case B_select_nocancel: case B_ioctl:
         case B_getsockname: case B_getpeername: case B_getsockopt: case B_setsockopt:
         case B_poll: case B_poll_nocancel: case B_shutdown:
         case B_recvfrom: case B_recvfrom_nocancel: case B_sendto: case B_sendto_nocancel:

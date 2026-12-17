@@ -5,28 +5,74 @@
 #include <ws2tcpip.h>
 #include <array>
 #include <chrono>
+#include <deque>
 #include <optional>
 #include <utility>
 
 namespace iuwp {
 // Windows port of the Internet-address and stream subset of iDroid's
-// kernel/bsd_net.cpp. Only TcpSocket owns a Winsock handle. Darwin fds and
+// kernel/bsd_net.cpp. Only GuestSocket owns a Winsock handle. Darwin fds and
 // LP64 user structures never alias host descriptors or guest pointers.
-class TcpSocket {
+class GuestSocket {
     struct Startup {
         WSADATA data{};
         int error = WSAStartup(MAKEWORD(2, 2), &data);
         ~Startup() { if (!error) WSACleanup(); }
     };
+    std::weak_ptr<GuestSocket> peer;
+    std::deque<std::vector<char>> packets;
+    size_t queued = 0;
+    bool full() const { return packets.size() >= 128 || queued >= 65536; }
 public:
     SOCKET handle = INVALID_SOCKET;
     uint32_t family;
     uint32_t error = 0, connectError = 0;
     bool connecting = false, connected = false, noSigpipe = false;
     bool readClosed = false, writeClosed = false;
-    explicit TcpSocket(uint32_t family) : family(family) {}
-    TcpSocket(const TcpSocket&) = delete;
-    ~TcpSocket() { if (handle != INVALID_SOCKET) closesocket(handle); }
+    explicit GuestSocket(uint32_t family) : family(family) {}
+    GuestSocket(const GuestSocket&) = delete;
+    ~GuestSocket() { if (handle != INVALID_SOCKET) closesocket(handle); }
+
+    // CFSocket uses an AF_UNIX datagram pair to interrupt select(). Keep
+    // the wakeup traffic inside one virtual process, without a host port.
+    static Result pair(Files& files, int32_t (&output)[2]) {
+        auto a = std::make_shared<GuestSocket>(1);
+        auto b = std::make_shared<GuestSocket>(1);
+        a->peer = b;
+        b->peer = a;
+        auto first = files.addSocket(a);
+        if (first.error) return first;
+        auto second = files.addSocket(b);
+        if (second.error) {
+            files.close(first.value);
+            return second;
+        }
+        output[0] = int32_t(first.value);
+        output[1] = int32_t(second.value);
+        return {0};
+    }
+
+    Result packet(std::vector<char>& bytes, bool writing, bool peek, bool& truncated) {
+        using namespace idroid::darwin;
+        if (writing) {
+            auto target = peer.lock();
+            if (!target) return {EPIPE_, true};
+            if (target->full()) return {EAGAIN_, true};
+            target->queued += bytes.size();
+            target->packets.push_back(bytes);
+            return {bytes.size()};
+        }
+        if (packets.empty()) return peer.expired() ? Result{0} : Result{EAGAIN_, true};
+        auto& message = packets.front();
+        auto size = std::min(bytes.size(), message.size());
+        truncated = size < message.size();
+        std::copy_n(message.begin(), size, bytes.begin());
+        if (!peek) {
+            queued -= message.size();
+            packets.pop_front();
+        }
+        return {size};
+    }
 
     static uint32_t translate(int e = WSAGetLastError()) {
         using namespace idroid::darwin;
@@ -79,11 +125,19 @@ public:
 
     short ready(short events) {
         constexpr short input = 1 | 0x40, output = 4, failed = 8, hangup = 16;
+        if (family == 1) {
+            auto target = peer.lock();
+            short result = packets.empty() ? 0 : events & input;
+            if (!target) return result | hangup;
+            if (!target->full()) result |= events & output;
+            return result;
+        }
         finishConnect();
         if (connecting) return 0;
         if (error) return failed | hangup;
         if (!connected) return 0;
-        WSAPOLLFD watch{handle, short(POLLRDNORM | ((events & output) ? POLLWRNORM : 0)), 0};
+        WSAPOLLFD watch{handle, short(POLLRDNORM | ((events & output) ? POLLWRNORM : 0) |
+                                    ((events & 2) ? POLLRDBAND : 0)), 0};
         if (WSAPoll(&watch, 1, 0) == SOCKET_ERROR) return failed;
         short result = 0;
         if (watch.revents & (POLLERR | POLLNVAL)) {
@@ -91,6 +145,7 @@ public:
             result |= failed;
         }
         if (watch.revents & POLLHUP) result |= hangup;
+        if (watch.revents & POLLRDBAND) result |= events & 2;
         if (watch.revents & POLLRDNORM) {
             char byte;
             int n = ::recv(handle, &byte, 1, MSG_PEEK);
@@ -126,7 +181,7 @@ class Network {
     }
 
     template<class P>
-    Result connect(P& p, uint64_t fd, const std::shared_ptr<TcpSocket>& s, uint64_t address, uint32_t size) {
+    Result connect(P& p, uint64_t fd, const std::shared_ptr<GuestSocket>& s, uint64_t address, uint32_t size) {
         using namespace idroid::darwin;
         static_assert(sizeof(sockaddr_in) == 16 && sizeof(sockaddr_in6) == 28);
         sockaddr_storage storage{};
@@ -151,7 +206,7 @@ class Network {
             return {0};
         }
         int e = WSAGetLastError();
-        if (e != WSAEWOULDBLOCK && e != WSAEINPROGRESS) return {TcpSocket::translate(e), true};
+        if (e != WSAEWOULDBLOCK && e != WSAEINPROGRESS) return {GuestSocket::translate(e), true};
         s->connecting = true;
         if (p.files.nonblocking(fd)) return {EINPROGRESS_, true};
         return defer(p.current, [&p, fd, generation = p.files.generation(fd)]() -> std::optional<Result> {
@@ -174,12 +229,16 @@ class Network {
     }
 
     template<class P>
-    static Result name(P& p, TcpSocket& s, bool peer, uint64_t address, uint64_t length) {
+    static Result name(P& p, GuestSocket& s, bool peer, uint64_t address, uint64_t length) {
+        if (s.family == 1) {
+            uint8_t local[] = {2, 1};
+            return copyValue(p, address, length, local, sizeof local);
+        }
         sockaddr_storage storage{};
         auto* native = reinterpret_cast<sockaddr*>(&storage);
         int size = sizeof storage;
         if (peer ? ::getpeername(s.handle, native, &size) : ::getsockname(s.handle, native, &size))
-            return {TcpSocket::translate(), true};
+            return {GuestSocket::translate(), true};
         auto* bytes = reinterpret_cast<uint8_t*>(&storage);
         bytes[0] = uint8_t(size);
         bytes[1] = uint8_t(s.family);
@@ -188,7 +247,7 @@ class Network {
 
     // Darwin constants follow ioswine libsystem_kernel/src/bsd_sock.c.
     template<class P>
-    static Result option(P& p, TcpSocket& s, bool set, uint32_t level, uint32_t key,
+    static Result option(P& p, GuestSocket& s, bool set, uint32_t level, uint32_t key,
                          uint64_t address, uint64_t length) {
         using namespace idroid::darwin;
         int value = 0, size = sizeof value;
@@ -199,7 +258,7 @@ class Network {
         if (level == 0xffff && key == 0x1022) {
             if (set) s.noSigpipe = value != 0;
             value = s.noSigpipe;
-        } else if (!set && level == 0xffff && key == 0x1008) value = 1; // SO_TYPE
+        } else if (!set && level == 0xffff && key == 0x1008) value = s.family == 1 ? 2 : 1; // SO_TYPE
         else if (!set && level == 0xffff && key == 0x1007) {
             s.checkError();
             value = s.error;
@@ -207,6 +266,7 @@ class Network {
             if (!result.error) s.error = 0;
             return result;
         } else {
+            if (s.family == 1) return {ENOPROTOOPT_, true};
             int native = 0;
             if (level == 6 && key == 1) native = TCP_NODELAY;
             if (level == 0xffff) {
@@ -218,7 +278,7 @@ class Network {
             auto* data = reinterpret_cast<char*>(&value);
             if (set ? ::setsockopt(s.handle, level, native, data, size)
                     : ::getsockopt(s.handle, level, native, data, &size))
-                return {TcpSocket::translate(), true};
+                return {GuestSocket::translate(), true};
         }
         return set ? Result{0} : copyValue(p, address, length, &value, sizeof value);
     }
@@ -237,7 +297,7 @@ class Network {
         return defer(p.current, [&p, address, entries = std::move(entries), original = std::move(original),
                                  deadline]() mutable -> std::optional<Result> {
             unsigned ready = 0;
-            std::map<TcpSocket*, short> observed;
+            std::map<GuestSocket*, short> observed;
             for (auto& e : entries) {
                 if (auto socket = p.files.socket(e.fd)) observed[socket.get()] |= e.events;
             }
@@ -256,6 +316,56 @@ class Network {
             if (!ready && Clock::now() < deadline) return {};
             if (!entries.empty() && !p.copyOut(address, entries.data(), entries.size() * sizeof(PollFd)))
                 return Result{EFAULT_, true};
+            return Result{ready};
+        }, deadline);
+    }
+
+    // Darwin select uses arrays of 32-bit words, unlike Winsock fd_set.
+    // As in iDroid bsd_fs.cpp, count ready bits, not distinct descriptors.
+    template<class P>
+    Result selectSets(P& p, std::array<uint64_t, 8> a) {
+        using namespace idroid::darwin;
+        auto n = uint32_t(a[0]);
+        if (n > Files::descriptorLimit) return {EINVAL_, true};
+        auto deadline = Clock::time_point::max();
+        if (a[4]) {
+            struct Timeout { int64_t seconds; int32_t micros, padding; } tv;
+            if (!p.copyIn(a[4], &tv, sizeof tv)) return {EFAULT_, true};
+            if (tv.seconds < 0 || tv.micros < 0 || tv.micros >= 1000000) return {EINVAL_, true};
+            deadline = Clock::now() + std::chrono::seconds(std::min<int64_t>(tv.seconds, INT32_MAX)) +
+                       std::chrono::microseconds(tv.micros);
+        }
+        using Sets = std::array<std::array<uint32_t, Files::descriptorLimit / 32>, 3>;
+        Sets inputs{};
+        auto length = ((n + 31) / 32) * sizeof(uint32_t);
+        for (size_t i = 0; i < 3; ++i)
+            if (length && a[i+1] && !p.copyIn(a[i+1], inputs[i].data(), length)) return {EFAULT_, true};
+        struct Watch { uint32_t fd; short events; uint64_t generation; };
+        std::vector<Watch> watches;
+        static constexpr short bits[] = {1, 4, 2};
+        for (uint32_t fd = 0; fd < n; ++fd) {
+            short events = 0;
+            for (size_t i = 0; i < 3; ++i)
+                if (inputs[i][fd/32] & (1u << (fd%32))) events |= bits[i];
+            if (events) watches.push_back({fd, events, p.files.generation(fd)});
+        }
+        return defer(p.current, [&p, a, length, deadline, watches = std::move(watches)]() -> std::optional<Result> {
+            Sets outputs{};
+            unsigned ready = 0;
+            for (auto& [fd, events, generation] : watches) {
+                if (!p.files.contains(fd) || p.files.generation(fd) != generation) return Result{EBADF_, true};
+                auto socket = p.files.socket(fd);
+                auto observed = socket ? socket->ready(events) : 5;
+                if (observed & (8 | 16)) observed |= 5;
+                for (size_t i = 0; i < 3; ++i) {
+                    if (!(observed & events & bits[i])) continue;
+                    outputs[i][fd/32] |= 1u << (fd%32);
+                    ++ready;
+                }
+            }
+            if (!ready && Clock::now() < deadline) return {};
+            for (size_t i = 0; i < 3; ++i)
+                if (length && a[i+1] && !p.copyOut(a[i+1], outputs[i].data(), length)) return Result{EFAULT_, true};
             return Result{ready};
         }, deadline);
     }
@@ -306,7 +416,9 @@ public:
             if (v.length > INT64_MAX - total) return {EINVAL_, true};
             total += v.length;
         }
-        if (!total) return {0};
+        if (p.files.socket(fd)->family == 1) {
+            if (total > 65536 && writing) return {40, true}; // EMSGSIZE
+        } else if (!total) return {0};
         int count = int(std::min<uint64_t>(total, 65536));
         bool immediate = p.files.nonblocking(fd) || (flags & dontWait);
         return defer(p.current, [&p, fd, generation = p.files.generation(fd), writing, flags, header,
@@ -330,12 +442,19 @@ public:
                 cursor += n;
                 if (cursor == count) break;
             }
-            int n = writing ? ::send(socket->handle, bytes.data(), count, 0)
-                            : ::recv(socket->handle, bytes.data(), count, flags & peek ? MSG_PEEK : 0);
+            bool truncated = false;
+            int n;
+            if (socket->family == 1) {
+                auto result = socket->packet(bytes, writing, flags & peek, truncated);
+                if (result.error && result.value == EAGAIN_ && !immediate) return {};
+                if (result.error) return result;
+                n = int(result.value);
+            } else n = writing ? ::send(socket->handle, bytes.data(), count, 0)
+                               : ::recv(socket->handle, bytes.data(), count, flags & peek ? MSG_PEEK : 0);
             if (n == SOCKET_ERROR) {
                 int error = WSAGetLastError();
                 if (error == WSAEWOULDBLOCK && !immediate) return {};
-                return Result{TcpSocket::translate(error), true};
+                return Result{GuestSocket::translate(error), true};
             }
             if (!writing) {
                 cursor = 0;
@@ -345,11 +464,11 @@ public:
                     cursor += part;
                     if (cursor == n) break;
                 }
-                if (!n) socket->readClosed = true;
+                if (!n && socket->family != 1) socket->readClosed = true;
                 if (header) {
                     uint32_t zero = 0;
                     p.memory.write(header + offsetof(Message, nameLength), &zero, sizeof zero);
-                    uint64_t result = 0;
+                    uint64_t result = truncated ? 0x10ull << 32 : 0; // MSG_TRUNC
                     p.memory.write(header + offsetof(Message, controlLength), &result, sizeof result);
                 }
             }
@@ -362,21 +481,39 @@ public:
         using namespace idroid::gen;
         using namespace idroid::darwin;
         if (mode == NetworkMode::off) return {ENOSYS_, true};
+        if (number == B_socketpair) {
+            if (a[0] != 1 || a[1] != 2 || a[2]) return {EPROTONOSUPPORT_, true};
+            int32_t descriptors[2];
+            if (!p.accessible(a[3], sizeof descriptors, 2)) return {EFAULT_, true};
+            auto result = GuestSocket::pair(p.files, descriptors);
+            if (!result.error) p.memory.write(a[3], descriptors, sizeof descriptors);
+            return result;
+        }
         if (number == B_socket) {
             if (a[0] != 2 && a[0] != 30) return {EAFNOSUPPORT_, true};
             if (a[1] != 1 || (a[2] && a[2] != 6)) return {EPROTONOSUPPORT_, true};
-            auto socket = std::make_shared<TcpSocket>(uint32_t(a[0]));
+            auto socket = std::make_shared<GuestSocket>(uint32_t(a[0]));
             auto result = socket->open();
             return result.error ? result : p.files.addSocket(std::move(socket));
         }
         if (number == B_poll || number == B_poll_nocancel) return poll(p, a[0], a[1], a[2]);
+        if (number == B_select || number == B_select_nocancel) return selectSets(p, a);
         auto fd = a[0];
         auto s = p.files.socket(fd);
+        if (number == B_ioctl) {
+            if (!s || uint32_t(a[1]) != 0x8004667e) return {ENOSYS_, true}; // FIONBIO
+            int32_t enabled;
+            if (!p.copyIn(a[2], &enabled, sizeof enabled)) return {EFAULT_, true};
+            std::string path;
+            return p.files.control(fd, 4, enabled ? O_NONBLOCK_ : 0, path);
+        }
         if (!s) return {uint32_t(p.files.contains(fd) ? ENOTSOCK_ : EBADF_), true};
         switch (number) {
         case B_connect: case B_connect_nocancel:
+            if (s->family == 1) return {EOPNOTSUPP_, true};
             return connect(p, fd, s, a[1], a[2]);
         case B_connectx: {
+            if (s->family == 1) return {EOPNOTSUPP_, true};
             struct Endpoints {
                 uint32_t interfaceIndex;
                 uint64_t source;
@@ -395,8 +532,9 @@ public:
         case B_getsockopt: case B_setsockopt:
             return option(p, *s, number == B_setsockopt, a[1], a[2], a[3], a[4]);
         case B_shutdown:
+            if (s->family == 1) return {EOPNOTSUPP_, true};
             if (a[1] > 2) return {EINVAL_, true};
-            if (::shutdown(s->handle, int(a[1]))) return {TcpSocket::translate(), true};
+            if (::shutdown(s->handle, int(a[1]))) return {GuestSocket::translate(), true};
             if (a[1] != 1) s->readClosed = true;
             if (a[1] != 0) s->writeClosed = true;
             return {0};

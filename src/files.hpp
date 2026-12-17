@@ -20,7 +20,7 @@
 #include <vector>
 
 namespace iuwp {
-class TcpSocket;
+class GuestSocket;
 enum class NetworkMode { off, loopback, client };
 
 struct Result {
@@ -95,7 +95,7 @@ class Files {
     struct Description {
         uint64_t signedStart = 0, signedLength = 0, cursor = 0;
         Directory directory{};
-        std::shared_ptr<TcpSocket> socket;
+        std::shared_ptr<GuestSocket> socket;
         bool nonblocking = false;
     };
     struct File {
@@ -419,7 +419,7 @@ public:
         return {fd};
     }
 
-    Result addSocket(std::shared_ptr<TcpSocket> socket) {
+    Result addSocket(std::shared_ptr<GuestSocket> socket) {
         using namespace idroid::darwin;
         if (files.size() >= descriptorLimit) return {EMFILE_, true};
         uint64_t fd = 0;
@@ -429,7 +429,7 @@ public:
         files.emplace(fd, std::move(file));
         return {fd};
     }
-    std::shared_ptr<TcpSocket> socket(uint64_t fd) const {
+    std::shared_ptr<GuestSocket> socket(uint64_t fd) const {
         auto it = files.find(fd);
         return it == files.end() ? nullptr : it->second.description->socket;
     }

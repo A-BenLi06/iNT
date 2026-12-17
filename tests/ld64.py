@@ -102,6 +102,10 @@ if __name__ == "__main__":
         subprocess.run([*link, "-o", f"build/{sample}", "-e", "_main", f"build/{sample}.o",
                         "tests/system/libSystem.tbd", "tests/system/objc.tbd", "tests/system/Foundation.tbd",
                         *frameworks], cwd=ROOT, check=True)
+    subprocess.run([*link, "-o", "build/stream", "-e", "_main", "build/stream.o",
+                    "tests/system/network.tbd", "tests/system/objc.tbd",
+                    "third_party/ioswine/EditProbe/Foundation.tbd", "tests/system/stream.tbd"],
+                   cwd=ROOT, check=True)
     for sample in ("cache", "cacheprotect", "media"):
         subprocess.run([*link, "-o", f"build/{sample}", "-e", "_main", f"build/{sample}.o"],
                        cwd=ROOT, check=True)
