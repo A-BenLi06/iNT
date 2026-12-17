@@ -1336,7 +1336,10 @@ public:
         ports.kernel = {image.allImages, bool(image.auth), ports.selfPid};
         // A system application holds framework resources while allocating
         // its own arenas. Keep the per-image and per-request limits separate.
-        if (image.viaDyld && cache) ports.kernel.memorySize = 1ull << 30;
+        if (image.viaDyld && cache) {
+            ports.kernel.memorySize = 1ull << 30;
+            ports.enableTrust();
+        }
         ports.setDisplay(paths.display, paths.bundleIdentifier, paths.present, paths.pollPointer, paths.pollInput,
                          paths.pickDocument, paths.visibility);
         for (auto address : {kCommpage, kCommpageRo}) {

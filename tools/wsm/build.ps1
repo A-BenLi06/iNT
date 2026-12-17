@@ -98,7 +98,7 @@ try {
     Invoke-ProbeTool $zig build-exe cow.o -target aarch64-ios "-L$root/.venv/Lib/site-packages/ziglang/lib/libc/darwin" `
         -fentry=_main -fno-compiler-rt '-femit-bin=cow'
     Invoke-ProbeTool $zig c++ -std=c++20 -municode -target x86_64-windows-gnu -O1 -Wall -Wextra "-I$root/third_party/idroid" `
-        "-I$root/src" "$PSScriptRoot/probe.cpp" target/release/iuwp_wsm.dll.lib -lbcrypt -lntdll -lws2_32 -liphlpapi -o probe.exe
+        "-I$root/src" "$PSScriptRoot/probe.cpp" target/release/iuwp_wsm.dll.lib -lbcrypt -lntdll -lws2_32 -liphlpapi -lcrypt32 -o probe.exe
     Invoke-ProbeTool "$root/.venv/Scripts/python.exe" "$PSScriptRoot/compare.py"
 } finally {
     Pop-Location

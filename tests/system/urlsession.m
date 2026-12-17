@@ -13,8 +13,10 @@ extern uint64_t dispatch_time(uint64_t, int64_t);
 extern long write(int, const void *, size_t);
 
 __attribute__((objc_root_class))
-@interface NSObject
+@interface NSObject { Class isa; }
 + (Class)class;
++ (instancetype)new;
+- (void)release;
 - (_Bool)isKindOfClass:(Class)cls;
 - (_Bool)isEqual:(id)other;
 @end
@@ -26,7 +28,12 @@ __attribute__((objc_root_class))
 - (size_t)count;
 - (id)objectForKey:(id)key;
 @end
-@class NSData;
+@interface NSData : NSObject
++ (instancetype)dataWithContentsOfFile:(NSString *)path;
+@end
+@interface NSArray : NSObject
++ (instancetype)arrayWithObject:(id)object;
+@end
 @interface NSError : NSObject
 - (long)code;
 - (NSString *)domain;
@@ -52,9 +59,81 @@ __attribute__((objc_root_class))
 @end
 @interface NSURLSession : NSObject
 + (instancetype)sessionWithConfiguration:(NSURLSessionConfiguration *)configuration;
++ (instancetype)sessionWithConfiguration:(NSURLSessionConfiguration *)configuration
+                               delegate:(id)delegate delegateQueue:(id)queue;
 - (NSURLSessionDataTask *)dataTaskWithURL:(NSURL *)url
                         completionHandler:(void (^)(NSData *, NSURLResponse *, NSError *))handler;
 - (void)invalidateAndCancel;
+@end
+
+extern NSString *const NSURLAuthenticationMethodServerTrust;
+extern id SecCertificateCreateWithData(const void *, NSData *);
+extern int SecTrustSetNetworkFetchAllowed(void *, _Bool);
+extern int SecTrustSetAnchorCertificates(void *, NSArray *);
+extern int SecTrustSetAnchorCertificatesOnly(void *, _Bool);
+extern _Bool SecTrustEvaluateWithError(void *, NSError **);
+extern void CFRelease(const void *);
+
+@interface NSURLProtectionSpace : NSObject
+- (NSString *)authenticationMethod;
+- (NSString *)host;
+- (NSString *)protocol;
+- (long)port;
+- (_Bool)isProxy;
+- (void *)serverTrust;
+@end
+@interface NSURLAuthenticationChallenge : NSObject
+- (NSURLProtectionSpace *)protectionSpace;
+- (long)previousFailureCount;
+@end
+@interface NSURLCredential : NSObject
++ (instancetype)credentialForTrust:(void *)trust;
+@end
+
+@interface LocalTrustDelegate : NSObject {
+@public
+    unsigned port;
+    NSString *host;
+    _Bool accepted;
+}
+@end
+@implementation LocalTrustDelegate
+- (NSURLCredential *)credentialForChallenge:(NSURLAuthenticationChallenge *)challenge {
+    NSURLProtectionSpace *space = [challenge protectionSpace];
+    if ([challenge previousFailureCount] || [space isProxy] ||
+        ![[space authenticationMethod] isEqual:NSURLAuthenticationMethodServerTrust] ||
+        ![[space protocol] isEqual:@"https"] || ![[space host] isEqual:host] ||
+        [space port] != port) return NULL;
+
+    // Keep URLSession's peer chain and SSL hostname policy. Only the anchors
+    // change, for this challenge alone. Never set exceptions or a verify date.
+    void *trust = [space serverTrust];
+    if (!trust) return NULL;
+    NSData *der = [NSData dataWithContentsOfFile:@"/Data/Documents/ca.der"];
+    id root = der ? SecCertificateCreateWithData(NULL, der) : NULL;
+    if (!root) return NULL;
+    NSArray *anchors = [NSArray arrayWithObject:root];
+    NSError *error = NULL;
+    _Bool valid = anchors && !SecTrustSetNetworkFetchAllowed(trust, 0) &&
+                  !SecTrustSetAnchorCertificates(trust, anchors) &&
+                  !SecTrustSetAnchorCertificatesOnly(trust, 1) &&
+                  SecTrustEvaluateWithError(trust, &error) && !error;
+    if (error) CFRelease(error);
+    CFRelease(root);
+    return valid ? [NSURLCredential credentialForTrust:trust] : NULL;
+}
+- (void)URLSession:(NSURLSession *)session didReceiveChallenge:(NSURLAuthenticationChallenge *)challenge
+ completionHandler:(void (^)(long, NSURLCredential *))complete {
+    enum { UseCredential = 0, CancelAuthenticationChallenge = 2 };
+    NSURLCredential *credential = [self credentialForChallenge:challenge];
+    accepted = credential != NULL;
+    complete(accepted ? UseCredential : CancelAuthenticationChallenge, credential);
+}
+- (void)URLSession:(NSURLSession *)session task:(NSURLSessionDataTask *)task
+ willPerformHTTPRedirection:(NSHTTPURLResponse *)response newRequest:(id)request
+ completionHandler:(void (^)(id))complete {
+    complete(NULL); // Only the original HTTPS endpoint may supply the fixture.
+}
 @end
 
 static int checkResponse(NSData *data, NSURLResponse *response, NSError *error) {
@@ -87,12 +166,14 @@ int main(int argc, char **argv) {
         // The completion can still run after a timeout and cancellation.
         static dispatch_semaphore_t finished;
         static int result;
+        _Bool tlsCA4 = !__builtin_strcmp(host, "tlsCA4");
+        _Bool tlsCA = tlsCA4 || !__builtin_strcmp(host, "tlsCA");
         NSString *format;
         if (host[0] == '4' && !host[1]) format = @"http://127.0.0.1:%u/fixture.json";
         else if (host[0] == '6' && !host[1]) format = @"http://[::1]:%u/fixture.json";
         else if (!__builtin_strcmp(host, "localhost")) format = @"http://localhost:%u/fixture.json";
-        else if (!__builtin_strcmp(host, "tls")) format = @"https://localhost:%u/fixture.json";
-        else if (!__builtin_strcmp(host, "tls4")) format = @"https://127.0.0.1:%u/fixture.json";
+        else if (tlsCA4 || !__builtin_strcmp(host, "tls4")) format = @"https://127.0.0.1:%u/fixture.json";
+        else if (tlsCA || !__builtin_strcmp(host, "tls")) format = @"https://localhost:%u/fixture.json";
         else return 1;
         NSURL *url = [NSURL URLWithString:[NSString stringWithFormat:format, port]];
         NSURLSessionConfiguration *config = [NSURLSessionConfiguration ephemeralSessionConfiguration];
@@ -100,16 +181,30 @@ int main(int argc, char **argv) {
         if (!url || !config || !finished) return 2;
         [config setConnectionProxyDictionary:[NSDictionary dictionary]];
         [config setTimeoutIntervalForResource:8];
-        NSURLSession *session = [NSURLSession sessionWithConfiguration:config];
+        LocalTrustDelegate *delegate = tlsCA ? [LocalTrustDelegate new] : NULL;
+        if (tlsCA && !delegate) return 2;
+        if (delegate) {
+            delegate->port = port;
+            delegate->host = tlsCA4 ? @"127.0.0.1" : @"localhost";
+        }
+        NSURLSession *session = delegate
+            ? [NSURLSession sessionWithConfiguration:config delegate:delegate delegateQueue:NULL]
+            : [NSURLSession sessionWithConfiguration:config];
         NSURLSessionDataTask *task = [session dataTaskWithURL:url
             completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
                 result = checkResponse(data, response, error);
                 dispatch_semaphore_signal(finished);
             }];
-        if (!task) return 3;
+        if (!task) {
+            [session invalidateAndCancel];
+            [delegate release];
+            return 3;
+        }
         [task resume];
         long timedOut = dispatch_semaphore_wait(finished, dispatch_time(0, 8000000000LL));
         [session invalidateAndCancel];
+        if (!timedOut && !result && delegate && !delegate->accepted) result = 11;
+        [delegate release];
         if (timedOut) return 4;
         if (result) return result;
     }

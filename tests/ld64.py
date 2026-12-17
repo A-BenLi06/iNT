@@ -107,9 +107,13 @@ if __name__ == "__main__":
                     "third_party/ioswine/EditProbe/Foundation.tbd", "tests/system/stream.tbd"],
                    cwd=ROOT, check=True)
     subprocess.run([*link, "-o", "build/urlsession", "-e", "_main", "build/urlsession.o",
-                    "tests/system/urlsession.tbd", "tests/system/objc.tbd",
-                    "third_party/ioswine/EditProbe/Foundation.tbd", "third_party/ioswine/TapLamp/CoreFoundation.tbd"],
-                   cwd=ROOT, check=True)
+                    "tests/system/urlsession.tbd", "tests/system/trust.tbd", "tests/system/stream.tbd",
+                    "third_party/ioswine/EditProbe/Foundation.tbd", "third_party/ioswine/TapLamp/libobjc.tbd",
+                    "third_party/ioswine/TapLamp/libSystem.tbd"], cwd=ROOT, check=True)
+    subprocess.run([*link, "-o", "build/trust", "-e", "_main", "build/trust.o",
+                    "tests/system/trust.tbd", "tests/system/objc.tbd",
+                    "third_party/ioswine/EditProbe/Foundation.tbd", "tests/system/stream.tbd",
+                    "third_party/ioswine/TapLamp/libSystem.tbd"], cwd=ROOT, check=True)
     for sample in ("cache", "cacheprotect", "media"):
         subprocess.run([*link, "-o", f"build/{sample}", "-e", "_main", f"build/{sample}.o"],
                        cwd=ROOT, check=True)

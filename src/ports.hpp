@@ -3,6 +3,7 @@
 #include "kernel/ipc_types.h"
 #include "mig.hpp"
 #include "frontboard.hpp"
+#include "trust.hpp"
 #include "deadline.hpp"
 #include <array>
 #include <chrono>
@@ -55,7 +56,11 @@ class Ports {
     std::deque<ReceiveWait> receivers;
     static_assert(sizeof(Header) == 24);
     std::map<uint32_t, Port> ports;
-    std::map<uint32_t, FrontBoard> connections;
+    struct Connection {
+        uint32_t callback;
+        std::optional<FrontBoard> board;
+    };
+    std::map<uint32_t, Connection> connections;
     std::string bundleIdentifier;
     // A receive right can belong to several run loop modes. The queues stay
     // on the member ports, and a set names the ones eligible for a receive.
@@ -337,7 +342,7 @@ class Ports {
             case moveReceive:
                 if (port.transit || delta.receive || !port.movable) return MACH_SEND_INVALID_RIGHT;
                 // No cycles in chains of rights held inside other messages.
-                for (auto target = remote; target && !kernel.boardEndpoint(target); target = ports.at(target).transit)
+                for (auto target = remote; target && !kernel.serviceEndpoint(target); target = ports.at(target).transit)
                     if (target == name) return MACH_SEND_INVALID_RIGHT;
                 delta.receive = true;
                 break;
@@ -461,23 +466,30 @@ class Ports {
         using namespace idroid::ipc;
         // iOS 27.3 libxpc wINt. Two descriptors precede the connection
         // properties. Their type and order are part of the wire protocol.
-        if (m.id != 0x77494e74 || m.bits != (complexMessage | copySend) || m.local)
+        // Classic libxpc w00t (ioswine ipc.c) carries just the two rights.
+        bool plain = m.remote == kernel.trustPort && m.id == 0x77303074;
+        if ((!plain && m.id != 0x77494e74) || m.bits != (complexMessage | copySend) || m.local)
             return MACH_SEND_INVALID_HEADER;
         if (request.size() < 52 || field<uint32_t>(request.data() + 24) != 2 ||
-            request[38] != moveReceive || request[50] != makeSend ||
-            !ioswine::xpc::decode(Bytes(request).subspan(52), 0x42133742)) return MACH_SEND_INVALID_DATA;
+            request[38] != moveReceive || (request[50] != makeSend && !(plain && request[50] == moveSend)) ||
+            (plain ? request.size() != 52 : !ioswine::xpc::decode(Bytes(request).subspan(52), 0x42133742)))
+            return MACH_SEND_INVALID_DATA;
         auto name = field<uint32_t>(request.data() + 28);
         auto callback = field<uint32_t>(request.data() + 40);
         if (name == callback || !canReceive(name) || !canReceive(callback) ||
             !ports.at(name).sends || !ports.at(name).queue.empty()) return MACH_SEND_INVALID_RIGHT;
         if (auto error = transfer(request, m.remote, false, count)) return error;
         bool hid = m.remote == kernel.hidPort;
-        connections.emplace(name, FrontBoard{callback, hid});
-        if (trace) std::fprintf(stderr, " %s=%x callback=%x", hid ? "hid" : "frontboard", name, callback);
+        bool trustd = m.remote == kernel.trustPort;
+        Connection service{callback, {}};
+        if (!trustd) service.board.emplace(FrontBoard{callback, hid});
+        connections.emplace(name, std::move(service));
+        if (trace) std::fprintf(stderr, " %s=%x callback=%x", trustd ? "trustd" : hid ? "hid" : "frontboard",
+                                name, callback);
         return success;
     }
 
-    uint32_t dispatchService(const idroid::ipc::MsgArgs& m, Bytes request, FrontBoard& connection) {
+    uint32_t dispatchService(const idroid::ipc::MsgArgs& m, Bytes request, Connection& service) {
         using namespace idroid::ipc;
         constexpr uint32_t oneway = 0x10000000, sync = 0x40000000;
         // Asynchronous XPC also carries a send-once right when the sender
@@ -485,6 +497,12 @@ class Ports {
         if ((m.id != oneway && m.id != sync) || m.bits != (m.local ? 0x1513u : copySend) ||
             (!m.local && m.id == sync)) return MACH_SEND_INVALID_HEADER;
         if (!ports.at(m.remote).sends || (m.local && !canReceive(m.local))) return MACH_SEND_INVALID_RIGHT;
+        if (!service.board) {
+            if (!m.local) return MACH_SEND_INVALID_HEADER;
+            auto body = trust::evaluate(request.subspan(sizeof(Header)), trace);
+            return deliverService(m.local, body, true);
+        }
+        auto& connection = *service.board;
         auto message = ioswine::xpc::decode(request.subspan(sizeof(Header)));
         if (!message) return MACH_SEND_INVALID_DATA;
         if (trace) {
@@ -522,7 +540,9 @@ class Ports {
 
     void pollVisibility(bool background) {
         if (!kernel.visibility || !kernel.visibility->pending(background)) return;
-        for (auto& [_, board] : connections) {
+        for (auto& [_, service] : connections) {
+            if (!service.board) continue;
+            auto& board = *service.board;
             if (board.scene != FrontBoard::Scene::connected) continue;
             // A background poll asks for the next foreground edge and vice versa.
             auto body = ioswine::scene::visibility(board.workspace, bundleIdentifier, background);
@@ -545,7 +565,7 @@ class Ports {
                 ((m.bits >> 16) & 0xff) != copySend) return 0x10000005; // MACH_SEND_INVALID_VOUCHER
             m.bits &= ~0xff0000u;
         }
-        if (kernel.boardEndpoint(m.remote) && kernelSends.contains(m.remote)) {
+        if (kernel.serviceEndpoint(m.remote) && kernelSends.contains(m.remote)) {
             std::vector<uint8_t> request(m.send_size);
             if (!guest.copyIn(m.buf, request.data(), request.size())) return MACH_SEND_INVALID_DATA;
             return openConnection(m, request, count);
@@ -954,6 +974,7 @@ public:
     bool trace = false;
     explicit Ports(uint32_t pid) : selfPid(pid) {}
     KernelMessages kernel;
+    void enableTrust() { kernel.trustPort = newName(); }
     void setDisplay(Display display, std::string_view bundle = {}, Present present = {},
                     PollPointer poll = {}, PollInput input = {}, PickDocument pick = {},
                     SceneVisibility* visibility = nullptr) {

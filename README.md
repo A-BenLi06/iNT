@@ -352,11 +352,17 @@ BackBoard 的 HID 服务使用独立的连接，能接受事件投递管理器�
 
 目前已验证本机 HTTP、通过 Windows 解析计算机名和部分 Network.framework 接口。尚未支持 UDP 和监听服务。公网访问和联网书源仍待验证。实验性原生宿主不能启用网络。
 
-### HTTPS 握手与证书拒绝
+### HTTPS 与应用指定的信任根
 
 准备好本地系统目录和 OpenSSL 3 或更高版本后，可以运行 `.venv/Scripts/python.exe tests/tls.py .cache/sysroot -v`。脚本优先使用 Git for Windows 附带的 OpenSSL，临时签发仅用于本机的测试证书。Windows 端的对照客户端单独加载测试根证书后可取得 HTTP 200，未加载测试根或主机名不匹配时会拒绝连接。脚本不会修改系统信任库。
 
-iOS 27.3 的 URLSession 能发出 TLS ClientHello，使用 `localhost` 时带有对应的 SNI，使用 `127.0.0.1` 时省略 SNI。两种情况下都收到证书错误 `-1202`，没有完成握手。另用 ioswine NetProbe 离线评估证书，即使显式指定匹配的测试根，SecTrustEvaluateWithError 也返回 `-26276`。当前宿主没有提供 `com.apple.trustd`，尚未验证来宾能正确区分可信证书、未知根和错误名称。
+Windows x64 上，iOS 27.3 的 [URLSession 测试](tests/system/urlsession.m)对 `localhost` 和 `127.0.0.1` 都能完成 TLS 1.3 握手，收到 HTTP 200 并验证 JSON。服务器提供中间证书的三层链也通过了测试。应用仅对当前连接的原始 `serverTrust` 指定临时 CA，验证通过后才返回凭据。使用错误的 CA 会终止连接。
+
+同一份测试 IPA 安装后启动两次。首次显式指定 CA，验证成功。再次启动时，CA 文件仍在应用的 Documents 目录中，使用默认策略的 URLSession 拒绝同一证书并返回 `-1202`。
+
+[SecTrust 测试](tests/system/trust.m)在网络关闭时验证同一张证书。正确的根和名称通过，缺少签发者返回 `-25318`，错误名称返回 `-67602`，验证时间超过有效期返回 `-67818`。另检查同名异钥、仅限客户端用途、缺少 SAN 和自签叶证书。
+
+宿主为 `com.apple.trustd` 提供有限的进程内服务，复用 ioswine 的请求解析和回包格式。当前只接受内联的 SSL 服务端评估请求，使用 Windows 离线验证证书链、服务端用途和名称，并逐张核对证书来源。仅支持显式指定的独立根、RSA 或 EC 密钥和精确匹配的 DNS 或 IP 备用名称。未装载 Apple 公共根、证书透明度和吊销数据，不使用 Windows 用户根替代。普通公网 HTTPS 和联网书源仍待实现和验证。
 
 ### Windows ARM64
 
@@ -461,6 +467,7 @@ Unicorn 后端直接映射 Windows 文件视图，用于 SQLite WAL 的共享索
 | --- | --- | --- |
 | 双架构执行 | 两个桌面架构运行相同的 ARM64 程序，核对输出和退出码 | [离线验证](#双架构离线验证)已在 x64 运行。ARM64 待真机复测。 |
 | Darwin 兼容 | 启动原版 dyld，测试系统调用、线程、虚拟内存和 Mach IPC | x64 上已运行 iOS 27.3 的 libSystem 和 Foundation 样例。跨进程 Mach IPC 尚未完成。 |
+| 网络 | 由应用发起请求并验证响应与证书错误 | 已验证本机 HTTP、重定向、名称解析和[指定信任根的 HTTPS](#https-与应用指定的信任根)。默认关闭网络。 |
 | 图形和交互 | 应用在独立窗口启动，输入后能看到画面变化和应用回调 | 已用 ioswine 的 TapLamp、ControlProbe、EditProbe 验证点击、控件和文本编辑。已验证 Win32 鼠标连续翻页。[Aidoku](#用真实-ipa-验证书库设置和阅读) 可保留设置、打开本地 CBZ、滑动翻页、重启续读和点按完成章节。通用远程合成待实现。 |
 | Windows 集成 | 导入一次即可从桌面打开，更新后保留各应用的数据 | 已有应用库、快捷方式和独立数据目录。已验证[文档副本导入](#从-windows-选择文档)。文本剪贴板已接入，系统剪贴板读写仍待隔离环境验证。 |
 
