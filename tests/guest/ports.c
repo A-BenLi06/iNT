@@ -79,6 +79,18 @@ int main(void) {
     if (m.id != 102 || m.payload != 456 || m.reply != port) return 14;
     int err = vectors(task, port);
     if (err) return err;
+    // A zero-limit reply port rejects ordinary sends but accepts the
+    // one-shot response to a request, including asynchronous XPC.
+    word zeroLimit[] = {0x12, 0};
+    u32 reply = 0;
+    if (call(-24, task, (word)zeroLimit, 0, (word)&reply, 0, 0)) return 41;
+    m = (Message){19, 28, reply, 0, 0, 105, 123};
+    if (send(&m) != 0x10000004) return 42;
+    m = (Message){20 | (21 << 8), 28, port, reply, 0, 106, 456};
+    if (send(&m) || receive(&m, port, sizeof m) || !m.dest) return 43;
+    m = (Message){18, 28, m.dest, 0, 0, 107, 789};
+    if (send(&m) || receive(&m, reply, sizeof m) || m.id != 107 || m.payload != 789) return 44;
+    if (call(-25, task, reply, -1, 0, 0, 0)) return 45;
     if (call(-19, task, port, 1, -1, 0, 0)) return 15;
     if (receive(&m, port, sizeof m) != 0x10004002) return 16;
     if (call(-16, task, 1, 0, 0, 0, 0) != 1) return 17;

@@ -9,7 +9,9 @@ namespace iuwp {
 // connection. Each logical service is addressed by its own child channel.
 struct FrontBoard {
     uint32_t callback;
-    bool active = false, created = false;
+    enum class Scene { none, creating, foreground };
+    Scene scene = Scene::none;
+    bool active = false;
     uint64_t support = 0, workspace = 0;
 
     struct Delivery {
@@ -37,17 +39,23 @@ struct FrontBoard {
         }
         if (msg.command == "invalidate" && !reply) {
             if (cid == support) support = 0;
-            else if (cid == workspace) { workspace = 0; created = false; }
+            else if (cid == workspace) { workspace = 0; scene = Scene::none; }
             return Delivery{};
         }
         if (cid == support && reply && msg.selector == "initializeClientWithParameters:completion:")
             return Delivery{reply, ioswine::xpc::channelReply(cid)};
         if (cid == workspace && !reply && msg.selector == "handshakeWithRemnants:") {
-            if (created) return Delivery{};
+            if (scene != Scene::none) return Delivery{};
             auto body = ioswine::scene::create(cid, bundle, display.width, display.height, display.scale);
             if (body.empty()) return {};
-            created = true;
+            scene = Scene::creating;
             return Delivery{callback, std::move(body)};
+        }
+        if (cid == workspace && scene != Scene::none &&
+            msg.selector == "sceneID:didUpdateClientSettingsWithDiff:transitionContext:completion:" &&
+            msg.sceneID == "sceneID:" + std::string(bundle) + "-default") {
+            scene = Scene::foreground;
+            return reply ? Delivery{reply, ioswine::xpc::channelReply(cid)} : Delivery{};
         }
         // A valid send to a multiplexed connection is not a transport
         // failure. One-way calls can race channel invalidation. Answer

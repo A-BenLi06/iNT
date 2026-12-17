@@ -2,9 +2,25 @@
 
 让用户在 Windows 上直接启动现代 iOS 应用。理想情况下，用户导入一个 IPA 后，就能从开始菜单打开它，在独立窗口中操作，关闭后再次启动仍能读到自己的数据。整个过程无需手动进入 iOS 桌面。
 
+## 在 UWP 中显示 UIKit 视图
+
+Windows 10 x64 已实测「iUWP · UIKit Views」。自有 ARM64 应用使用原版 UIKit 创建七个圆角子视图，按窗口尺寸布局，再由 QuartzCore 和 CoreGraphics 离屏绘制。客体通过本地 Mach 接口传递预乘 BGRA 像素，UWP 在 UI 线程更新 `WriteableBitmap`。程序绘制一次后退出，宿主保留最后一帧。这个样例没有输入事件，也不需要 `UIApplicationMain`。
+
+按下文准备系统目录后，可分别验证命令行和 Windows 应用包。
+
+```powershell
+./build.ps1 -Test -Sysroot .cache/sysroot
+.venv/Scripts/python tools/ipa.py --library .cache/probes install build/views.ipa
+.venv/Scripts/python tools/ipa.py --library .cache/probes run --sysroot .cache/sysroot --display 360x540@1.25 --frame build/preview.bmp --timeout-ms 120000 org.iuwp.views
+./uwp/build.ps1 -Ipa build/views.ipa
+./uwp/deploy.ps1 -Sysroot .cache/sysroot
+```
+
+命令行的 `--frame` 指定最新一帧的 BMP 输出路径，须同时给出 `--display`。宿主只读取已映射的有效像素，每帧上限 64 MiB，每边上限 16384 像素。图像接口目前需要客体链接 `src/guest/present.c` 和 `third_party/ioswine/snapshot.m` 并主动提交。尚未自动接入任意 IPA 或远程 Core Animation 合成。
+
 ## 在 UWP 窗口中运行计数器
 
-Windows 10 x64 上已验证开发包注册、开始菜单入口、独立窗口、再次运行和更新时保留数据。示例中的计数逻辑和文件读写由 ARM64 Mach-O 执行，C++/WinRT XAML 窗口展示客体的标准输出与错误输出。它适用于短时命令行程序，尚不能呈现 UIKit 界面。
+Windows 10 x64 上已验证开发包注册、开始菜单入口、独立窗口、再次运行和更新时保留数据。示例中的计数逻辑和文件读写由 ARM64 Mach-O 执行，C++/WinRT XAML 窗口展示客体的标准输出与错误输出。
 
 需要 PowerShell 7、uv、MSVC x64 Build Tools 和带 C++/WinRT 的 Windows SDK。本机验证使用 SDK 10.0.26100.0。首次构建运行以下命令。
 
@@ -113,14 +129,14 @@ UWP 启动客体时，使用当前窗口的逻辑尺寸和像素比例提供主�
 
 已安装的 IPA 会从安装记录传入原包的 `CFBundleIdentifier`。有应用标识和屏幕时，宿主提供进程内的 FrontBoard 连接，处理应用初始化、工作区握手和单个前台场景的创建消息。场景使用窗口可绘制区域和实际缩放比例，不预留手机状态栏空间。直接启动 Mach-O 时可用 `--bundle-id` 指定场景标识。`build/frontboard` 通过原版 libSystem 验证两个独立的 XPC 通道、回调端口、场景身份和几何信息。
 
-可单独跟踪 UIKit 的启动过程。请安装测试构建生成的 IPA，以便 Foundation 能从应用包的 `Info.plist` 读取实际标识。开发探针已能进入原版 `UIApplicationMain` 并完成工作区握手，尚未执行 `UIApplicationDelegate` 的启动回调或显示窗口。它不计入自动回归的通过项目。
+另有独立的 `UIApplicationMain` 开发探针。请安装测试构建生成的 IPA，以便 Foundation 能从应用包的 `Info.plist` 读取实际标识。原版 UIKit 已能完成工作区握手并进入 `UIApplicationDelegate` 的启动回调。关联 `UIWindowScene` 后屏幕拥有正确尺寸。探针的应用子类选择本地绘制，完整窗口还依赖 BackBoard 输入服务，暂不计入自动回归的通过项目。
 
 ```powershell
 .venv/Scripts/python tools/ipa.py --library .cache/probes install build/uikit.ipa
-.venv/Scripts/python tools/ipa.py --library .cache/probes run --trace --sysroot .cache/sysroot --display 390x844@3 --timeout-ms 60000 --instruction-limit 400000000 org.iuwp.uikit
+.venv/Scripts/python tools/ipa.py --library .cache/probes run --trace --sysroot .cache/sysroot --display 390x844@3 --frame build/window.bmp --timeout-ms 180000 --instruction-limit 400000000 org.iuwp.uikit --snapshot
 ```
 
-x64 命令行的 `--timeout-ms` 和 `--instruction-limit` 可为本次诊断分别设定总时限和指令数。示例给 UIKit 留出 60 秒和 4 亿条指令。未指定时仍使用默认限制。这些参数不改变 UWP 包的配置。
+x64 命令行可通过 `--timeout-ms` 和 `--instruction-limit` 分别指定总时限和指令数。示例给 UIKit 留出 180 秒和 4 亿条指令。UWP 加载系统库时也使用这一上限。打包时可用 `-GuestArguments` 传入测试程序自己的参数，例如 `-GuestArguments '--snapshot'`。
 
 使用 `./build.ps1 -Test -Arm64` 可额外交叉编译实验性的 `build/iuwp-arm64.exe`。在 Windows ARM64 上可将该文件、`hello`、`memory`、`machvm` 和 `ports` 放在 `build` 目录，执行 `python tests/arm64.py` 验证。脚本在 x64 上只检查 PE 类型。原生后端参考 [Megler 的 ARM64 异常分派](https://github.com/Computershik73/megler-w10m/blob/ad2bdf224ae2675acd364f791052a5f4926804bd/core/src/arm64/mg_patch_arm64.c)，仅用于本项目以 `-mno-red-zone` 构建的可信测试客体，共用宿主地址空间，不具备隔离或指令限额。
 

@@ -41,7 +41,7 @@ def manifest(identifier, title, publisher, version, locale):
     return ET.ElementTree(package)
 
 
-def package(path, publisher, version, locale):
+def package(path, publisher, version, locale, *arguments):
     with tempfile.TemporaryDirectory(dir=OBJ) as temp:
         ipa.install(Path(temp), path)
         record = next(Path(temp).glob("*/current.json"))
@@ -54,6 +54,8 @@ def package(path, publisher, version, locale):
         bundle.rename(stage / "Guest")
         (stage / "Executable.txt").write_text(app["executable"], encoding="utf-8")
         (stage / "BundleID.txt").write_text(app["identifier"], encoding="utf-8")
+        if arguments:
+            (stage / "Arguments.bin").write_bytes(b"".join(arg.encode("utf-8") + b"\0" for arg in arguments))
         manifest(identity, title, publisher, version, locale).write(
             stage / "AppxManifest.xml", encoding="utf-8", xml_declaration=True)
         shutil.copyfile(OBJ / "iUWP.exe", stage / "iUWP.exe")

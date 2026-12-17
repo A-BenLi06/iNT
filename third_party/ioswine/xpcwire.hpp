@@ -14,7 +14,7 @@ namespace ioswine::xpc {
 struct Message {
     std::optional<uint64_t> cid;
     std::optional<bool> reverse;
-    std::string_view command, selector, service;
+    std::string_view command, selector, service, sceneID;
 };
 
 namespace detail {
@@ -25,7 +25,8 @@ enum Type : uint32_t {
     machSend = 0xd000, array = 0xe000, dictionary = 0xf000
 };
 
-enum class Field { other, lookup, name, channel, cid, reverse, command, selector, context, message, service };
+enum class Field { other, lookup, name, channel, cid, reverse, command, selector, context, message,
+                   service, firstArgument, sceneID };
 struct Decoded {
     std::string_view name;
     Message message;
@@ -40,7 +41,9 @@ inline Field child(Field parent, std::string_view key) {
         if (key == "bsxpc") return Field::command;
         if (key == "bsxpc_SEL") return Field::selector;
         if (key == "bsxpc_context") return Field::context;
+        if (key == "1") return Field::firstArgument;
     }
+    if (parent == Field::firstArgument && key == "i") return Field::sceneID;
     if (parent == Field::context && key == "message") return Field::message;
     if (parent == Field::message && key == "s") return Field::service;
     return Field::other;
@@ -87,6 +90,10 @@ struct Reader {
         case Field::command: return type == string && text(out.message.command);
         case Field::selector: return type == string && text(out.message.selector);
         case Field::service: return type == string && text(out.message.service);
+        case Field::firstArgument: break; // May be any type for unrelated methods.
+        case Field::sceneID:
+            if (type == string) return text(out.message.sceneID);
+            break;
         case Field::cid:
             if (type != unsignedInt || !word(low) || !word(high)) return false;
             out.message.cid = low | (uint64_t(high) << 32);

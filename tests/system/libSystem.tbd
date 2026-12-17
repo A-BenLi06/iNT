@@ -7,5 +7,5 @@ exports:
     symbols: [ _malloc, _free, _snprintf, _strcmp, _write, _getpid, _pthread_main_np, _getenv, _strlen,
                __NSConcreteStackBlock, _bootstrap_port, _bootstrap_look_up, _mach_task_self_,
                _mach_port_mod_refs, _mach_port_deallocate, _mach_reply_port, _mach_msg, _vm_deallocate,
-               _mach_port_allocate, _mach_port_insert_right ]
+               _mach_port_allocate, _mach_port_insert_right, _calloc, _exit ]
 ...

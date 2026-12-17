@@ -204,6 +204,7 @@ if __name__ == "__main__":
     package(BUILD / "counter.ipa")
     for sample, name, identifier, title in (
         ("system", "Runtime", "org.iuwp.runtime", "Objective-C"),
+        ("views", "ViewProbe", "org.iuwp.views", "UIKit Views"),
         ("uikit", "UIKitProbe", "org.iuwp.uikit", "UIKit"),
     ):
         with zipfile.ZipFile(BUILD / f"{sample}.ipa", "w", zipfile.ZIP_DEFLATED) as archive:

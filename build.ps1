@@ -35,13 +35,15 @@ try {
     }
     if ($Test -or $Sysroot) {
         Invoke-BuildTool $zig cc -target aarch64-ios -c -O2 -ffreestanding -mno-red-zone -fno-stack-protector tests/system/guest.c -o build/system.o
-        foreach ($sample in 'dispatch', 'after', 'runloop', 'graphics', 'display', 'cas', 'frontboard') {
+        foreach ($sample in 'dispatch', 'after', 'runloop', 'graphics', 'display', 'cas', 'frontboard', 'present') {
             Invoke-BuildTool $zig cc -target aarch64-ios -c -O2 -ffreestanding -mno-red-zone -fno-stack-protector "tests/system/$sample.c" -o "build/$sample.o"
         }
-        foreach ($sample in 'foundation', 'bundle', 'uikit', 'offscreen') {
+        foreach ($sample in 'foundation', 'bundle', 'uikit', 'offscreen', 'views') {
             Invoke-BuildTool $zig clang -target arm64-apple-ios17.0 -c -O2 -ffreestanding -mno-red-zone -fno-stack-protector "tests/system/$sample.m" -o "build/$sample.o"
         }
         Invoke-BuildTool $zig clang -target arm64-apple-ios17.0 -c -O2 -ffreestanding -fblocks -mno-red-zone -fno-stack-protector tests/system/trampoline.m -o build/trampoline.o
+        Invoke-BuildTool $zig cc -target aarch64-ios -c -O2 -ffreestanding -mno-red-zone -fno-stack-protector src/guest/present.c -o build/submit.o
+        Invoke-BuildTool $zig clang -target arm64-apple-ios17.0 -c -O2 -ffreestanding -mno-red-zone -fno-stack-protector third_party/ioswine/snapshot.m -o build/snapshot.o
         foreach ($unit in 'add', 'import', 'init', 'start') {
             Invoke-BuildTool $zig cc -target aarch64-ios -c -O2 -ffreestanding -mno-red-zone -fno-stack-protector "tests/framework/$unit.c" -o "build/$unit.o"
         }

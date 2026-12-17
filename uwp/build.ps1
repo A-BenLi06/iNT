@@ -1,6 +1,7 @@
 #requires -Version 7.0
 [CmdletBinding()]
-param([string]$Ipa = 'build/counter.ipa', [string]$Publisher = 'CN=iUWP', [version]$Version = '0.1.0.1')
+param([string]$Ipa = 'build/counter.ipa', [string]$Publisher = 'CN=iUWP', [version]$Version = '0.1.0.1',
+      [string[]]$GuestArguments = @())
 $ErrorActionPreference = 'Stop'
 Push-Location (Split-Path $PSScriptRoot)
 try {
@@ -17,7 +18,7 @@ try {
                '/DUNICODE','/D_UNICODE','/Isrc','/Ithird_party/idroid','/I.venv/Lib/site-packages/unicorn/include')
     & cl.exe @flags "/Fo$obj/" "/Fe$obj/iUWP.exe" uwp/app.cpp uwp/guest.cpp src/unicorn.cpp /link /SUBSYSTEM:WINDOWS /APPCONTAINER windowsapp.lib bcrypt.lib "$obj/unicorn.lib"
     if ($LASTEXITCODE) { throw 'UWP build failed' }
-    & .venv/Scripts/python.exe tools/package_uwp.py $Ipa $Publisher $Version.ToString(4) (Get-UICulture).Name
+    & .venv/Scripts/python.exe tools/package_uwp.py $Ipa $Publisher $Version.ToString(4) (Get-UICulture).Name @GuestArguments
     if ($LASTEXITCODE) { throw 'UWP staging failed' }
     $stage = Get-Content "$obj/stage.txt" -Raw
     Add-Type -AssemblyName System.Drawing

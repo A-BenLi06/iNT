@@ -87,7 +87,7 @@ def install(library, path):
         print(bundle)
 
 
-def run(library, identifier, args, dyld, cache=None, sysroot=None, *, display=None,
+def run(library, identifier, args, dyld, cache=None, sysroot=None, *, display=None, frame=None,
         trace=False, timeout_ms=None, instruction_limit=None):
     home = location(library, identifier)
     record = json.loads((home / "current.json").read_text(encoding="utf-8"))
@@ -97,7 +97,7 @@ def run(library, identifier, args, dyld, cache=None, sysroot=None, *, display=No
     command = [ROOT / "build/iuwp.exe", "--bundle-id", identifier]
     if trace:
         command.append("--trace")
-    for option, value in (("--display", display), ("--timeout-ms", timeout_ms),
+    for option, value in (("--display", display), ("--frame", frame), ("--timeout-ms", timeout_ms),
                           ("--instruction-limit", instruction_limit)):
         if value is not None:
             command.extend([option, str(value)])
@@ -122,6 +122,7 @@ def main():
     launch.add_argument("--cache", type=Path)
     launch.add_argument("--sysroot", type=Path)
     launch.add_argument("--display")
+    launch.add_argument("--frame", type=Path)
     launch.add_argument("--trace", action="store_true")
     launch.add_argument("--timeout-ms", type=int)
     launch.add_argument("--instruction-limit", type=int)
@@ -133,7 +134,7 @@ def main():
             install(cli.library, cli.ipa)
             return 0
         return run(cli.library, cli.identifier, cli.args, cli.dyld, cli.cache, cli.sysroot,
-                   display=cli.display, trace=cli.trace, timeout_ms=cli.timeout_ms,
+                   display=cli.display, frame=cli.frame, trace=cli.trace, timeout_ms=cli.timeout_ms,
                    instruction_limit=cli.instruction_limit)
     except (OSError, ValueError, EOFError, RuntimeError, KeyError, TypeError,
             zipfile.BadZipFile, xml.parsers.expat.ExpatError, struct.error, zlib.error, OverflowError) as error:

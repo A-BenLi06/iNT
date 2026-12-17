@@ -1,0 +1,194 @@
+// MIT, Copyright (c) 2026 ioswine contributors. See LICENSE.
+// CPU window collection and rendering adapted from libsystem_kernel/src/snapshot.c,
+// revision 6abc931e37d9c687ef03eb7d73f2ecf081ef236a. Runs on the guest main thread.
+typedef unsigned long size_t;
+typedef struct { double x, y; } CGPoint;
+typedef struct { double width, height; } CGSize;
+typedef struct { CGPoint origin; CGSize size; } CGRect;
+
+extern int pthread_main_np(void);
+extern void *calloc(size_t, size_t);
+extern void free(void *);
+extern Class objc_getClass(const char *);
+extern void *CGColorSpaceCreateDeviceRGB(void);
+extern void CGColorSpaceRelease(void *);
+extern void *CGBitmapContextCreate(void *, size_t, size_t, size_t, size_t, void *, unsigned);
+extern void CGContextSaveGState(void *);
+extern void CGContextRestoreGState(void *);
+extern void CGContextTranslateCTM(void *, double, double);
+extern void CGContextScaleCTM(void *, double, double);
+extern void CGContextRelease(void *);
+
+// The buffer belongs to this module until the synchronous submit returns.
+extern int iuwp_submit_frame(const void *bgra, unsigned width, unsigned height, unsigned stride);
+
+__attribute__((objc_root_class))
+@interface NSObject
+- (_Bool)respondsToSelector:(SEL)selector;
+@end
+@interface NSArray : NSObject
+- (unsigned long)count;
+- (id)objectAtIndex:(unsigned long)index;
+@end
+@interface NSSet : NSObject
+- (NSArray *)allObjects;
+@end
+@interface CATransaction : NSObject
++ (void)flush;
+@end
+@interface CALayer : NSObject
+- (void)renderInContext:(void *)context;
+@end
+@interface UIScreen : NSObject
++ (instancetype)mainScreen;
+- (CGRect)bounds;
+- (double)scale;
+@end
+@interface UIView : NSObject
+- (void)layoutIfNeeded;
+- (CGRect)bounds;
+- (CGRect)frame;
+- (CALayer *)layer;
+- (_Bool)isHidden;
+- (double)alpha;
+@end
+@class UIWindowScene;
+@interface UIWindow : UIView
+- (UIWindowScene *)windowScene;
+- (UIScreen *)screen;
+- (double)windowLevel;
+- (_Bool)isKeyWindow;
+@end
+@interface UIWindowScene : NSObject
+- (UIScreen *)screen;
+- (NSArray *)windows;
+@end
+@interface UIApplication : NSObject
++ (instancetype)sharedApplication;
+- (NSSet *)connectedScenes;
+- (NSArray *)windows;
+@end
+
+enum {
+    maxWindows = 64,
+    // Match the display service's limits before allocating a guest bitmap.
+    maxDimension = 16384, maxFrameBytes = 64u << 20,
+    kCGImageAlphaPremultipliedFirst = 2, kCGBitmapByteOrder32Little = 2 << 12
+};
+typedef struct { UIView *view; double level; } Entry;
+
+// A scene can already have its own display while UIScreen.mainScreen still
+// describes an unattached screen with zero bounds. Prefer the key window's
+// scene, or the first scene with a visible window before a key is assigned.
+static UIScreen *sceneScreen(NSArray *scenes) {
+    UIScreen *first = 0;
+    unsigned long total = [scenes count];
+    for (unsigned long i = 0; i < total; ++i) {
+        UIWindowScene *scene = [scenes objectAtIndex:i];
+        if (![scene respondsToSelector:@selector(windows)] ||
+            ![scene respondsToSelector:@selector(screen)]) continue;
+        NSArray *windows = [scene windows];
+        unsigned long n = [windows count];
+        for (unsigned long j = 0; j < n; ++j) {
+            UIWindow *win = [windows objectAtIndex:j];
+            if ([win isHidden] || !([win alpha] > 0)) continue;
+            if ([win isKeyWindow]) return [scene screen];
+            if (!first) first = [scene screen];
+        }
+    }
+    return first;
+}
+
+static unsigned collect(NSArray *windows, UIScreen *screen, Entry *entries, unsigned count) {
+    unsigned long total = [windows count];
+    for (unsigned long i = 0; i < total && count < maxWindows; ++i) {
+        UIWindow *win = [windows objectAtIndex:i];
+        UIWindowScene *scene = [win windowScene];
+        UIScreen *attached = scene ? [scene screen] : [win screen];
+        if (attached != screen || [win isHidden] || !([win alpha] > 0)) continue;
+        CGRect bounds = [win bounds];
+        if (!(bounds.size.width > 0 && bounds.size.height > 0)) continue;
+        unsigned j = 0;
+        while (j < count && entries[j].view != win) ++j;
+        if (j < count) continue; // Both application and scene can list a window.
+        double level = [win windowLevel];
+        // Stable back-to-front order for windows sharing a level.
+        while (j && entries[j - 1].level > level) {
+            entries[j] = entries[j - 1];
+            --j;
+        }
+        entries[j] = (Entry){win, level};
+        ++count;
+    }
+    return count;
+}
+
+static int render(Entry *entries, unsigned count, UIScreen *screen, double scale) {
+    if (!count || !(scale > 0)) return -1;
+    [objc_getClass("CATransaction") flush];
+    for (unsigned i = 0; i < count; ++i) [entries[i].view layoutIfNeeded];
+    CGRect bounds = screen ? [screen bounds] : [entries[0].view bounds];
+    double w = bounds.size.width * scale + 0.5, h = bounds.size.height * scale + 0.5;
+    if (!(w >= 1 && w < maxDimension + 1 && h >= 1 && h < maxDimension + 1)) return -1;
+    unsigned width = (unsigned)w, height = (unsigned)h, stride = width * 4;
+    if (height > maxFrameBytes / stride) return -1;
+    void *pixels = calloc(height, stride);
+    if (!pixels) return -1;
+    void *space = CGColorSpaceCreateDeviceRGB();
+    void *ctx = space ? CGBitmapContextCreate(pixels, width, height, 8, stride, space,
+        kCGImageAlphaPremultipliedFirst | kCGBitmapByteOrder32Little) : 0;
+    if (space) CGColorSpaceRelease(space);
+    if (!ctx) {
+        free(pixels);
+        return -1;
+    }
+
+    // UIKit uses top-left point coordinates, the bitmap context bottom-left pixels.
+    CGContextTranslateCTM(ctx, 0, height);
+    CGContextScaleCTM(ctx, scale, -scale);
+    CGContextTranslateCTM(ctx, -bounds.origin.x, -bounds.origin.y);
+    for (unsigned i = 0; i < count; ++i) {
+        UIView *view = entries[i].view;
+        CGContextSaveGState(ctx);
+        if (screen) {
+            CGRect frame = [view frame], local = [view bounds];
+            CGContextTranslateCTM(ctx, frame.origin.x - local.origin.x, frame.origin.y - local.origin.y);
+        }
+        [[view layer] renderInContext:ctx];
+        CGContextRestoreGState(ctx);
+    }
+    CGContextRelease(ctx);
+    int status = iuwp_submit_frame(pixels, width, height, stride);
+    free(pixels);
+    return status;
+}
+
+int iuwp_present_view(void *view, double scale) {
+    if (!view || !pthread_main_np()) return -1;
+    @autoreleasepool {
+        Entry entry = {(UIView *)view, 0};
+        return render(&entry, 1, 0, scale);
+    }
+}
+
+int iuwp_present_windows(void) {
+    if (!pthread_main_np()) return -1;
+    @autoreleasepool {
+        UIApplication *app = [UIApplication sharedApplication];
+        if (!app) return -1;
+        NSArray *scenes = [[app connectedScenes] allObjects];
+        UIScreen *screen = sceneScreen(scenes);
+        if (!screen) screen = [UIScreen mainScreen]; // Legacy application windows.
+        if (!screen) return -1;
+        Entry entries[maxWindows];
+        unsigned count = 0;
+        unsigned long total = [scenes count];
+        for (unsigned long i = 0; i < total && count < maxWindows; ++i) {
+            UIWindowScene *scene = [scenes objectAtIndex:i];
+            if ([scene respondsToSelector:@selector(windows)])
+                count = collect([scene windows], screen, entries, count);
+        }
+        count = collect([app windows], screen, entries, count);
+        return render(entries, count, screen, [screen scale]);
+    }
+}

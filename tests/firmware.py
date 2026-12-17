@@ -15,6 +15,45 @@ from ipa import BUILD, ROOT, package
 
 
 class Firmware(unittest.TestCase):
+    def test_installed_view_frame(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "frame.bmp"
+            cli = [sys.executable, ROOT / "tools/ipa.py", "--library", Path(tmp) / "apps"]
+            subprocess.run([*cli, "install", BUILD / "views.ipa"], capture_output=True, check=True)
+            p = subprocess.run([*cli, "run", "--sysroot", SYSROOT, "--timeout-ms", "120000",
+                                "--display", "360x540@1.25", "--frame", path, "org.iuwp.views"],
+                               capture_output=True, timeout=130)
+            self.assertEqual((p.returncode, p.stdout, p.stderr), (0, b"", b""))
+            with Image.open(path, formats=["BMP"]) as image:
+                self.assertEqual(image.size, (450, 675))
+                background = image.getpixel((0, 0))
+                self.assertEqual(background, (15, 26, 51))
+                for i, fraction in enumerate((.18, .34, .52, .26, .42, .32, .14)):
+                    x = 90 + i * 45
+                    color = image.getpixel((x, 337))
+                    expected = (.23 + .09*i, .86 - .07*i, 1)
+                    for value, unit in zip(color, expected):
+                        self.assertAlmostEqual(value, unit * 255, delta=1)
+                    height = sum(image.getpixel((x, y)) != background for y in range(image.height))
+                    self.assertAlmostEqual(height, 450 * fraction, delta=2)
+                    self.assertEqual(image.getpixel((x + 18, 337)), background)
+            (BUILD / "preview.bmp").write_bytes(path.read_bytes())
+
+    def test_frame_transport(self):
+        runner = [BUILD / "iuwp.exe", "--sysroot", SYSROOT, "--display", "320x480"]
+        p = subprocess.run([*runner, BUILD / "present"], capture_output=True, timeout=20)
+        self.assertEqual((p.returncode, p.stdout, p.stderr), (1, b"", b""))
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "帧.bmp"
+            p = subprocess.run([*runner, "--frame", path, BUILD / "present"], capture_output=True, timeout=20)
+            self.assertEqual((p.returncode, p.stdout, p.stderr), (0, b"", b""))
+            data = path.read_bytes()
+            self.assertEqual(data[:2], b"BM")
+            self.assertEqual(struct.unpack_from("<iiHH", data, 18), (3, -2, 1, 32))
+            offset, = struct.unpack_from("<I", data, 10)
+            self.assertEqual(struct.unpack("<6I", data[offset:]),
+                             (0xffff0000, 0xff00ff00, 0xff0000ff, 0x80402010, 0xff123456, 0))
+
     def test_frontboard(self):
         runner = [BUILD / "iuwp.exe", "--sysroot", SYSROOT, "--display", "393x852@3"]
         p = subprocess.run([*runner, BUILD / "frontboard"], capture_output=True, timeout=20)

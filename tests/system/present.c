@@ -1,0 +1,31 @@
+// Submit two frames through libSystem, then verify rejected submissions leave the last frame intact.
+#include "../../src/guest/present.h"
+#include <stdint.h>
+
+int main(void) {
+    // Little-endian BGRA8. Each row of the second frame has a padding word
+    // that must be absent from the tightly packed, top-down bitmap.
+    static const uint32_t first[] = {0xff000000, 0xffffffff};
+    static const uint32_t last[][4] = {
+        {0xffff0000, 0xff00ff00, 0xff0000ff, 0xdeadbeef},
+        {0x80402010, 0xff123456, 0x00000000, 0xcafef00d}
+    };
+    if (iuwp_submit_frame(first, 2, 1, sizeof first)) return 1;
+    if (iuwp_submit_frame(last, 3, 2, sizeof last[0])) return 2;
+
+    if (!iuwp_submit_frame(0, 1, 1, 4)) return 3;
+    if (!iuwp_submit_frame(last, 0, 2, 16) || !iuwp_submit_frame(last, 3, 0, 16)) return 4;
+    if (!iuwp_submit_frame(last, 3, 2, 11)) return 5;
+    if (!iuwp_submit_frame(last, UINT32_MAX / 4 + 2, 1, 4)) return 6;
+
+    // Distinguish invalid addresses from geometry errors, which must be
+    // caught by the service before it attempts to read the guest buffer.
+    enum { invalid_address = 1, invalid_argument = 4 };
+    if (iuwp_submit_frame((const void *)1, 1, 1, 4) != invalid_address) return 7;
+    if (iuwp_submit_frame((const void *)(UINTPTR_MAX - 7), 1, 2, 8) != invalid_address) return 8;
+    if (iuwp_submit_frame(last, 1, UINT32_MAX, 4) != invalid_argument) return 9;
+    if (iuwp_submit_frame(last, 16385, 1, 16385 * 4) != invalid_argument) return 10;
+    if (iuwp_submit_frame(last, 1, 16385, 4) != invalid_argument) return 11;
+    if (iuwp_submit_frame(last, 4096, 4097, 4096 * 4) != invalid_argument) return 12;
+    return 0;
+}

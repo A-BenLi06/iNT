@@ -143,7 +143,7 @@ class Ports {
     // Mach notifications are sent by the kernel using one send-once right.
     // A port-destroyed notification carries the receive right instead of NDR.
     bool notify(uint32_t target, uint32_t id, uint32_t value) {
-        if (!target || !ports.contains(target)) return false;
+        if (!target || !ports.contains(target) || ports.at(target).queue.size() >= maxQueueLimit) return false;
         bool backup = id == 69;
         uint32_t size = backup ? 40 : id == 71 ? 24 : 36;
         if (queued + size > (4u << 20)) return false;
@@ -470,8 +470,10 @@ class Ports {
     uint32_t dispatchService(const idroid::ipc::MsgArgs& m, Bytes request, FrontBoard& connection) {
         using namespace idroid::ipc;
         constexpr uint32_t oneway = 0x10000000, response = 0x20000000, sync = 0x40000000;
-        if ((m.id != oneway && m.id != sync) || m.bits != (m.id == sync ? 0x1513u : copySend) ||
-            bool(m.local) != (m.id == sync)) return MACH_SEND_INVALID_HEADER;
+        // Asynchronous XPC also carries a send-once right when the sender
+        // supplied a completion handler. Only synchronous calls require it.
+        if ((m.id != oneway && m.id != sync) || m.bits != (m.local ? 0x1513u : copySend) ||
+            (!m.local && m.id == sync)) return MACH_SEND_INVALID_HEADER;
         if (!ports.at(m.remote).sends || (m.local && !canReceive(m.local))) return MACH_SEND_INVALID_RIGHT;
         auto message = ioswine::xpc::decode(request.subspan(sizeof(Header)));
         if (!message) return MACH_SEND_INVALID_DATA;
@@ -488,7 +490,10 @@ class Ports {
             auto& port = ports.at(target);
             auto& body = result->body;
             auto size = uint32_t(sizeof(Header) + body.size());
-            if (port.queue.size() >= port.limit || queued + size > (4u << 20)) return MACH_SEND_TIMED_OUT;
+            // XNU ipc_mqueue.c allows send-once replies even on ports
+            // with a zero queue limit. The kernel ceiling still applies.
+            if (port.queue.size() >= (m.local ? maxQueueLimit : port.limit) ||
+                queued + size > (4u << 20)) return MACH_SEND_TIMED_OUT;
             Header header{(m.local ? 18u : moveSend) << 8, size, 0, target, 0, m.local ? response : oneway};
             std::vector<uint8_t> data(size);
             std::memcpy(data.data(), &header, sizeof header);
@@ -531,12 +536,14 @@ class Ports {
             if (m.bits != expected) return MACH_SEND_INVALID_HEADER;
             auto reply = ports.find(m.local);
             if (reply == ports.end() || reply->second.transit) return MACH_SEND_INVALID_RIGHT;
-            if (reply->second.queue.size() >= reply->second.limit) return MACH_SEND_TIMED_OUT;
+            if (reply->second.queue.size() >= maxQueueLimit) return MACH_SEND_TIMED_OUT;
             std::vector<uint8_t> request(m.send_size);
             if (!guest.copyIn(m.buf, request.data(), request.size())) return MACH_SEND_INVALID_DATA;
             if (queued + 108 > (4u << 20)) return MACH_SEND_TIMED_OUT;
             std::vector<uint8_t> outOfLine;
-            auto bytes = kernel.reply(m, request, outOfLine, [&](uint32_t count) {
+            auto read = [&](auto... args) { return guest.copyIn(args...); };
+            auto bytes = m.remote == kernel.presentPort ? kernel.submit(m, request, read) :
+                kernel.reply(m, request, outOfLine, [&](uint32_t count) {
                 auto name = semaphores.size() < 4096 ? newName() : 0;
                 if (name) semaphores.emplace(name, count);
                 return name;
@@ -586,7 +593,8 @@ class Ports {
         if (destination != moveOnce && destination != makeSend &&
             ((destination != copySend && destination != moveSend) || !port.sends))
             return MACH_SEND_INVALID_RIGHT;
-        if (port.queue.size() >= port.limit || queued + m.send_size + aux.size() > (4u << 20))
+        if (port.queue.size() >= (destination == moveOnce ? maxQueueLimit : port.limit) ||
+            queued + m.send_size + aux.size() > (4u << 20))
             return MACH_SEND_TIMED_OUT;
         std::vector<uint8_t> bytes(m.send_size);
         if (!guest.copyIn(m.buf, bytes.data(), bytes.size())) return MACH_SEND_INVALID_DATA;
@@ -898,11 +906,15 @@ public:
     bool trace = false;
     explicit Ports(uint32_t pid) : selfPid(pid) {}
     KernelMessages kernel;
-    void setDisplay(Display display, std::string_view bundle = {}) {
+    void setDisplay(Display display, std::string_view bundle = {}, Present present = {}) {
         kernel.display = display;
         if (display.available()) {
             kernel.displayPort = newName();
             kernel.renderPort = newName();
+            if (present) {
+                kernel.present = std::move(present);
+                kernel.presentPort = newName();
+            }
             if (!bundle.empty()) {
                 bundleIdentifier = bundle;
                 kernel.frontBoardPort = newName();

@@ -3,6 +3,7 @@
 #pragma once
 #include "image.hpp"
 #include "display.hpp"
+#include "guest/present.h"
 #include "../third_party/ioswine/xpcwire.hpp"
 #include "kernel/gen/mig_names.inc"
 #include "kernel/ipc_types.h"
@@ -25,6 +26,7 @@ class KernelMessages {
         if (name && *name == "com.apple.backboard.display.services") port = displayPort;
         if (name && *name == "com.apple.CARenderServer") port = renderPort;
         if (name && *name == "com.apple.frontboard.systemappservices") port = frontBoardPort;
+        if (name && *name == IUWP_DISPLAY_SERVICE) port = presentPort;
         auto body = port ? ioswine::xpc::reply(0, true, pid, 1) : ioswine::xpc::reply(name ? 124 : 22);
         uint32_t size = uint32_t(body.size()) + (port ? 40u : 24u);
         uint32_t header[] = {(18u << 8) | (port ? 0x80000000u : 0u), size, 0, m.local, 0, 0x20000000,
@@ -85,7 +87,36 @@ public:
     static constexpr uint32_t systemClock = 0x403, calendarClock = 0x303;
     static constexpr uint32_t bootstrap = 0x503;
     static constexpr uint32_t taskVoucher = 0x603;
-    uint32_t displayPort = 0, renderPort = 0, frontBoardPort = 0;
+    uint32_t displayPort = 0, renderPort = 0, frontBoardPort = 0, presentPort = 0;
+    Present present;
+    // The display bridge is local to this task. Never expose a guest
+    // pointer to the UI thread, or copy the unused end of a padded row.
+    template<class Read>
+    std::vector<uint8_t> submit(const idroid::ipc::MsgArgs& m, Bytes request, Read read) {
+        if (m.id != IUWP_PRESENT_FRAME) return response(m, badId);
+        if (request.size() != 56 || request[28] != 1) return response(m, badArguments);
+        uint64_t address = field<uint64_t>(request.data() + 32);
+        auto width = field<uint32_t>(request.data() + 40);
+        auto height = field<uint32_t>(request.data() + 44);
+        auto stride = field<uint32_t>(request.data() + 48);
+        auto format = field<uint32_t>(request.data() + 52);
+        constexpr uint32_t maxSide = 16384, maxBytes = 64u << 20;
+        if (format != IUWP_BGRA_PREMULTIPLIED || !width || !height ||
+            width > maxSide || height > maxSide || width > stride / 4 ||
+            width * height > maxBytes / 4) return response(m, invalidArgument);
+        auto row = size_t(width) * 4;
+        auto span = uint64_t(height - 1) * stride + row;
+        if (!address || address > UINT64_MAX - span) return response(m, 1);
+        Frame frame{width, height, std::vector<uint8_t>(row * height)};
+        if (stride == row) {
+            if (!read(address, frame.bgra.data(), frame.bgra.size())) return response(m, 1);
+        } else {
+            for (size_t y = 0; y < height; ++y)
+                if (!read(address + y * stride, frame.bgra.data() + y * row, row)) return response(m, 1);
+        }
+        present(std::move(frame));
+        return response(m, 0);
+    }
     Display display;
     Image::Code allImages{};
     bool arm64e = false;

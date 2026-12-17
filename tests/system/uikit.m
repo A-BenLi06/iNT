@@ -1,35 +1,40 @@
 // Declarations only. The implementation comes from the installed iOS shared cache.
+#include "pattern.h"
 typedef unsigned long size_t;
-typedef struct { double x, y, width, height; } CGRect;
 extern long write(int, const void *, size_t);
+extern int iuwp_present_windows(void);
+extern int strcmp(const char *, const char *);
+extern void exit(int);
+static _Bool singleFrame;
 #define LOG(s) ((void)write(1, s "\n", sizeof(s)))
 
-__attribute__((objc_root_class))
-@interface NSObject
-+ (instancetype)alloc;
-+ (instancetype)new;
-+ (Class)class;
-- (void)release;
-@end
 @interface NSString : NSObject
 @end
 extern NSString *NSStringFromClass(Class);
-@class UIApplication, NSDictionary;
-@interface UIScreen : NSObject
-+ (instancetype)mainScreen;
+@class NSDictionary;
+@interface NSSet : NSObject
+- (id)anyObject;
+@end
+@interface UIApplication : NSObject
+- (NSSet *)connectedScenes;
+@end
+// This probe renders its own window locally using the guest display bridge.
+@interface LocalApplication : UIApplication
+@end
+@implementation LocalApplication
++ (_Bool)rendersLocally { return 1; }
+@end
+@interface UICoordinateSpace : NSObject
 - (CGRect)bounds;
 @end
-@interface UIColor : NSObject
-+ (instancetype)colorWithRed:(double)r green:(double)g blue:(double)b alpha:(double)a;
-@end
-@interface UIView : NSObject
-@property(nonatomic, retain) UIColor *backgroundColor;
+@interface UIWindowScene : NSObject
+- (UICoordinateSpace *)coordinateSpace;
 @end
 @interface UIViewController : NSObject
 @property(nonatomic, retain) UIView *view;
 @end
 @interface UIWindow : UIView
-- (instancetype)initWithFrame:(CGRect)frame;
+- (instancetype)initWithWindowScene:(UIWindowScene *)scene;
 @property(nonatomic, retain) UIViewController *rootViewController;
 - (void)makeKeyAndVisible;
 @end
@@ -47,14 +52,17 @@ extern int UIApplicationMain(int, char **, NSString *, NSString *);
 @implementation IUWPDelegate
 - (_Bool)application:(UIApplication *)app didFinishLaunchingWithOptions:(NSDictionary *)options {
     LOG("UIApplicationDelegate didFinishLaunching");
-    UIWindow *window = [[UIWindow alloc] initWithFrame:[[UIScreen mainScreen] bounds]];
+    UIWindowScene *scene = [[app connectedScenes] anyObject];
+    if (!scene) return 0;
+    CGRect bounds = [[scene coordinateSpace] bounds];
+    UIWindow *window = [[UIWindow alloc] initWithWindowScene:scene];
     UIViewController *controller = [UIViewController new];
     if (!window || !controller || !controller.view) {
         [controller release];
         [window release];
         return 0;
     }
-    controller.view.backgroundColor = [UIColor colorWithRed:0.1 green:0.5 blue:0.9 alpha:1];
+    pattern(controller.view, bounds);
     window.rootViewController = controller;
     self.window = window;
     [window makeKeyAndVisible];
@@ -63,14 +71,21 @@ extern int UIApplicationMain(int, char **, NSString *, NSString *);
     LOG("UIWindow makeKeyAndVisible returned");
     return 1;
 }
+- (void)applicationDidBecomeActive:(UIApplication *)app {
+    LOG("UIApplicationDelegate didBecomeActive");
+    int status = iuwp_present_windows();
+    if (!status) LOG("UIWindow frame submitted");
+    if (singleFrame) exit(status ? 3 : 0);
+}
 @end
 
 int main(int argc, char **argv) {
     @autoreleasepool {
+        singleFrame = argc > 1 && !strcmp(argv[1], "--snapshot");
         LOG("UIKit main");
         NSString *delegate = NSStringFromClass([IUWPDelegate class]);
         if (!delegate) return 2;
         LOG("entering UIApplicationMain");
-        return UIApplicationMain(argc, argv, 0, delegate);
+        return UIApplicationMain(argc, argv, NSStringFromClass([LocalApplication class]), delegate);
     }
 }

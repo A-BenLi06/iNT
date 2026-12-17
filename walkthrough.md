@@ -251,3 +251,9 @@ UIKit 创建 IOHID 队列端口时已正确设置容量，queuePort 断言消失
 ## 2026-12-17 19:32:15 UTC+08:00
 
 按 XNU mach_port.c 实现 Mach 端口 guard 和 unguard 陷阱，以及 MIG 3228、3229 对 64 位上下文的读写。严格保护的端口对 get_context 返回零，禁止 set_context；解除保护要求完整的密钥匹配。转交接收权时清除旧保护状态。注册错误按内核返回码处理，尚未分派 EXC_GUARD 异常。新 portattrs 覆盖 29 条检查，在 x64 客体实跑退出 0。
+
+## 2026-12-17 19:50:53 UTC+08:00
+
+复用 ioswine snapshot.c 的 CPU 路径，由 ARM64 客体在主线程布局并绘制 UIView 层树。新增 org.iuwp.display 私有 Mach 显示服务，逐行检查并复制 BGRA 图像，拒绝越界或过大的请求。CLI 可保存最后一帧，UWP 通过限为一帧的队列将最新像素交给 UI 线程的 WriteableBitmap。首版启动时读取到启动屏宽高比，改为在 XAML Loaded 后读取实际可用区域。已将独立 views.ipa 打包并更新注册到 0.1.0.2，窗口现场核验七个圆角子视图铺满客户区且无两侧白边。命令行 360×540@1.25 输出 450×675；另测两帧、行尾填充、溢出和错误地址。
+
+另修正 NSObject 测试声明缺失 isa 的问题，允许异步 XPC 带回复权，按 XNU 一次性发送权的队列规则分派场景设置确认。UIApplicationMain 原型可触发应用启动与激活回调。正式窗口测试改为关联真实 UIWindowScene，由测试应用子类选择本地渲染。尚缺输入焦点服务，当前实机验证仅覆盖自有视图示例。
