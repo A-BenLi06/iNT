@@ -68,11 +68,15 @@ $lib = 'usr/lib/libobjc-trampolines.dylib'
 ./build/iuwp-firmware.exe -volume 'Cryptex1,SystemOS' -out ".cache/sysroot/$lib" $ipsw $lib
 $dir = 'System/Library/Caches/com.apple.dyld'
 ./build/iuwp-firmware.exe -volume 'Cryptex1,SystemOS' -cache-set -out ".cache/sysroot/System/Cryptexes/OS/$dir" $ipsw $dir
+$resources = 'System/Library/PrivateFrameworks/CoreEmoji.framework'
+./build/iuwp-firmware.exe -files -out ".cache/sysroot/$resources" $ipsw $resources
 ```
 
 工具复用 iDroid 的 fwprep 和 blacktop 的 go-apfs，按 BuildManifest 选择卷。多机型镜像可用 `-device` 指定 DeviceClass。省略 `-out` 和 `-cache-set` 可列出目录。支持 ZIP 内直接存储的可寻址卷。处理 AEA 时会联网访问 Apple 公开恢复服务，包括使用本地 IPSW 时。远程读取检查 HTTP 范围并缓存到 `.cache/ipsw`，不会验证完整 IPSW 或 APFS 系统卷签名。重复提取会逐文件比对 SHA-256，遇到内容不同的文件会报错。不同版本应使用不同输出目录。
 
 实测 iPhone14,7 的 iOS 27.3（24C69）提取 dyld 和 87 个共享缓存文件，共约 6 GiB，网络读取约 2 GiB，另需预留分段缓存空间。这些文件仅供本地测试，仓库与 UWP 包不含 Apple 固件。
+
+`-files` 仅提取指定目录顶层的普通文件。上例为 UIKit 启动探针准备了 CoreEmoji 的清单和 8 个数据文件，不递归复制语言目录或符号链接。独立的 Objective-C 和 CoreGraphics 测试无需这一步。
 
 `--sysroot` 把所选目录以只读方式提供给客体的绝对路径访问，应用包和数据目录仍单独挂载。路径中的 Windows 重解析点会被拒绝。只应选择可信的系统目录和开发应用。已在 Windows x64 上用 iOS 27.3 的原版 dyld、libSystem 和 libobjc 完成下列测试。
 
