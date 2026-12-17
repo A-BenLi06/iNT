@@ -333,6 +333,15 @@ class Firmware(unittest.TestCase):
             p = subprocess.run([*runner, "--frame", path, "--tap", "0.25,0.75", BUILD / "present", "tap"],
                                capture_output=True, timeout=20)
             self.assertEqual((p.returncode, p.stdout, p.stderr), (0, b"", b""))
+            taps = ["--tap", "0.25,0.75", "--tap", "0.75,0.25"]
+            p = subprocess.run([*runner, "--frame", path, *taps, BUILD / "present", "tap", "again"],
+                               capture_output=True, timeout=20)
+            self.assertEqual((p.returncode, p.stdout, p.stderr), (0, b"", b""))
+            self.assertEqual(path.read_bytes(), data)
+            p = subprocess.run([*runner, "--frame", path, *taps, BUILD / "present", "tap"],
+                               capture_output=True, timeout=20)
+            self.assertEqual(p.returncode, 125)
+            self.assertIn(b"before the requested frame", p.stderr)
             for spec in ("0.25", ",0.75", "0.25,", "-0.1,0", "0,1", "0,nan", "0,0,0"):
                 with self.subTest(tap=spec):
                     p = subprocess.run([*runner, "--frame", path, "--tap", spec, BUILD / "present"],

@@ -159,7 +159,7 @@ Start-Process ./build/ControlProbe.lnk
 .venv/Scripts/python.exe tools/ipa.py --library .cache/desktop-apps run --sysroot .cache/sysroot --display 360x540@1.25 --frame build/preview.bmp --timeout-ms 120000 org.iuwp.views
 ```
 
-`views.ipa` 绘制七个圆角子视图后退出，窗口保留最后一帧。无窗口模式下，`--frame` 配合 `--display` 将最新一帧保存为 BMP。加上 `--tap 0.25,0.75` 可以在首帧后模拟一次点击，坐标从图像左上角起算，范围是 `[0, 1)`。这两个选项均与 `--window` 互斥。客体提交的每帧上限为 64 MiB，每边上限为 16384 像素。
+`views.ipa` 绘制七个圆角子视图后退出，窗口保留最后一帧。无窗口模式下，`--frame` 配合 `--display` 将最新一帧保存为 BMP。加上 `--tap 0.25,0.75` 可以在首帧后模拟一次点击，坐标从图像左上角起算，范围是 `[0, 1)`。重复传入 `--tap` 时，宿主在应用消费完上一次点击并提交新画面后才发送下一次。文字和编辑按键在所有点击之后发送。`--frame` 和 `--tap` 均与 `--window` 互斥。客体提交的每帧上限为 64 MiB，每边上限为 16384 像素。
 
 ## 运行开发原型
 

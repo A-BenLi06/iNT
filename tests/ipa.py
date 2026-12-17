@@ -126,7 +126,8 @@ class Launcher(unittest.TestCase):
                     original = plistlib.dumps(info, fmt=fmt)
                     plist.write_bytes(original)
                     options = ["--window"] if custom else ["--display", "320x480", "--frame", "out.bmp",
-                                                            "--tap", "0.25,0.5", "--type-text", "示例🙂",
+                                                            "--tap", "0.25,0.5", "--tap", "0.75,0.2",
+                                                            "--type-text", "示例🙂",
                                                             "--key", "select-all", "--key", "copy", "--key", "paste"]
 
                     def inspect(command):

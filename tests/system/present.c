@@ -39,6 +39,16 @@ int main(int argc, char **argv) {
             up.x != .25f || up.y != .75f || up.id != down.id || up.time_ns < down.time_ns) return 15;
     }
     if (iuwp_poll_pointer(&down) != 0) return 16;
+    if (argc > 2) {
+        // Two frames arrived before we drained the first tap. There must
+        // be no second tap until the following presentation.
+        if (iuwp_submit_frame(first, 2, 1, sizeof first)) return 21;
+        if (iuwp_poll_pointer(&down) != 1 || down.phase != IUWP_POINTER_DOWN ||
+            down.x != .75f || down.y != .25f) return 22;
+        if (iuwp_poll_pointer(&up) != 1 || up.phase != IUWP_POINTER_UP ||
+            up.x != .75f || up.y != .25f || up.id != down.id || up.time_ns < down.time_ns) return 23;
+        if (iuwp_poll_pointer(&down) || iuwp_submit_frame(last, 3, 2, sizeof last[0])) return 24;
+    }
     // No editing shortcut was delivered, so a direct transfer must fail.
     uint16_t text[] = {'x', 'y'};
     if (iuwp_copy_text(text, 2) != invalid_argument || iuwp_paste_text(text, 2) != -1) return 17;

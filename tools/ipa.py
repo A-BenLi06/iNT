@@ -368,9 +368,13 @@ def run(library, identifier, args, dyld, cache=None, sysroot=None, *, host=None,
     if trace:
         command.append("--trace")
     for option, value in (("--display", display), ("--frame", frame), ("--timeout-ms", timeout_ms),
-                          ("--instruction-limit", instruction_limit), ("--tap", tap), ("--type-text", type_text)):
+                          ("--instruction-limit", instruction_limit)):
         if value is not None:
             command.extend([option, str(value)])
+    for point in ([tap] if isinstance(tap, str) else tap or ()):
+        command.extend(["--tap", point])
+    if type_text is not None:
+        command.extend(["--type-text", type_text])
     for key in keys:
         command.extend(["--key", key])
     if pick_file is not None:
@@ -435,7 +439,8 @@ def main(argv=None):
     picker.add_argument("--cancel-picker", action="store_true", help="capture after cancelling a UIKit import")
     launch.add_argument("--guest-env", action="append", default=[], metavar="NAME=VALUE",
                         help="set one explicit guest environment entry, repeat for multiple entries")
-    launch.add_argument("--tap", help="send one tap after the first frame using X,Y image fractions")
+    launch.add_argument("--tap", action="append", metavar="X,Y",
+                        help="tap using image fractions, repeat for successive frames")
     launch.add_argument("--type-text", help="send test text after the first frame or optional tap (UIKit only)")
     launch.add_argument("--key", action="append", default=[], help="repeatable editing key after text, uses a private clipboard for captures")
     launch.add_argument("--trace", action="store_true")
