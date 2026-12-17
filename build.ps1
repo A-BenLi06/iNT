@@ -13,6 +13,9 @@ try {
         Invoke-BuildTool uv venv --python 3.13 .venv
     }
     Invoke-BuildTool uv pip install --python .venv/Scripts/python.exe ziglang==0.14.1 unicorn==2.1.4
+    if ($Sysroot) {
+        Invoke-BuildTool uv pip install --python .venv/Scripts/python.exe Pillow==13.0.0
+    }
     $packages = '.venv/Lib/site-packages'
     $zig = "$packages/ziglang/zig.exe"
     $unicorn = "$packages/unicorn"
@@ -35,7 +38,7 @@ try {
         foreach ($sample in 'dispatch', 'after', 'runloop', 'graphics', 'display', 'cas') {
             Invoke-BuildTool $zig cc -target aarch64-ios -c -O2 -ffreestanding -mno-red-zone -fno-stack-protector "tests/system/$sample.c" -o "build/$sample.o"
         }
-        foreach ($sample in 'foundation', 'bundle', 'uikit') {
+        foreach ($sample in 'foundation', 'bundle', 'uikit', 'offscreen') {
             Invoke-BuildTool $zig clang -target arm64-apple-ios17.0 -c -O2 -ffreestanding -mno-red-zone -fno-stack-protector "tests/system/$sample.m" -o "build/$sample.o"
         }
         Invoke-BuildTool $zig clang -target arm64-apple-ios17.0 -c -O2 -ffreestanding -fblocks -mno-red-zone -fno-stack-protector tests/system/trampoline.m -o build/trampoline.o

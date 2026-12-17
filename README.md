@@ -103,9 +103,13 @@ $resources = 'System/Library/PrivateFrameworks/CoreEmoji.framework'
 
 指定 `-Sysroot` 还会运行 `tests/system/graphics.c`，调用原版 CoreGraphics 绘制 128 × 128 的离屏位图。测试读取 BGRA 像素，检查圆内外颜色、边缘混合和面积，并将原始像素加上 BMP 文件头保存到 `build/coregraphics.bmp`。这个程序不创建屏幕窗口。
 
+`tests/system/offscreen.m` 通过原版 UIKit 的 `UIColor`、`UIRectFill` 和 `UIBezierPath` 绘制矩形和圆形。客体抓取 `UIImage` 并调用 `UIImagePNGRepresentation` 编码。固件测试用 Pillow 独立解码并检查颜色、几何和覆盖面积，将客体的 PNG 原样保存到 `build/uikit.png`。这条路径无需启动应用场景。
+
 Windows 宿主预先分配应用的 HOME，客体以 `/Data` 访问。没有启动 Apple 的 launchd、MobileContainerManager 或其他系统守护进程。已支持部分 Mach 时钟、信号量、voucher、线程注册及内存接口。只读挂载中的文件支持只读 `MAP_SHARED`，包括 CoreEmoji 的位图资源。尚不支持写回共享映射。同进程 Mach 消息支持向量、辅助数据、一次性回复权、阻塞接收和内联端口描述符，可传递接收权和普通发送权。已覆盖无发送者、端口销毁、死亡名称、队列恢复可写和未用发送一次权的通知。应用间消息外部缓冲区、跨进程转移和完整 XPC 服务仍待实现。
 
 UWP 启动客体时，使用当前窗口的逻辑尺寸和像素比例提供主屏信息。命令行可用 `--display 390x844@3` 指定宽、高及缩放比例，省略 `@比例` 时为 1，不传 `--display` 时无屏幕。测试程序 `build/display` 通过 iOS 27.3 的 BackBoardServices 客户端发起 XPC 查询。启用屏幕后，QuartzCore 还能查询渲染服务管理的显示器列表。目前没有接入合成器，列表为空。`build/cas` 验证接收缓冲区过小时可以重试，每份列表有独立的客体内存，释放后不能再读取。尚无图层合成或触摸输入。
+
+同一程序带 `views` 参数时，用 `UIView` 创建父视图和圆角子视图，完成布局后通过 `CALayer renderInContext:` 离屏绘制图层树。测试检查子视图的覆盖范围、圆角和背景，保存为 `build/views.png`。
 
 可单独跟踪 UIKit 的启动过程。请安装测试构建生成的 IPA，以便 Foundation 能从应用包的 `Info.plist` 读取实际标识。开发探针已能进入原版 `UIApplicationMain` 并查询屏幕，尚未执行 `UIApplicationDelegate` 的启动回调或显示窗口。它不计入自动回归的通过项目。
 

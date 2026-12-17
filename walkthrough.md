@@ -235,3 +235,7 @@ UIKit 创建 IOHID 队列端口时已正确设置容量，queuePort 断言消失
 复用 ioswine 的显示列表协议并核对 iOS 27.3 QuartzCore 的消息 40232。没有挂接合成器时只提供空列表。将服务回复的外部缓冲区保留在队列中，成功接收时才映射到客体，覆盖短缓冲重试、不同映射互不影响及释放后读故障。只读挂载支持不可提权写入的 MAP_SHARED，使 CoreEmoji 位图能够加载。加入原版 CoreFoundation 主运行循环的一次性定时器验证。
 
 完整构建通过 17 项运行时、9 项 IPA、22 项缓存、11 项本地固件和 18 项 AppContainer 检查。Windows ARM64 仅验证交叉编译与 PE。UIKit 探针查询一次渲染服务，随后主线程等待事件，尚无窗口。
+
+## 2026-12-17 19:24:18 UTC+08:00
+
+加入原版 UIKit 离屏图形和 UIView 视图树回归。第一个模式通过 UIColor、UIRectFill 和 UIBezierPath 绘制重叠图案，第二个模式创建父子视图并对圆角子图层执行布局与 renderInContext。原版 UIImagePNGRepresentation 负责 PNG 编码，Windows 端用 Pillow 解码检查内部和外部像素、曲线覆盖面积，并直接保存客体输出。两个测试在独立的应用数据目录中通过。单独运行视图程序未给 HOME 时出现未映射读取，继续追踪原因。

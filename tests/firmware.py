@@ -1,4 +1,5 @@
 """Optional integration tests. Supply a locally extracted Apple system directory."""
+import io
 import math
 import plistlib
 import struct
@@ -8,10 +9,57 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from PIL import Image
+
 from ipa import BUILD, ROOT, package
 
 
 class Firmware(unittest.TestCase):
+    def offscreen(self, *args):
+        with tempfile.TemporaryDirectory() as home:
+            p = subprocess.run([BUILD / "iuwp.exe", "--sysroot", SYSROOT, "--timeout-ms", "60000",
+                                "--home", home, "--display", "390x844@3", BUILD / "offscreen", *args],
+                               capture_output=True, timeout=70)
+        self.assertEqual((p.returncode, p.stderr), (0, b""))
+        with Image.open(io.BytesIO(p.stdout), formats=["PNG"]) as image:
+            self.assertEqual(image.size, (64, 64))
+            return image.convert("RGBA"), p.stdout
+
+    def test_uikit_views(self):
+        actual, png = self.offscreen("views")
+        red_area = 0
+        for y in range(actual.height):
+            for x in range(actual.width):
+                r, g, b, a = actual.getpixel((x, y))
+                self.assertEqual((g, a, r + b), (0, 255, 255))
+                dx = max(0, abs(x + .5 - 24) - 10)
+                dy = max(0, abs(y + .5 - 24) - 10)
+                distance = math.hypot(dx, dy)
+                if distance < 5 or distance > 7:
+                    self.assertEqual(r, 255 if distance < 5 else 0, (x, y))
+                red_area += r / 255
+        self.assertAlmostEqual(red_area, 32 ** 2 - (4 - math.pi) * 6 ** 2, delta=6)
+        (BUILD / "views.png").write_bytes(png)
+
+    def test_uikit_offscreen(self):
+        actual, png = self.offscreen()
+        green_area = 0
+        for y in range(actual.height):
+            for x in range(actual.width):
+                r, g, b, a = actual.getpixel((x, y))
+                self.assertEqual(a, 255)
+                distance = math.hypot(x + .5 - 38, y + .5 - 38)
+                if distance < 21:
+                    self.assertEqual((r, g, b), (0, 255, 0))
+                elif distance > 23:
+                    rect = 8 <= x < 40 and 8 <= y < 40
+                    self.assertEqual((r, g, b), (255, 0, 0) if rect else (0, 0, 255))
+                green_area += g / 255
+        # UIBezierPath flattens the oval to segments before rasterizing it.
+        ideal = math.pi * 22 ** 2
+        self.assertAlmostEqual(green_area, ideal, delta=ideal * .01)
+        (BUILD / "uikit.png").write_bytes(png)
+
     def test_render_displays(self):
         runner = [BUILD / "iuwp.exe", "--sysroot", SYSROOT]
         p = subprocess.run([*runner, BUILD / "cas"], capture_output=True, timeout=20)
