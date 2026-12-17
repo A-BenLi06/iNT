@@ -447,6 +447,7 @@ public:
     uint64_t synchronization() const { return ports.kernel.synchronization; }
     uint64_t restartPC(uint64_t pc) const { return ports.kernel.restartPC(pc); }
     bool workPending() { return work.pending(*this); }
+    auto nextTimer() const { return work.nextTimer(); }
     bool workerReturned() { return work.takeReturn(); }
     void switchThread(size_t index) {
         threads[current].port = ports.currentThread();

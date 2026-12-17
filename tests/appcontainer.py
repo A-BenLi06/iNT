@@ -182,6 +182,7 @@ def main():
              "services": (0, b"", b""),
              "workqueue": (0, b"", b""),
              "machevent": (0, b"", b""),
+             "timer": (0, b"", b""),
              "ulock": (0, b"", b"")}
     with profile() as (sid, name), staging() as tmp:
         folder = Path(tmp)

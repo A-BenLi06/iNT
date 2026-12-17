@@ -42,8 +42,9 @@ if __name__ == "__main__":
     link = [*linker(), "-arch", "arm64", "-platform_version", "ios", "17.0", "17.0", "-fixup_chains"]
     subprocess.run([*link, "-o", "build/system", "-e", "_main", "build/system.o",
                     "tests/system/libSystem.tbd", "tests/system/objc.tbd"], cwd=ROOT, check=True)
-    subprocess.run([*link, "-o", "build/dispatch", "-e", "_main", "build/dispatch.o",
-                    "tests/system/dispatch.tbd"], cwd=ROOT, check=True)
+    for sample in ("dispatch", "after"):
+        subprocess.run([*link, "-o", f"build/{sample}", "-e", "_main", f"build/{sample}.o",
+                        "tests/system/dispatch.tbd"], cwd=ROOT, check=True)
     subprocess.run([*link, "-o", "build/graphics", "-e", "_main", "build/graphics.o",
                     "tests/system/libSystem.tbd", "tests/system/CoreGraphics.tbd"], cwd=ROOT, check=True)
     subprocess.run([*link, "-o", "build/display", "-e", "_main", "build/display.o",

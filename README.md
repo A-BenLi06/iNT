@@ -79,6 +79,7 @@ $dir = 'System/Library/Caches/com.apple.dyld'
 ./build/iuwp.exe --sysroot .cache/sysroot ./build/system 你好
 ./build/iuwp.exe --sysroot .cache/sysroot ./build/foundation 'Straße 你好'
 ./build/iuwp.exe --sysroot .cache/sysroot ./build/dispatch
+./build/iuwp.exe --sysroot .cache/sysroot ./build/after
 ```
 
 预期输出 `IUWPProbe 42 - 你好`。程序通过动态绑定调用 Apple 的内存分配、主线程查询、格式化和输出函数。它注册 Objective-C 根类和方法，通过 objc_msgSend 验证回调、类初始化和返回值。测试用的 TBD 只有符号声明。指定 `-Sysroot` 还会安装计数器 IPA 并连续运行两次，验证同一个数据目录中的计数递增。已有构建时可单独运行 `.venv/Scripts/python tests/firmware.py .cache/sysroot`。排查问题时加 `--trace` 可在标准错误流查看 x64 宿主的客体系统调用、寄存器和中止原因，日志可能含应用数据。
@@ -86,6 +87,8 @@ $dir = 'System/Library/Caches/com.apple.dyld'
 第二个程序用 Objective-C 的自动释放池和 Foundation 的 NSString 转换大小写，预期输出 `STRASSE 你好`。x64 后端用 Unicorn 虚拟 TLB 把离散的共享缓存页映射到连续分配的内存，按客体虚拟页检查访问权限。
 
 第三个程序通过 libdispatch 的全局队列提交两次异步回调，用信号量检查结果，并核对工作线程与主线程的身份、端口和线程局部存储。预期输出 `dispatch ok`。x64 宿主在同一颗虚拟 CPU 上轮转主线程和最多 32 个工作线程。已支持工作线程复用、用户事件、部分 Mach 端口与工作循环事件，以及进程内 ulock 的比较等待、唤醒和超时。普通 pthread 创建、跨进程同步和其他事件过滤器仍待实现。
+
+第四个程序用 `dispatch_after_f` 安排半秒后的回调。主线程通过 ulock 等待，工作线程确认到达截止时间后唤醒主线程，预期输出 `after ok`。工作队列定时器可使用相对间隔、日历时间和 Mach 时钟。当前实现没有模拟设备休眠或节能合并策略。
 
 指定 `-Sysroot` 还会运行 `tests/system/graphics.c`，调用原版 CoreGraphics 绘制 128 × 128 的离屏位图。测试读取 BGRA 像素，检查圆内外颜色、边缘混合和面积，并将原始像素加上 BMP 文件头保存到 `build/coregraphics.bmp`。这个程序不创建屏幕窗口。
 

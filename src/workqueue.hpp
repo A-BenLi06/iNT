@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Workqueue upcalls and EVFILT_USER adapted from iDroid kernel/threads.cpp
+// Workqueue upcalls, user events and timers adapted from iDroid kernel/threads.cpp
 // and kernel/kevent.cpp for a cooperatively scheduled Darwin process.
 #pragma once
 #include "ports.hpp"
 #include "files.hpp"
+#include "kernel/commpage.h"
 #include <list>
 #include <optional>
 #include <utility>
@@ -42,10 +43,14 @@ private:
         uint32_t version, flags;
         uint64_t serialOffset, labelOffset;
     } config{};
+    using Clock = std::chrono::steady_clock;
+    using Time = Clock::time_point;
     struct Note {
         Event event;
         bool enabled, active, deleting;
         uint64_t loop;
+        Time deadline = Time::max();
+        Clock::duration interval{};
     };
     struct Worker { uint32_t priority, eventClass; uint64_t loop; };
     std::map<size_t, Worker> running;
@@ -66,6 +71,55 @@ private:
         return q ? q : manager;
     }
 
+    // XNU takes a single wall-clock sample for absolute calendar timers.
+    // After registration, deadlines and all other waits use the same clock.
+    static uint32_t armTimer(Note& n) {
+        using namespace std::chrono;
+        using namespace idroid::commpage;
+        using namespace idroid::darwin;
+        auto& e = n.event;
+        constexpr uint32_t absolute = 8, leeway = 16, machTime = 256;
+        uint64_t unit;
+        switch (e.fflags & (7 | machTime)) {
+        case 0: unit = 1000000; break;
+        case 1: unit = 1000000000; break;
+        case 2: unit = 1000; break;
+        case 4: unit = 1; break;
+        case machTime: unit = 0; break;
+        default: return EINVAL_;
+        }
+        if ((e.fflags & leeway) && unit && e.ext[1] > UINT64_MAX / unit) return ERANGE_;
+        auto now = Clock::now();
+        auto input = uint64_t(e.data);
+        if (e.fflags & absolute) e.flags |= oneshot;
+        else if (e.data < 0) input = 0;
+        e.flags |= clear;
+        uint64_t delay;
+        auto room = uint64_t(duration_cast<nanoseconds>(Time::max() - now).count());
+        if (unit) {
+            if (input > UINT64_MAX / unit) return ERANGE_;
+            delay = input * unit;
+            if (e.fflags & absolute) {
+                auto wall = uint64_t(duration_cast<nanoseconds>(system_clock::now().time_since_epoch()).count());
+                delay -= std::min(wall, delay);
+            }
+        } else {
+            if (e.fflags & absolute) {
+                auto ticks = uint64_t(duration_cast<Ticks>(now.time_since_epoch()).count());
+                input -= std::min(ticks, input);
+            }
+            // Divide first to avoid overflowing on long Mach deadlines.
+            if (input / kTimebaseDenom > room / kTimebaseNumer) return ERANGE_;
+            delay = input / kTimebaseDenom * kTimebaseNumer +
+                    (input % kTimebaseDenom * kTimebaseNumer + kTimebaseDenom - 1) / kTimebaseDenom;
+        }
+        if (delay > room) return ERANGE_;
+        auto interval = ceil<Clock::duration>(nanoseconds(delay));
+        n.deadline = now + interval;
+        if (!(e.fflags & absolute)) n.interval = interval;
+        return 0;
+    }
+
     template<class P>
     static uint32_t inspectQueue(P& p, const Event& e, bool& owned) {
         if (!e.ext[1]) return 0;
@@ -79,7 +133,7 @@ private:
     template<class P>
     uint32_t change(P& p, uint64_t loop, Event e) {
         using namespace idroid::darwin;
-        if (e.filter != -10 && e.filter != -8 && e.filter != -17) return ENOTSUP_;
+        if (e.filter != -10 && e.filter != -8 && e.filter != -17 && e.filter != -7) return ENOTSUP_;
         auto it = std::find_if(notes.begin(), notes.end(), [&](const Note& n) {
             return n.loop == loop && n.event.filter == e.filter && n.event.ident == e.ident
                 && !((n.event.flags ^ e.flags) & specific)
@@ -112,6 +166,19 @@ private:
             notes.erase(it);
             return 0;
         }
+        if (e.filter == -7 && (e.flags & add)) { // EVFILT_TIMER
+            if (it == notes.end() && notes.size() >= 4096) return ENOMEM_;
+            if (e.flags & vanished) return EINVAL_;
+            if (it != notes.end() && ((it->event.fflags ^ e.fflags) & 8)) return EINVAL_;
+            bool enabled = !(e.flags & disable) && (it == notes.end() || it->enabled || (e.flags & enable));
+            e.flags &= ~(enable | disable | receipt);
+            if (!qos(e.qos)) e.qos = manager;
+            Note timer{e, enabled, false, false, loop};
+            if (auto status = armTimer(timer)) return status;
+            if (it == notes.end()) notes.push_back(timer);
+            else *it = timer;
+            return 0;
+        }
         bool activate = e.filter == -10 && (e.fflags & trigger);
         if (it == notes.end()) {
             if (!(e.flags & add)) return ENOENT_;
@@ -128,7 +195,7 @@ private:
         auto& n = *it;
         if (e.flags & disable) n.enabled = false;
         else if (e.flags & enable) n.enabled = true;
-        if (n.deleting) return 0;
+        if (n.deleting || e.filter == -7) return 0;
         if (e.filter == -8) {
             if (e.flags & add) {
                 n.event.fflags = e.fflags;
@@ -180,25 +247,35 @@ private:
             bool owned = false;
             return !inspectQueue(p, n.event, owned) && !owned;
         }
-        return n.enabled && (n.active || n.deleting ||
+        return n.enabled && (n.active || n.deleting || (n.event.filter == -7 && n.deadline <= Clock::now()) ||
                (n.event.filter == -8 && (p.ports.messageSize(n.event.ident) ||
                ((n.event.flags & vanished) && !p.ports.canReceive(n.event.ident)))));
     }
     struct Bucket { uint32_t priority; uint64_t loop; };
+    bool available(const Note& n) const {
+        return std::none_of(running.begin(), running.end(), [&](auto& w) {
+            return w.second.loop == n.loop && (n.loop || w.second.eventClass == eventClass(n.event.qos));
+        });
+    }
     template<class P>
     Bucket readyClass(P& p) const {
         Bucket best{};
         for (auto& n : notes) {
             if (!active(n, p)) continue;
             auto c = eventClass(n.event.qos);
-            if (c > best.priority && std::none_of(running.begin(), running.end(),
-                [&](auto& w) { return w.second.loop == n.loop &&
-                    (n.loop || w.second.eventClass == c); })) best = {c, n.loop};
+            if (c > best.priority && available(n)) best = {c, n.loop};
         }
         return best;
     }
 
 public:
+    Time nextTimer() const {
+        auto next = Time::max();
+        if (opened) for (auto& n : notes)
+            if (n.enabled && n.event.filter == -7 && n.deadline < next && available(n))
+                next = n.deadline;
+        return next;
+    }
     static bool shouldReceive(const Event& e) {
         return e.filter == -8 && !(e.flags & (remove | vanished));
     }
@@ -236,6 +313,19 @@ private:
             if (e.filter == -17) {
                 n.active = false;
                 continue;
+            }
+            if (e.filter == -7 && !n.deleting) {
+                e.fflags = 0;
+                e.ext[0] = 0;
+                e.data = 1;
+                if (n.interval.count()) {
+                    // Advance from the last deadline to avoid cumulative drift.
+                    auto now = Clock::now();
+                    auto late = now - n.deadline;
+                    e.data += late / n.interval;
+                    auto delay = n.interval - late % n.interval;
+                    n.deadline = delay > Time::max() - now ? Time::max() : now + delay;
+                } else n.deadline = Time::max();
             }
             // EV_VANISHED on registration requests a future notification.
             // It must never be echoed with an ordinary message.

@@ -144,25 +144,32 @@ class Engine final : public Memory {
             });
         };
         auto next = collect();
-        if (reason != Switch::rotate && !idle.empty() && process.workPending()) {
-            current = idle.front();
-            idle.pop_front();
-            check(uc_context_restore(uc, initial.cpu.get()));
-            process.switchThread(current);
-            auto call = process.startWorker();
-            for (size_t i = 0; i < call.args.size(); ++i) set(UC_ARM64_REG_X0 + int(i), call.args[i]);
-            set(UC_ARM64_REG_SP, call.sp);
-            if (trace) std::fprintf(stderr, "worker=%zu flags=%llx events=%llu\n", current,
-                (unsigned long long)call.args[4], (unsigned long long)call.args[5]);
-            quantumLeft = 65536;
-            return call.pc;
-        }
-        while (ready.empty()) {
+        for (;;) {
+            auto timer = idle.empty() ? Clock::time_point::max() : process.nextTimer();
+            next = std::min(next, timer);
+            if (!idle.empty() && (reason != Switch::rotate || timer <= Clock::now()) && process.workPending())
+                break;
+            if (!ready.empty()) return resume(next);
             if (next == Clock::time_point::max()) throw std::runtime_error("no runnable guest threads");
             if (next >= deadline) throw std::runtime_error("guest wait exceeds execution budget");
             std::this_thread::sleep_until(next);
             next = collect();
         }
+        current = idle.front();
+        idle.pop_front();
+        check(uc_context_restore(uc, initial.cpu.get()));
+        process.switchThread(current);
+        auto call = process.startWorker();
+        for (size_t i = 0; i < call.args.size(); ++i) set(UC_ARM64_REG_X0 + int(i), call.args[i]);
+        set(UC_ARM64_REG_SP, call.sp);
+        if (trace) std::fprintf(stderr, "worker=%zu flags=%llx events=%llu\n", current,
+            (unsigned long long)call.args[4], (unsigned long long)call.args[5]);
+        quantumLeft = 65536;
+        return call.pc;
+    }
+
+    uint64_t resume(std::chrono::steady_clock::time_point next) {
+        using Clock = std::chrono::steady_clock;
         current = ready.front();
         ready.pop_front();
         auto& saved = contexts[current];
@@ -276,6 +283,8 @@ class Engine final : public Memory {
         else if (process.workerReturned()) action = Switch::park;
         else if (!idle.empty() && process.workPending()) action = Switch::start;
         else if (process.wakePending()) action = Switch::rotate;
+        else if (!quantumLeft && !idle.empty() && process.nextTimer() != std::chrono::steady_clock::time_point::max())
+            quantumLeft = 65536;
         if (process.exited || action != Switch::none) check(uc_emu_stop(uc));
     }
     static void onInterrupt(uc_engine* uc, uint32_t code, void* data) noexcept {

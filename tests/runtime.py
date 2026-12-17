@@ -56,7 +56,7 @@ class Runtime(unittest.TestCase):
                 self.assertEqual((p.returncode, p.stdout, p.stderr), (0, b"", b""))
 
     def test_workqueue(self):
-        for name in ("workqueue", "machevent", "ulock"):
+        for name in ("workqueue", "machevent", "ulock", "timer"):
             with self.subTest(name=name):
                 p = run(name)
                 self.assertEqual((p.returncode, p.stdout, p.stderr), (0, b"", b""))

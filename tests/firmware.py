@@ -51,6 +51,11 @@ class Firmware(unittest.TestCase):
                            capture_output=True, timeout=20)
         self.assertEqual((p.returncode, p.stdout, p.stderr), (0, b"dispatch ok\n", b""))
 
+    def test_dispatch_after(self):
+        p = subprocess.run([BUILD / "iuwp.exe", "--sysroot", SYSROOT, BUILD / "after"],
+                           capture_output=True, timeout=20)
+        self.assertEqual((p.returncode, p.stdout, p.stderr), (0, b"after ok\n", b""))
+
     def test_foundation(self):
         p = subprocess.run([BUILD / "iuwp.exe", "--sysroot", SYSROOT, BUILD / "foundation", "Straße 你好"],
                            capture_output=True, timeout=20)

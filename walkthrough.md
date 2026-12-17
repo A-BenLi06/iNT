@@ -191,3 +191,9 @@ Windows 实测 iPhone14,7 的 iOS 27.3（24C69）镜像，提取 dyld 及 87 个
 按 XNU 与 iDroid 的端口生命周期处理同进程 Mach 内联端口描述符。发送前集中校验权限、描述符数量和接收权循环，消息交付或丢弃时才释放在途引用。加入端口销毁、无发送者、死亡名称、队列可写与未使用发送一次权的通知，区分 EV_VANISHED 注册和实际事件。阻塞接收仅挂起发起线程，超时、消息入队和端口销毁可以唤醒它，组合收发的发送阶段只执行一次。
 
 将可复现的 Objective-C UIKit 探针接入构建。iOS 27.3 的偏好服务能够继续运行，CoreGraphics 像素回归恢复。UIApplicationMain 下一处中断为 libdispatch 注册 EVFILT_TIMER，未进入应用代理。完整测试通过，含 15 项运行时、8 项 IPA、22 项缓存与目录、6 项固件和 13 项 AppContainer 测试。Windows ARM64 完成交叉编译与 PE 检查，未执行真机测试。
+
+## 2026-12-17 18:53:49 UTC+08:00
+
+从 iDroid 的 kevent 定时器移植时间单位与期限处理，对照 XNU 补上绝对时间的单次投递、禁用重设和过期间隔计数。把最近的定时器与 Mach 接收和 ulock 的超时放进同一个调度循环，无可运行线程时仍能到期启动工作线程。
+
+实测 iOS 27.3 原版 libdispatch 调用 dispatch_after_f 设置 500 毫秒期限，主线程进入 ulock_wait2，定时器回调由工作线程执行并唤醒主线程，输出 after ok。完整回归通过，含 7 项真实固件测试及 14 项 AppContainer 测试。UIKit 越过定时器注册后需要独立的 libobjc-trampolines.dylib。
