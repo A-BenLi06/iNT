@@ -784,3 +784,8 @@ PowerShell 7 运行 tests/taplamp.py，六个原版探针均成功生成 IPA。W
 Windows 10 x64、iOS 27.3 上，四项选图和两项文档回归通过。原版 PhotoPickerProbe 重开后回调对象及次数正确，PhotosUI 关闭后取回 69 个原始字节，旧接口取回 1×1 的 JPEG 和 PNG。取消及文件头不符不会写入应用。独立桌面的 tests/window_picker.py 两项通过，正式宿主保留前台条件，后台点选返回取消。独立程序调用同一个 DocumentDialog 和 stageDocument，实际选择中文文件名、核对副本并再次取消。尚未在用户可见的前台窗口完成整条链路验证。
 
 PowerShell 7 下 ./build.ps1 -Test -Arm64 -Library 成功。常规 Python 测试组 33、19、31、10、6、28 项通过，包含补跑带本地系统目录的 19 项网络测试。系统剪贴板因私有窗口站不可用跳过（183）。重新生成 33 项离线包并核对 CRC。Aidoku v0.9-4 首帧 RGB 与前次一致，窗口生命周期和输入两项通过，WSM 重建的两项 Rust 检查与 13 项双后端对照通过。ARM64 仅交叉构建和文件检查。
+
+## 2026-12-18 07:55:01 UTC+08:00
+
+- 直接沿用 ioswine 的 DialogProbe、ModalProbe（6abc931e），校验 main.m、Info.plist 哈希，沿用 TapLamp 共享声明与导入桩。保留应用原有的动作、颜色和转场计时，避免专门为运行库重写探针。
+- Windows x64 上已构建八个 IPA。用本机 iOS 27.3 用户态实测，原版弹窗缺少底色，模态页会跳到终点。将两者作为后续渲染修复的基线。

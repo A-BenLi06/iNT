@@ -30,6 +30,14 @@ UPSTREAM = {
         "CoreFoundation.tbd": "36b58138e28e99b140825409aa5a4bfdb1a2a03f33c1ae0df6c40ed9c178c53e",
         "libSystem.tbd": "7e453e22668953703ec656e4c34a0a0073ea5bf3c5d398670c3a4402f91fb964",
     },
+    "DialogProbe": {
+        "main.m": "779ad4117f2d9abb5d1fc9b56bdcf4719f31204bbdd386b2c447519f64d23dea",
+        "Info.plist": "de2482bdecbc6417b9dd56889c8258843a24bc7444ca3c95809e2a6f62effcbd",
+    },
+    "ModalProbe": {
+        "main.m": "5faad55fef70b87c5a1cbef6bfc6434c7fc3de586ee7021876c87d351ae62d4b",
+        "Info.plist": "cabd3081e1c18cbb902fe14020663bf3cbdfe8d2be0d5db84050968e971b944b",
+    },
     "ControlProbe": {
         "main.m": "cf682c37f537ac6524419238d4a8199d99b30deba53323eb1e9b2aa917e76c48",
         "Info.plist": "13a53fe0742dedf8d77062959e8db2cd09dc9a9ea1ecd94d1786956981c30e02",
@@ -104,7 +112,7 @@ def build_app(source):
         obj = Path(tmp) / f"{name}.o"
         exe = Path(tmp) / name
         subprocess.run([ZIG, "clang", "-target", "arm64-apple-ios17.0", "-ffreestanding", "-nostdlib",
-                        "-fno-stack-protector", "-fblocks", "-O2", "-fobjc-arc", "-c",
+                        "-fno-stack-protector", "-fblocks", "-O2", "-fobjc-arc", "-I", shared, "-c",
                         "main.m", "-o", obj], cwd=source, check=True)
         subprocess.run([*linker(), "-arch", "arm64", "-platform_version", "ios", "17.0", "17.0",
                         "-fixup_chains", "-e", "_main", "-o", exe, obj, uikit, *frameworks, objc,
