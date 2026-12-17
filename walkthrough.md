@@ -422,3 +422,7 @@ Windows 10 x64 实测从 build/EditProbe.lnk 启动，Windows 拼音输入“你
 ## 2026-12-18 00:35:50 UTC+08:00
 
 按 XNU guarded_open_np 的参数和 flags 验证客体文件凭证，拒绝错误凭证写入、关闭与清除 close-on-exec。参考 iDroid 与 ioswine 的 fcntl 实现 POSIX 和 OFD 文件区间锁，用同一 Windows 会话内按文件 ID 共享的区间表保留普通 I/O 语义，支持超时、冲突查询、进程退出清理，每文件最多 512 条区间。为 SQLite 分配可回收内存，逐对象记录状态，在主动清空时抹除仍映射的页。Windows x64 跨进程锁测试和 Mach-O 目录、凭证、VM 回归通过。原版 ioswine SQLite 探针已通过 10 ms 锁等待、建表和切换 WAL，开始事务尚缺可写共享映射。
+
+## 2026-12-18 00:40:11 UTC+08:00
+
+复用 Unicorn uc_mem_map_ptr 将 Windows 文件视图直接映射到客体 /Data，按 Windows 分配粒度向下对齐，再取需要的完整 16 KiB 页。用页级共享所有权保持文件关闭、局部解除后的剩余视图，限制不可执行、只读不可提权及文件尾界限。引入 ioswine 原版 SQLite 和链接声明，核对源文件哈希。Windows x64 上多视图写入、pread、关闭后可见性、解除和落盘均通过，iOS 27.3 两个 SQLite 连接验证 WAL 争用、回滚和提交，Python 重开核对记录和 quick_check 成功。原版 Aidoku v0.9-4 创建两个 Core Data 文件，分别 18 和 15 张表，均通过 quick_check。WSM 重建后 2 个 Rust 测试与 11 个直接执行程序对照通过，仍仅 Unicorn 使用共享文件视图。

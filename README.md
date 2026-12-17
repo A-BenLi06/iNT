@@ -223,7 +223,7 @@ $dir = 'System/Library/Caches/com.apple.dyld'
 
 `tests/system/offscreen.m` 通过原版 UIKit 的 `UIColor`、`UIRectFill` 和 `UIBezierPath` 绘制矩形和圆形。客体抓取 `UIImage` 并调用 `UIImagePNGRepresentation` 编码。固件测试用 Pillow 独立解码并检查颜色、几何和覆盖面积，将客体的 PNG 原样保存到 `build/uikit.png`。这条路径无需启动应用场景。
 
-Windows 宿主预先分配应用的 HOME，客体以 `/Data` 访问。没有启动 Apple 的 launchd、MobileContainerManager 或其他系统守护进程。已支持部分 Mach 时钟、信号量、voucher、线程注册及内存接口。只读挂载中的文件支持只读 `MAP_SHARED`，包括 CoreEmoji 的位图资源。尚不支持写回共享映射。同进程 Mach 消息支持向量、辅助数据、一次性回复权、阻塞接收和内联端口描述符，可传递接收权和普通发送权。已覆盖无发送者、端口销毁、死亡名称、队列恢复可写和未用发送一次权的通知。应用间消息外部缓冲区、跨进程转移和完整 XPC 服务仍待实现。
+Windows 宿主预先分配应用的 HOME，客体以 `/Data` 访问。没有启动 Apple 的 launchd、MobileContainerManager 或其他系统守护进程。已支持部分 Mach 时钟、信号量、voucher、线程注册及内存接口。只读挂载中的文件支持只读 `MAP_SHARED`，包括 CoreEmoji 的位图资源。翻译后端支持[应用数据的共享读写](#应用数据与数据库)。同进程 Mach 消息支持向量、辅助数据、一次性回复权、阻塞接收和内联端口描述符，可传递接收权和普通发送权。已覆盖无发送者、端口销毁、死亡名称、队列恢复可写和未用发送一次权的通知。应用间消息外部缓冲区、跨进程转移和完整 XPC 服务仍待实现。
 
 `--window` 默认提供 390 × 844 逻辑点的屏幕，按系统 DPI 设置像素比例。可用 `--display 390x844@3` 指定宽、高及缩放比例，省略 `@比例` 时为 1，两个参数都未提供时无屏幕。测试程序 `build/display` 通过 iOS 27.3 的 BackBoardServices 客户端发起 XPC 查询。启用屏幕后，QuartzCore 的 CASGetDisplays 和 FrontBoard 场景返回同一主屏标识，供 UIKit 创建显示链接。尚未实现完整合成器或硬件垂直同步。`build/cas` 验证主屏标识、接收缓冲区过小时的重试，以及每份列表独立的内存和释放行为。
 
@@ -299,7 +299,7 @@ BackBoard 的 HID 服务使用独立的连接，能接受事件投递管理器�
 
 客体通过 `/App/` 只读访问包内文件，通过 `/Data/` 或相对路径访问按包标识区分的可写目录。支持基本的 open、read、write、lseek、close、pread、stat64、lstat64 和 fstat64。getdirentries64 分批返回 Darwin 格式的目录项，支持 UTF-8 名称、目录定位和结束标志。文件标识、大小和时间取自 Windows，access 和 faccessat 按客体所属用户、挂载方式和文件权限检查访问。当前导入工具直接启动相应架构的桌面宿主，仅用于可信开发包，不提供系统级安全隔离。
 
-客体可用 MAP_PRIVATE 读取按页对齐的文件区间，以 MAP_FIXED 替换自己预留的动态映射。普通文件内容在映射时复制，只有最后一页允许不足一页，写入私有页不改原文件。翻译后端允许从只读应用包和系统目录映射可执行代码。暂不支持共享写回和原生后端动态加载代码。
+客体可用 MAP_PRIVATE 读取按页对齐的文件区间，以 MAP_FIXED 替换自己预留的动态映射。普通文件内容在映射时复制，只有最后一页允许不足一页，写入私有页不改原文件。翻译后端允许从只读应用包和系统目录映射可执行代码。原生后端尚不支持动态加载代码。
 
 同一任务的 `mach_vm_remap` 和 `mach_vm_remap_new` 支持复制可读页面、保留源页权限限制和按字节偏移返回地址。可执行目标只能来自允许执行的源映射。未实现可写页面之间的共享别名。
 
@@ -308,6 +308,22 @@ BackBoard 的 HID 服务使用独立的连接，能接受事件投递管理器�
 `tools/ipa.py run --cache <主缓存路径> <包标识>` 启用缓存依赖解析。未指定 `--dyld` 时，内置链接器按绝对安装名和路径别名查找库，读取跨文件的导出表，按库地址去重并执行初始化器。指定 `--dyld` 时由客体加载器处理依赖。可用 `.venv/Scripts/python tests/cache.py` 在测试构建后复测合成缓存。
 
 只读私有资源可使用 `MAP_RESILIENT_MEDIA`，越过文件末尾的部分和无法读取的介质页按零填充。启用 dyld 共享缓存的翻译后端会在首次读取时按 16 KiB 页加载只读挂载中的这类资源。文件描述符关闭后映射仍然有效。映射总长有独立的 256 MiB 上限，包括尚未读取的页。解除映射时释放对应额度。这类映射不授予写入或执行权限。
+
+## 应用数据与数据库
+
+安装时和旧版本首次启动时，应用库会补齐 Documents、tmp，以及 Library 下的 Application Support、Caches、Preferences 和 SharedResources。两个应用使用各自的数据目录。客体的 `HOME` 与 `CFFIXED_USER_HOME` 为 `/Data`，`TMPDIR` 为 `/Data/tmp/`。这些变量由启动器保留。
+
+Foundation 可在数据目录中递归建目录、写入临时文件、刷盘并原子替换已有文件。目录操作按 Windows 句柄逐级定位，拒绝重解析点和多重硬链接文件。客体的 `statfs64` 使用所在卷的真实容量和可用空间，仅返回客体挂载名。
+
+Unicorn 后端直接映射 Windows 文件视图，用于 SQLite WAL 的共享索引。共享区间必须覆盖完整的 16 KiB 客体页并位于文件内。多个视图共享改动，关闭文件描述符不影响映射，数据页不能转成可执行页。文件区间锁在同一 Windows 登录会话内的 iUWP 宿主间协调，每个文件最多 512 段。其他程序不参与该锁协议，请在应用退出后再用外部程序检查数据库。
+
+在 `./build.ps1 -Test` 之后，可使用本机系统目录分别验证 dyld 的直接和嵌套依赖加载、三次独立启动的 Foundation 存档，以及 [ioswine 的 SQLite 测试](third_party/ioswine/SQLite/README.md)。最后一项用两个客体连接验证写锁竞争和提交，再用 Python 重开数据库核对记录及完整性。
+
+```powershell
+.venv/Scripts/python.exe tests/frameworks.py .cache/sysroot
+.venv/Scripts/python.exe tests/persistence.py .cache/sysroot
+.venv/Scripts/python.exe tests/sqlite.py .cache/sysroot
+```
 
 ## 项目目标与验收
 

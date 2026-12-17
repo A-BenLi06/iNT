@@ -106,6 +106,7 @@ try {
         if ($Sysroot) {
             Invoke-BuildTool .venv/Scripts/python.exe tests/frameworks.py $Sysroot
             Invoke-BuildTool .venv/Scripts/python.exe tests/persistence.py $Sysroot
+            Invoke-BuildTool .venv/Scripts/python.exe tests/sqlite.py $Sysroot
             Invoke-BuildTool .venv/Scripts/python.exe tests/firmware.py $Sysroot
         }
         if ($Arm64) {

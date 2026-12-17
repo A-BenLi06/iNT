@@ -364,6 +364,10 @@ public:
 
     bool hasThreadPointer() const override { return true; }
     bool canMapGuestCode() const override { return true; }
+    bool supportsSharedFiles() const override { return true; }
+    void mapShared(uint64_t base, uint64_t length, unsigned prot, void* view) override {
+        check(uc_mem_map_ptr(uc, base, length, prot, view));
+    }
     bool canPageIn() const override { return cache != nullptr; }
     void threadPointer(uint64_t value) override { set(UC_ARM64_REG_TPIDRRO_EL0, value); }
 

@@ -20,6 +20,16 @@ def run(image, *args):
 
 
 class Runtime(unittest.TestCase):
+    def test_shared_file_views(self):
+        with tempfile.TemporaryDirectory() as home:
+            p = subprocess.run([HOST, "--home", home, BUILD / "sharedfile"], capture_output=True, timeout=10)
+            self.assertEqual((p.returncode, p.stdout, p.stderr), (0, b"shared file ok\n", b""))
+            expected = bytearray(49152)
+            expected[16384:16388] = b"ABCD"
+            expected[32767:32769] = b"ZE"
+            expected[-1:] = b"F"
+            self.assertEqual((Path(home) / "shared.bin").read_bytes(), expected)
+
     def test_data_operations(self):
         for guest, expected in (("dataops", b"data operations ok\n"), ("guarded", b"guarded file ok\n")):
             with self.subTest(guest=guest), tempfile.TemporaryDirectory() as home:

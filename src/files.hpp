@@ -404,6 +404,36 @@ public:
         return files.contains(fd) && files.at(fd).readOnlyMount;
     }
 
+    // Views are shared by file identity in the Windows cache manager. Map
+    // from a host allocation boundary and expose just the guest subrange.
+    Result sharedView(uint64_t fd, uint64_t offset, uint64_t size, bool writable,
+                      std::shared_ptr<void>& out) const {
+        using namespace idroid::darwin;
+        const auto& file = files.at(fd);
+        if (!file.handle || (file.flags & O_DIRECTORY_)) return {ENXIO_, true};
+        if (writable && (!file.writable || file.readOnlyMount || (file.guardFlags & 16)))
+            return {EACCES_, true};
+        LARGE_INTEGER length{};
+        if (!GetFileSizeEx(file.handle, &length)) return failure();
+        // Don't extend a file on mmap or expose inaccessible host pages at EOF.
+        if (offset > uint64_t(length.QuadPart) || size > uint64_t(length.QuadPart) - offset)
+            return {EINVAL_, true};
+        SYSTEM_INFO system{};
+        GetSystemInfo(&system);
+        uint64_t skip = offset % system.dwAllocationGranularity;
+        auto aligned = offset - skip;
+        auto section = CreateFileMappingW(file.handle, nullptr, writable ? PAGE_READWRITE : PAGE_READONLY,
+                                          0, 0, nullptr);
+        if (!section) return failure();
+        auto view = MapViewOfFile(section, writable ? FILE_MAP_WRITE : FILE_MAP_READ,
+                                  DWORD(aligned >> 32), DWORD(aligned), size_t(skip + size));
+        auto status = view ? Result{0} : failure();
+        CloseHandle(section);
+        if (view) out = std::shared_ptr<void>(std::shared_ptr<void>(view, UnmapViewOfFile),
+                                             static_cast<uint8_t*>(view) + skip);
+        return status;
+    }
+
     // Keep the original file object after close(), rename or descriptor
     // reuse. A reopened handle has a cursor independent of guest reads.
     struct Media {

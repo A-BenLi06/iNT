@@ -31,6 +31,10 @@ public:
     virtual bool hasThreadPointer() const { return false; }
     virtual bool canMapGuestCode() const { return false; }
     virtual bool canPageIn() const { return false; }
+    virtual bool supportsSharedFiles() const { return false; }
+    virtual void mapShared(uint64_t, uint64_t, unsigned, void*) {
+        throw std::runtime_error("shared file mapping unavailable");
+    }
     virtual void threadPointer(uint64_t) { throw std::runtime_error("guest TLS unavailable"); }
     virtual ~Memory() = default;
 };
@@ -48,6 +52,7 @@ class Process {
         bool releasable, media = false;
         std::shared_ptr<Files::Media> source{};
         std::shared_ptr<uint32_t> purgeState{};
+        std::shared_ptr<void> view{};
     };
     Memory& memory;
     Workqueue work;
@@ -129,15 +134,17 @@ class Process {
     }
 
     void reserve(uint64_t base, uint64_t size, unsigned prot, Bytes data, bool releasable,
-                 unsigned maximum = 0, std::shared_ptr<Files::Media> media = {}) {
+                 unsigned maximum = 0, std::shared_ptr<Files::Media> media = {},
+                 std::shared_ptr<void> view = {}) {
         if (size > (media ? mediaAvailable() : privateAvailable()))
             throw std::runtime_error("process exceeds memory budget");
         auto next = pages.lower_bound(base);
         if (next != pages.end() && next->first < base + size)
             throw std::runtime_error("overlapping guest mapping");
-        if (!media) memory.map(base, size, prot, data);
+        if (view) memory.mapShared(base, size, prot, view.get());
+        else if (!media) memory.map(base, size, prot, data);
         for (auto p = base; p < base + size; p += kPage)
-            pages.emplace(p, Page{prot, maximum ? maximum : prot, releasable, bool(media), media});
+            pages.emplace(p, Page{prot, maximum ? maximum : prot, releasable, bool(media), media, {}, view});
         if (media) mediaPages += size / kPage;
     }
 
@@ -628,6 +635,10 @@ class Process {
             // VM_PROT_COPY requests a private mapping. Guest pages already
             // belong to this process, and the original backing file stays intact.
             constexpr uint64_t copy = 0x10;
+            if (a[4] & copy) {
+                for (auto it = pages.lower_bound(base); it != pages.end() && it->first < end; ++it)
+                    if (it->second.view) return krUnsupported;
+            }
             auto prot = a[4] & ~copy;
             if (prot > 7 || (prot & 6) == 6) return krProtection;
             return protectPages(base, end - base, unsigned(prot), a[3] != 0);
@@ -694,12 +705,10 @@ class Process {
             (file ? a[5] % kPage : a[5])) return {EINVAL_, true};
         if (file && !files.allowed(a[4], false)) return {EBADF_, true};
         if (file && files.device(a[4])) return {ENXIO_, true};
-        // Immutable guest resources can share their contents without a dirty
-        // page protocol. Never grant write access to the resulting pages.
-        if (shared) {
-            if (!file || !files.readOnlyMount(a[4])) return {ENOTSUP_, true};
-            if (a[2] & 2) return {EACCES_, true};
-        }
+        if (shared && !file) return {ENOTSUP_, true};
+        bool live = shared && !files.readOnlyMount(a[4]);
+        if (shared && (a[2] & 2) && !files.allowed(a[4], true)) return {EACCES_, true};
+        if (live && !memory.supportsSharedFiles()) return {ENOTSUP_, true};
         bool executable = a[2] & 4;
         if (executable && ((a[2] & 2) || !file || !files.readOnlyMount(a[4]) || !memory.canMapGuestCode()))
             return {EACCES_, true};
@@ -724,7 +733,11 @@ class Process {
         // the final page to be padded.
         std::vector<uint8_t> bytes;
         std::shared_ptr<Files::Media> media;
-        if (lazy) {
+        std::shared_ptr<void> view;
+        if (live) {
+            auto mapped = files.sharedView(a[4], a[5], size, a[2] & 2, view);
+            if (mapped.error) return mapped;
+        } else if (lazy) {
             auto opened = files.openMedia(a[4], base, a[5], size, media);
             if (opened.error) return opened;
         } else if (file) {
@@ -747,8 +760,8 @@ class Process {
         }
         if (replaced && machChange({idroid::ipc::kTaskName, base, size}, true) != krSuccess)
             return {EACCES_, true};
-        reserve(base, size, unsigned(a[2]), bytes, true, executable ? 5 : (shared || resilient) ? 1 : 3,
-                std::move(media));
+        auto maximum = executable ? 5 : ((shared && !(a[2] & 2)) || resilient) ? 1 : 3;
+        reserve(base, size, unsigned(a[2]), bytes, true, maximum, std::move(media), std::move(view));
         return {base};
     }
 
