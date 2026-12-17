@@ -15,6 +15,7 @@ using Args = std::array<uint64_t, 8>;
 class Ports {
     struct Port {
         uint32_t sends = 0;
+        uint32_t sequence = 0;
         uint32_t limit = 5;
         uint64_t context = 0;
         bool guarded = false;
@@ -30,6 +31,7 @@ class Ports {
     uint32_t threadName = 0, restrictedName = 0;
     uint32_t next = KernelMessages::taskVoucher + 0x100;
     size_t queued = 0;
+    uint64_t nextActivity = 1;
     enum : uint32_t {
         success = 0, invalidAddress = 1, invalidArgument = 4, shortage = 6,
         invalidName = 15, invalidRight = 17, unsupported = 46,
@@ -130,23 +132,33 @@ class Ports {
         auto& q = it->second.queue;
         if (q.empty()) return MACH_RCV_TIMED_OUT;
         auto& bytes = q.front();
-        constexpr uint32_t trailer[] = {0, 8};
+        auto trailerBytes = trailerSize(uint32_t(m.options));
         auto size = uint32_t(bytes.size());
-        bool small = size + sizeof trailer > m.rcv_size;
+        bool small = size + trailerBytes > m.rcv_size;
         if (small && (m.options & 4)) { // MACH_RCV_LARGE keeps the message queued
             if (m.rcv_size >= 8 && !guest.copyOut(m.buf + 4, &size, sizeof size))
                 return MACH_RCV_INVALID_DATA;
             return MACH_RCV_TOO_LARGE;
         }
         if (!small) {
-            if (!guest.accessible(m.buf, size + sizeof trailer, 2)) return MACH_RCV_INVALID_DATA;
+            if (!guest.accessible(m.buf, size + trailerBytes, 2)) return MACH_RCV_INVALID_DATA;
+            // Only locally sent inline messages have a send right in the
+            // local disposition. MIG replies originate from the virtual kernel.
+            bool local = field<uint32_t>(bytes.data()) == (moveSend << 8);
+            uint32_t uid = local ? kernel.uid : 0, gid = local ? kernel.gid : 0;
+            uint32_t pid = local ? selfPid : 0;
+            auto context = it->second.context;
+            uint32_t trailer[] = {0, trailerBytes, it->second.sequence, uid, gid,
+                                  uid, uid, gid, uid, gid, pid, pid, local ? 1u : 0u,
+                                  uint32_t(context), uint32_t(context >> 32), 0, 0};
             // Only kernel replies can carry a port descriptor. Install the
             // send right on delivery, not while the message is queued.
             if (size == 40 && (field<uint32_t>(bytes.data()) & 0x80000000u))
                 copySendRight(field<uint32_t>(bytes.data() + 28));
             guest.copyOut(m.buf, bytes.data(), size);
-            guest.copyOut(m.buf + size, trailer, sizeof trailer);
+            guest.copyOut(m.buf + size, trailer, trailerBytes);
         }
+        ++it->second.sequence;
         discard(bytes);
         q.pop_front();
         return small ? MACH_RCV_TOO_LARGE : MACH_MSG_SUCCESS;
@@ -202,11 +214,60 @@ class Ports {
     }
 
 public:
+    static uint32_t trailerSize(uint32_t options) {
+        constexpr uint32_t sizes[] = {8, 12, 20, 52, 60};
+        auto elements = (options >> 24) & 15;
+        return elements < std::size(sizes) ? sizes[elements] : 68;
+    }
+    bool canReceive(uint64_t name) const { return name <= UINT32_MAX && ports.contains(uint32_t(name)); }
+    size_t messageSize(uint64_t name) const {
+        if (!canReceive(name)) return 0;
+        auto& messages = ports.at(uint32_t(name)).queue;
+        return messages.empty() ? 0 : messages.front().size();
+    }
+    template<class Guest, class Event>
+    void deliver(Guest& guest, Event& e, uint64_t& top, uint64_t& bottom, bool downward = true) {
+        using namespace idroid::ipc;
+        auto size = messageSize(e.ident);
+        if (!(e.fflags & 2)) {
+            e.data = e.ident;
+            e.fflags = 0;
+            return;
+        }
+        auto total = size + trailerSize(e.fflags);
+        MsgArgs m{};
+        m.rcv_name = uint32_t(e.ident);
+        m.options = e.fflags | 4; // MACH_RCV_LARGE preserves an oversized message
+        m.buf = e.ext[0];
+        m.rcv_size = uint32_t(e.ext[1]);
+        bool automatic = !m.rcv_size;
+        if (automatic && top - bottom >= total) {
+            auto address = downward ? (top - total) & ~7ull : bottom;
+            if (address >= bottom) {
+                m.buf = address;
+                m.rcv_size = uint32_t(total);
+            }
+        }
+        auto result = receive(guest, m);
+        if (!result && automatic) {
+            if (downward) top = m.buf;
+            else bottom += total;
+        }
+        e.data = (result == MACH_RCV_TOO_LARGE && (e.fflags & 8)) ? e.ident : 0;
+        e.fflags = result;
+        e.ext[0] = result ? 0 : m.buf;
+        e.ext[1] = result == MACH_RCV_TOO_LARGE ? size : result ? 0 : total;
+        e.ext[2] = e.ext[3] = 0;
+    }
     const uint32_t selfPid;
     bool trace = false;
     explicit Ports(uint32_t pid) : selfPid(pid) {}
     KernelMessages kernel;
     bool isSelfThread(uint64_t name) const { return name && name == threadName; }
+    uint32_t currentThread() const { return threadName; }
+    void selectThread(uint32_t name) {
+        threadName = kernelSends.contains(name) ? name : 0;
+    }
     uint32_t threadSelf() {
         if (!threadName) threadName = newName();
         return copySendRight(threadName);
@@ -218,6 +279,14 @@ public:
         using namespace idroid::ipc;
         switch (number) {
         case M_task_self_trap: return copySendRight(kTaskName);
+        case M_mach_generate_activity_id: {
+            if (a[0] != kTaskName || !kernelSends.contains(kTaskName)) return invalidArgument;
+            auto count = std::max(1u, uint32_t(a[1]));
+            if (count > UINT64_MAX - nextActivity) return shortage;
+            if (!guest.copyOut(a[2], &nextActivity, sizeof nextActivity)) return invalidAddress;
+            nextActivity += count;
+            return success;
+        }
         case M_host_create_mach_voucher_trap: {
             // iDroid mach.cpp bank recipes. Only this task's own identity
             // can be carried, without any persona-management entitlement.
@@ -361,6 +430,11 @@ public:
         } else if (number == M__kernelrpc_mach_port_deallocate_trap) {
             if (!p.sends) return invalidRight;
             --p.sends;
+        } else if (!a[2]) { // MACH_PORT_RIGHT_SEND
+            if (!p.sends) return invalidRight;
+            auto refs = int64_t(p.sends) + int32_t(a[3]);
+            if (refs < 0 || refs > 65535) return invalidArgument;
+            p.sends = uint32_t(refs);
         } else {
             if (a[2] != 1 || int32_t(a[3]) != -1 || p.sends || p.guarded) return unsupported;
             for (const auto& bytes : p.queue) discard(bytes);

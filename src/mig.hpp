@@ -49,6 +49,12 @@ class KernelMessages {
     }
 
 public:
+    uint64_t synchronization = 0;
+    uint64_t restartPC(uint64_t pc) const {
+        for (auto r : ranges)
+            if (pc > r.start && pc - r.start < r.length) return r.start + r.recovery;
+        return pc;
+    }
     static std::vector<uint8_t> portReply(const idroid::ipc::MsgArgs& m, uint32_t name) {
         uint32_t reply[] = {0x80000000u | (18u << 8), 40, 0, m.local, 0, m.id + 100,
                             1, name, 0, 17u << 16};
@@ -94,9 +100,11 @@ public:
         }
         if (m.remote == kTaskName && m.id == registerRanges)
             return response(m, registerRestartable(request));
-        // A single guest thread has no peer instruction pointers to restart.
-        if (m.remote == kTaskName && m.id == synchronizeRanges)
-            return response(m, request.size() == 24 ? 0 : badArguments);
+        if (m.remote == kTaskName && m.id == synchronizeRanges) {
+            if (request.size() != 24) return response(m, badArguments);
+            ++synchronization;
+            return response(m, 0);
+        }
         if (m.id == MIG_mach_vm_map && m.remote == kTaskName) {
             if (request.size() != 100 || field<uint32_t>(request.data() + 24) != 1 ||
                 request[39] != 0 || request[44] != 1) return response(m, badArguments);
@@ -129,6 +137,7 @@ public:
             case 1: return portReply(m, kTaskName);
             case 2: return portReply(m, kHostName);
             case 4: return portReply(m, bootstrap);
+            case 10: return portReply(m, 0); // No TASK_DEBUG_CONTROL_PORT installed
             default: return response(m, invalidArgument);
             }
         }

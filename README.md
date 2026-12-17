@@ -78,13 +78,16 @@ $dir = 'System/Library/Caches/com.apple.dyld'
 ./build.ps1 -Test -Arm64 -AppContainer -Sysroot .cache/sysroot
 ./build/iuwp.exe --sysroot .cache/sysroot ./build/system 你好
 ./build/iuwp.exe --sysroot .cache/sysroot ./build/foundation 'Straße 你好'
+./build/iuwp.exe --sysroot .cache/sysroot ./build/dispatch
 ```
 
 预期输出 `IUWPProbe 42 - 你好`。程序通过动态绑定调用 Apple 的内存分配、主线程查询、格式化和输出函数。它注册 Objective-C 根类和方法，通过 objc_msgSend 验证回调、类初始化和返回值。测试用的 TBD 只有符号声明。指定 `-Sysroot` 还会安装计数器 IPA 并连续运行两次，验证同一个数据目录中的计数递增。已有构建时可单独运行 `.venv/Scripts/python tests/firmware.py .cache/sysroot`。排查问题时加 `--trace` 可在标准错误流查看 x64 宿主的客体系统调用、寄存器和中止原因，日志可能含应用数据。
 
 第二个程序用 Objective-C 的自动释放池和 Foundation 的 NSString 转换大小写，预期输出 `STRASSE 你好`。x64 后端用 Unicorn 虚拟 TLB 把离散的共享缓存页映射到连续分配的内存，按客体虚拟页检查访问权限。
 
-当前只模拟单进程主线程。Windows 宿主预先分配应用的 HOME，客体以 `/Data` 访问。没有启动 Apple 的 launchd、MobileContainerManager 或其他系统守护进程。本地 bootstrap 端口没有注册外部服务。已支持部分 Mach 时钟、信号量、voucher、线程注册及内存接口。依赖完整 XPC 服务、后台工作线程或 UIKit 的应用仍需后续适配。
+第三个程序通过 libdispatch 的全局队列提交两次异步回调，用信号量检查结果，并核对工作线程与主线程的身份、端口和线程局部存储。预期输出 `dispatch ok`。x64 宿主在同一颗虚拟 CPU 上轮转主线程和最多 32 个工作线程。已支持工作线程复用、用户事件和部分 Mach 端口、工作循环事件。普通 pthread 创建、完整阻塞等待语义和所有事件过滤器仍待实现。
+
+Windows 宿主预先分配应用的 HOME，客体以 `/Data` 访问。没有启动 Apple 的 launchd、MobileContainerManager 或其他系统守护进程。本地 bootstrap 端口没有注册外部服务。已支持部分 Mach 时钟、信号量、voucher、线程注册及内存接口。依赖完整 XPC 服务或 UIKit 的应用仍需后续适配。
 
 使用 `./build.ps1 -Test -Arm64` 可额外交叉编译实验性的 `build/iuwp-arm64.exe`。在 Windows ARM64 上可将该文件、`hello`、`memory`、`machvm` 和 `ports` 放在 `build` 目录，执行 `python tests/arm64.py` 验证。脚本在 x64 上只检查 PE 类型。原生后端参考 [Megler 的 ARM64 异常分派](https://github.com/Computershik73/megler-w10m/blob/ad2bdf224ae2675acd364f791052a5f4926804bd/core/src/arm64/mg_patch_arm64.c)，仅用于本项目以 `-mno-red-zone` 构建的可信测试客体，共用宿主地址空间，不具备隔离或指令限额。
 

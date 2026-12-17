@@ -42,12 +42,17 @@ int main(int argc, char **argv) {
     if (query(m, task, 3409, 36, 0) || !m[7]) return 12;
     u32 bootstrap = m[7];
     if (query(m, bootstrap, 406, 24, 0) || m[7] != bootstrap) return 13;
+    m[8] = 10;
+    if (query(m, task, 3409, 36, 0) || m[6] != 1 || m[7]) return 25;
+    word first, next;
+    if (call(-43, task, 4, (word)&first, 0, 0, 0) || !first ||
+        call(-43, task, 1, (word)&next, 0, 0, 0) || next != first + 4) return 26;
     u32 recipe[4] = {3, 610, 0, 0}, voucher;
     if (call(-70, host, (word)recipe, sizeof recipe, (word)&voucher, 0, 0) || !voucher) return 14;
     m[8] = 3; m[9] = 4; m[10] = 0; m[11] = 4;
     if (query(m, voucher, 5403, 48, 0) || m[8] || m[9] != 4 || m[10]) return 15;
     word data[7] = {56};
-    if (call(366, 1, 2, 16384, (word)data, 56, 0) != 0x4000001e || !data[2]) return 16;
+    if (call(366, 1, 2, 16384, (word)data, 56, 0) != 0x400000df || !data[2]) return 16;
     word thread = call(-27, 0, 0, 0, 0, 0, 0);
     if (call(478, 0x20, thread, 0, 0, 0, 0) != (long)data[2]) return 17;
     word pid = call(20, 0, 0, 0, 0, 0, 0), info[7];

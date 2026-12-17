@@ -44,6 +44,12 @@ class Runtime(unittest.TestCase):
         p = run("ports")
         self.assertEqual((p.returncode, p.stdout, p.stderr), (0, b"ipc ok\n", b""))
 
+    def test_workqueue(self):
+        for name in ("workqueue", "machevent"):
+            with self.subTest(name=name):
+                p = run(name)
+                self.assertEqual((p.returncode, p.stdout, p.stderr), (0, b"", b""))
+
     def test_services(self):
         p = run("services")
         self.assertEqual((p.returncode, p.stdout, p.stderr), (0, b"", b""))

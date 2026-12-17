@@ -9,6 +9,11 @@ from ipa import BUILD, ROOT, package
 
 
 class Firmware(unittest.TestCase):
+    def test_dispatch(self):
+        p = subprocess.run([BUILD / "iuwp.exe", "--sysroot", SYSROOT, BUILD / "dispatch"],
+                           capture_output=True, timeout=20)
+        self.assertEqual((p.returncode, p.stdout, p.stderr), (0, b"dispatch ok\n", b""))
+
     def test_foundation(self):
         p = subprocess.run([BUILD / "iuwp.exe", "--sysroot", SYSROOT, BUILD / "foundation", "Straße 你好"],
                            capture_output=True, timeout=20)

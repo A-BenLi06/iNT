@@ -50,7 +50,8 @@ public:
         // ARM64 passes ordinary C callbacks to arm64e system libraries.
         constexpr uint64_t bKeys = (1ull << 30) | (1 << 13);
         constexpr uint64_t aKeys = (1ull << 31) | (1 << 27);
-        system(0, 1, 0, 0, bKeys | (arm64eABI ? aKeys : 0), true);
+        constexpr uint64_t dze = 1ull << 14; // Allow EL0 DC ZVA, used by libsystem_platform bzero.
+        system(0, 1, 0, 0, dze | bKeys | (arm64eABI ? aKeys : 0), true);
         constexpr uint64_t tbi0 = 1ull << 37, tbid0 = 1ull << 51;
         system(0, 2, 0, 2, 17 | (17 << 16) | tbi0 | tbid0);
         system(0, 1, 0, 2, 3 << 20, true);
@@ -96,15 +97,78 @@ class Engine final : public Memory {
     SharedCache* cache = nullptr;
     uint64_t physicalEnd = 0;
     uint64_t remainingInstructions = 100'000'000;
+    // A single emulated CPU shares the address space and the process budget.
+    // Save and restore contexts only outside Unicorn's execution callbacks.
+    struct Context {
+        std::unique_ptr<uc_context, decltype(&uc_context_free)> cpu{nullptr, uc_context_free};
+        uint64_t synchronization = 0;
+        void save(uc_engine* uc) {
+            if (!cpu) {
+                uc_context* raw = nullptr;
+                check(uc_context_alloc(uc, &raw));
+                cpu.reset(raw);
+            }
+            check(uc_context_save(uc, cpu.get()));
+        }
+    };
+    Context initial;
+    std::vector<Context> contexts = std::vector<Context>(process.threadLimit());
+    std::deque<size_t> ready, idle;
+    size_t current = 0;
+    uint64_t quantumLeft = 0;
+    enum class Switch { none, start, park, rotate };
+    Switch action = Switch::none;
+
+    uint64_t schedule() {
+        auto reason = std::exchange(action, Switch::none);
+        if (reason == Switch::park) {
+            if (!current) throw std::runtime_error("cannot park main thread");
+            idle.push_front(current);
+        } else {
+            contexts[current].save(uc);
+            contexts[current].synchronization = process.synchronization();
+            ready.push_back(current);
+        }
+        if (reason != Switch::rotate && !idle.empty() && process.workPending()) {
+            current = idle.front();
+            idle.pop_front();
+            check(uc_context_restore(uc, initial.cpu.get()));
+            process.switchThread(current);
+            auto call = process.startWorker();
+            for (size_t i = 0; i < call.args.size(); ++i) set(UC_ARM64_REG_X0 + int(i), call.args[i]);
+            set(UC_ARM64_REG_SP, call.sp);
+            if (trace) std::fprintf(stderr, "worker=%zu flags=%llx events=%llu\n", current,
+                (unsigned long long)call.args[4], (unsigned long long)call.args[5]);
+            quantumLeft = 65536;
+            return call.pc;
+        }
+        if (ready.empty()) throw std::runtime_error("no runnable guest threads");
+        current = ready.front();
+        ready.pop_front();
+        auto& saved = contexts[current];
+        check(uc_context_restore(uc, saved.cpu.get()));
+        process.switchThread(current);
+        quantumLeft = ready.empty() ? 0 : 65536;
+        auto pc = reg(UC_ARM64_REG_PC);
+        return saved.synchronization == process.synchronization() ? pc : process.restartPC(pc);
+    }
+
     static void countBlock(uc_engine* uc, uint64_t, uint32_t bytes, void* data) noexcept {
-        auto& left = static_cast<Engine*>(data)->remainingInstructions;
+        auto& engine = *static_cast<Engine*>(data);
+        auto& left = engine.remainingInstructions;
         // AArch64 instructions are four bytes. Charge a whole translated
         // block before entering it, even if a fault will interrupt it.
         auto instructions = std::max(1u, bytes / 4);
         if (instructions > left) {
             left = 0;
             uc_emu_stop(uc);
-        } else left -= instructions;
+        } else if (engine.quantumLeft && engine.quantumLeft <= instructions) {
+            engine.action = Switch::rotate;
+            uc_emu_stop(uc);
+        } else {
+            left -= instructions;
+            if (engine.quantumLeft) engine.quantumLeft -= instructions;
+        }
     }
 
     void mapCache(uint64_t base, uint64_t length, unsigned prot, Bytes data) {
@@ -180,7 +244,9 @@ class Engine final : public Memory {
                                (unsigned long long)result.value);
         set(UC_ARM64_REG_X0, result.value);
         set(UC_ARM64_REG_NZCV, (reg(UC_ARM64_REG_NZCV) & ~carry) | (result.error ? carry : 0));
-        if (process.exited) check(uc_emu_stop(uc));
+        if (process.workerReturned()) action = Switch::park;
+        else if (!idle.empty() && process.workPending()) action = Switch::start;
+        if (process.exited || action != Switch::none) check(uc_emu_stop(uc));
     }
     static void onInterrupt(uc_engine* uc, uint32_t code, void* data) noexcept {
         auto self = static_cast<Engine*>(data);
@@ -276,8 +342,9 @@ public:
         using namespace std::chrono;
         bool system = image.viaDyld && cache;
         uc_hook budget;
-        if (system)
-            check(uc_hook_add(uc, &budget, UC_HOOK_BLOCK, reinterpret_cast<void*>(countBlock), this, 1, 0));
+        check(uc_hook_add(uc, &budget, UC_HOOK_BLOCK, reinterpret_cast<void*>(countBlock), this, 1, 0));
+        initial.save(uc);
+        for (size_t index = 1; index < contexts.size(); ++index) idle.push_back(index);
         auto deadline = steady_clock::now() + seconds(system ? 15 : 5);
         for (size_t i = 0; i <= image.initializers.size(); ++i) {
             set(UC_ARM64_REG_SP, process.sp);
@@ -289,20 +356,25 @@ public:
                 set(UC_ARM64_REG_X3, process.apple);
             }
             auto pc = i == image.initializers.size() ? image.entry : image.initializers[i];
-            auto remaining = duration_cast<microseconds>(deadline - steady_clock::now()).count();
-            if (remaining <= 0) throw std::runtime_error("guest exceeded execution budget");
-            auto result = uc_emu_start(uc, pc, returnPC, remaining, system ? 0 : 10'000'000);
+            if (!system) remainingInstructions = 10'000'000;
+            while (true) {
+                auto remaining = duration_cast<microseconds>(deadline - steady_clock::now()).count();
+                if (remaining <= 0) throw std::runtime_error("guest exceeded execution budget");
+                auto result = uc_emu_start(uc, pc, returnPC, remaining, 0);
+                if (failure) {
+                    if (trace) std::fputc('\n', stderr);
+                    std::rethrow_exception(failure);
+                }
+                if (trace && result != UC_ERR_OK) std::fprintf(stderr, "stop pc=%llx lr=%llx\n",
+                    (unsigned long long)reg(UC_ARM64_REG_PC), (unsigned long long)reg(UC_ARM64_REG_LR));
+                check(result);
+                if (process.exited || action == Switch::none) break;
+                pc = schedule();
+            }
             if (trace && system) std::fprintf(stderr, "cache_pages=%zu instructions_left=%llu\n",
                 slots.size(), (unsigned long long)remainingInstructions);
-            if (failure) {
-                if (trace) std::fputc('\n', stderr);
-                std::rethrow_exception(failure);
-            }
-            if (trace && result != UC_ERR_OK) std::fprintf(stderr, "stop pc=%llx lr=%llx\n",
-                (unsigned long long)reg(UC_ARM64_REG_PC), (unsigned long long)reg(UC_ARM64_REG_LR));
-            check(result);
             if (process.exited) return process.status;
-            if (reg(UC_ARM64_REG_PC) != returnPC)
+            if (current || reg(UC_ARM64_REG_PC) != returnPC)
                 throw std::runtime_error("guest exceeded execution budget or stopped unexpectedly");
         }
         return int(reg(UC_ARM64_REG_X0) & 255);

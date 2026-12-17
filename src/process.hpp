@@ -2,6 +2,7 @@
 #include "image.hpp"
 #include "cache.hpp"
 #include "ports.hpp"
+#include "workqueue.hpp"
 #include "sysctl.hpp"
 #include "files.hpp"
 #include "kernel/commpage.h"
@@ -32,6 +33,7 @@ public:
 };
 
 class Process {
+    friend class Workqueue;
     friend class Ports;
     friend class Sysctls;
     Sysctls sysctls;
@@ -40,7 +42,13 @@ class Process {
     std::string* output = nullptr;
     struct Page { unsigned prot, maximum; bool releasable; };
     Memory& memory;
-    uint64_t tsd = 0;
+    Workqueue work;
+    size_t current = 0;
+    struct ThreadState {
+        uint64_t tsd = 0, qos = 0, stack = 0;
+        uint32_t port = 0;
+    };
+    std::array<ThreadState, 33> threads{};
     struct UniqueInfo {
         std::array<uint8_t, 16> uuid{};
         uint64_t unique = 0, parent = 0;
@@ -52,7 +60,6 @@ class Process {
     struct ThreadRegistration {
         uint64_t threadStart = 0, workqueueStart = 0, size = 0;
         uint32_t tsdOffset = 0, portOffset = 0;
-        uint64_t qos = 0;
     } thread;
 
     Result registerThread(const Args& a) {
@@ -74,9 +81,11 @@ class Process {
         constexpr uint32_t firstFit = 0;
         std::memcpy(data.data() + 44, &firstFit, 4);
         if (!copyOut(a[3], data.data(), data.size())) return {EFAULT_, true};
-        thread = {a[0], a[1], a[2], tsdOffset, portOffset, defaultPriority};
+        thread = {a[0], a[1], a[2], tsdOffset, portOffset};
+        threads[current].qos = defaultPriority;
         // Fine priorities, thread control, set-self, maintenance and default QoS.
-        return {0x4000001e};
+        constexpr unsigned dispatchFunction = 1, directKevent = 0x40, workloop = 0x80;
+        return {0x4000001eu | (memory.hasThreadPointer() ? dispatchFunction | directKevent | workloop : 0u)};
     }
     std::shared_ptr<SharedCache> cache;
     uint64_t stackBottom = 0;
@@ -415,6 +424,75 @@ class Process {
 public:
     // One Windows app process hosts one guest. PID 1 is reserved for launchd.
     explicit Process(Memory& mem) : ports(GetCurrentProcessId()), memory(mem) {}
+    size_t threadLimit() const { return threads.size(); }
+    uint64_t synchronization() const { return ports.kernel.synchronization; }
+    uint64_t restartPC(uint64_t pc) const { return ports.kernel.restartPC(pc); }
+    bool workPending() { return work.pending(*this); }
+    bool workerReturned() { return work.takeReturn(); }
+    void switchThread(size_t index) {
+        threads[current].port = ports.currentThread();
+        current = index;
+        ports.selectThread(threads.at(current).port);
+        memory.threadPointer(threads[current].tsd);
+    }
+
+    struct Upcall { uint64_t pc, sp; Args args; };
+    Upcall startWorker() {
+        // Darwin pthread layout and priority conversion follow iDroid threads.cpp.
+        constexpr uint64_t stackSize = 512 * 1024, pthreadOffset = 12 * 1024;
+        auto& state = threads[current];
+        auto request = work.take(current, *this);
+        if (!current || !request) throw std::runtime_error("missing workqueue request");
+        bool reuse = state.stack != 0;
+        if (!reuse) {
+            auto size = round_up(kPage + stackSize + pthreadOffset + thread.size);
+            auto base = freeRange(size, 0, kPage, false);
+            if (!base || size > maxMapped - pages.size() * kPage)
+                throw std::runtime_error("worker stack exceeds memory budget");
+            reserve(base, kPage, 0, {}, false);
+            state.stack = base + kPage;
+            reserve(state.stack, size - kPage, 3, {}, false);
+        }
+        auto self = state.stack + stackSize + pthreadOffset;
+        state.tsd = self + thread.tsdOffset;
+        memory.threadPointer(state.tsd);
+        if (!ports.currentThread() && !ports.threadSelf())
+            throw std::runtime_error("worker thread port unavailable");
+        uint64_t port = ports.currentThread();
+        memory.write(state.tsd + thread.portOffset, &port, sizeof port);
+        auto pp = request->priority;
+        auto bits = (pp >> 8) & 0x3fffu;
+        auto qos = bits ? std::countr_zero(bits) + 1u : 4u;
+        state.qos = pp;
+        unsigned flags = 0x40000 | 0x200000; // NEWSPI, TSD_BASE_SET
+        if (reuse) flags |= 0x20000;
+        if (request->manager) flags |= 0x100000;
+        else {
+            flags |= 0x4000 | qos;
+            if (pp & 0x80000000) flags |= 0x10000; // overcommit
+            if (pp & 0x08000000) flags |= 0x1000000; // cooperative
+        }
+        auto& events = request->events;
+        uint64_t list = 0;
+        uint64_t top = self;
+        if (!events.empty()) {
+            if (events.size() > 16) throw std::runtime_error("oversized kevent batch");
+            flags |= 0x80000;
+            list = self - 16 * sizeof(Workqueue::Event);
+            top = list;
+            if (request->loop) {
+                flags |= 0x400000; // WQ_FLAG_THREAD_WORKLOOP
+                memory.write(list - 8, &request->loop, sizeof request->loop);
+                top -= 16;
+            }
+            auto bottom = top - 32 * 1024;
+            for (auto& e : events)
+                if (e.filter == -8 && !(e.flags & 2)) ports.deliver(*this, e, top, bottom);
+            memory.write(list, events.data(), events.size() * sizeof(Workqueue::Event));
+        }
+        return {thread.workqueueStart, top & ~15ull,
+                {self, port, state.stack, list, flags, events.size()}};
+    }
     bool pageIn(uint64_t addr, unsigned access) {
         auto base = round_down(addr);
         if (!cache || pages.contains(base) || pages.size() >= maxMapped / kPage) return false;
@@ -532,9 +610,9 @@ public:
             switch (uint32_t(a[3])) {
             case 2:
                 memory.threadPointer(a[0]);
-                tsd = a[0];
-                return {tsd};
-            case 3: return {tsd};
+                threads[current].tsd = a[0];
+                return {a[0]};
+            case 3: return {threads[current].tsd};
             default: return {ENOSYS_, true};
             }
         }
@@ -597,15 +675,19 @@ public:
             return {ENOTSUP_, true};
         }
         case B_bsdthread_register: return registerThread(a);
+        case B_workq_open: case B_workq_kernreturn: case B_kevent_qos: case B_kevent_id:
+            if (!memory.hasThreadPointer()) return {ENOSYS_, true};
+            if (!thread.size) return {EINVAL_, true};
+            return work.syscall(*this, number, a, current);
         case B_bsdthread_ctl:
             if (!thread.size) return {EINVAL_, true};
             switch (a[0]) {
             case 0x20: // GET_QOS
                 if (!ports.isSelfThread(a[1])) return {EINVAL_, true};
-                return {thread.qos};
+                return {threads[current].qos};
             case 0x100: // SET_SELF, QoS only
                 if (a[3] & ~uint64_t(1)) return {ENOTSUP_, true};
-                if (a[3] & 1) thread.qos = uint32_t(a[1]);
+                if (a[3] & 1) threads[current].qos = uint32_t(a[1]);
                 return {0};
             case 0x800: return {1}; // virtual CPU count for the requested QoS
             default: return {ENOTSUP_, true};
@@ -618,7 +700,7 @@ public:
             if (!randomBytes(bytes.data(), ULONG(a[1]))) return {EIO_, true};
             return copyOut(a[0], bytes.data(), a[1]) ? Result{0} : Result{EFAULT_, true};
         }
-        case B_thread_selfid: return {1}; // sole guest thread
+        case B_thread_selfid: return {current + 1};
         case B_gettimeofday: {
             auto us = wallMicros();
             auto ticks = absolute_time();
