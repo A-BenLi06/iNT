@@ -10,7 +10,9 @@
 #include <windows.h>
 #include <filesystem>
 #include <map>
+#include <span>
 #include <string>
+#include <vector>
 
 namespace iuwp {
 struct Result {
@@ -56,12 +58,21 @@ struct Mounts {
 };
 
 class Files {
+    struct Directory {
+        // Windows advances a whole batch in one call. Keep the unconsumed
+        // part until the guest supplies space for each complete dirent.
+        std::vector<uint64_t> batch;
+        size_t offset = 0;
+        uint64_t position = 0, skip = 0;
+        bool eof = false;
+    };
     struct File {
         HANDLE handle;
         bool readable, writable, readOnlyMount, console = false;
         std::string name{};
         uint32_t flags = 0;
         uint64_t signedStart = 0, signedLength = 0;
+        Directory directory{};
     };
     std::map<uint64_t, File> files{
         {0, {nullptr, true, false, false, false, "/dev/null"}},
@@ -299,11 +310,112 @@ public:
         return ok ? Result{count} : failure();
     }
 
+    // XNU bsd/sys/dirent_private.h reserves the last word of large buffers.
+    static constexpr size_t directoryFlagsSize(size_t capacity) {
+        return capacity >= 1024 ? sizeof(uint32_t) : 0;
+    }
+
+    Result entries(uint64_t fd, std::span<uint8_t> data, uint64_t& base) {
+        using namespace idroid::darwin;
+        if (!allowed(fd, false)) return {EBADF_, true};
+        auto& file = files.at(fd);
+        if (!(file.flags & O_DIRECTORY_)) return {ENOTDIR_, true};
+        auto& dir = file.directory;
+        base = dir.position;
+        auto tail = directoryFlagsSize(data.size());
+        auto capacity = data.size() - tail;
+        size_t used = 0;
+        while (!dir.eof) {
+            if (dir.offset == dir.batch.size() * sizeof(uint64_t)) {
+                auto query = dir.batch.empty() ? FileIdBothDirectoryRestartInfo : FileIdBothDirectoryInfo;
+                constexpr DWORD batchBytes = 16 * 1024;
+                dir.batch.resize(batchBytes / sizeof(uint64_t));
+                if (!GetFileInformationByHandleEx(file.handle, query, dir.batch.data(), batchBytes)) {
+                    if (GetLastError() != ERROR_NO_MORE_FILES) {
+                        auto error = failure();
+                        if (query == FileIdBothDirectoryRestartInfo) dir.batch.clear();
+                        if (!used) return error;
+                        break;
+                    }
+                    dir.eof = true;
+                    break;
+                }
+                dir.offset = 0;
+            }
+            const auto bytes = std::span<const uint8_t>(
+                reinterpret_cast<const uint8_t*>(dir.batch.data()), dir.batch.size() * sizeof(uint64_t));
+            const auto record = bytes.subspan(dir.offset);
+            constexpr size_t header = offsetof(FILE_ID_BOTH_DIR_INFO, FileName);
+            if (record.size() < header) return {EIO_, true};
+            FILE_ID_BOTH_DIR_INFO entry{};
+            std::memcpy(&entry, record.data(), header);
+            size_t step = entry.NextEntryOffset ? entry.NextEntryOffset : record.size();
+            if (step < header || step > record.size() || entry.FileNameLength > step - header ||
+                entry.FileNameLength % sizeof(wchar_t)) return {EIO_, true};
+            if ((entry.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) || dir.skip) {
+                if (!(entry.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)) --dir.skip;
+                dir.offset += step;
+                continue;
+            }
+            char name[1024]; // Darwin __DARWIN_MAXPATHLEN
+            int length = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS,
+                reinterpret_cast<const wchar_t*>(record.data() + header),
+                int(entry.FileNameLength / sizeof(wchar_t)), name, sizeof name - 1, nullptr, nullptr);
+            if (!length) {
+                if (!used) return {EIO_, true};
+                break;
+            }
+            // Darwin dirent64, following iDroid kernel/bsd_fd.cpp. The offset
+            // is an opaque cookie for the next visible entry, not a byte count.
+            uint16_t size = uint16_t((21 + length + 1 + 7) & ~7);
+            if (size > capacity - used) {
+                if (!used) return {EINVAL_, true};
+                break;
+            }
+            uint64_t ino = uint64_t(entry.FileId.QuadPart);
+            if (std::string_view(name, length) == ".." &&
+                (file.name == "/" || file.name == "/App" || file.name == "/Data")) {
+                // Never report the inode of the host directory above a mount.
+                FILE_ID_INFO self{};
+                if (!GetFileInformationByHandleEx(file.handle, FileIdInfo, &self, sizeof self)) return failure();
+                std::memcpy(&ino, self.FileId.Identifier, sizeof ino);
+            }
+            auto out = data.data() + used;
+            uint16_t nameSize = uint16_t(length);
+            ++dir.position;
+            std::memcpy(out, &ino, 8);
+            std::memcpy(out + 8, &dir.position, 8);
+            std::memcpy(out + 16, &size, 2);
+            std::memcpy(out + 18, &nameSize, 2);
+            out[20] = entry.FileAttributes & FILE_ATTRIBUTE_DIRECTORY ? 4 : 8;
+            std::memcpy(out + 21, name, length);
+            std::memset(out + 21 + length, 0, size - 21 - length);
+            used += size;
+            dir.offset += step;
+        }
+        if (tail) {
+            uint32_t flags = dir.eof ? 1 : 0;
+            std::memcpy(data.data() + capacity, &flags, tail);
+        }
+        return {used};
+    }
+
     Result seek(uint64_t fd, int64_t offset, uint64_t origin) {
         using namespace idroid::darwin;
         if (!files.contains(fd)) return {EBADF_, true};
         if (origin > 2) return {EINVAL_, true};
         if (device(fd)) return {0};
+        auto& file = files.at(fd);
+        if (file.flags & O_DIRECTORY_) {
+            auto& dir = file.directory;
+            if (origin == FILE_CURRENT && !offset) return {dir.position};
+            if (origin != FILE_BEGIN || offset < 0) return {EINVAL_, true};
+            // Directory handles have no SetFilePointerEx cursor. Restart the
+            // next query and skip to the requested visible-entry cookie.
+            dir = {};
+            dir.position = dir.skip = uint64_t(offset);
+            return {dir.position};
+        }
         LARGE_INTEGER distance{}, pos{};
         distance.QuadPart = offset;
         if (!SetFilePointerEx(files.at(fd).handle, distance, &pos, DWORD(origin))) return failure();

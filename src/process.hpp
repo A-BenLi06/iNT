@@ -520,10 +520,11 @@ public:
     template<class Notify>
     auto pollWaits(Notify notify) {
         ports.blocking = locks.blocking = false;
+        ports.fireTimers();
         auto next = ports.pollReceivers(*this, [&](size_t thread, uint32_t value) {
             notify(thread, Result{value});
         });
-        next = std::min(next, locks.expire());
+        next = std::min({next, locks.expire(), ports.nextTimer()});
         while (!locks.completed.empty()) {
             auto [index, result] = locks.completed.front();
             locks.completed.pop_front();
@@ -535,7 +536,7 @@ public:
     uint64_t synchronization() const { return ports.kernel.synchronization; }
     uint64_t restartPC(uint64_t pc) const { return ports.kernel.restartPC(pc); }
     bool workPending() { return work.pending(*this); }
-    auto nextTimer() const { return work.nextTimer(); }
+    auto nextTimer() const { return std::min(work.nextTimer(), ports.nextTimer()); }
     bool workerReturned() { return work.takeReturn(); }
     void switchThread(size_t index) {
         threads[current].port = ports.currentThread();
@@ -705,6 +706,7 @@ public:
         using namespace idroid::darwin;
         using namespace idroid::gen;
         using namespace idroid::commpage;
+        ports.fireTimers();
         if (number == -3 || number == -4) return {absolute_time()};
         if (number == -M__kernelrpc_mach_vm_allocate_trap) return {machAllocate(a, false)};
         if (number == -M__kernelrpc_mach_vm_map_trap) return {machAllocate(a, true)};
@@ -749,6 +751,20 @@ public:
         case B_open: case B_open_nocancel: return openFile(a[0], uint32_t(a[1]));
         case B_openat: case B_openat_nocancel: return openFile(a[1], uint32_t(a[2]), false, int32_t(a[0]));
         case B_fstatat64: return statFile(a[1], a[2], true, int32_t(a[0]));
+        case B_getdirentries64: {
+            if (a[2] > maxMapped) return {EINVAL_, true};
+            uint64_t base = 0;
+            if (!accessible(a[1], a[2], 2) || (a[3] && !accessible(a[3], sizeof base, 2)))
+                return {EFAULT_, true};
+            std::vector<uint8_t> data(a[2]);
+            auto result = files.entries(a[0], data, base);
+            if (result.error) return result;
+            auto tail = Files::directoryFlagsSize(data.size());
+            if (result.value) memory.write(a[1], data.data(), result.value);
+            if (tail) memory.write(a[1] + data.size() - tail, data.data() + data.size() - tail, tail);
+            if (a[3]) memory.write(a[3], &base, sizeof base);
+            return result;
+        }
         case B_fcntl: case B_fcntl_nocancel: {
             if (a[1] == 97 || a[1] == 98) return validateLibrary(a[0], uint32_t(a[1]), a[2]);
             std::string path;

@@ -178,6 +178,8 @@ def main():
              "ports": (0, b"ipc ok\n", b""),
              "rights": (0, b"", b""),
              "remap": (0, b"", b""),
+             "portset": (0, b"", b""),
+             "mktimer": (0, b"", b""),
              "notifications": (0, b"", b""),
              "machwait": (0, b"", b""),
              "services": (0, b"", b""),

@@ -2,6 +2,7 @@
 #include "kernel/gen/trap_names.inc"
 #include "kernel/ipc_types.h"
 #include "mig.hpp"
+#include "deadline.hpp"
 #include <array>
 #include <chrono>
 #include <cstring>
@@ -51,6 +52,10 @@ class Ports {
     std::deque<ReceiveWait> receivers;
     static_assert(sizeof(Header) == 24);
     std::map<uint32_t, Port> ports;
+    // A receive right can belong to several run loop modes. The queues stay
+    // on the member ports, and a set names the ones eligible for a receive.
+    std::map<uint32_t, std::vector<uint32_t>> sets;
+    std::map<uint32_t, std::optional<uint64_t>> timers;
     std::map<uint32_t, uint32_t> sendOnce;
     std::map<uint32_t, uint32_t> deadNames;
     struct NameRequest { uint32_t target = 0; bool sendPossible = false; };
@@ -69,7 +74,7 @@ class Ports {
     };
 
     uint32_t newName() {
-        if (ports.size() + kernelSends.size() + sendOnce.size() + deadNames.size() >= 4096 ||
+        if (ports.size() + sets.size() + kernelSends.size() + sendOnce.size() + deadNames.size() >= 4096 ||
             next > UINT32_MAX - 256) return 0;
         auto name = next;
         next += 256;
@@ -81,6 +86,35 @@ class Ports {
         if (!name) return 0;
         ports.try_emplace(name);
         return name;
+    }
+
+    bool leaveSets(uint32_t member) {
+        size_t removed = 0;
+        for (auto& [_, list] : sets) removed += std::erase(list, member);
+        return removed != 0;
+    }
+    uint32_t membership(int number, uint32_t member, uint32_t set) {
+        using namespace idroid::gen;
+        constexpr uint32_t alreadyInSet = 11, notInSet = 12;
+        bool insert = number == M__kernelrpc_mach_port_insert_member_trap;
+        bool move = number == M__kernelrpc_mach_port_move_member_trap;
+        if (!canReceive(member)) return insert && (sets.contains(member) || ports.contains(member))
+            ? invalidRight : invalidName;
+        if (move && !set) return leaveSets(member) ? success : notInSet;
+        auto found = sets.find(set);
+        if (found == sets.end()) return insert && ports.contains(set) ? invalidRight : invalidName;
+        auto& list = found->second;
+        if (move) leaveSets(member);
+        else if (!insert) return std::erase(list, member) ? success : notInSet;
+        else if (std::find(list.begin(), list.end(), member) != list.end()) return alreadyInSet;
+        list.push_back(member);
+        return success;
+    }
+    uint32_t readyPort(uint32_t name) const {
+        auto it = sets.find(name);
+        if (it == sets.end()) return canReceive(name) ? name : 0;
+        for (auto member : it->second) if (!ports.at(member).queue.empty()) return member;
+        return 0;
     }
 
     uint32_t copySendRight(uint32_t name) {
@@ -234,6 +268,7 @@ class Ports {
             port.inFlight += delta.held;
             port.makeCount += delta.made;
             if (delta.receive) {
+                leaveSets(name);
                 port.transit = remote;
                 port.guarded = false;
                 port.context = 0;
@@ -257,6 +292,7 @@ class Ports {
             auto it = ports.find(pending.back());
             pending.pop_back();
             if (it == ports.end()) continue;
+            leaveSets(it->first);
             auto& port = it->second;
             auto backup = std::exchange(port.backup, 0u);
             if (backup != it->first && canReceive(backup) && notify(backup, 69, it->first)) {
@@ -271,6 +307,7 @@ class Ports {
             // can itself enqueue a notification addressed to this port.
             auto detached = ports.extract(it);
             auto dying = detached.key();
+            timers.erase(dying);
             auto& old = detached.mapped();
             if (old.sends) deadNames[dying] = old.sends;
             nameGone(dying, old.sends != 0);
@@ -397,8 +434,9 @@ class Ports {
     uint32_t receive(Guest& guest, const idroid::ipc::MsgArgs& m,
                      uint64_t auxBuffer = 0, uint32_t auxCapacity = 0, bool linear = false) {
         using namespace idroid::ipc;
-        auto it = ports.find(m.rcv_name);
-        if (it == ports.end() || it->second.transit) return MACH_RCV_INVALID_NAME;
+        auto member = readyPort(m.rcv_name);
+        if (!member) return sets.contains(m.rcv_name) ? MACH_RCV_TIMED_OUT : MACH_RCV_INVALID_NAME;
+        auto it = ports.find(member);
         auto& q = it->second.queue;
         if (q.empty()) return MACH_RCV_TIMED_OUT;
         auto& envelope = q.front();
@@ -411,6 +449,8 @@ class Ports {
         if (linear && auxSize && !small) auxBuffer = m.buf + size + trailerBytes;
         if (small && (m.options & 4)) { // MACH_RCV_LARGE keeps the message queued
             if (!linear && m.rcv_size >= 8 && !guest.copyOut(m.buf + 4, &size, sizeof size))
+                return MACH_RCV_INVALID_DATA;
+            if (!linear && (m.options & 8) && m.rcv_size >= 16 && !guest.copyOut(m.buf + 12, &member, 4))
                 return MACH_RCV_INVALID_DATA;
             if (auxBuffer && !guest.copyOut(auxBuffer, &auxSize, 4)) return MACH_RCV_INVALID_DATA;
             return MACH_RCV_TOO_LARGE;
@@ -462,7 +502,12 @@ class Ports {
         ++it->second.sequence;
         discard(envelope);
         q.pop_front();
-        if (q.size() < it->second.limit) writable(m.rcv_name);
+        if (q.size() < it->second.limit) writable(member);
+        if (member != m.rcv_name) {
+            auto& list = sets.at(m.rcv_name);
+            auto pos = std::find(list.begin(), list.end(), member);
+            std::rotate(pos, pos + 1, list.end());
+        }
         return small ? MACH_RCV_TOO_LARGE : MACH_MSG_SUCCESS;
     }
 
@@ -557,10 +602,34 @@ class Ports {
 
 public:
     bool blocking = false;
+    Clock::time_point nextTimer() const {
+        auto next = Clock::time_point::max();
+        for (auto& [_, deadline] : timers)
+            if (deadline) next = std::min(next, machDeadline(*deadline));
+        return next;
+    }
+    void fireTimers() {
+        if (timers.empty()) return;
+        auto now = idroid::commpage::absolute_time();
+        for (auto& [name, deadline] : timers) {
+            if (!deadline || *deadline > now) continue;
+            deadline.reset();
+            // mk_timer_expire_msg_t is a Mach header followed by three
+            // reserved uint64_t fields. Delivery uses the normal port queue.
+            auto& port = ports.at(name);
+            constexpr uint32_t size = sizeof(Header) + 3 * sizeof(uint64_t);
+            if (port.queue.size() >= port.limit || queued + size > (4u << 20)) continue;
+            Header h{moveSend << 8, size, 0, name, 0, 0};
+            std::vector<uint8_t> bytes(size);
+            std::memcpy(bytes.data(), &h, sizeof h);
+            port.queue.push_back({std::move(bytes), {}});
+            queued += size;
+        }
+    }
     bool receiverReady() const {
         for (auto& w : receivers) {
             auto name = w.message.rcv_name;
-            if (!canReceive(name) || messageSize(name) || w.deadline <= Clock::now()) return true;
+            if (!receivable(name) || messageSize(name) || w.deadline <= Clock::now()) return true;
         }
         return false;
     }
@@ -571,7 +640,7 @@ public:
         for (auto it = receivers.begin(); it != receivers.end();) {
             auto name = it->message.rcv_name;
             uint32_t result;
-            if (!canReceive(name)) result = MACH_RCV_PORT_DIED;
+            if (!receivable(name)) result = MACH_RCV_PORT_DIED;
             else if (messageSize(name)) result = receive(guest, it->message, it->auxBuffer, it->auxCapacity);
             else if (it->deadline <= Clock::now()) result = MACH_RCV_TIMED_OUT;
             else {
@@ -593,21 +662,26 @@ public:
         auto it = ports.find(uint32_t(name));
         return name <= UINT32_MAX && it != ports.end() && !it->second.transit;
     }
+    bool receivable(uint64_t name) const {
+        return name <= UINT32_MAX && (sets.contains(uint32_t(name)) || canReceive(name));
+    }
     size_t messageSize(uint64_t name) const {
-        if (!canReceive(name)) return 0;
-        auto& messages = ports.at(uint32_t(name)).queue;
+        auto member = name <= UINT32_MAX ? readyPort(uint32_t(name)) : 0;
+        if (!member) return 0;
+        auto& messages = ports.at(member).queue;
         return messages.empty() ? 0 : messages.front().bytes.size();
     }
     template<class Guest, class Event>
     void deliver(Guest& guest, Event& e, uint64_t& top, uint64_t& bottom, bool downward = true) {
         using namespace idroid::ipc;
         auto size = messageSize(e.ident);
+        auto member = readyPort(uint32_t(e.ident));
         if (!(e.fflags & 2)) {
-            e.data = e.ident;
+            e.data = member;
             e.fflags = 0;
             return;
         }
-        auto aux = size ? ports.at(uint32_t(e.ident)).queue.front().aux.size() : 0;
+        auto aux = size ? ports.at(member).queue.front().aux.size() : 0;
         auto total = size + trailerSize(e.fflags) + aux;
         MsgArgs m{};
         m.rcv_name = uint32_t(e.ident);
@@ -627,7 +701,7 @@ public:
             if (downward) top = m.buf;
             else bottom += total;
         }
-        e.data = (result == MACH_RCV_TOO_LARGE && (e.fflags & 8)) ? e.ident : 0;
+        e.data = (result == MACH_RCV_TOO_LARGE && (e.fflags & 8)) ? member : 0;
         e.fflags = result;
         e.ext[0] = result ? 0 : m.buf;
         e.ext[1] = result == MACH_RCV_TOO_LARGE ? size : result ? 0 : total - aux;
@@ -658,6 +732,31 @@ public:
         using namespace idroid::ipc;
         switch (number) {
         case M_task_self_trap: return copySendRight(kTaskName);
+        case M_mk_timer_create_trap: {
+            auto name = create();
+            if (name) {
+                ports.at(name).movable = false;
+                timers.try_emplace(name);
+            }
+            return name;
+        }
+        case M_mk_timer_destroy_trap: case M_mk_timer_arm_trap:
+        case M_mk_timer_arm_leeway_trap: case M_mk_timer_cancel_trap: {
+            auto name = uint32_t(a[0]);
+            if (!canReceive(name)) return invalidName;
+            auto it = timers.find(name);
+            if (it == timers.end()) return invalidArgument;
+            if (number == M_mk_timer_destroy_trap) destroy(name);
+            else if (number == M_mk_timer_cancel_trap) {
+                auto ticks = it->second.value_or(0);
+                it->second.reset();
+                if (a[1] && !guest.copyOut(a[1], &ticks, sizeof ticks)) return 5;
+            } else {
+                it->second = a[number == M_mk_timer_arm_trap ? 1 : 2];
+                fireTimers();
+            }
+            return success;
+        }
         case M__kernelrpc_mach_port_request_notification_trap: return requestNotification(guest, a);
         case M_mach_generate_activity_id: {
             if (a[0] != kTaskName || !kernelSends.contains(kTaskName)) return invalidArgument;
@@ -760,13 +859,19 @@ public:
         case M__kernelrpc_mach_port_destruct_trap:
             break;
         case M__kernelrpc_mach_port_allocate_trap: {
-            if (a[0] != kTaskName || a[1] != 1) return invalidArgument;
+            if (a[0] != kTaskName || (a[1] != 1 && a[1] != 3)) return invalidArgument;
             if (!guest.accessible(a[2], sizeof(uint32_t), 2)) return invalidAddress;
-            auto name = create();
+            auto name = a[1] == 3 ? newName() : create();
             if (!name) return shortage;
+            if (a[1] == 3) sets.try_emplace(name);
             guest.copyOut(a[2], &name, sizeof name);
             return success;
         }
+        case M__kernelrpc_mach_port_insert_member_trap:
+        case M__kernelrpc_mach_port_extract_member_trap:
+        case M__kernelrpc_mach_port_move_member_trap:
+            if (a[0] != kTaskName) return invalidArgument;
+            return membership(number, uint32_t(a[1]), uint32_t(a[2]));
         case M__kernelrpc_mach_port_insert_right_trap:
         case M__kernelrpc_mach_port_deallocate_trap:
         case M__kernelrpc_mach_port_mod_refs_trap:
@@ -774,6 +879,17 @@ public:
         default: return unsupported;
         }
         if (a[0] != kTaskName) return invalidArgument;
+        if (auto set = sets.find(uint32_t(a[1])); set != sets.end()) {
+            if (number == M__kernelrpc_mach_port_type_trap) {
+                uint32_t type = TYPE_PORT_SET;
+                return guest.copyOut(a[2], &type, sizeof type) ? success : invalidAddress;
+            }
+            if (number != M__kernelrpc_mach_port_mod_refs_trap || a[2] != 3) return invalidRight;
+            if (!int32_t(a[3])) return success;
+            if (int32_t(a[3]) != -1) return invalidArgument;
+            sets.erase(set);
+            return success;
+        }
         if (auto dead = deadNames.find(uint32_t(a[1])); dead != deadNames.end()) {
             if (number == M__kernelrpc_mach_port_type_trap) {
                 uint32_t type = TYPE_DEAD_NAME;

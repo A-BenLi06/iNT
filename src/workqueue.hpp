@@ -184,7 +184,7 @@ private:
             if (!(e.flags & add)) return ENOENT_;
             if (notes.size() >= 4096) return ENOMEM_;
             if ((e.flags & vanished) && (e.flags & dispatch2) != dispatch2) return EINVAL_;
-            if (e.filter == -8 && !p.ports.canReceive(e.ident)) return ENOENT_;
+            if (e.filter == -8 && !p.ports.receivable(e.ident)) return ENOENT_;
             if (!qos(e.qos)) e.qos = manager;
             if (e.filter == -10) e.fflags &= dataMask;
             bool enabled = !(e.flags & disable);
@@ -249,7 +249,7 @@ private:
         }
         return n.enabled && (n.active || n.deleting || (n.event.filter == -7 && n.deadline <= Clock::now()) ||
                (n.event.filter == -8 && (p.ports.messageSize(n.event.ident) ||
-               ((n.event.flags & vanished) && !p.ports.canReceive(n.event.ident)))));
+               ((n.event.flags & vanished) && !p.ports.receivable(n.event.ident)))));
     }
     struct Bucket { uint32_t priority; uint64_t loop; };
     bool available(const Note& n) const {
@@ -329,7 +329,7 @@ private:
             }
             // EV_VANISHED on registration requests a future notification.
             // It must never be echoed with an ordinary message.
-            if (!n.deleting && e.filter == -8 && (e.flags & vanished) && !p.ports.canReceive(e.ident)) {
+            if (!n.deleting && e.filter == -8 && (e.flags & vanished) && !p.ports.receivable(e.ident)) {
                 e = {e.ident, e.filter, dispatch2 | vanished | oneshot, e.qos, e.udata, 0, 0, 0, {}};
                 n.enabled = false;
                 n.deleting = true;

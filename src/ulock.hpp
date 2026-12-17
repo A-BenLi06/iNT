@@ -4,6 +4,7 @@
 #pragma once
 #include "ports.hpp"
 #include "files.hpp"
+#include "deadline.hpp"
 #include <chrono>
 #include <list>
 
@@ -27,13 +28,7 @@ class Ulocks {
         using namespace std::chrono;
         if (!value) return Time::max();
         auto now = Clock::now();
-        if (op & deadline) {
-            auto ticks = idroid::commpage::absolute_time();
-            if (value <= ticks) return now;
-            if (value - ticks > uint64_t(duration_cast<idroid::commpage::Ticks>(Time::max() - now).count()))
-                return Time::max();
-            return now + duration_cast<Clock::duration>(idroid::commpage::Ticks(value - ticks));
-        }
+        if (op & deadline) return machDeadline(value);
         if (value > uint64_t(duration_cast<nanoseconds>(Time::max() - now).count())) return Time::max();
         return now + duration_cast<Clock::duration>(nanoseconds(value));
     }

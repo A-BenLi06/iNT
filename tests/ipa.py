@@ -162,6 +162,12 @@ class Installation(unittest.TestCase):
         self.invoke("run", "org.iuwp.counter", code=42)
         self.invoke("run", "--dyld", BUILD / "linker-probe", "org.iuwp.counter", code=42)
 
+    def test_guest_directory_entries(self):
+        package(self.ipa, image=(BUILD / "direntries").read_bytes(),
+                library=(BUILD / "libadd.dylib").read_bytes())
+        self.invoke("install", self.ipa)
+        self.assertEqual(self.invoke("run", "org.iuwp.counter"), b"")
+
     def test_embedded_dylib(self):
         image = (BUILD / "import").read_bytes()
         library = (BUILD / "libadd.dylib").read_bytes()

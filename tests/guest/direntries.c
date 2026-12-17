@@ -1,0 +1,79 @@
+#include "calls.h"
+
+typedef struct {
+    word inode, next;
+    unsigned short size, length;
+    unsigned char type;
+    char name[];
+} Entry;
+_Static_assert(__builtin_offsetof(Entry, name) == 21, "Darwin dirent64");
+enum { directory = 0x100000, folder = 4, regular = 8 };
+static word buffer[128];
+
+static long list(long fd, word size, word *base) {
+    return call(344, fd, (word)buffer, size, (word)base, 0, 0);
+}
+static int valid(const Entry *e, word left) {
+    if (left < 24 || e->size > left || (e->size & 7) || e->size < 22 + e->length) return 0;
+    for (unsigned i = 0; i < e->length; ++i) if (!e->name[i]) return 0;
+    for (unsigned i = 21 + e->length; i < e->size; ++i) if (((const char *)e)[i]) return 0;
+    return 1;
+}
+static int same(const char *a, const char *b) {
+    while (*a && *a == *b) { ++a; ++b; }
+    return *a == *b;
+}
+static word inode(long fd) {
+    word stat[18];
+    return call(339, fd, (word)stat, 0, 0, 0, 0) ? 0 : stat[1];
+}
+
+int main(int argc, char **argv) {
+    if (argc < 1) return 1;
+    const char *executable = argv[0];
+    for (const char *p = executable; *p; ++p) if (*p == '/') executable = p + 1;
+    long root = call(5, (word)"/App", directory, 0, 0, 0, 0);
+    long dir = call(5, (word)"/App/Frameworks", directory, 0, 0, 0, 0);
+    long lib = call(463, dir, (word)"libadd.dylib", 0, 0, 0, 0);
+    if (root < 0 || dir < 0 || lib < 0) return 2;
+    word base = -1;
+    if (list(-1, 40, &base) != -9 || list(lib, 40, &base) != -20) return 3;
+    if (list(dir, 1, &base) != -22) return 4;
+    // A 40-byte buffer fits only one record, including libadd.dylib.
+    word next = 0, libraryCookie = 0;
+    int found = 0;
+    for (;;) {
+        long bytes = list(dir, 40, &base);
+        if (bytes < 0 || bytes > 40 || base != next) return 5;
+        if (!bytes) break;
+        const Entry *e = (void *)buffer;
+        if (!valid(e, bytes) || e->size != bytes || e->next == base) return 6;
+        next = e->next;
+        if (same(e->name, "libadd.dylib")) {
+            if (found++ || e->type != regular || !e->inode || e->inode != inode(lib)) return 7;
+            libraryCookie = base;
+        }
+    }
+    if (!found || (word)call(199, dir, 0, 1, 0, 0, 0) != next) return 8;
+    if ((word)call(199, dir, libraryCookie, 0, 0, 0, 0) != libraryCookie ||
+        list(dir, 40, &base) != 40 || base != libraryCookie || buffer[0] != inode(lib)) return 9;
+
+    // The installed test bundle has a UTF-8 executable name. A large read
+    // reports EOF separately from the record bytes and hides the host parent.
+    buffer[127] = -1;
+    long bytes = list(root, sizeof buffer, &base);
+    if (bytes <= 0 || bytes > 1020 || base || (buffer[127] >> 32) != 1) return 10;
+    int seen = 0;
+    for (long offset = 0; offset < bytes;) {
+        const Entry *e = (void *)((char *)buffer + offset);
+        if (!valid(e, bytes - offset)) return 11;
+        if (same(e->name, "..") && e->inode != inode(root)) return 12;
+        if (same(e->name, "Frameworks") && e->type == folder && e->inode == inode(dir)) seen |= 1;
+        if (same(e->name, executable) && e->type == regular) seen |= 2;
+        offset += e->size;
+    }
+    if (seen != 3 || list(root, sizeof buffer, &base) || !base) return 13;
+    if (call(6, lib, 0, 0, 0, 0, 0) || call(6, dir, 0, 0, 0, 0, 0) ||
+        call(6, root, 0, 0, 0, 0, 0) || list(dir, 40, &base) != -9) return 14;
+    return 0;
+}
