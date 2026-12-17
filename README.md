@@ -2,6 +2,8 @@
 
 我们要让用户把 IPA 导入一次，之后从 Windows 直接打开应用，在独立窗口中操作，重启或更新后保留数据。宿主只面向 **Windows 桌面 x64 和 ARM64**。iUWP 沿用项目名。原 UWP、AppX 和 AppContainer 实验保存在本地分支 `codex/uwp-research`（`e6216e7`），可用 `git show codex/uwp-research:README.md` 查阅原部署流程。
 
+可先运行[双架构离线验证](#双架构离线验证)，或直接查看[项目目标与验收](#项目目标与验收)。
+
 ## 从桌面应用库打开 IPA
 
 在 Windows 上准备 PowerShell 7、uv、.NET 10 SDK 和下文的 iOS 系统目录。桌面宿主没有系统级沙箱，请只导入来源可信的未加密开发包。
@@ -226,7 +228,20 @@ BackBoard 的 HID 服务使用独立的连接，能接受事件投递管理器�
 
 在 Windows x64 构建机上执行 `./build.ps1 -Test -Arm64` 可额外交叉编译两个桌面宿主。需要 Git。默认的 `build/iuwp-arm64.exe` 与 x64 共用 Unicorn 翻译后端，支持相同的系统目录和窗口参数。构建脚本从固定的 [Unicorn 2.1.4 源码](https://github.com/unicorn-engine/unicorn/tree/8028ec436f2d9376525352dd38ed9ed6b9f6be10) 提取 AArch64 指令翻译和 Windows 适配代码，静态链接，不依赖 x64 的 DLL。首次构建会较慢，后续按版本、脚本和静态库的哈希复用。
 
-ARM64 的两个可执行文件当前只在 x64 上通过交叉编译和 PE 检查。在 Windows ARM64 上执行 `python tests/arm64.py` 可核对两个宿主的输出和退出码。测试需要将两个 exe 和 `hello`、`memory`、`machvm`、`ports` 放在 `build` 中。
+### 双架构离线验证
+
+在完成 `./build.ps1 -Test -Arm64` 的构建机上运行下面的命令，生成 `build/iUWP-desktop-check.zip`。它只包含测试宿主、四个自编译的 ARM64 Mach-O 程序、验证脚本和第三方说明。验证无需 IPA 或 Apple 固件。
+
+```powershell
+.venv/Scripts/python.exe tests/arm64.py --pack
+```
+
+在目标 Windows 电脑上完整解压后，进入解压目录执行 `python tests/arm64.py`，只需 Python 3 标准库。脚本核对二进制架构，使用与启动器相同的逻辑识别本机架构，然后逐项比较标准输出、错误输出和退出码。
+
+| 电脑 | 实际执行的宿主 | 验证状态 |
+| --- | --- | --- |
+| Windows x64 | `iuwp.exe` | 已通过参数、内存、Mach 虚拟内存和端口测试 |
+| Windows ARM64 | `iuwp-arm64.exe` 与 `iuwp-native-arm64.exe` | 已交叉编译并检查 PE，待真机执行 |
 
 可用 `run --host build/iuwp-native-arm64.exe` 选择实验性的同架构执行方式。该后端不支持 dyld、共享缓存或 ARM64e，只能在客体调用系统接口时处理关闭请求。原生后端参考 [Megler 的 ARM64 异常分派](https://github.com/Computershik73/megler-w10m/blob/ad2bdf224ae2675acd364f791052a5f4926804bd/core/src/arm64/mg_patch_arm64.c)，仅用于本项目以 `-mno-red-zone` 构建的可信测试客体，共用宿主地址空间，不具备隔离或指令限额。
 
@@ -269,24 +284,24 @@ ARM64 的两个可执行文件当前只在 x64 上通过交叉编译和 PE 检�
 
 只读私有资源可使用 `MAP_RESILIENT_MEDIA`，越过文件末尾的部分和无法读取的介质页按零填充。启用 dyld 共享缓存的翻译后端会在首次读取时按 16 KiB 页加载只读挂载中的这类资源。文件描述符关闭后映射仍然有效。映射总长有独立的 256 MiB 上限，包括尚未读取的页。解除映射时释放对应额度。这类映射不授予写入或执行权限。
 
-## 已明确的方向
+## 项目目标与验收
 
 - **宿主平台**只支持 Windows 桌面 x64 和 ARM64，共用窗口、输入、应用库和 Darwin 兼容层。
 - **目标系统**直接面向 iOS 27 和 Golden Gate（讨论中指 macOS 27）。两者可以共享 Darwin 兼容层，但需要分别验证应用框架和桌面服务。首版覆盖程度尚未确定。
 - **项目定位**参考 iDroid 与 Megler，探索在 Windows 用户态运行现有 Apple 应用二进制的方式。原创贡献需要能通过实验单独验证。
 
-## 建议的技术路线
+### 实现路线
 
 优先用 iOS 27 验证共用核心。先参考 iDroid，保留 Apple 的动态加载器、系统框架和必要服务，在 Windows 用户态实现它们依赖的 Darwin 内核接口。再借鉴 Megler 的应用集成方式，逐步把窗口、输入、剪贴板和文件选择交给 Windows。
 
 这样可以先建立一个能运行测试应用的参照环境，再逐项验证哪些系统服务可以省去或替换。能显示 SpringBoard 可以帮助排查兼容性问题，最终验收看用户能否独立使用应用。
 
-| 建议阶段 | 可验证的结果 |
-| --- | --- |
-| 1. 双架构执行 | 同一个自编译 ARM64 Mach-O 测试程序在 Windows ARM64 和 x64 上输出相同文本并返回预期退出码。先验证两种架构使用同一翻译后端的结果，再单独比较 ARM64 直接执行。 |
-| 2. Darwin 基础能力 | 验证系统调用、线程、虚拟内存和 Mach IPC。加载目标版本的 dyld 与 libSystem，运行一个 Foundation 命令行程序。 |
-| 3. 图形应用 | 启动所需的系统服务，运行一个自有 UIKit 测试应用，验证画面、输入响应和数据持久化。 |
-| 4. Windows 集成 | 从 Windows 直接启动测试 IPA，在独立窗口中使用。验证应用间数据隔离和退出后的资源回收。 |
+| 目标 | 验收方式 | 当前进展 |
+| --- | --- | --- |
+| 双架构执行 | 两个桌面架构运行相同的 ARM64 程序，核对输出和退出码 | [离线验证](#双架构离线验证)已在 x64 运行。ARM64 待真机复测。 |
+| Darwin 兼容 | 启动原版 dyld，测试系统调用、线程、虚拟内存和 Mach IPC | x64 上已运行 iOS 27.3 的 libSystem 和 Foundation 样例。跨进程 Mach IPC 尚未完成。 |
+| 图形和交互 | 应用在独立窗口启动，输入后能看到画面变化和应用回调 | 已用 ioswine 的 TapLamp、ControlProbe、EditProbe 验证点击、控件和文本编辑。通用远程合成待实现。 |
+| Windows 集成 | 导入一次即可从桌面打开，更新后保留各应用的数据 | 已有应用库、快捷方式和独立数据目录。文本剪贴板已接入，系统剪贴板读写仍待隔离环境验证。 |
 
 ## 值得验证的原创方向
 
@@ -299,5 +314,5 @@ ARM64 的两个可执行文件当前只在 x64 上通过交叉编译和 PE 检�
 ## 待定范围
 
 - **macOS** 需要另行验证 AppKit、WindowServer 和桌面应用启动路径，再确定与 iOS 的交付顺序。
-- **工程选型** 尚未确定最低 Windows 版本、具体固件版本、CPU 翻译器和图形后端。复用上游代码前需核对来源与许可，固件获取与分发也需单独评估。
+- **兼容范围** 当前验证组合为 Windows 10 x64、iOS 27.3、Unicorn 翻译和 GDI 显示。最低 Windows 版本、更多固件版本及图形加速能力仍需测试。
 - **华东 OS 赛** 可从共用核心中提取 Mach-O 加载、跨架构执行、虚拟内存与 IPC 实验。赛道、资格及是否参赛均待确认，比赛原型可独立验收。
