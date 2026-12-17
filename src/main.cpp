@@ -5,6 +5,7 @@
 #include <cstdio>
 #include <fstream>
 #include <string>
+#include <cwchar>
 #ifdef _WIN32
 #include <fcntl.h>
 #include <io.h>
@@ -28,10 +29,23 @@ static std::string utf8(std::wstring_view arg) {
 int wmain(int argc, wchar_t** argv) {
     int first = 1;
     bool trace = false;
+    iuwp::Display display;
     const wchar_t *dyld = nullptr, *home = nullptr, *cache = nullptr, *sysroot = nullptr;
     while (first < argc) {
         auto arg = std::wstring_view(argv[first]);
         if (arg == L"--trace") { trace = true; ++first; continue; }
+        if (arg == L"--display" && first + 1 < argc) {
+            wchar_t* end = nullptr;
+            display.width = std::wcstof(argv[first + 1], &end);
+            display.height = *end == L'x' ? std::wcstof(end + 1, &end) : 0;
+            display.scale = *end == L'@' ? std::wcstof(end + 1, &end) : 1;
+            if (*end || !display.available()) {
+                std::fprintf(stderr, "invalid display, expected WIDTHxHEIGHT[@SCALE]\n");
+                return 125;
+            }
+            first += 2;
+            continue;
+        }
         if (arg != L"--dyld" && arg != L"--home" && arg != L"--cache" && arg != L"--sysroot") break;
         if (++first == argc) break;
         if (arg == L"--dyld") dyld = argv[first++];
@@ -40,7 +54,7 @@ int wmain(int argc, wchar_t** argv) {
         else cache = argv[first++];
     }
     if (argc <= first) {
-        std::fprintf(stderr, "usage: iuwp [--trace] [--sysroot <dir>] [--dyld <MH_DYLINKER>] [--cache <dyld_shared_cache>] [--home <dir>] <ARM64 Mach-O> [args...]\n");
+        std::fprintf(stderr, "usage: iuwp [--trace] [--display WIDTHxHEIGHT[@SCALE]] [--sysroot <dir>] [--dyld <MH_DYLINKER>] [--cache <dyld_shared_cache>] [--home <dir>] <ARM64 Mach-O> [args...]\n");
         return 125;
     }
     try {
@@ -54,6 +68,7 @@ int wmain(int argc, wchar_t** argv) {
         auto image = iuwp::parse(bytes, mode);
         image.trace = trace;
         iuwp::Mounts paths;
+        paths.display = display;
         if (dyld) paths.interpreter = dyld;
         if (cache) {
             paths.cache = cache;

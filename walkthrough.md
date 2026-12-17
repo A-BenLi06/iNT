@@ -179,3 +179,9 @@ Windows 实测 iPhone14,7 的 iOS 27.3（24C69）镜像，提取 dyld 及 87 个
 参考 iDroid 和 XNU 的 ulock 语义，将阻塞和定时等待接入 Unicorn 调度。等待线程保存寄存器并让出 CPU，唤醒或超时时再写入系统调用返回值与进位位。单独处理 32 位比较、64 位比较、进程内 unfair lock、ULF_NO_ERRNO 和两种超时单位。仅当没有可运行线程时才等待宿主时钟，仍受总执行期限约束。
 
 完整回归通过，包括 5 项固件及 10 项 AppContainer 测试。MSVC 重新构建 Objective-C 开发包 0.1.0.2 成功，未替换已注册版本。独立 UIKit 探针已调用 UIApplicationMain，当前在 BackBoardServices 请求主屏信息时中止。
+
+## 2026-12-17 18:38:14 UTC+08:00
+
+移植 ioswine 的 XPC 内联字典解析和回包格式，按目标服务区分虚拟 bootstrap、内核和应用的 Mach 消息身份。屏幕查询通过 XPC 查找本地显示端口，按 iOS 27.3 BackBoardServices 主屏信息接口提供宽、高、缩放比例。UWP 从当前视图获取启动时的实际数据，命令行通过 --display 显式配置。其他未注册的服务仍返回找不到。
+
+真实 BackBoardServices 客户端读回 390×844@3 与 1024×768@1.25，无配置时查找失败。完整回归通过，包括 15 项运行时、8 项 IPA、22 项缓存与系统目录、6 项固件和 10 项 AppContainer 测试。UWP 0.1.0.3 编译打包成功，未替换当前安装。UIKit 已通过主屏信息查询，尚未进入应用代理回调。

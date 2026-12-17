@@ -89,7 +89,9 @@ $dir = 'System/Library/Caches/com.apple.dyld'
 
 指定 `-Sysroot` 还会运行 `tests/system/graphics.c`，调用原版 CoreGraphics 绘制 128 × 128 的离屏位图。测试读取 BGRA 像素，检查圆内外颜色、边缘混合和面积，并将原始像素加上 BMP 文件头保存到 `build/coregraphics.bmp`。这个程序不创建屏幕窗口。
 
-Windows 宿主预先分配应用的 HOME，客体以 `/Data` 访问。没有启动 Apple 的 launchd、MobileContainerManager 或其他系统守护进程。本地 bootstrap 端口没有注册外部服务。已支持部分 Mach 时钟、信号量、voucher、线程注册及内存接口。支持同进程的 Mach 向量消息、辅助数据和一次性回复权。复杂描述符转移、完整 XPC 服务和 UIKit 应用仍需后续适配。
+Windows 宿主预先分配应用的 HOME，客体以 `/Data` 访问。没有启动 Apple 的 launchd、MobileContainerManager 或其他系统守护进程。已支持部分 Mach 时钟、信号量、voucher、线程注册及内存接口，支持同进程的 Mach 向量消息、辅助数据和一次性回复权。复杂描述符转移、完整 XPC 服务和 UIKit 应用仍需后续适配。
+
+UWP 启动客体时，使用当前窗口的逻辑尺寸和像素比例提供主屏信息。命令行可用 `--display 390x844@3` 指定宽、高及缩放比例，省略 `@比例` 时为 1，不传 `--display` 时无屏幕。测试程序 `build/display` 通过 iOS 27.3 的 BackBoardServices 客户端发起 XPC 查询。宿主的本地 bootstrap 仅向客体提供已注册的服务，当前只实现了主屏信息查询，不含图层合成或触摸输入。
 
 使用 `./build.ps1 -Test -Arm64` 可额外交叉编译实验性的 `build/iuwp-arm64.exe`。在 Windows ARM64 上可将该文件、`hello`、`memory`、`machvm` 和 `ports` 放在 `build` 目录，执行 `python tests/arm64.py` 验证。脚本在 x64 上只检查 PE 类型。原生后端参考 [Megler 的 ARM64 异常分派](https://github.com/Computershik73/megler-w10m/blob/ad2bdf224ae2675acd364f791052a5f4926804bd/core/src/arm64/mg_patch_arm64.c)，仅用于本项目以 `-mno-red-zone` 构建的可信测试客体，共用宿主地址空间，不具备隔离或指令限额。
 

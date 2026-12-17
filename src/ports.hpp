@@ -17,6 +17,7 @@ class Ports {
         std::vector<uint8_t> bytes, aux;
         uint32_t voucher = 0;
         bool local = false;
+        bool bootstrap = false;
     };
     struct Vector { uint64_t data, receive; uint32_t sendSize, receiveSize; };
     static_assert(sizeof(Vector) == 24);
@@ -111,13 +112,17 @@ class Ports {
             }, [&](auto& addr, auto... args) {
                 return guest.mapAnonymous(addr, args...);
             });
-            if (trace && request.size() >= 40)
+            if (trace && m.remote == KernelMessages::bootstrap && request.size() >= 24) {
+                auto name = ioswine::xpc::lookupName(Bytes(request).subspan(24));
+                if (name) std::fprintf(stderr, " lookup=%.*s", int(name->size()), name->data());
+            }
+            if (trace && request.size() >= 40 && m.remote != KernelMessages::bootstrap)
                 std::fprintf(stderr, " mig=%u ndr=%u arg0=%u arg1=%u kr=%d", m.id,
                     unsigned(request[28]), field<uint32_t>(request.data() + 32),
                     field<uint32_t>(request.data() + 36), field<int32_t>(bytes.data() + 32));
             if (queued + bytes.size() > (4u << 20)) return MACH_SEND_TIMED_OUT;
             queued += bytes.size();
-            reply->second.queue.push_back({std::move(bytes), {}});
+            reply->second.queue.push_back({std::move(bytes), {}, 0, false, m.remote == KernelMessages::bootstrap});
             return success;
         }
         constexpr uint32_t moveOnce = 18, makeOnce = 21;
@@ -185,14 +190,18 @@ class Ports {
                 std::memcpy(bytes.data() + 8, &name, 4);
             }
             uint32_t uid = local ? kernel.uid : 0, gid = local ? kernel.gid : 0;
-            uint32_t pid = local ? selfPid : 0;
+            // Sender identity belongs to the destination service, never to
+            // fields supplied in the guest's request. The bootstrap namespace
+            // is owned by guest PID 1. Kernel MIG replies have PID 0.
+            uint32_t pid = local ? selfPid : envelope.bootstrap ? 1u : 0u;
             auto context = it->second.context;
-            uint32_t trailer[] = {0, trailerBytes, it->second.sequence, uid, gid,
-                                  uid, uid, gid, uid, gid, pid, pid, local ? 1u : 0u,
+            uint32_t trailer[] = {0, trailerBytes, it->second.sequence, uid, pid ? gid : 1u,
+                                  uid, uid, gid, uid, gid, pid, local ? selfPid : 0u, pid ? 1u : 0u,
                                   uint32_t(context), uint32_t(context >> 32), 0, 0};
             // Only kernel replies can carry a port descriptor. Install the
             // send right on delivery, not while the message is queued.
-            if (size == 40 && (field<uint32_t>(bytes.data()) & 0x80000000u))
+            if (!local && size >= 40 && (field<uint32_t>(bytes.data()) & 0x80000000u) &&
+                field<uint32_t>(bytes.data() + 24) == 1 && field<uint32_t>(bytes.data() + 36) == (17u << 16))
                 copySendRight(field<uint32_t>(bytes.data() + 28));
             if (envelope.voucher && (m.options & 0x800)) {
                 auto bits = field<uint32_t>(bytes.data()) | (moveSend << 16);
@@ -341,6 +350,10 @@ public:
     bool trace = false;
     explicit Ports(uint32_t pid) : selfPid(pid) {}
     KernelMessages kernel;
+    void setDisplay(Display display) {
+        kernel.display = display;
+        if (display.available()) kernel.displayPort = newName();
+    }
     bool isSelfThread(uint64_t name) const { return name && name == threadName; }
     uint32_t currentThread() const { return threadName; }
     void selectThread(uint32_t name) {

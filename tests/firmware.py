@@ -11,6 +11,17 @@ from ipa import BUILD, ROOT, package
 
 
 class Firmware(unittest.TestCase):
+    def test_display(self):
+        runner = [BUILD / "iuwp.exe", "--sysroot", SYSROOT]
+        for spec, expected in (("390x844@3", (390, 844, 3)), ("1024x768@1.25", (1024, 768, 1.25))):
+            with self.subTest(display=spec):
+                p = subprocess.run([*runner, "--display", spec, BUILD / "display"],
+                                   capture_output=True, timeout=20)
+                self.assertEqual((p.returncode, p.stderr), (0, b""))
+                self.assertEqual(struct.unpack("<4f", p.stdout)[:3], expected)
+        p = subprocess.run([*runner, BUILD / "display"], capture_output=True, timeout=20)
+        self.assertEqual((p.returncode, p.stdout, p.stderr), (1, b"", b""))
+
     def test_coregraphics(self):
         p = subprocess.run([BUILD / "iuwp.exe", "--sysroot", SYSROOT, BUILD / "graphics"],
                            capture_output=True, timeout=20)

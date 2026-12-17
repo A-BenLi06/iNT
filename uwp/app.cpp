@@ -1,9 +1,11 @@
 #include <windows.h>
+#include "../src/display.hpp"
 #undef GetCurrentTime  // winbase.h macro conflicts with IStoryboard::GetCurrentTime
 #include <winrt/Windows.ApplicationModel.h>
 #include <winrt/Windows.ApplicationModel.Activation.h>
 #include <winrt/Windows.Foundation.h>
 #include <winrt/Windows.Foundation.Collections.h>
+#include <winrt/Windows.Graphics.Display.h>
 #include <winrt/Windows.Storage.h>
 #include <winrt/Windows.UI.h>
 #include <winrt/Windows.UI.Core.h>
@@ -19,7 +21,7 @@
 
 namespace iuwp {
 int launch(const std::wstring& installed, const std::wstring& local,
-           const std::wstring& cache, std::string& output);
+           const std::wstring& cache, std::string& output, Display display);
 
 using namespace winrt;
 using namespace Windows::UI::Xaml;
@@ -45,11 +47,14 @@ struct App : ApplicationT<App, Markup::IXamlMetadataProvider> {
         auto installed = Package::Current().InstalledLocation().Path();
         auto local = ApplicationData::Current().LocalFolder().Path();
         auto cache = ApplicationData::Current().LocalCacheFolder().Path();
+        auto bounds = Window::Current().Bounds();
+        auto scale = Windows::Graphics::Display::DisplayInformation::GetForCurrentView().RawPixelsPerViewPixel();
+        Display display{bounds.Width, bounds.Height, float(scale)};
         co_await resume_background();
         std::string text;
         int status = 125;
         try {
-            status = launch(installed.c_str(), local.c_str(), cache.c_str(), text);
+            status = launch(installed.c_str(), local.c_str(), cache.c_str(), text, display);
         } catch (std::exception const& e) {
             text += e.what();
         }

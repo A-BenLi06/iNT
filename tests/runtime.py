@@ -14,6 +14,13 @@ def run(image, *args):
 
 
 class Runtime(unittest.TestCase):
+    def test_invalid_display(self):
+        for spec in ("0x800", "10x-2", "800x600@", "30x40junk", "800x600@inf"):
+            p = subprocess.run([BUILD / "iuwp.exe", "--display", spec, BUILD / "hello"],
+                               capture_output=True, timeout=10)
+            self.assertEqual(p.returncode, 125)
+            self.assertIn(b"invalid display", p.stderr)
+
     def test_main(self):
         p = run("hello", "two words", "123")
         self.assertEqual((p.returncode, p.stdout, p.stderr),

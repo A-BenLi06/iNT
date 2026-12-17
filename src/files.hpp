@@ -1,4 +1,5 @@
 #pragma once
+#include "display.hpp"
 #include "kernel/darwin.h"
 #include "kernel/path.h"
 #include "kernel/vm.h"
@@ -25,6 +26,7 @@ struct Mounts {
     std::filesystem::path executable, interpreter;
     std::filesystem::path cache;
     std::string cacheName, executableName;
+    Display display;
 
     static uint32_t resolve(const std::filesystem::path& base, std::string_view path, std::wstring& host) {
         using namespace idroid::darwin;

@@ -7,7 +7,7 @@ namespace iuwp {
 int run(const Image&, Bytes, std::span<const std::string>, const Mounts&);
 
 int launch(const std::wstring& installed, const std::wstring& local,
-           const std::wstring& cache, std::string& output) {
+           const std::wstring& cache, std::string& output, Display display) {
     auto bundle = fs::path(installed) / L"Guest";
     auto home = fs::path(local) / L"Data";
     for (auto dir : {L"Documents", L"Library", L"tmp"}) fs::create_directories(home / dir);
@@ -18,6 +18,7 @@ int launch(const std::wstring& installed, const std::wstring& local,
     auto path = bundle / fs::path(std::u8string_view(reinterpret_cast<const char8_t*>(name.data()), name.size()));
     auto file = readImage(path);
     Mounts paths{home, bundle, &output};
+    paths.display = display;
     paths.executableName = std::string(Mounts::app) + name;
     auto root = fs::path(cache) / L"SystemRoot";
     bool dynamic = fs::exists(root);

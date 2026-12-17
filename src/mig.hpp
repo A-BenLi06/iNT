@@ -2,6 +2,8 @@
 // Simple inline MIG replies adapted from iDroid kernel/mig.cpp, 2026-12-16.
 #pragma once
 #include "image.hpp"
+#include "display.hpp"
+#include "../third_party/ioswine/xpcwire.hpp"
 #include "kernel/gen/mig_names.inc"
 #include "kernel/ipc_types.h"
 #include "kernel/commpage.h"
@@ -15,6 +17,21 @@ class KernelMessages {
     struct Range { uint64_t start; uint16_t length, recovery; uint32_t flags; };
     static_assert(sizeof(Range) == 16);
     std::vector<Range> ranges;
+
+    // Inline lookup replies follow ioswine libsystem_kernel/src/launchd.c.
+    std::vector<uint8_t> lookup(const idroid::ipc::MsgArgs& m, Bytes request) const {
+        auto name = ioswine::xpc::lookupName(request.subspan(24));
+        auto port = name && *name == "com.apple.backboard.display.services" ? displayPort : 0u;
+        auto body = port ? ioswine::xpc::reply(0, true, pid, 1) : ioswine::xpc::reply(name ? 124 : 22);
+        uint32_t size = uint32_t(body.size()) + (port ? 40u : 24u);
+        uint32_t header[] = {(18u << 8) | (port ? 0x80000000u : 0u), size, 0, m.local, 0, 0x20000000,
+                             1, port, 0, 17u << 16};
+        std::vector<uint8_t> bytes(size);
+        auto offset = size - body.size();
+        std::memcpy(bytes.data(), header, offset);
+        std::memcpy(bytes.data() + offset, body.data(), body.size());
+        return bytes;
+    }
 
     int32_t registerRestartable(Bytes request) {
         if (request.size() < 36 || request[28] != 1) return badArguments;
@@ -65,6 +82,8 @@ public:
     static constexpr uint32_t systemClock = 0x403, calendarClock = 0x303;
     static constexpr uint32_t bootstrap = 0x503;
     static constexpr uint32_t taskVoucher = 0x603;
+    uint32_t displayPort = 0;
+    Display display;
     Image::Code allImages{};
     bool arm64e = false;
     // The iOS mobile account inside the guest. No Windows privileges are
@@ -90,7 +109,18 @@ public:
             uint32_t payload[] = {4, command == 3 ? UINT32_MAX : 0};
             return response(m, 0, payload);
         }
+        if (displayPort && m.remote == displayPort) {
+            // iOS 27.3 BackBoardServices BKSDisplayServicesStart, main screen info.
+            if (m.id != 0x5b9175) return response(m, badId);
+            if (request.size() != 24) return response(m, badArguments);
+            uint32_t values[] = {std::bit_cast<uint32_t>(display.width),
+                                 std::bit_cast<uint32_t>(display.height),
+                                 std::bit_cast<uint32_t>(display.scale), 0, 0, 0};
+            return response(m, 0, values);
+        }
         if (m.remote == bootstrap) {
+            if ((m.id == 0x400000cf || m.id == 0x40000324) && request.size() >= 24)
+                return lookup(m, request);
             // launchd protocol_jobmgr.defs. This isolated namespace has no
             // registered external services and is its own root.
             if (m.id == 406 && request.size() == 24) return portReply(m, bootstrap);
