@@ -39,5 +39,10 @@ int main(int argc, char **argv) {
             up.x != .25f || up.y != .75f || up.id != down.id || up.time_ns < down.time_ns) return 15;
     }
     if (iuwp_poll_pointer(&down) != 0) return 16;
+    // No editing shortcut was delivered, so a direct transfer must fail.
+    uint16_t text[] = {'x', 'y'};
+    if (iuwp_copy_text(text, 2) != invalid_argument || iuwp_paste_text(text, 2) != -1) return 17;
+    if (text[0] != 'x' || text[1] != 'y') return 18;
+    if (iuwp_copy_text(text, 0) != -1 || iuwp_paste_text(text, IUWP_CLIPBOARD_UNITS + 1) != -1) return 19;
     return 0;
 }

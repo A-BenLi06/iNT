@@ -32,17 +32,17 @@ inline std::optional<PointerPosition> mapPointer(double width, double height,
 class PointerQueue {
     static constexpr size_t capacity = 64;
     std::mutex mutex;
-    std::array<IuwpInput, capacity> events{};
+    std::array<PendingInput, capacity> events{};
     size_t head = 0, count = 0;
     std::optional<IuwpPointer> active;
 
-    IuwpInput& append() {
+    PendingInput& append() {
         return events[(head + count++) % capacity];
     }
 
-    IuwpInput pop() {
+    PendingInput pop() {
         // Clear consumed text before reusing a slot for a shorter event.
-        auto event = std::exchange(events[head], IuwpInput{});
+        auto event = std::exchange(events[head], PendingInput{});
         head = (head + 1) % capacity;
         --count;
         return event;
@@ -88,13 +88,16 @@ public:
         return true;
     }
 
-    bool pushKey(uint32_t key, std::u16string_view text = {}) {
+    bool pushKey(uint32_t key, std::u16string_view text = {}, ClipboardAction clipboard = {}) {
         std::lock_guard lock(mutex);
+        if (bool(clipboard.copy) != (key == IUWP_KEY_COPY || key == IUWP_KEY_CUT) ||
+            bool(clipboard.paste) != (key == IUWP_KEY_PASTE)) return false;
         const auto available = capacity - count - active.has_value();
         if (key != IUWP_KEY_TEXT) {
-            if (!available || !text.empty() || (key != IUWP_KEY_DELETE &&
-                    key != IUWP_KEY_RETURN && key != IUWP_KEY_ESCAPE)) return false;
-            append().key = key;
+            if (!available || !text.empty() || key < IUWP_KEY_DELETE || key > IUWP_KEY_PASTE) return false;
+            auto& entry = append();
+            entry.key = key;
+            entry.clipboard = std::move(clipboard);
             return true;
         }
         if (text.empty()) return false;
@@ -130,7 +133,7 @@ public:
         return true;
     }
 
-    std::optional<IuwpInput> pollInput() {
+    std::optional<PendingInput> pollInput() {
         std::lock_guard lock(mutex);
         if (!count) return {};
         return pop();

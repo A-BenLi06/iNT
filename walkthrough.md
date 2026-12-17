@@ -361,3 +361,10 @@ Windows x64 本地 iOS 27.3 完整目录的柱状图连续五次启动并提交�
 Windows 10 x64 实测从 build/EditProbe.lnk 启动，Windows 拼音输入“你好”后光标位置为 2，切换到多行文本、回车换行、输入 iUWP 后光标由 22 变为 27。按 Esc 后再输入不会写入上一个控件。窗口截图为 build/EditProbe-desktop.jpg。另用 --type-text 在单行内输入“你好 iUWP”，应用回调长度与光标均为 7，画面见 build/EditProbe-mixed.png。本机首次聚焦约需三十秒，Windows 输入法组合过程仍由系统管理。
 
 执行 ./build.ps1 -Test -Library -Arm64 -Sysroot .cache/sysroot 通过。19 项运行时、16 项安装、10 项目录、6 项图标、24 项缓存和 23 项固件测试共 98 项通过，宿主测试、签名、快捷方式与 PE 检查通过。两个架构的 WPF 应用库均已发布到本地构建目录，Windows ARM64 仍未在真机运行。
+
+## 2026-12-17 23:11:03 UTC+08:00
+
+- 沿用 ioswine 的 EditProbe、键盘和剪贴板桥接思路，将 Windows 前台窗口的 Ctrl+A/C/X/V 送到 UIKit 当前选区。只读控件允许选择和复制，安全输入禁止导出，剪切必须在宿主确认写入后才能删除。一次粘贴只触发一次插入。
+- 前台按键只授权一次对应方向的传输，切换焦点或剪贴板序号变化后失效。限制文本长度，按 UTF-16 边界处理代理对和换行。自动化的 --key 使用进程内临时剪贴板，避免读取或覆盖桌面内容。
+- 执行 ./build.ps1 -Test -Library -Arm64 -Sysroot .cache/sysroot，100 项 Python 测试、输入传递与 Win32 内存适配器测试通过。x64 桌面窗口实测只读选区保留、可编辑选区删除。混排文本经剪切粘贴还原 72 个 UTF-16 单元，表情字形显示另行排查。
+- 当前系统无法建立独立窗口站（183），跳过真实系统剪贴板读写。ARM64 已构建并检查 PE，未在 ARM64 设备执行。

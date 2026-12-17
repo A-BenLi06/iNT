@@ -79,6 +79,10 @@ try {
             Invoke-BuildTool $zig c++ -std=c++20 -O2 -Wall -Wextra "tests/$unit.cpp" -o "build/$unit.exe"
             Invoke-BuildTool "./build/$unit.exe"
         }
+        Invoke-BuildTool $zig c++ -std=c++20 -O2 -Wall -Wextra tests/clipboard.cpp -luser32 -ladvapi32 -o build/clipboard.exe
+        Invoke-BuildTool ./build/clipboard.exe
+        Invoke-BuildTool $zig c++ -std=c++20 -O2 -Wall -Wextra -Ithird_party/idroid tests/input.cpp -o build/input.exe
+        Invoke-BuildTool ./build/input.exe
         Invoke-BuildTool $zig c++ -std=c++20 -O2 -Wall -Wextra -Isrc -Ithird_party/idroid tests/native_memory.cpp -lbcrypt -o build/native-memory.exe
         Invoke-BuildTool ./build/native-memory.exe
         Invoke-BuildTool $zig c++ -std=c++20 -O2 -Wall -Wextra -municode -Ithird_party/idroid tests/codesign.cpp -lbcrypt -o build/codesign.exe

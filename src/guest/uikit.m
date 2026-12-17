@@ -6,6 +6,9 @@
 extern int iuwp_present_windows(void);
 extern void *iuwp_key_window(void);
 extern int iuwp_deliver_pointer(void *, const IuwpPointer *);
+extern void *iuwp_touched_view(void);
+extern void *iuwp_selection_candidate(void *hit);
+extern void iuwp_focus_selection(void *window, void *candidate);
 extern _Bool iuwp_deliver_key(void *, const IuwpInput *);
 extern char *getenv(const char *);
 extern int strcmp(const char *, const char *);
@@ -37,6 +40,7 @@ static _Bool trace, needsFrame;
 static void tick(CFRunLoopTimerRef timer, void *context) {
     // touch.m retains the original window from DOWN through UP or CANCEL.
     static UIWindow *contact;
+    static _Bool moved;
     static double nextRefresh;
     @autoreleasepool {
         UIWindow *window = contact ? contact : iuwp_key_window();
@@ -53,11 +57,16 @@ static void tick(CFRunLoopTimerRef timer, void *context) {
                 needsFrame = 1;
                 return;
             }
+            if (event.pointer.phase == IUWP_POINTER_DOWN) moved = 0;
+            if (event.pointer.phase == IUWP_POINTER_MOVE) moved = 1;
+            void *candidate = !moved && event.pointer.phase == IUWP_POINTER_UP
+                ? iuwp_selection_candidate(iuwp_touched_view()) : 0;
             if (iuwp_deliver_pointer(window, &event.pointer)) {
                 contact = 0;
                 static const char failure[] = "iUWPUIKit pointer delivery failed\n";
                 write(2, failure, sizeof failure - 1);
             } else if (event.pointer.phase == IUWP_POINTER_UP || event.pointer.phase == IUWP_POINTER_CANCEL) {
+                if (candidate) iuwp_focus_selection(window, candidate);
                 contact = 0;
                 needsFrame = 1;
                 return;

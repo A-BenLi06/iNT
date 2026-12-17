@@ -40,6 +40,7 @@ __attribute__((objc_root_class))
 - (void)sendEvent:(UIEvent *)event;
 @end
 @interface UITouch : NSObject
+- (UIView *)view;
 - (long)phase;
 - (void)setWindow:(UIWindow *)window;
 - (void)setView:(UIView *)view;
@@ -176,6 +177,11 @@ static int digitizer(const IuwpPointer *p, long phase) {
     CFRelease(finger);
     CFRelease(hand);
     return result;
+}
+
+// Borrow the hit-test target while UIKit still owns the current touch.
+void *iuwp_touched_view(void) {
+    return active.touch && [active.touch phase] != cancelled ? [active.touch view] : 0;
 }
 
 int iuwp_deliver_pointer(void *window, const IuwpPointer *event) {

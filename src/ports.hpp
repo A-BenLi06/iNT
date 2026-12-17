@@ -549,10 +549,12 @@ class Ports {
             if (reply->second.queue.size() >= maxQueueLimit) return MACH_SEND_TIMED_OUT;
             std::vector<uint8_t> request(m.send_size);
             if (!guest.copyIn(m.buf, request.data(), request.size())) return MACH_SEND_INVALID_DATA;
-            if (queued + 108 > (4u << 20)) return MACH_SEND_TIMED_OUT;
+            const auto maxReply = m.remote == kernel.presentPort ? 36 + sizeof(IuwpInput) : 108;
+            if (queued + maxReply > (4u << 20)) return MACH_SEND_TIMED_OUT;
             std::vector<uint8_t> outOfLine;
             auto read = [&](auto... args) { return guest.copyIn(args...); };
-            auto bytes = m.remote == kernel.presentPort ? kernel.submit(m, request, read) :
+            auto write = [&](auto... args) { return guest.copyOut(args...); };
+            auto bytes = m.remote == kernel.presentPort ? kernel.submit(m, request, read, write) :
                 kernel.reply(m, request, outOfLine, [&](uint32_t count, uint32_t policy) {
                 auto name = semaphores.size() < 4096 ? newName() : 0;
                 if (name) semaphores.emplace(name, Semaphore{count, (policy & 2u) != 0});

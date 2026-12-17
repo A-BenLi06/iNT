@@ -6,6 +6,8 @@
 #define IUWP_PRESENT_FRAME 1u
 #define IUWP_POLL_POINTER 2u
 #define IUWP_POLL_INPUT 3u
+#define IUWP_COPY_TEXT 4u
+#define IUWP_PASTE_TEXT 5u
 #define IUWP_BGRA_PREMULTIPLIED 1u
 
 #define IUWP_POINTER_DOWN 1u
@@ -25,6 +27,12 @@ typedef struct {
 #define IUWP_KEY_DELETE 2u
 #define IUWP_KEY_RETURN 3u
 #define IUWP_KEY_ESCAPE 4u
+#define IUWP_KEY_SELECT_ALL 5u
+#define IUWP_KEY_COPY 6u
+#define IUWP_KEY_CUT 7u
+#define IUWP_KEY_PASTE 8u
+
+#define IUWP_CLIPBOARD_UNITS 16384u
 
 // Exactly one of pointer.phase and key is nonzero for a queued event.
 // A text event contains length UTF-16 code units, without a terminator.
@@ -45,6 +53,11 @@ int iuwp_submit_frame(const void *bgra, unsigned width, unsigned height, unsigne
 // Nonblocking. Returns 1 for an event, 0 for an empty queue, -1 on error.
 int iuwp_poll_pointer(IuwpPointer *event);
 int iuwp_poll_input(IuwpInput *event);
+
+// One transfer per desktop shortcut. Counts are UTF-16 units without a NUL.
+// Copy returns zero on success. Paste returns the number of units or -1.
+int iuwp_copy_text(const uint16_t *text, uint32_t length);
+int iuwp_paste_text(uint16_t *text, uint32_t capacity);
 
 #ifdef __cplusplus
 }

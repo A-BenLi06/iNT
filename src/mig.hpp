@@ -11,6 +11,7 @@
 #include "kernel/ipc_types.h"
 #include "kernel/commpage.h"
 #include <array>
+#include <utility>
 
 namespace iuwp {
 class KernelMessages {
@@ -20,6 +21,7 @@ class KernelMessages {
     struct Range { uint64_t start; uint16_t length, recovery; uint32_t flags; };
     static_assert(sizeof(Range) == 16);
     std::vector<Range> ranges;
+    ClipboardAction clipboard;
 
     // Inline lookup replies follow ioswine libsystem_kernel/src/launchd.c.
     std::vector<uint8_t> lookup(const idroid::ipc::MsgArgs& m, Bytes request) const {
@@ -97,8 +99,31 @@ public:
     PollInput pollInput;
     // The display bridge is local to this task. Never expose a guest
     // pointer to the UI thread, or copy the unused end of a padded row.
-    template<class Read>
-    std::vector<uint8_t> submit(const idroid::ipc::MsgArgs& m, Bytes request, Read read) {
+    template<class Read, class Write>
+    std::vector<uint8_t> submit(const idroid::ipc::MsgArgs& m, Bytes request, Read read, Write write) {
+        // The action is single use and expires on the next display request,
+        // including a failed transfer, a new poll or a frame submission.
+        auto action = std::exchange(clipboard, {});
+        if (m.id == IUWP_COPY_TEXT || m.id == IUWP_PASTE_TEXT) {
+            if (request.size() != 44 || field<uint32_t>(request.data() + 24) != 0 ||
+                field<uint32_t>(request.data() + 28) != 1) return response(m, badArguments);
+            auto address = field<uint64_t>(request.data() + 32);
+            auto units = field<uint32_t>(request.data() + 40);
+            if (!address || !units || units > IUWP_CLIPBOARD_UNITS ||
+                address > UINT64_MAX - units * sizeof(char16_t)) return response(m, invalidArgument);
+            if (m.id == IUWP_COPY_TEXT) {
+                if (!action.copy) return response(m, invalidArgument);
+                std::u16string text(units, u'\0');
+                if (!read(address, text.data(), units * sizeof(char16_t))) return response(m, 1);
+                return response(m, action.copy(text) ? 0 : 5);
+            }
+            if (!action.paste) return response(m, invalidArgument);
+            auto text = action.paste();
+            if (!text || text->empty() || text->size() > units) return response(m, 5);
+            if (!write(address, text->data(), text->size() * sizeof(char16_t))) return response(m, 1);
+            const uint32_t count[] = {uint32_t(text->size())};
+            return response(m, 0, count);
+        }
         if (m.id == IUWP_POLL_POINTER) {
             if (request.size() != 24) return response(m, badArguments);
             static_assert(sizeof(IuwpPointer) == 24 && offsetof(IuwpPointer, time_ns) == 16);
@@ -110,7 +135,12 @@ public:
             if (request.size() != 24) return response(m, badArguments);
             static_assert(sizeof(IuwpInput) == 160 && offsetof(IuwpInput, text) == 32);
             auto event = pollInput ? pollInput() : std::nullopt;
-            return response(m, 0, std::bit_cast<std::array<uint32_t, 40>>(event.value_or(IuwpInput{})));
+            IuwpInput input{};
+            if (event) {
+                input = *event;
+                clipboard = std::move(event->clipboard);
+            }
+            return response(m, 0, std::bit_cast<std::array<uint32_t, 40>>(input));
         }
         if (m.id != IUWP_PRESENT_FRAME) return response(m, badId);
         if (request.size() != 56 || request[28] != 1) return response(m, badArguments);

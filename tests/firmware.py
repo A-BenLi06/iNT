@@ -67,16 +67,56 @@ class Firmware(unittest.TestCase):
             install = subprocess.run([*cli, "install", BUILD / "EditProbe.ipa"], capture_output=True, check=True)
             frame = Path(tmp) / "edit.bmp"
             p = subprocess.run([*cli, "run", "--auto-uikit", "--sysroot", SYSROOT, "--display", "360x780",
-                                "--instruction-limit", "1500000000", "--frame", frame, "--tap", "0.2,0.4",
+                                "--instruction-limit", "2200000000", "--frame", frame, "--tap", "0.2,0.4",
                                 "--type-text", "Mango",
+                                "--key", "select-all", "--key", "copy", "--key", "backspace", "--key", "paste",
+                                "--key", "select-all", "--key", "cut", "--key", "paste",
                                 install.stdout.strip().decode("ascii")], capture_output=True, timeout=190)
             self.assertEqual((p.returncode, p.stderr), (0, b""), p.stdout)
             self.assertIn(b"focus field=destination start=0 length=0 textLength=0", p.stdout)
             self.assertIn(b"field=destination firstResponder=1 keyWindow=1", p.stdout)
-            self.assertIn(b"edit field=destination start=5 length=0 textLength=5 matchesFixture=1", p.stdout)
+            # Both copy/delete/paste and cut/paste must restore the exact
+            # fixture value. Select All and Copy alone must not send edits.
+            value = b"EditProbe: edit field=destination start=5 length=0 textLength=5 matchesFixture=1"
+            empty = b"EditProbe: edit field=destination start=0 length=0 textLength=0 matchesFixture=0"
+            edits = [line for line in p.stdout.splitlines() if line.startswith(b"EditProbe: edit ")]
+            self.assertEqual(edits, [value, empty, value, empty, value])
+            self.assertEqual(p.stdout.count(b"selection field=destination start=0 length=5 "), 2)
             with Image.open(frame) as image:
                 self.assertEqual(image.size, (360, 780))
                 image.save(BUILD / "EditProbe.png")
+
+    def check_protected_field(self, point):
+        with tempfile.TemporaryDirectory() as tmp:
+            cli = [sys.executable, ROOT / "tools/ipa.py", "--library", Path(tmp) / "apps"]
+            install = subprocess.run([*cli, "install", BUILD / "EditProbe.ipa"], capture_output=True, check=True)
+            frame = Path(tmp) / "selection.bmp"
+            p = subprocess.run([*cli, "run", "--uikit", "--trace", "--sysroot", SYSROOT, "--display", "360x780",
+                                "--instruction-limit", "2200000000", "--frame", frame, "--tap", point,
+                                "--key", "select-all", "--key", "copy", "--key", "cut", "--key", "paste",
+                                install.stdout.strip().decode("ascii")], capture_output=True, timeout=190)
+            self.assertEqual(p.returncode, 0, p.stderr[-1000:])
+            return p
+
+    def test_secure_field_shortcuts(self):
+        p = self.check_protected_field("0.73,0.123")
+        self.assertIn(b"selection field=secure start=0 length=8 textLength=8 matchesFixture=1", p.stdout)
+        self.assertNotIn(b"edit field=secure", p.stdout)
+        # Reject exporting the selection before a copy reaches the host.
+        # The private paste buffer stays empty.
+        self.assertNotIn(b" mig=4 ndr=", p.stderr)
+        self.assertIn(b" mig=5 ndr=", p.stderr)
+
+    def test_readonly_field_shortcuts(self):
+        p = self.check_protected_field("0.25,0.123")
+        self.assertIn(b"selection field=readonly start=0 length=10 textLength=10 matchesFixture=1", p.stdout)
+        self.assertNotIn(b"edit field=readonly", p.stdout)
+        # Copy transfers once. Cut must not copy again and Paste must not
+        # read the clipboard on behalf of a noneditable control.
+        copies = [line for line in p.stderr.splitlines() if b" mig=4 ndr=" in line]
+        self.assertEqual(len(copies), 1)
+        self.assertIn(b" kr=0 ", copies[0])
+        self.assertNotIn(b" mig=5 ndr=", p.stderr)
 
     def test_scene_delegate_window(self):
         # ControlProbe owns a custom UIWindow through its scene delegate.

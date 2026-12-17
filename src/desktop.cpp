@@ -4,6 +4,7 @@
 #include "desktop.hpp"
 #include "files.hpp"
 #include "pointer.hpp"
+#include "clipboard.hpp"
 #include <windowsx.h>
 #include <atomic>
 #include <exception>
@@ -26,6 +27,7 @@ struct Desktop {
     DPI_AWARENESS_CONTEXT previousDpi = nullptr;
     HANDLE changed = nullptr;
     PointerQueue pointers;
+    std::atomic<uint64_t> focusSession{0};
     char16_t highSurrogate = 0;
     Frame image{};
     std::mutex mutex;
@@ -125,6 +127,48 @@ struct Desktop {
         if (!pointers.push(phase, 1, *p) || phase == IUWP_POINTER_UP) ReleaseCapture();
     }
 
+    bool shortcut(WPARAM vk, LPARAM flags) {
+        if (finished || image.bgra.empty() || GetFocus() != window ||
+            !(GetKeyState(VK_CONTROL) & 0x8000) || (GetKeyState(VK_MENU) & 0x8000) ||
+            (GetKeyState(VK_SHIFT) & 0x8000)) return false;
+        uint32_t key;
+        switch (vk) {
+        case 'A': key = IUWP_KEY_SELECT_ALL; break;
+        case 'C': key = IUWP_KEY_COPY; break;
+        case 'X': key = IUWP_KEY_CUT; break;
+        case 'V': key = IUWP_KEY_PASTE; break;
+        default: return false;
+        }
+        highSurrogate = 0;
+        if (flags & (1u << 30)) return true; // Don't repeat a destructive edit.
+        if (key == IUWP_KEY_SELECT_ALL) return pointers.pushKey(key);
+
+        // A slow guest may handle this shortcut after the user changes focus
+        // or copies something in another app. Bind access to the initiating
+        // session and clipboard version. An earlier local copy in this same
+        // queue may also have completed in the meantime.
+        auto current = [this, hwnd = window, session = focusSession.load(),
+                        sequence = GetClipboardSequenceNumber()]() -> std::optional<DWORD> {
+            if (closing || focusSession != session || GetForegroundWindow() != hwnd) return {};
+            DWORD now = GetClipboardSequenceNumber();
+            if (now != sequence && GetClipboardOwner() != hwnd) return {};
+            return now;
+        };
+        ClipboardAction action;
+        if (key == IUWP_KEY_PASTE) {
+            action.paste = [current, hwnd = window]() -> std::optional<std::u16string> {
+                if (auto sequence = current()) return readClipboard(hwnd, *sequence);
+                return {};
+            };
+        } else {
+            action.copy = [current, hwnd = window](std::u16string_view text) {
+                auto sequence = current();
+                return sequence && writeClipboard(hwnd, text, *sequence);
+            };
+        }
+        return pointers.pushKey(key, {}, std::move(action));
+    }
+
     void character(UINT message, WPARAM value, LPARAM flags) {
         auto high = std::exchange(highSurrogate, char16_t{});
         if (finished || image.bgra.empty()) return;
@@ -174,6 +218,9 @@ struct Desktop {
                 if (self->image.bgra.empty()) InvalidateRect(hwnd, nullptr, FALSE);
                 return 0;
             case WM_PAINT: self->paint(); return 0;
+            case WM_KEYDOWN:
+                if (self->shortcut(w, l)) return 0;
+                break;
             // Let the default IME window manage composition. WM_IME_CHAR
             // delivers committed UTF-16 to this Unicode window exactly once.
             case WM_CHAR: case WM_IME_CHAR: case WM_UNICHAR:
@@ -185,7 +232,10 @@ struct Desktop {
             case WM_LBUTTONDOWN: case WM_LBUTTONUP: case WM_MOUSEMOVE:
                 self->mouse(message, w, l);
                 return 0;
-            case WM_CAPTURECHANGED: case WM_CANCELMODE: case WM_KILLFOCUS: case WM_CLOSE:
+            case WM_KILLFOCUS: case WM_CLOSE:
+                ++self->focusSession;
+                [[fallthrough]];
+            case WM_CAPTURECHANGED: case WM_CANCELMODE:
                 self->cancelContact();
                 break;
             case WM_SIZE:

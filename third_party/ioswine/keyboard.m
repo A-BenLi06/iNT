@@ -4,6 +4,8 @@
 #include "../../src/guest/present.h"
 
 extern Class objc_getClass(const char *);
+extern void *malloc(unsigned long);
+extern void free(void *);
 
 __attribute__((objc_root_class))
 @interface NSObject
@@ -14,15 +16,33 @@ __attribute__((objc_root_class))
 - (unsigned long)count;
 - (id)objectAtIndex:(unsigned long)index;
 @end
+typedef struct { unsigned long location, length; } NSRange;
 @interface NSString : NSObject
 + (instancetype)stringWithCharacters:(const uint16_t *)characters length:(unsigned long)length;
+- (unsigned long)length;
+- (void)getCharacters:(uint16_t *)characters range:(NSRange)range;
+@end
+@interface UITextRange : NSObject
+- (_Bool)isEmpty;
 @end
 @interface UIView : NSObject
+- (instancetype)retain;
+- (instancetype)autorelease;
+- (UIView *)superview;
+- (UIView *)window;
+- (_Bool)becomeFirstResponder;
 - (id)firstResponder;
 - (NSArray *)subviews;
 - (_Bool)isFirstResponder;
 - (_Bool)resignFirstResponder;
 - (_Bool)isEditable;
+- (_Bool)isEnabled;
+- (_Bool)isSelectable;
+- (_Bool)isSecureTextEntry;
+- (_Bool)canPerformAction:(SEL)action withSender:(id)sender;
+- (void)selectAll:(id)sender;
+- (UITextRange *)selectedTextRange;
+- (NSString *)textInRange:(UITextRange *)range;
 - (void)insertText:(NSString *)text;
 - (void)deleteBackward;
 - (id)delegate;
@@ -44,6 +64,75 @@ static UIView *firstResponder(UIView *view, unsigned depth, unsigned *remaining)
     return 0;
 }
 
+// A single tap doesn't normally start editing a read-only UITextView.
+// For desktop selection shortcuts, ask UIKit for focus on the tapped view.
+// Keep the hit target alive only until dispatch of this tap has finished.
+void *iuwp_selection_candidate(void *hit) {
+    for (UIView *view = hit; view; view = [view superview]) {
+        if (![view isKindOfClass:objc_getClass("UITextView")]) continue;
+        if ([view isEditable] || ![view isSelectable]) return 0;
+        return [[view retain] autorelease];
+    }
+    return 0;
+}
+
+void iuwp_focus_selection(void *window, void *candidate) {
+    UIView *view = candidate;
+    if (view && [view window] == window && ![view isFirstResponder] &&
+        [view isSelectable] && ![view isEditable]) [view becomeFirstResponder];
+}
+
+static _Bool selectAll(UIView *target) {
+    // Ask the control to select its own content. A read-only UITextView
+    // may omit the menu item even though it supports keyboard selection.
+    if (![target respondsToSelector:@selector(selectAll:)] ||
+        ([target respondsToSelector:@selector(isSelectable)] && ![target isSelectable])) return 0;
+    [target selectAll:0];
+    return 1;
+}
+
+static _Bool copySelection(UIView *target, _Bool cut) {
+    if (([target respondsToSelector:@selector(isSecureTextEntry)] && [target isSecureTextEntry]) ||
+        ![target respondsToSelector:@selector(selectedTextRange)] ||
+        ![target respondsToSelector:@selector(textInRange:)] ||
+        ([target respondsToSelector:@selector(isSelectable)] && ![target isSelectable]) ||
+        ![target respondsToSelector:@selector(canPerformAction:withSender:)] ||
+        ![target canPerformAction:cut ? @selector(cut:) : @selector(copy:) withSender:0]) return 0;
+    UITextRange *range = [target selectedTextRange];
+    if (!range || [range isEmpty]) return 0;
+    NSString *text = [target textInRange:range];
+    unsigned long length = [text length];
+    if (!length || length > IUWP_CLIPBOARD_UNITS) return 0;
+    uint16_t *units = malloc(length * sizeof(*units));
+    if (!units) return 0;
+    [text getCharacters:units range:(NSRange){0, length}];
+    int status = iuwp_copy_text(units, (uint32_t)length);
+    free(units);
+    if (status) return 0;
+    if (cut) {
+        // With an empty selection deleteBackward would remove the preceding character.
+        range = [target selectedTextRange];
+        if (!range || [range isEmpty] || ![target isFirstResponder]) return 0;
+        [target deleteBackward];
+    }
+    return 1;
+}
+
+static _Bool paste(UIView *target) {
+    uint16_t *units = malloc(IUWP_CLIPBOARD_UNITS * sizeof(*units));
+    if (!units) return 0;
+    int length = iuwp_paste_text(units, IUWP_CLIPBOARD_UNITS);
+    NSString *text = 0;
+    if (length > 0 && (uint32_t)length <= IUWP_CLIPBOARD_UNITS)
+        text = [objc_getClass("NSString") stringWithCharacters:units length:(unsigned long)length];
+    free(units);
+    // Deliver desktop text as one UIKeyInput edit so UIKit can validate
+    // the replacement and notify the delegate.
+    if (!text) return 0;
+    [target insertText:text];
+    return 1;
+}
+
 _Bool iuwp_deliver_key(void *keyWindow, const IuwpInput *event) {
     UIView *window = keyWindow;
     // A field can delegate editing to an internal view. Ask the key window
@@ -51,10 +140,15 @@ _Bool iuwp_deliver_key(void *keyWindow, const IuwpInput *event) {
     UIView *target = [window respondsToSelector:@selector(firstResponder)] ? [window firstResponder] : 0;
     unsigned remaining = 2048;
     if (!target) target = firstResponder(window, 32, &remaining);
+    if ([target respondsToSelector:@selector(isEnabled)] && ![target isEnabled]) return 0;
+    if (event->key == IUWP_KEY_SELECT_ALL) return selectAll(target);
+    if (event->key == IUWP_KEY_COPY) return copySelection(target, 0);
     if (![target respondsToSelector:@selector(insertText:)] ||
         ![target respondsToSelector:@selector(deleteBackward)]) return 0;
     if (event->key == IUWP_KEY_ESCAPE) return [target resignFirstResponder];
     if ([target respondsToSelector:@selector(isEditable)] && ![target isEditable]) return 0;
+    if (event->key == IUWP_KEY_CUT) return copySelection(target, 1);
+    if (event->key == IUWP_KEY_PASTE) return paste(target);
     if (event->key == IUWP_KEY_DELETE) {
         [target deleteBackward];
         return 1;

@@ -26,17 +26,28 @@ typedef struct {
 #pragma pack(push, 4)
 typedef struct { Reply base; IuwpPointer event; } PointerReply;
 typedef struct { Reply base; IuwpInput event; } InputReply;
+typedef struct { Reply base; uint32_t length; } PasteReply;
+typedef struct {
+    Header header;
+    uint32_t ndr[2];
+    uint64_t address;
+    uint32_t units;
+} TextRequest;
 #pragma pack(pop)
 typedef union {
     Request request;
     Reply reply;
     PointerReply pointer;
     InputReply input;
+    TextRequest text;
+    PasteReply paste;
     unsigned char receive[sizeof(InputReply) + 8]; // Include the default Mach trailer.
 } Message;
 _Static_assert(sizeof(Header) == 24 && sizeof(Request) == 56 && offsetof(Request, address) == 32 &&
                offsetof(Request, width) == 40 && offsetof(Request, format) == 52, "display request ABI");
 _Static_assert(sizeof(Reply) == 36 && offsetof(Reply, result) == 32, "display reply ABI");
+_Static_assert(sizeof(TextRequest) == 44 && offsetof(TextRequest, units) == 40 &&
+               sizeof(PasteReply) == 40, "clipboard ABI");
 _Static_assert(sizeof(IuwpInput) == 160 && offsetof(IuwpInput, text) == 32 &&
                sizeof(InputReply) == 196 && offsetof(InputReply, event) == 36, "input reply ABI");
 _Static_assert(sizeof(IuwpPointer) == 24 && offsetof(IuwpPointer, time_ns) == 16 &&
@@ -103,9 +114,25 @@ int iuwp_poll_input(IuwpInput *event) {
     if (!event || exchange(&message, IUWP_POLL_INPUT, sizeof(Header), sizeof(InputReply))) return -1;
     IuwpInput value = message.input.event;
     if (!value.key && !value.pointer.phase) return 0;
-    if (value.key > IUWP_KEY_ESCAPE || (value.key && value.pointer.phase) ||
+    if (value.key > IUWP_KEY_PASTE || (value.key && value.pointer.phase) ||
         !valid_pointer(value.pointer) || value.length > sizeof(value.text) / sizeof(value.text[0]) ||
         ((value.key == IUWP_KEY_TEXT) != (value.length != 0))) return -1;
     *event = value;
     return 1;
+}
+
+int iuwp_copy_text(const uint16_t *text, uint32_t length) {
+    if (!text || !length || length > IUWP_CLIPBOARD_UNITS) return -1;
+    Message message;
+    message.text = (TextRequest){{0}, {0, 1}, (uintptr_t)text, length};
+    return exchange(&message, IUWP_COPY_TEXT, sizeof(TextRequest), sizeof(Reply));
+}
+
+int iuwp_paste_text(uint16_t *text, uint32_t capacity) {
+    if (!text || !capacity || capacity > IUWP_CLIPBOARD_UNITS) return -1;
+    Message message;
+    message.text = (TextRequest){{0}, {0, 1}, (uintptr_t)text, capacity};
+    if (exchange(&message, IUWP_PASTE_TEXT, sizeof(TextRequest), sizeof(PasteReply))) return -1;
+    uint32_t n = message.paste.length;
+    return n && n <= capacity ? (int)n : -1;
 }

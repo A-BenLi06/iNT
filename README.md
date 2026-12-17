@@ -54,7 +54,16 @@ Start-Process ./build/ControlProbe.lnk
 .venv/Scripts/python.exe tools/ipa.py --library .cache/desktop-apps run --uikit --window --sysroot .cache/sysroot --display 360x780 org.ioswine.fixture.editprobe
 ```
 
-键盘事件与点击按顺序送到 UIKit 主线程，当前取得焦点的控件处理文字、退格、回车和 Esc。Windows 输入法负责选词，提交后才把文字送入应用。暂不支持在 UIKit 控件内预览输入法组合文本或同步系统剪贴板。
+键盘事件与点击按顺序送到 UIKit 主线程，当前取得焦点的控件处理文字、退格、回车和 Esc。Windows 输入法负责选词，提交后才把文字送入应用。暂不支持在 UIKit 控件内预览输入法组合文本。
+
+| Windows 快捷键 | UIKit 文本控件中的行为 |
+| --- | --- |
+| Ctrl+A | 全选当前控件的文字。可选择的只读文本框也支持单击后全选。 |
+| Ctrl+C | 把当前选区复制为 Windows 纯文本。 |
+| Ctrl+X | Windows 接受选区内容后，才在可编辑控件中删除该选区。 |
+| Ctrl+V | 把 Windows 纯文本作为一次编辑插入光标位置或替换选区。 |
+
+复制和剪切遵循控件的操作权限，密码框禁止导出。每次快捷键只允许一次对应的传输，窗口失焦、剪贴板被其他应用更新或占用时将取消操作。单次最多传输 16,384 个 UTF-16 代码单元。宿主转换 Windows 与 UIKit 的换行格式。尚未实现通用 `UIPasteboard` 服务、富文本和图片传输。
 
 若输入中文后光标移动但文字缺失，请确认已按下文的清单提取同版苹方字体。运行 `.venv/Scripts/python.exe tests/firmware.py .cache/sysroot Firmware.test_system_font_fallback` 可单独验证 UIKit 能否把“中”和“文”绘制成不同的字形。
 
@@ -62,10 +71,16 @@ Start-Process ./build/ControlProbe.lnk
 
 运行库在应用激活后，从主线程收集可见窗口，借助 UIKit 和 QuartzCore 呈现内容，投递单指输入。目前采用 CPU 绘制，空闲时降低刷新频率。尚未支持通用的远程 Core Animation 合成或多点触摸。需要跟踪加载与触摸时，可附加 `--trace`。
 
-如需无窗口测试，用 `--frame` 保存首帧。加上 `--tap` 后，运行库在抬起事件后的下一轮主循环提交画面，让 UIKit 先处理延迟回调。还可以加 `--type-text Mango` 在点击后输入测试文字。命令行参数可见，请勿输入隐私内容。默认总限时 180 秒和 6 亿条指令，EditProbe 测试将指令上限单独提高到 15 亿。下面的命令验证三款应用的画面、控件回调和 TapLamp 安装文件的一致性。
+如需无窗口测试，用 `--frame` 保存首帧。加上 `--tap` 后，运行库在抬起事件后的下一轮主循环提交画面，让 UIKit 先处理延迟回调。可加 `--type-text Mango` 输入测试文字，再重复指定 `--key` 依次执行 `select-all`、`copy`、`cut`、`paste`、`backspace`、`enter` 或 `escape`。无窗口模式的剪贴板仅在本次进程内有效，初始内容为空。命令行参数可见，请勿输入隐私内容。
 
 ```powershell
-.venv/Scripts/python.exe tests/firmware.py .cache/sysroot Firmware.test_unmodified_taplamp Firmware.test_scene_delegate_window Firmware.test_text_field
+.venv/Scripts/python.exe tools/ipa.py --library .cache/desktop-apps run --uikit --sysroot .cache/sysroot --display 360x780 --frame build/edit.bmp --tap 0.2,0.4 --type-text Mango --key select-all --key cut --key paste --instruction-limit 2200000000 org.ioswine.fixture.editprobe
+```
+
+默认总限时 180 秒和 6 亿条指令，EditProbe 测试将指令上限单独提高到 22 亿。下面的命令验证三款应用的画面、控件回调和 TapLamp 安装文件的一致性。
+
+```powershell
+.venv/Scripts/python.exe tests/firmware.py .cache/sysroot Firmware.test_unmodified_taplamp Firmware.test_scene_delegate_window Firmware.test_text_field Firmware.test_secure_field_shortcuts Firmware.test_readonly_field_shortcuts
 ```
 
 ## 运行内置显示接口的桌面样例

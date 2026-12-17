@@ -10,6 +10,7 @@
 #include <fstream>
 #include <memory>
 #include <string>
+#include <vector>
 #include <cwchar>
 #include <cerrno>
 #ifdef _WIN32
@@ -52,6 +53,17 @@ static void saveFrame(const std::filesystem::path& path, const iuwp::Frame& fram
     if (!out) throw std::runtime_error("cannot save display frame");
 }
 
+static uint32_t editingKey(std::wstring_view name) {
+    if (name == L"select-all") return IUWP_KEY_SELECT_ALL;
+    if (name == L"copy") return IUWP_KEY_COPY;
+    if (name == L"cut") return IUWP_KEY_CUT;
+    if (name == L"paste") return IUWP_KEY_PASTE;
+    if (name == L"backspace") return IUWP_KEY_DELETE;
+    if (name == L"enter") return IUWP_KEY_RETURN;
+    if (name == L"escape") return IUWP_KEY_ESCAPE;
+    return 0;
+}
+
 int wmain(int argc, wchar_t** argv) {
     int first = 1;
     bool trace = false, window = false;
@@ -60,6 +72,7 @@ int wmain(int argc, wchar_t** argv) {
     const wchar_t* framePath = nullptr;
     const wchar_t* runtime = nullptr;
     std::u16string text;
+    std::vector<uint32_t> keys;
     std::optional<iuwp::PointerPosition> tap;
     uint64_t instructions = 0;
     uint32_t timeout = 0;
@@ -100,6 +113,16 @@ int wmain(int argc, wchar_t** argv) {
                 return 125;
             }
             text.assign(value.begin(), value.end());
+            first += 2;
+            continue;
+        }
+        if (arg == L"--key" && first + 1 < argc) {
+            auto key = editingKey(argv[first + 1]);
+            if (!key) {
+                std::fprintf(stderr, "expected --key select-all, copy, cut, paste, backspace, enter or escape\n");
+                return 125;
+            }
+            keys.push_back(key);
             first += 2;
             continue;
         }
@@ -161,8 +184,12 @@ int wmain(int argc, wchar_t** argv) {
         std::fprintf(stderr, "--type-text requires --uikit-runtime and --frame\n");
         return 125;
     }
+    if (!keys.empty() && (!runtime || !framePath)) {
+        std::fprintf(stderr, "--key requires --uikit-runtime and --frame\n");
+        return 125;
+    }
     if (argc <= first || (framePath && !display.available()) || (tap && !framePath)) {
-        std::fprintf(stderr, "usage: iuwp [--trace] [--timeout-ms N] [--instruction-limit N] [--window] [--display WIDTHxHEIGHT[@SCALE] [--frame FILE.bmp [--tap X,Y] [--type-text TEXT]]] [--bundle-id ID] [--sysroot <dir>] [--uikit-runtime <dir>] [--dyld <MH_DYLINKER>] [--cache <dyld_shared_cache>] [--home <dir>] <ARM64 Mach-O> [args...]\n");
+        std::fprintf(stderr, "usage: iuwp [--trace] [--timeout-ms N] [--instruction-limit N] [--window] [--display WIDTHxHEIGHT[@SCALE] [--frame FILE.bmp [--tap X,Y] [--type-text TEXT] [--key ACTION]...]] [--bundle-id ID] [--sysroot <dir>] [--uikit-runtime <dir>] [--dyld <MH_DYLINKER>] [--cache <dyld_shared_cache>] [--home <dir>] <ARM64 Mach-O> [args...]\n");
         return 125;
     }
     try {
@@ -197,7 +224,8 @@ int wmain(int argc, wchar_t** argv) {
         bool done = false;
         if (framePath) {
             auto queue = std::make_shared<iuwp::PointerQueue>();
-            paths.present = [framePath, queue, tap, text = std::move(text), &done](iuwp::Frame frame) mutable {
+            paths.present = [framePath, queue, tap, text = std::move(text), keys = std::move(keys),
+                             &done](iuwp::Frame frame) mutable {
                 saveFrame(framePath, frame);
                 if (!queue->empty()) return;
                 if (tap) {
@@ -209,6 +237,22 @@ int wmain(int argc, wchar_t** argv) {
                     if (!queue->pushKey(IUWP_KEY_TEXT, text))
                         throw std::runtime_error("invalid or oversized --type-text argument");
                     text.clear();
+                } else if (!keys.empty()) {
+                    // Captures never access the Windows clipboard. Read the
+                    // private value at delivery, after preceding edits commit.
+                    auto local = std::make_shared<std::optional<std::u16string>>();
+                    for (auto key : keys) {
+                        iuwp::ClipboardAction action;
+                        if (key == IUWP_KEY_COPY || key == IUWP_KEY_CUT)
+                            action.copy = [local](std::u16string_view value) {
+                                local->emplace(value);
+                                return true;
+                            };
+                        if (key == IUWP_KEY_PASTE) action.paste = [local] { return *local; };
+                        if (!queue->pushKey(key, {}, std::move(action)))
+                            throw std::runtime_error("too many --key events");
+                    }
+                    keys.clear();
                 } else {
                     done = true;
                 }
