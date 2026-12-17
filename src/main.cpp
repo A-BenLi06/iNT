@@ -4,6 +4,7 @@
 #include "sysroot.hpp"
 #include "pointer.hpp"
 #include "desktop.hpp"
+#include "codesign.hpp"
 #include <cstdio>
 #include <fstream>
 #include <memory>
@@ -56,6 +57,7 @@ int wmain(int argc, wchar_t** argv) {
     iuwp::Display display;
     std::string bundleIdentifier;
     const wchar_t* framePath = nullptr;
+    const wchar_t* runtime = nullptr;
     std::optional<iuwp::PointerPosition> tap;
     uint64_t instructions = 0;
     uint32_t timeout = 0;
@@ -64,6 +66,11 @@ int wmain(int argc, wchar_t** argv) {
         auto arg = std::wstring_view(argv[first]);
         if (arg == L"--trace") { trace = true; ++first; continue; }
         if (arg == L"--window") { window = true; ++first; continue; }
+        if (arg == L"--uikit-runtime" && first + 1 < argc) {
+            runtime = argv[first + 1];
+            first += 2;
+            continue;
+        }
         if (arg == L"--tap" && first + 1 < argc) {
             wchar_t* end = nullptr;
             const auto input = argv[first + 1];
@@ -139,7 +146,7 @@ int wmain(int argc, wchar_t** argv) {
         return 125;
     }
     if (argc <= first || (framePath && !display.available()) || (tap && !framePath)) {
-        std::fprintf(stderr, "usage: iuwp [--trace] [--timeout-ms N] [--instruction-limit N] [--window] [--display WIDTHxHEIGHT[@SCALE] [--frame FILE.bmp [--tap X,Y]]] [--bundle-id ID] [--sysroot <dir>] [--dyld <MH_DYLINKER>] [--cache <dyld_shared_cache>] [--home <dir>] <ARM64 Mach-O> [args...]\n");
+        std::fprintf(stderr, "usage: iuwp [--trace] [--timeout-ms N] [--instruction-limit N] [--window] [--display WIDTHxHEIGHT[@SCALE] [--frame FILE.bmp [--tap X,Y]]] [--bundle-id ID] [--sysroot <dir>] [--uikit-runtime <dir>] [--dyld <MH_DYLINKER>] [--cache <dyld_shared_cache>] [--home <dir>] <ARM64 Mach-O> [args...]\n");
         return 125;
     }
     try {
@@ -154,21 +161,49 @@ int wmain(int argc, wchar_t** argv) {
         image.trace = trace;
         iuwp::Mounts paths;
         paths.display = display;
+        if (runtime) {
+            if (!sysroot || !home || bundleIdentifier.empty() || (!window && !framePath))
+                throw std::runtime_error("UIKit runtime requires an installed app, a sysroot and a window or frame");
+            paths.runtime = std::filesystem::canonical(runtime);
+            std::wstring file;
+            if (iuwp::Mounts::resolve(paths.runtime, iuwp::Mounts::uiLibrary, file))
+                throw std::runtime_error("invalid UIKit runtime path");
+            auto library = iuwp::readImage(file);
+            auto sig = iuwp::codesign::signature(library);
+            if (!sig || !iuwp::signedRange(library, sig->dataoff, sig->datasize))
+                throw std::runtime_error("invalid UIKit runtime signature");
+            if (idroid::macho::parse_header(library.data()).filetype != a64::MH_DYLIB)
+                throw std::runtime_error("expected a UIKit runtime dylib");
+            if (iuwp::Mounts::resolve(paths.runtime, iuwp::Mounts::localPlist, file))
+                throw std::runtime_error("invalid UIKit metadata path");
+            paths.localInfo = std::filesystem::is_regular_file(file);
+        }
+        bool awaitRelease = tap.has_value(), done = false;
         if (framePath) {
             auto queue = std::make_shared<iuwp::PointerQueue>();
-            paths.present = [framePath, queue, tap](iuwp::Frame frame) mutable {
+            paths.present = [framePath, queue, tap, &done, &awaitRelease](iuwp::Frame frame) mutable {
                 saveFrame(framePath, frame);
+                done = !awaitRelease;
                 if (tap) {
                     queue->push(IUWP_POINTER_DOWN, 1, *tap);
                     queue->push(IUWP_POINTER_UP, 1, *tap);
                     tap.reset();
                 }
             };
-            paths.pollPointer = [queue] { return queue->poll(); };
+            paths.pollPointer = [queue, &awaitRelease] {
+                auto event = queue->poll();
+                if (event && event->phase == IUWP_POINTER_UP) awaitRelease = false;
+                return event;
+            };
+            // Ordinary apps continue their main run loop after presenting.
+            // A host-driven capture ends after the requested frame.
+            if (runtime) paths.cancelled = [&done] { return done; };
         }
         paths.bundleIdentifier = bundleIdentifier;
-        paths.instructionLimit = instructions;
-        paths.timeoutMs = timeout;
+        // A UIKit capture covers framework startup and a main loop iteration.
+        // Window sessions still run until close unless explicitly limited.
+        paths.instructionLimit = !instructions && runtime && framePath ? 600'000'000 : instructions;
+        paths.timeoutMs = !timeout && runtime && framePath ? 180'000 : timeout;
         if (dyld) paths.interpreter = dyld;
         if (cache) {
             paths.cache = cache;
@@ -199,7 +234,10 @@ int wmain(int argc, wchar_t** argv) {
             auto name = std::filesystem::path(argv[first]).filename().wstring();
             return iuwp::runDesktop(L"iUWP · " + name, std::move(paths), run);
         }
-        return run(paths);
+        int status = run(paths);
+        if (!status && runtime && framePath && !done)
+            throw std::runtime_error("application exited before the requested frame");
+        return status;
     } catch (const std::exception& e) {
         std::fprintf(stderr, "iuwp: %s\n", e.what());
         return 125;

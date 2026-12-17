@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import plistlib
 import re
 import shutil
 import struct
@@ -112,8 +113,26 @@ def show_error(message):
     ctypes.windll.user32.MessageBoxW(None, str(message), "iUWP", 0x10)
 
 
+def stage_uikit(folder, runtime):
+    """Prepare a private read-only guest mount for this launch only."""
+    bridge = ROOT / "build/Runtime/iUWPUIKit.dylib"
+    if not bridge.is_file():
+        raise ValueError("missing UIKit runtime, run ./build.ps1 -Test")
+    shutil.copyfile(bridge, runtime / bridge.name)
+    original = (folder / "Info.plist").read_bytes()
+    info = plistlib.loads(original)
+    if not isinstance(info, dict):
+        raise ValueError("invalid application property list")
+    # UIApplicationMain with no explicit principal reads this key. Never
+    # replace a custom application class, scene configuration or delegate.
+    if "NSPrincipalClass" not in info:
+        info["NSPrincipalClass"] = "IUWPLocalApplication"
+        fmt = plistlib.FMT_BINARY if original.startswith(b"bplist00") else plistlib.FMT_XML
+        (runtime / "Application.plist").write_bytes(plistlib.dumps(info, fmt=fmt, sort_keys=False))
+
+
 def run(library, identifier, args, dyld, cache=None, sysroot=None, *, host=None, window=False,
-        display=None, frame=None, trace=False, timeout_ms=None, instruction_limit=None, tap=None):
+        display=None, frame=None, trace=False, timeout_ms=None, instruction_limit=None, tap=None, uikit=False):
     home = location(library, identifier)
     record = json.loads((home / "current.json").read_text(encoding="utf-8"))
     if record["identifier"] != identifier or not re.fullmatch("[0-9a-f]{32}", record["version"]):
@@ -134,8 +153,16 @@ def run(library, identifier, args, dyld, cache=None, sysroot=None, *, host=None,
         command.extend(["--dyld", dyld])
     if cache:
         command.extend(["--cache", cache])
-    command.extend(["--home", home / "data", folder / component(record["executable"])])
-    command.extend(args)
+    tail = ["--home", home / "data", folder / component(record["executable"]), *args]
+    if uikit:
+        with tempfile.TemporaryDirectory(prefix="iuwp-ui-") as tmp:
+            runtime = Path(tmp)
+            stage_uikit(folder, runtime)
+            return launch_host([*command, "--uikit-runtime", runtime, *tail], identifier, window)
+    return launch_host([*command, *tail], identifier, window)
+
+
+def launch_host(command, identifier, window):
     if window and sys.stderr is None:
         # pythonw has no console. Keep diagnostics for failed launches.
         with tempfile.TemporaryFile() as errors:
@@ -157,6 +184,7 @@ def main(argv=None):
     launch = actions.add_parser("run")
     launch.add_argument("--host", type=Path, help="override the native Windows runtime executable")
     launch.add_argument("--window", action="store_true", help="open an interactive desktop window")
+    launch.add_argument("--uikit", action="store_true", help="load the local UIKit display and input runtime")
     launch.add_argument("--dyld", type=Path)
     launch.add_argument("--cache", type=Path)
     launch.add_argument("--sysroot", type=Path)
@@ -175,11 +203,13 @@ def main(argv=None):
             return 0
         if cli.window and (cli.frame is not None or cli.tap is not None):
             launch.error("--window cannot be combined with --frame or --tap")
+        if cli.uikit and (not cli.sysroot or not (cli.window or (cli.display and cli.frame))):
+            launch.error("--uikit requires --sysroot and either --window or --display with --frame")
         return run(cli.library, cli.identifier, cli.args, cli.dyld, cli.cache, cli.sysroot,
-                   host=cli.host, window=cli.window,
+                   host=cli.host, window=cli.window, uikit=cli.uikit,
                    display=cli.display, frame=cli.frame, trace=cli.trace, timeout_ms=cli.timeout_ms,
                    instruction_limit=cli.instruction_limit, tap=cli.tap)
-    except (OSError, ValueError, EOFError, RuntimeError, KeyError, TypeError,
+    except (OSError, ValueError, EOFError, RuntimeError, KeyError, TypeError, plistlib.InvalidFileException,
             zipfile.BadZipFile, xml.parsers.expat.ExpatError, struct.error, zlib.error, OverflowError) as error:
         if getattr(cli, "window", False) and sys.stderr is None:
             show_error(error)

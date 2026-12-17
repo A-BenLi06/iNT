@@ -299,3 +299,13 @@ Windows 10 x64 上将同一开发应用更新到 0.1.0.2。实测鼠标点第三
 Windows 10 x64 桌面实测，UIKit 样例点击第三根柱条，从第二根拖到第五根，数据文件为 0x14。关闭后使用 build/UIKit.lnk 启动默认宿主，第三与第五根仍被选中，截图保存在 build/desktop.jpg。快捷方式只生成在项目构建目录。静态视图在 1.25 倍像素比例下保留末帧，最大化后等比居中。持续计算的客体通过关闭窗口退出，返回 0。另引入 MIT 许可的 ioswine 原版 TapLamp 作为未链接显示桥接代码的测试输入，校验源码和依赖后生成 IPA。目前仅通过构建，尚未实现该应用的图形交互。
 
 最终执行 ./build.ps1 -Test -Arm64 -Sysroot .cache/sysroot，19 项运行时、13 项 IPA、23 项缓存、17 项本地 iOS 27.3 固件测试全部通过。另通过上游与宿主单元测试、快捷方式回读和双 ARM64 PE 检查。没有向仓库加入固件、可执行文件、应用数据或个人路径快捷方式。
+
+## 2026-12-17 21:12:11 UTC+08:00
+
+让没有链接项目显示代码的 UIKit 应用使用独立的 ARM64 运行库。原版 ioswine TapLamp 在 makeKeyAndVisible 请求远程渲染上下文失败。诊断确认该协议还要处理上下文托管与后续合成同步。改用系统已有的本地绘制方式，显式 --uikit 启动时把带 ad hoc 签名的 iUWPUIKit.dylib 放入独立只读 /Runtime。参考 iDroid 的客体策略查询布局和 Apple dyld 的路径选项，只在本次可信开发应用启动时且请求不带限制标志时提供所需的路径选项。加载前检查 ARM64 动态库类型和 CodeDirectory SHA-256，保留加载器对文件签名和映射范围的检查。未修改用户的系统框架。
+
+仅在原 Info.plist 缺少主类时生成临时的客体元数据视图，以 IUWPLocalApplication 选择本地绘制，其他字段与自定义主类保留。运行库监听应用激活通知和主循环，在真实窗口上复用 ioswine 的图层快照与单指事件投递。快捷方式支持 -UIKit。无窗口截图在首帧或指定点击抬起后提交的画面结束，默认限时 180 秒和 6 亿条指令，显式设置优先。窗口模式继续响应用户关闭。
+
+首次画面能切换蓝黄，但按钮文字全是问号。跟踪发现 CoreText 用 0x44002 映射 SFUI.ttf 时得到 EINVAL。对照 XNU 的 kern_mman.c 与 mman.h 增加只读私有 MAP_RESILIENT_MEDIA，媒体故障按页处理，超出文件尾的数据清零，文件描述符与权限错误仍返回。按需从同一份 iOS 27.3（24C69）恢复镜像提取 SFUI.ttf、Helvetica.ttc、LastResort.otf 至本地系统目录，未加入 Git。
+
+Windows 10 x64 从 build/TapLamp.lnk 实测点击两次，蓝色 OFF、黄色 ON、蓝色 OFF，真实英文标题可读。运行 ./build.ps1 -Test -Arm64 -Sysroot .cache/sysroot 完成 19 项运行时、16 项 IPA、23 项共享缓存和 19 项本地固件测试，另通过快捷方式、签名检查和 ARM64 PE 检查。TapLamp 测试核对上游程序输出、像素、字形和运行前后 IPA、安装文件逐字节一致性。两幅无窗口实测图保存在 build/taplamp-off.png 和 build/taplamp-on.png。ARM64 仍待真机运行。

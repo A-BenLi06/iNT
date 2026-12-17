@@ -2,7 +2,35 @@
 
 我们要让用户把 IPA 导入一次，之后从 Windows 直接打开应用，在独立窗口中操作，重启或更新后保留数据。宿主只面向 **Windows 桌面 x64 和 ARM64**。iUWP 沿用项目名。原 UWP、AppX 和 AppContainer 实验保存在本地分支 `codex/uwp-research`（`e6216e7`），可用 `git show codex/uwp-research:README.md` 查阅原部署流程。
 
-## 运行桌面样例
+## 启动未链接显示代码的 IPA
+
+在 Windows 10 x64 上已用 [ioswine 的 TapLamp](third_party/ioswine/TapLamp/README.md) 验证。运行原始应用入口、场景委托与按钮回调。打开蓝底白字的 OFF 画面后，点击窗口中央，按钮切换到黄底黑字的 ON 状态，再次点击恢复。
+
+需要 PowerShell 7、uv 和下文的本地 iOS 系统目录，包括 SFUI 字体。先构建一次，安装后只需重复运行最后一行。
+
+```powershell
+./build.ps1 -Test -Sysroot .cache/sysroot
+.venv/Scripts/python.exe tools/ipa.py --library .cache/desktop-apps install build/TapLamp.ipa
+.venv/Scripts/python.exe tools/ipa.py --library .cache/desktop-apps run --uikit --window --sysroot .cache/sysroot --display 360x540 org.ioswine.fixture.taplamp
+```
+
+安装后也可以生成快捷方式。
+
+```powershell
+./tools/desktop-shortcut.ps1 -UIKit -Identifier org.ioswine.fixture.taplamp -Library .cache/desktop-apps -Sysroot .cache/sysroot -Display 360x540 -Output build/TapLamp.lnk
+```
+
+`--uikit` 适用于可信、未加密的 UIKit 开发应用。启动器将独立签名的 ARM64 动态库放入本次进程的只读 `/Runtime`，由客体 dyld 加载。使用默认主应用类时，启动器为缺少 `NSPrincipalClass` 的程序生成临时 Info.plist 视图，选择本地绘制。IPA、安装目录和系统框架保持原样。应用自定义主类与显式传给 `UIApplicationMain` 的类仍优先，依赖远程合成器的程序可能无法启动。
+
+运行库在应用激活后，从主线程收集可见窗口，借助 UIKit 和 QuartzCore 呈现内容，投递单指输入。目前采用 CPU 绘制，空闲时降低刷新频率。尚未支持通用的远程 Core Animation 合成或多点触摸。需要跟踪加载与触摸时，可附加 `--trace`。
+
+如需无窗口测试，用 `--frame` 保存首帧。加上 `--tap` 后，宿主等到抬起事件投递后的画面再结束，默认总限时 180 秒和 6 亿条指令。下面的命令验证按钮回调、两幅画面和安装文件的一致性。
+
+```powershell
+.venv/Scripts/python.exe tests/firmware.py .cache/sysroot Firmware.test_unmodified_taplamp
+```
+
+## 运行内置显示接口的桌面样例
 
 在 Windows 10 x64 上使用 PowerShell 7 和 uv。无需注册应用包、开启开发者模式或为每个应用复制系统目录。仅运行可信的未加密开发应用，桌面宿主没有提供系统级安全隔离。
 
@@ -16,7 +44,7 @@
 
 鼠标左键点击柱条可切换橙色选中状态。拖动时预览落点，松开时保存。关闭后再次运行最后一条命令，应用会从自己的 `/Data/bars` 恢复选择。桌面应用库和旧版 UWP 的 LocalState 分开保存。启动器按 Windows 原生架构选择宿主，也可给 `run` 指定 `--host <exe>`。
 
-客体调用 iOS 27.3 的 `UIApplicationMain`，通过 FrontBoard 建立前台场景，创建 `UIWindow` 和根控制器。激活后由 QuartzCore 和 CoreGraphics 绘制，Win32 窗口通过 GDI 显示。调整窗口大小会等比缩放画面。应用在主线程轮询输入，通过 IOKit 构建手指事件，再由 UIKit 命中测试和 `UIApplication sendEvent:` 投递。显示和单指输入仍需应用链接桥接代码，尚未验证任意第三方 IPA。
+客体调用 iOS 27.3 的 `UIApplicationMain`，通过 FrontBoard 建立前台场景，创建 `UIWindow` 和根控制器。激活后由 QuartzCore 和 CoreGraphics 绘制，Win32 窗口通过 GDI 显示。调整窗口大小会等比缩放画面。应用在主线程轮询输入，通过 IOKit 构建手指事件，再由 UIKit 命中测试和 `UIApplication sendEvent:` 投递。本示例已链接显示和输入代码，启动时直接运行，不加 `--uikit`。
 
 ### 创建本地快捷方式
 
@@ -69,13 +97,17 @@ $dir = 'System/Library/Caches/com.apple.dyld'
 ./build/iuwp-firmware.exe -volume 'Cryptex1,SystemOS' -cache-set -out ".cache/sysroot/System/Cryptexes/OS/$dir" $ipsw $dir
 $resources = 'System/Library/PrivateFrameworks/CoreEmoji.framework'
 ./build/iuwp-firmware.exe -files -out ".cache/sysroot/$resources" $ipsw $resources
+foreach ($font in 'SFUI.ttf', 'Helvetica.ttc', 'LastResort.otf') {
+    $file = "System/Library/Fonts/Core/$font"
+    ./build/iuwp-firmware.exe -out ".cache/sysroot/$file" $ipsw $file
+}
 ```
 
 工具复用 iDroid 的 fwprep 和 blacktop 的 go-apfs，按 BuildManifest 选择卷。多机型镜像可用 `-device` 指定 DeviceClass。省略 `-out` 和 `-cache-set` 可列出目录。支持 ZIP 内直接存储的可寻址卷。处理 AEA 时会联网访问 Apple 公开恢复服务，包括使用本地 IPSW 时。远程读取检查 HTTP 范围并缓存到 `.cache/ipsw`，不会验证完整 IPSW 或 APFS 系统卷签名。重复提取会逐文件比对 SHA-256，遇到内容不同的文件会报错。不同版本应使用不同输出目录。
 
 实测 iPhone14,7 的 iOS 27.3（24C69）提取 dyld 和 87 个共享缓存文件，共约 6 GiB，网络读取约 2 GiB，另需预留分段缓存空间。这些文件仅供本地测试，仓库不含 Apple 固件。
 
-`-files` 仅提取指定目录顶层的普通文件。上例为 UIKit 启动探针准备了 CoreEmoji 的清单和 8 个数据文件，不递归复制语言目录或符号链接。独立的 Objective-C 和 CoreGraphics 测试无需这一步。
+`-files` 仅提取指定目录顶层的普通文件。上例为 UIKit 启动探针准备了 CoreEmoji 的清单和 8 个数据文件，不递归复制语言目录或符号链接。字体从匹配的 OS 卷按文件提取，CoreText 实测使用 SFUI.ttf 绘制英文按钮。独立的 Objective-C 和 CoreGraphics 测试无需这一步。
 
 `--sysroot` 把所选目录以只读方式提供给客体的绝对路径访问，应用包和数据目录仍单独挂载。路径中的 Windows 重解析点会被拒绝。只应选择可信的系统目录和开发应用。已在 Windows x64 上用 iOS 27.3 的原版 dyld、libSystem 和 libobjc 完成下列测试。
 
@@ -171,7 +203,7 @@ ARM64 的两个可执行文件当前只在 x64 上通过交叉编译和 PE 检�
 
 `tools/ipa.py run --cache <主缓存路径> <包标识>` 启用缓存依赖解析。未指定 `--dyld` 时，内置链接器按绝对安装名和路径别名查找库，读取跨文件的导出表，按库地址去重并执行初始化器。指定 `--dyld` 时由客体加载器处理依赖。可用 `.venv/Scripts/python tests/cache.py` 在测试构建后复测合成缓存。
 
-测试构建还会使用 [ioswine 的原版 TapLamp](third_party/ioswine/TapLamp/README.md) 生成 `build/TapLamp.ipa`，供后续验证未链接显示桥接代码的应用。当前只验证构建和输入文件，尚未跑通该样例的图形交互。
+只读私有资源可使用 `MAP_RESILIENT_MEDIA`，越过文件末尾的部分和无法读取的介质页按零填充。普通文件映射继续检查范围，包含该标志的私有映射不授予写入或执行权限。
 
 ## 已明确的方向
 

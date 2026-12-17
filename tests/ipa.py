@@ -30,7 +30,8 @@ class Launcher(unittest.TestCase):
         home.mkdir(parents=True)
         record = dict(identifier=self.identifier, version="a" * 32, executable="计数器")
         (home / "current.json").write_text(json.dumps(record), encoding="utf-8")
-        self.paths = ["--home", home / "data", home / record["version"] / record["executable"]]
+        self.executable = home / record["version"] / record["executable"]
+        self.paths = ["--home", home / "data", self.executable]
         self.start = self.enterContext(mock.patch("subprocess.run"))
         self.start.return_value.returncode = 42
 
@@ -77,6 +78,84 @@ class Launcher(unittest.TestCase):
             self.assertEqual(launcher.main([*options, "org.iuwp.missing"]), 125)
             report.assert_called_once()
             self.start.assert_called_once()
+
+    def test_uikit_requires_sysroot_and_output(self):
+        for options in (["--window"], ["--display", "320x480", "--frame", "out.bmp"],
+                        ["--sysroot", "ios"], ["--sysroot", "ios", "--display", "320x480"],
+                        ["--sysroot", "ios", "--frame", "out.bmp"]):
+            with self.subTest(options=options), mock.patch("sys.stderr", new_callable=io.StringIO) as errors:
+                with self.assertRaises(SystemExit) as caught:
+                    launcher.main([*self.cli, "--uikit", *options, self.identifier])
+                self.assertEqual(caught.exception.code, 2)
+                self.assertIn("--uikit requires", errors.getvalue())
+                self.start.assert_not_called()
+
+    def prepare_uikit(self):
+        # Keep the launcher tests independent of the guest toolchain and build directory.
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(mock.patch.object(launcher, "ROOT", root))
+        bridge = root / "build/Runtime/iUWPUIKit.dylib"
+        bridge.parent.mkdir(parents=True)
+        bridge.write_bytes(b"runtime fixture")
+        self.executable.parent.mkdir()
+        self.executable.write_bytes(b"app fixture")
+        self.cli.extend(["--host", "test.exe", "--uikit", "--sysroot", "ios"])
+        return self.executable.with_name("Info.plist")
+
+    def test_uikit_private_runtime(self):
+        plist = self.prepare_uikit()
+        scene = dict(UISceneConfigurationName="主窗口", UISceneDelegateClassName="App.SceneDelegate")
+        manifest = dict(UISceneConfigurations={"UIWindowSceneSessionRoleApplication": [scene]})
+        for fmt in (plistlib.FMT_XML, plistlib.FMT_BINARY):
+            for custom in (False, True):
+                with self.subTest(fmt=fmt, custom=custom):
+                    info = dict(CFBundleIdentifier=self.identifier, CFBundleExecutable=self.executable.name,
+                                UIApplicationSceneManifest=manifest)
+                    if custom:
+                        info["NSPrincipalClass"] = "App.CustomApplication"
+                    original = plistlib.dumps(info, fmt=fmt)
+                    plist.write_bytes(original)
+                    options = ["--window"] if custom else ["--display", "320x480", "--frame", "out.bmp"]
+
+                    def inspect(command):
+                        runtime = command[command.index("--uikit-runtime") + 1]
+                        self.assertEqual(command, [Path("test.exe"), "--bundle-id", self.identifier, *options,
+                                                   "--sysroot", Path("ios"), "--uikit-runtime", runtime,
+                                                   *self.paths, "--guest-flag"])
+                        self.assertEqual((runtime / "iUWPUIKit.dylib").read_bytes(), b"runtime fixture")
+                        overlay = runtime / "Application.plist"
+                        if custom:
+                            self.assertFalse(overlay.exists())
+                        else:
+                            data = overlay.read_bytes()
+                            expected = dict(info, NSPrincipalClass="IUWPLocalApplication")
+                            self.assertEqual(plistlib.loads(data, fmt=fmt), expected)
+                        self.assertEqual(plist.read_bytes(), original)
+                        return subprocess.CompletedProcess(command, 0)
+
+                    self.start.side_effect = inspect
+                    self.assertEqual(launcher.main([*self.cli, *options, self.identifier, "--guest-flag"]), 0)
+                    command = self.start.call_args.args[0]
+                    self.assertFalse(command[command.index("--uikit-runtime") + 1].exists())
+                    self.assertEqual(plist.read_bytes(), original)
+                    self.assertEqual(self.executable.read_bytes(), b"app fixture")
+
+    def test_uikit_failure_cleanup(self):
+        plist = self.prepare_uikit()
+        for failure in ("invalid plist", "missing host", "nonzero exit"):
+            with (self.subTest(failure=failure), mock.patch("sys.stderr", new_callable=io.StringIO),
+                  mock.patch.object(launcher, "stage_uikit", wraps=launcher.stage_uikit) as stage):
+                original = b"invalid plist" if failure == "invalid plist" else plistlib.dumps({})
+                plist.write_bytes(original)
+                self.start.reset_mock(side_effect=True)
+                if failure == "missing host":
+                    self.start.side_effect = OSError("host unavailable")
+                code = launcher.main([*self.cli, "--window", self.identifier])
+                self.assertEqual(code, 42 if failure == "nonzero exit" else 125)
+                self.assertEqual(self.start.call_count, 0 if failure == "invalid plist" else 1)
+                self.assertFalse(stage.call_args.args[1].exists())
+                self.assertEqual(plist.read_bytes(), original)
+                self.assertEqual(self.executable.read_bytes(), b"app fixture")
 
 
 def package(path, identifier="org.iuwp.counter", title="启动次数 ", image=None, extra=None, xml=False, library=None):

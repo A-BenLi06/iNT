@@ -157,8 +157,22 @@ class Process {
         reserve(cache->dynamicAddress, round_up(cache->dynamicSize), 1, data, false);
     }
 
-    Result queryContainer(const Args& a) {
+    Result queryPolicy(const Args& a) {
         using namespace idroid::darwin;
+        if (a[1] == 90 && files.hasRuntime()) {
+            // amfi_check_dyld_policy_self layout from iDroid bsd.cpp. Only
+            // the path variable supplied by our guest launcher is needed.
+            char policy[sizeof "AMFI"];
+            if (!copyIn(a[0], policy, sizeof policy)) return {EFAULT_, true};
+            if (std::memcmp(policy, "AMFI", sizeof policy)) return {ENOSYS_, true};
+            struct { uint64_t input, output; } request{};
+            if (!copyIn(a[2], &request, sizeof request)) return {EFAULT_, true};
+            constexpr uint64_t allowPathVars = 1u << 1;
+            uint64_t result = request.input == 0 ? allowPathVars : 0;
+            if (ports.trace) std::fprintf(stderr, " dyld_policy=%llx/%llx",
+                (unsigned long long)request.input, (unsigned long long)result);
+            return copyOut(request.output, &result, sizeof result) ? Result{0} : Result{EFAULT_, true};
+        }
         if (a[1] != 0x43 && a[1] != 4) return {ENOSYS_, true};
         char policy[sizeof "Sandbox"];
         if (!copyIn(a[0], policy, sizeof policy)) return {EFAULT_, true};
@@ -470,12 +484,18 @@ class Process {
 
     Result allocate(const Args& a) {
         using namespace idroid::darwin;
-        constexpr unsigned mapUnix03 = 0x40000;
+        constexpr unsigned mapResilientMedia = 0x4000, mapUnix03 = 0x40000;
         bool shared = a[3] & MAP_SHARED_;
         if (!a[1] || a[1] > maxMapped || a[2] > 7 || shared == bool(a[3] & MAP_PRIVATE_) ||
-            (a[3] & ~uint64_t(MAP_SHARED_ | MAP_PRIVATE_ | MAP_FIXED_ | MAP_ANON_ | MAP_NORESERVE_ | mapUnix03)))
+            (a[3] & ~uint64_t(MAP_SHARED_ | MAP_PRIVATE_ | MAP_FIXED_ | MAP_ANON_ |
+                              MAP_NORESERVE_ | mapResilientMedia | mapUnix03)))
             return {EINVAL_, true};
         bool fixed = a[3] & MAP_FIXED_, file = !(a[3] & MAP_ANON_);
+        // XNU kern_mman.c ignores MAP_RESILIENT_MEDIA for shared mappings.
+        // A private resource can instead supply zeroes for unavailable pages.
+        bool resilient = !shared && (a[3] & mapResilientMedia);
+        if (resilient && !file) return {EINVAL_, true};
+        if (resilient && (a[2] & 6)) return {EACCES_, true};
         if ((fixed && (a[0] % kPage || !range_in_guest(a[0], a[1]))) ||
             (file ? a[5] % kPage : a[5])) return {EINVAL_, true};
         if (file && !files.allowed(a[4], false)) return {EBADF_, true};
@@ -503,18 +523,30 @@ class Process {
         }
         if (size + (pages.size() - replaced) * kPage > maxMapped) return {ENOMEM_, true};
         // Stage the replacement first. A failed read must leave dyld's
-        // reservation and its contents intact. Only the final page is padded.
+        // reservation and its contents intact. Ordinary mappings allow only
+        // the final page to be padded.
         std::vector<uint8_t> bytes;
         if (file) {
             bytes.resize(size);
             auto read = files.readAt(a[4], a[5], bytes.data(), DWORD(size));
-            if (read.error) return read;
-            if (read.value <= size - kPage) return {EINVAL_, true};
-            bytes.resize(read.value);
+            if (resilient && read.error && read.value == EIO_) {
+                // Limit a media error to the affected guest page. Propagate
+                // invalid descriptors, invalid offsets and permission errors.
+                for (uint64_t off = 0; off < size; off += kPage) {
+                    auto page = files.readAt(a[4], a[5] + off, bytes.data() + off, DWORD(kPage));
+                    if (page.error && page.value != EIO_) return page;
+                    auto valid = page.error ? 0 : page.value;
+                    std::memset(bytes.data() + off + valid, 0, kPage - valid);
+                }
+            } else {
+                if (read.error) return read;
+                if (!resilient && read.value <= size - kPage) return {EINVAL_, true};
+                bytes.resize(read.value);
+            }
         }
         if (replaced && machChange({idroid::ipc::kTaskName, base, size}, true) != krSuccess)
             return {EACCES_, true};
-        reserve(base, size, unsigned(a[2]), bytes, true, executable ? 5 : shared ? 1 : 3);
+        reserve(base, size, unsigned(a[2]), bytes, true, executable ? 5 : (shared || resilient) ? 1 : 3);
         return {base};
     }
 
@@ -682,6 +714,15 @@ public:
             auto home = "HOME=" + std::string(Mounts::data.substr(0, Mounts::data.size() - 1));
             pointers.push_back(push(home.c_str(), home.size() + 1));
         }
+        if (files.hasRuntime()) {
+            auto library = "DYLD_INSERT_LIBRARIES=" + std::string(Mounts::runtimeRoot)
+                         + std::string(Mounts::uiLibrary);
+            pointers.push_back(push(library.c_str(), library.size() + 1));
+            if (image.trace) {
+                constexpr char diagnostics[] = "IUWP_TRACE=1";
+                pointers.push_back(push(diagnostics, sizeof diagnostics));
+            }
+        }
         pointers.push_back(0);
         auto appleIndex = pointers.size();
         if (image.viaDyld && !args.empty()) {
@@ -811,7 +852,7 @@ public:
         case B_getuid: case B_geteuid: return {ports.kernel.uid};
         case B_getgid: case B_getegid: return {ports.kernel.gid};
         case B_gettid: return {ESRCH_, true}; // no identity assumed with settid
-        case B___mac_syscall: return queryContainer(a);
+        case B___mac_syscall: return queryPolicy(a);
         case B_issetugid: return {0}; // no set-ID exec in this namespace
         case B_proc_info: {
             if (a[0] != 2) return {ENOTSUP_, true}; // PROC_INFO_CALL_PIDINFO

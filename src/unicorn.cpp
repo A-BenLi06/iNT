@@ -416,9 +416,9 @@ public:
         for (size_t index = 1; index < contexts.size(); ++index) idle.push_back(index);
         // Interactive sessions follow the lifetime of the window. Explicit
         // limits stay absolute even across waits, input and thread switches.
-        deadline = cancelled ? steady_clock::time_point::max() : steady_clock::now() + seconds(system ? 15 : 5);
+        deadline = paths.interactive ? steady_clock::time_point::max() : steady_clock::now() + seconds(system ? 15 : 5);
         if (paths.timeoutMs) deadline = steady_clock::now() + milliseconds(paths.timeoutMs);
-        if (cancelled) remainingInstructions = UINT64_MAX;
+        if (paths.interactive) remainingInstructions = UINT64_MAX;
         if (paths.instructionLimit) remainingInstructions = paths.instructionLimit;
         for (size_t i = 0; i <= image.initializers.size(); ++i) {
             set(UC_ARM64_REG_SP, process.sp);
@@ -430,7 +430,7 @@ public:
                 set(UC_ARM64_REG_X3, process.apple);
             }
             auto pc = i == image.initializers.size() ? image.entry : image.initializers[i];
-            if (!cancelled && !system && !paths.instructionLimit) remainingInstructions = 10'000'000;
+            if (!paths.interactive && !system && !paths.instructionLimit) remainingInstructions = 10'000'000;
             while (true) {
                 if (closing()) return 0;
                 if (steady_clock::now() >= deadline) throw std::runtime_error("guest exceeded execution budget");

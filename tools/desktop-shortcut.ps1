@@ -4,10 +4,12 @@ param(
     [Parameter(Mandatory)][string]$Output,
     [string]$Library = (Join-Path $env:LOCALAPPDATA 'iUWP\Apps'),
     [string]$Sysroot,
+    [switch]$UIKit,
     [ValidatePattern('^\d+(\.\d+)?x\d+(\.\d+)?(@\d+(\.\d+)?)?$')][string]$Display,
     [string]$HostPath
 )
 $ErrorActionPreference = 'Stop'
+if ($UIKit -and !$Sysroot) { throw 'UIKit requires -Sysroot' }
 
 function Get-ShortcutArgumentPath([string]$Path) {
     $absolute = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Path)
@@ -28,6 +30,7 @@ $arguments = @(
     Get-ShortcutArgumentPath $Library
     'run'
     '--window'
+    if ($UIKit) { '--uikit' }
     if ($Sysroot) { '--sysroot'; Get-ShortcutArgumentPath $Sysroot }
     if ($Display) { '--display'; $Display }
     if ($HostPath) { '--host'; Get-ShortcutArgumentPath $HostPath }

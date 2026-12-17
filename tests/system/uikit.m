@@ -1,6 +1,6 @@
 // Declarations only. The implementation comes from the installed iOS shared cache.
 #include "pattern.h"
-#include "runloop.h"
+#include "../../src/guest/runloop.h"
 #include "../../src/guest/present.h"
 extern int iuwp_present_windows(void);
 extern int iuwp_deliver_pointer(void *window, const IuwpPointer *event);

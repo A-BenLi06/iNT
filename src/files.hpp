@@ -24,6 +24,8 @@ struct Mounts {
     std::filesystem::path home;
     std::filesystem::path bundle;
     std::filesystem::path sysroot;
+    std::filesystem::path runtime;
+    bool localInfo = false;
     std::filesystem::path executable, interpreter;
     std::filesystem::path cache;
     std::string cacheName, executableName, bundleIdentifier;
@@ -31,6 +33,7 @@ struct Mounts {
     Present present;
     PollPointer pollPointer;
     std::function<bool()> cancelled;
+    bool interactive = false;
     uint64_t instructionLimit = 0;
     uint32_t timeoutMs = 0;
 
@@ -59,6 +62,9 @@ struct Mounts {
     }
     static constexpr std::string_view app = "/App/";
     static constexpr std::string_view data = "/Data/";
+    static constexpr std::string_view runtimeRoot = "/Runtime/";
+    static constexpr std::string_view uiLibrary = "iUWPUIKit.dylib";
+    static constexpr std::string_view localPlist = "Application.plist";
 };
 
 class Files {
@@ -118,12 +124,16 @@ public:
     ~Files() { for (auto& [fd, file] : files) if (file.handle) CloseHandle(file.handle); }
     void mount(const Mounts& paths) {
         mounts = paths;
+        if (!mounts.runtime.empty())
+            remember(mounts.runtime / Mounts::uiLibrary,
+                     std::string(Mounts::runtimeRoot) + std::string(Mounts::uiLibrary));
         if (mounts.bundle.empty() && !mounts.executable.empty()) {
             known[appDirectory] = "/App";
             executableInode = remember(mounts.executable, mounts.executableName).second;
         }
     }
     bool hasHome() const { return !mounts.home.empty(); }
+    bool hasRuntime() const { return !mounts.runtime.empty(); }
 
     FileId remember(const std::filesystem::path& file, const std::string& guest) {
         auto info = identity(file);
@@ -197,6 +207,16 @@ public:
                 base = mounts.executable.parent_path();
             }
             path.remove_prefix(std::min(path.size(), Mounts::app.size()));
+            if (mounts.localInfo && path == "Info.plist") {
+                base = mounts.runtime;
+                path = Mounts::localPlist;
+            }
+        } else if (path == "/Runtime" || path.starts_with(Mounts::runtimeRoot)) {
+            if (!hasRuntime()) return {ENOENT_, true};
+            if (writable || (flags & O_CREAT_)) return {EROFS_, true};
+            readOnlyMount = true;
+            base = mounts.runtime;
+            path.remove_prefix(std::min(path.size(), Mounts::runtimeRoot.size()));
         } else if (path == "/Data" || path.starts_with(Mounts::data)) {
             path.remove_prefix(std::min(path.size(), Mounts::data.size()));
         } else if (path.starts_with('/')) {
@@ -430,7 +450,7 @@ public:
             }
             uint64_t ino = uint64_t(entry.FileId.QuadPart);
             if (std::string_view(name, length) == ".." &&
-                (file.name == "/" || file.name == "/App" || file.name == "/Data")) {
+                (file.name == "/" || file.name == "/App" || file.name == "/Data" || file.name == "/Runtime")) {
                 // Never report the inode of the host directory above a mount.
                 FILE_ID_INFO self{};
                 if (!GetFileInformationByHandleEx(file.handle, FileIdInfo, &self, sizeof self)) return failure();

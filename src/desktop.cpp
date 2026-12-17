@@ -218,6 +218,7 @@ struct Desktop {
         paths.present = [this](Frame frame) { submit(std::move(frame)); };
         paths.pollPointer = [this] { return pointers.poll(); };
         paths.cancelled = [this] { return closing.load(); };
+        paths.interactive = true;
         worker = std::thread([this, paths = std::move(paths), guest = std::move(guest)] {
             try { status = guest(paths); }
             catch (...) { guestError = std::current_exception(); }

@@ -50,6 +50,15 @@ int main(void) {
     if (shared <= 0 || *(u32 *)shared != header[0]) return 24;
     if (call(74, shared, page, 3, 0, 0, 0) != -13 || call(73, shared, page, 0, 0, 0, 0)) return 25;
     if (call(197, 0, page, 3, 1, fd, 0) != -13 || call(197, 0, page, 1, 3, fd, 0) != -22) return 26;
+    const word resilient = 0x4000, span = (byfd.size + page - 1) & ~(page - 1);
+    long resource = call(197, 0, span + page, 1, 0x40002 | resilient, fd, 0);
+    if (resource <= 0 || *(u32 *)resource != header[0]) return 27;
+    for (word i = byfd.size; i < span + page; ++i)
+        if (((volatile char *)resource)[i]) return 28;
+    if (call(74, resource, page, 3, 0, 0, 0) != -13 ||
+        call(73, resource, span + page, 0, 0, 0, 0)) return 29;
+    if (call(197, 0, page, 1, 0x1002 | resilient, -1, 0) != -22 ||
+        call(197, 0, page, 5, 2 | resilient, fd, 0) != -13) return 30;
 
     // Resolve _add through the library's symbol table so the test has no
     // dependency on a particular linker's section offsets or command order.

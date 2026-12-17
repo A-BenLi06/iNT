@@ -7,6 +7,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import zipfile
 from pathlib import Path
 
 from PIL import Image, ImageChops
@@ -15,6 +16,69 @@ from ipa import HOST, BUILD, ROOT, package
 
 
 class Firmware(unittest.TestCase):
+    def test_unmodified_taplamp(self):
+        ipa = BUILD / "TapLamp.ipa"
+        archive = ipa.read_bytes()
+        with zipfile.ZipFile(ipa) as source:
+            expected = {Path(name).name: source.read(name) for name in source.namelist()}
+        info = plistlib.loads(expected["Info.plist"])
+        self.assertNotIn("NSPrincipalClass", info)
+        self.assertNotIn(b"iuwp", expected[info["CFBundleExecutable"]].lower())
+        self.assertTrue((SYSROOT / "System/Library/Fonts/Core/SFUI.ttf").is_file(),
+                        "extract the matching SFUI.ttf for the UIKit text test")
+        with tempfile.TemporaryDirectory() as tmp:
+            library = Path(tmp) / "apps"
+            cli = [sys.executable, ROOT / "tools/ipa.py", "--library", library]
+            subprocess.run([*cli, "install", ipa], capture_output=True, check=True)
+            bundle = next(library.glob("*/*/Info.plist")).parent
+            def installed():
+                return {p.name: p.read_bytes() for p in bundle.iterdir()}
+            self.assertEqual(installed(), expected)
+            titles = []
+            for state, options, color in (("off", [], (0, 0, 255)), ("on", ["--tap", "0.5,0.5"], (255, 255, 0))):
+                frame = Path(tmp) / f"{state}.bmp"
+                p = subprocess.run([*cli, "run", "--uikit", "--sysroot", SYSROOT, "--display",
+                                    "320x480", "--frame", frame, *options, info["CFBundleIdentifier"]],
+                                   capture_output=True, timeout=190)
+                output = b"TapLamp: scene connected (OFF)\n"
+                if options:
+                    output += b"TapLamp: touchUpInside -> ON\n"
+                self.assertEqual((p.returncode, p.stdout, p.stderr), (0, output, b""))
+                with Image.open(frame, formats=["BMP"]) as image:
+                    self.assertEqual(image.size, (320, 480))
+                    self.assertEqual(image.getpixel((80, 120)), color)
+                    # Check title geometry and glyph diversity. A row of
+                    # identical LastResort boxes must not pass as text.
+                    red = image.getchannel("R")
+                    if options:
+                        red = red.point(lambda v: 255 - v)
+                    left, top, right, bottom = red.getbbox()
+                    self.assertTrue(150 < right - left < 280 and top < 240 < bottom)
+                    self.assertGreater(len(set(red.tobytes())), 50)
+                    titles.append(red.tobytes())
+                    image.save(BUILD / f"taplamp-{state}.png")
+                self.assertEqual(installed(), expected)
+            self.assertNotEqual(titles[0], titles[1])
+            self.assertEqual(ipa.read_bytes(), archive)
+
+    def test_reject_invalid_ui_library(self):
+        valid = (BUILD / "Runtime/iUWPUIKit.dylib").read_bytes()
+        damaged = bytearray(valid)
+        damaged[4096] ^= 1
+        with tempfile.TemporaryDirectory() as tmp:
+            runtime = Path(tmp) / "Runtime"
+            runtime.mkdir()
+            for image, error in ((damaged, b"invalid UIKit runtime signature"),
+                                 ((BUILD / "system").read_bytes(), b"invalid UIKit runtime signature"),
+                                 ((BUILD / "signed-probe").read_bytes(), b"expected a UIKit runtime dylib")):
+                (runtime / "iUWPUIKit.dylib").write_bytes(image)
+                p = subprocess.run([HOST, "--sysroot", SYSROOT, "--home", tmp, "--bundle-id", "org.iuwp.test",
+                                    "--uikit-runtime", runtime, "--display", "320x480", "--frame",
+                                    Path(tmp) / "frame.bmp", BUILD / "system"], capture_output=True, timeout=10)
+                self.assertEqual(p.returncode, 125)
+                self.assertIn(error, p.stderr)
+                self.assertFalse((Path(tmp) / "frame.bmp").exists())
+
     def test_installed_view_frame(self):
         self.check_frame("views", "360x540@1.25", (450, 675), "preview.bmp", b"")
 
