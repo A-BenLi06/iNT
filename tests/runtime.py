@@ -140,6 +140,10 @@ class Runtime(unittest.TestCase):
         p = run("memory")
         self.assertEqual((p.returncode, p.stdout, p.stderr), (17, b"AB", b"ok\n"))
 
+    def test_descriptor_limit(self):
+        p = run("limits")
+        self.assertEqual((p.returncode, p.stdout, p.stderr), (0, b"limits ok\n", b""))
+
     def test_memory_advice(self):
         p = run("advice")
         self.assertEqual((p.returncode, p.stdout, p.stderr), (0, b"madvise ok\n", b""))

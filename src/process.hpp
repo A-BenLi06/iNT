@@ -1235,6 +1235,16 @@ public:
         case B_getpid: return {ports.selfPid};
         case B_getuid: case B_geteuid: return {ports.kernel.uid};
         case B_getgid: case B_getegid: return {ports.kernel.gid};
+        case B_getrlimit: {
+            // Darwin libc asks for the POSIX variant before opening a FILE.
+            // As in iDroid, use the guest descriptor table's own ceiling.
+            constexpr unsigned posix = 0x1000, nofile = 8;
+            auto resource = uint32_t(a[0]) & ~posix;
+            if (resource > nofile) return {EINVAL_, true};
+            if (resource != nofile) return {ENOSYS_, true};
+            uint64_t bounds[] = {Files::descriptorLimit, Files::descriptorLimit};
+            return copyOut(a[1], bounds, sizeof bounds) ? Result{0} : Result{EFAULT_, true};
+        }
         case B_gettid: return {ESRCH_, true}; // no identity assumed with settid
         case B___mac_syscall: return queryPolicy(a);
         case B_issetugid: return {0}; // no set-ID exec in this namespace

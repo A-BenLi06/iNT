@@ -200,6 +200,7 @@ private:
     }
 
 public:
+    static constexpr uint64_t descriptorLimit = 256;
     enum class Change { mkdir, unlink, rmdir };
     Result change(Change operation, std::string_view path, int32_t dir) {
         std::string name;
@@ -243,7 +244,7 @@ public:
             name.pop_back();
         }
         path = name;
-        if (files.size() >= 256) return {EMFILE_, true};
+        if (files.size() >= descriptorLimit) return {EMFILE_, true};
         auto mode = flags & O_ACCMODE_;
         if (mode == O_ACCMODE_ || (flags & ~(O_ACCMODE_ | O_CREAT_ | O_EXCL_ | O_TRUNC_ |
             O_APPEND_ | O_NONBLOCK_ | O_CLOEXEC_ | O_NOCTTY_ | O_NOFOLLOW_ | O_NOFOLLOW_ANY_ |
