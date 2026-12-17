@@ -454,3 +454,9 @@ Aidoku 初始化 JavaScriptCore 后在 psynch_cvwait 上反复收到 ENOSYS。�
 ## 2026-12-18 01:15:04 UTC+08:00
 
 在 iOS 27.3 的客体堆栈中定位到 Core Data 后台时长申请失败后，错误对象的地址被行缓存复用，计时清理时释放了后者。跟踪发现 Core Data 先询问 UIApplication 能否申请后台任务。仅在桌面主类 IUWPLocalApplication 上报告不提供后台时长，直接申请返回 UIKit 导出的 UIBackgroundTaskInvalid。无需修改 Apple 框架或应用文件。独立运行安装后的 UIKitProbe 已验证这两个路径与其他选择器的转发。两次全新安装得到 Aidoku 书库，跟踪未再出现 RBSAssertion 失败，首次完整的重启切换设置测试通过。
+
+## 2026-12-18 01:16:15 UTC+08:00
+
+参照 ioswine 的应用清单，固定使用 Aidoku 上游 v0.9-4 的原始 IPA，增加自选的隔离端到端测试。先校验归档哈希，再验证全新安装的书库、重启点击设置、选中标签的颜色和正文变化。对比两次启动的 Aidoku.sqlite 和 Local.sqlite 的 Z_UUID、WAL 和 quick_check，核对已安装的主程序、Info.plist 和 AsyncDisplayKit 与原包一致。完整流程两次通过，第二次加入选中标签与后台错误检查，用时约 185 秒。另在独立桌面库中测试 Win32 窗口，约 56 秒提交首帧，按进程与窗口类核对后发出关闭消息，退出码 0。生成本地 build/Aidoku.lnk，未改用户默认应用库。安装包、截图、固件和快捷方式均未纳入 Git。
+
+本轮在 Windows x64 验证 90 个基础 Python 用例、33 个固件用例、4 个动态库用例、Foundation 存档和 SQLite WAL 各 1 个用例，以上均通过。另验证 WSM 的两个 Rust 用例和 11 个双后端对照，重新打包离线验证包并从临时目录核对校验值及 x64 输出。真实剪贴板测试因私有窗口站不可用而跳过。ARM64 只验证构建与 PE 架构，macOS 尚未实测。

@@ -4,6 +4,21 @@
 
 可先运行[双架构离线验证](#双架构离线验证)，或直接查看[项目目标与验收](#项目目标与验收)。
 
+## 用真实 IPA 验证书库和设置页
+
+Windows 10 x64 上已使用 iOS 27.3（24C69）和 [Aidoku v0.9-4](https://github.com/Aidoku/Aidoku/releases/tag/v0.9-4) 验证全新安装、打开书库、退出重启和点击设置。点击测试使用 UIKit 事件投递。独立的 Win32 窗口也已收到首帧并正常关闭。本机这次约需 56 秒才有第一帧。联网、添加书源、阅读、同步和后台运行尚未验证。
+
+先按下文准备本地系统目录，提取 `tools/firmware/uikit.paths` 列出的字体、CoreGlyphs 和其他显示资源。运行 `./build.ps1 -Test -Library` 后，可以将自行取得的 IPA 导入桌面应用库，或在 PowerShell 7 中运行以下命令。文件名按本地路径替换。
+
+```powershell
+$ipa = '.cache/aidoku-local/Aidoku-v0.9-4.ipa'
+$apps = '.cache/aidoku-local/desktop'
+.venv/Scripts/python.exe tools/ipa.py --library $apps install $ipa
+.venv/Scripts/python.exe tools/ipa.py --library $apps run --window --auto-uikit --sysroot .cache/sysroot --display 390x844 app.aidoku.Aidoku
+```
+
+需要自动复测时运行 `.venv/Scripts/python.exe -B tests/aidoku.py .cache/sysroot $ipa -v`。脚本检查指定版本的 SHA-256，在临时目录安装，核对原始主程序、Info.plist 和 AsyncDisplayKit，检查两次启动的 SQLite WAL、完整性与存储标识，再检查两个页面的标题区域、选中标签和正文变化。通过后生成 `build/aidoku-check-library.png` 与 `build/aidoku-check-settings.png`。测试不接触个人应用库，IPA 和固件不随仓库分发。
+
 ## 从桌面应用库打开 IPA
 
 在 Windows 上准备 PowerShell 7、uv、.NET 10 SDK 和下文的 iOS 系统目录。桌面宿主没有系统级沙箱，请只导入来源可信的未加密开发包。
@@ -354,7 +369,7 @@ Unicorn 后端直接映射 Windows 文件视图，用于 SQLite WAL 的共享索
 | --- | --- | --- |
 | 双架构执行 | 两个桌面架构运行相同的 ARM64 程序，核对输出和退出码 | [离线验证](#双架构离线验证)已在 x64 运行。ARM64 待真机复测。 |
 | Darwin 兼容 | 启动原版 dyld，测试系统调用、线程、虚拟内存和 Mach IPC | x64 上已运行 iOS 27.3 的 libSystem 和 Foundation 样例。跨进程 Mach IPC 尚未完成。 |
-| 图形和交互 | 应用在独立窗口启动，输入后能看到画面变化和应用回调 | 已用 ioswine 的 TapLamp、ControlProbe、EditProbe 验证点击、控件和文本编辑。通用远程合成待实现。 |
+| 图形和交互 | 应用在独立窗口启动，输入后能看到画面变化和应用回调 | 已用 ioswine 的 TapLamp、ControlProbe、EditProbe 验证点击、控件和文本编辑。[Aidoku](#用真实-ipa-验证书库和设置页) 可打开书库、重启并切换到设置。通用远程合成待实现。 |
 | Windows 集成 | 导入一次即可从桌面打开，更新后保留各应用的数据 | 已有应用库、快捷方式和独立数据目录。已验证[文档副本导入](#从-windows-选择文档)。文本剪贴板已接入，系统剪贴板读写仍待隔离环境验证。 |
 
 ## 值得验证的原创方向
