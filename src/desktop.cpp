@@ -76,6 +76,9 @@ struct Desktop {
     std::filesystem::path selected;
     Frame pending{};
     std::atomic<bool> closing{false}, finished{false};
+    SceneVisibility scene;
+    bool usesUIKit = false;
+    std::atomic<uint64_t> closeDeadline{0};
     std::exception_ptr guestError, windowError;
     int status = 0;
     std::thread worker;
@@ -282,7 +285,15 @@ struct Desktop {
             case WM_LBUTTONDOWN: case WM_LBUTTONUP: case WM_MOUSEMOVE:
                 self->mouse(message, w, l);
                 return 0;
-            case WM_KILLFOCUS: case WM_CLOSE:
+            case WM_CLOSE:
+                if (self->usesUIKit && !self->image.bgra.empty() && !self->finished) {
+                    // The window goes away immediately. Give UIKit a bounded
+                    // interval to deliver scene callbacks and finish saving.
+                    self->closeDeadline = GetTickCount64() + 12000;
+                    self->scene.close();
+                }
+                [[fallthrough]];
+            case WM_KILLFOCUS:
                 ++self->focusSession;
                 [[fallthrough]];
             case WM_CAPTURECHANGED: case WM_CANCELMODE:
@@ -290,6 +301,7 @@ struct Desktop {
                 break;
             case WM_SIZE:
                 self->cancelContact();
+                self->scene.show(w != SIZE_MINIMIZED);
                 InvalidateRect(hwnd, nullptr, FALSE);
                 return 0;
             case WM_DPICHANGED: {
@@ -377,7 +389,9 @@ struct Desktop {
                 return stageDocument(home, path, *types, [this] { return closing.load(); });
             };
         }
-        paths.cancelled = [this] { return closing.load(); };
+        usesUIKit = !paths.runtime.empty();
+        if (usesUIKit) paths.visibility = &scene;
+        paths.cancelled = [this] { return closing && GetTickCount64() >= closeDeadline; };
         paths.interactive = true;
         worker = std::thread([this, paths = std::move(paths), guest = std::move(guest)] {
             try { status = guest(paths); }

@@ -479,7 +479,7 @@ class Ports {
 
     uint32_t dispatchService(const idroid::ipc::MsgArgs& m, Bytes request, FrontBoard& connection) {
         using namespace idroid::ipc;
-        constexpr uint32_t oneway = 0x10000000, response = 0x20000000, sync = 0x40000000;
+        constexpr uint32_t oneway = 0x10000000, sync = 0x40000000;
         // Asynchronous XPC also carries a send-once right when the sender
         // supplied a completion handler. Only synchronous calls require it.
         if ((m.id != oneway && m.id != sync) || m.bits != (m.local ? 0x1513u : copySend) ||
@@ -495,25 +495,43 @@ class Ports {
         auto nextState = connection;
         auto result = nextState.dispatch(*message, m.local, bundleIdentifier, kernel.display);
         if (!result) return MACH_SEND_INVALID_DATA;
-        if (auto target = result->target) {
-            if (!canReceive(target)) return MACH_SEND_INVALID_DEST;
-            auto& port = ports.at(target);
-            auto& body = result->body;
-            auto size = uint32_t(sizeof(Header) + body.size());
-            // XNU ipc_mqueue.c allows send-once replies even on ports
-            // with a zero queue limit. The kernel ceiling still applies.
-            if (port.queue.size() >= (m.local ? maxQueueLimit : port.limit) ||
-                queued + size > (4u << 20)) return MACH_SEND_TIMED_OUT;
-            Header header{(m.local ? 18u : moveSend) << 8, size, 0, target, 0, m.local ? response : oneway};
-            std::vector<uint8_t> data(size);
-            std::memcpy(data.data(), &header, sizeof header);
-            std::memcpy(data.data() + sizeof header, body.data(), body.size());
-            port.queue.push_back({std::move(data), {}, 0, false, true});
-            queued += size;
-            if (trace) std::fprintf(stderr, " deliver=%x bytes=%u", target, size);
+        if (result->target) {
+            if (auto error = deliverService(result->target, result->body, m.local != 0)) return error;
         }
         connection = nextState;
         return success;
+    }
+
+    uint32_t deliverService(uint32_t target, Bytes body, bool reply) {
+        using namespace idroid::ipc;
+        if (!canReceive(target)) return MACH_SEND_INVALID_DEST;
+        auto& port = ports.at(target);
+        auto size = uint32_t(sizeof(Header) + body.size());
+        // XNU allows send-once replies even on ports with a zero queue limit.
+        if (port.queue.size() >= (reply ? maxQueueLimit : port.limit) ||
+            queued + size > (4u << 20)) return MACH_SEND_TIMED_OUT;
+        Header header{(reply ? 18u : moveSend) << 8, size, 0, target, 0, reply ? 0x20000000u : 0x10000000u};
+        std::vector<uint8_t> data(size);
+        std::memcpy(data.data(), &header, sizeof header);
+        std::memcpy(data.data() + sizeof header, body.data(), body.size());
+        port.queue.push_back({std::move(data), {}, 0, false, true});
+        queued += size;
+        if (trace) std::fprintf(stderr, " deliver=%x bytes=%u", target, size);
+        return success;
+    }
+
+    void pollVisibility(bool background) {
+        if (!kernel.visibility || !kernel.visibility->pending(background)) return;
+        for (auto& [_, board] : connections) {
+            if (board.scene != FrontBoard::Scene::connected) continue;
+            // A background poll asks for the next foreground edge and vice versa.
+            auto body = ioswine::scene::visibility(board.workspace, bundleIdentifier, background);
+            if (!body.empty() && deliverService(board.callback, body, false) == success) {
+                kernel.visibility->delivered();
+                if (trace) std::fprintf(stderr, " scene=%s", background ? "foreground" : "background");
+            }
+            return; // Retry on the next display poll if the port was full.
+        }
     }
 
     template<class Guest>
@@ -587,6 +605,9 @@ class Ports {
             queued += cost;
             reply->second.queue.push_back({std::move(bytes), {}, 0, false,
                                            m.remote == KernelMessages::bootstrap, std::move(outOfLine)});
+            if (m.remote == kernel.presentPort && request.size() == sizeof(Header) &&
+                (m.id == IUWP_POLL_INPUT || m.id == IUWP_POLL_BACKGROUND))
+                pollVisibility(m.id == IUWP_POLL_BACKGROUND);
             return success;
         }
         constexpr uint32_t moveOnce = 18, makeOnce = 21;
@@ -934,7 +955,8 @@ public:
     explicit Ports(uint32_t pid) : selfPid(pid) {}
     KernelMessages kernel;
     void setDisplay(Display display, std::string_view bundle = {}, Present present = {},
-                    PollPointer poll = {}, PollInput input = {}, PickDocument pick = {}) {
+                    PollPointer poll = {}, PollInput input = {}, PickDocument pick = {},
+                    SceneVisibility* visibility = nullptr) {
         kernel.display = display;
         if (display.available()) {
             kernel.displayPort = newName();
@@ -944,6 +966,7 @@ public:
                 kernel.pollPointer = std::move(poll);
                 kernel.pollInput = std::move(input);
                 kernel.pickDocument = std::move(pick);
+                kernel.visibility = visibility;
                 kernel.presentPort = newName();
             }
             if (!bundle.empty()) {

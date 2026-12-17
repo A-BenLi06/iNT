@@ -1272,7 +1272,7 @@ public:
         // its own arenas. Keep the per-image and per-request limits separate.
         if (image.viaDyld && cache) ports.kernel.memorySize = 1ull << 30;
         ports.setDisplay(paths.display, paths.bundleIdentifier, paths.present, paths.pollPointer, paths.pollInput,
-                         paths.pickDocument);
+                         paths.pickDocument, paths.visibility);
         for (auto address : {kCommpage, kCommpageRo}) {
             if (cache && cache->overlaps(address, kPage))
                 throw std::runtime_error("shared cache overlaps commpage");

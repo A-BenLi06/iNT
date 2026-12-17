@@ -1,5 +1,6 @@
 #pragma once
 #include "guest/present.h"
+#include <atomic>
 #include <cmath>
 #include <cstdint>
 #include <functional>
@@ -14,6 +15,33 @@ struct Frame {
     std::vector<uint8_t> bgra;
 };
 using Present = std::function<void(Frame)>;
+
+// Win32 is the only producer. Preserve minimize/restore pairs even when
+// UIKit spends several seconds rendering one frame. Odd edges hide the scene.
+class SceneVisibility {
+    std::atomic<uint64_t> requested{0};
+    std::atomic<bool> closing{false};
+    uint64_t sent = 0; // Guest thread only, including the display polls.
+public:
+    void show(bool visible) {
+        if (closing) return;
+        auto count = requested.load();
+        bool wasVisible = !(count & 1);
+        if (visible != wasVisible) requested = count + 1;
+    }
+    void close() {
+        show(false);
+        closing = true;
+    }
+    // Wait for UIKit to observe the previous change before sending another.
+    bool pending(bool background) const {
+        return background == bool(sent & 1) && sent != requested.load();
+    }
+    void delivered() { ++sent; }
+    bool terminateInBackground() const {
+        return closing && (sent & 1) && sent == requested.load();
+    }
+};
 using PollPointer = std::function<std::optional<IuwpPointer>()>;
 // A clipboard action travels with a host shortcut. Only the IuwpInput
 // subobject crosses the guest boundary. There is no ambient clipboard API.

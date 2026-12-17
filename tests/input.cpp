@@ -58,9 +58,37 @@ int main() {
                 field<int32_t>(&result[36 + offsetof(IuwpInput, key)]) : -1;
         if (id == IUWP_PASTE_TEXT)
             return result.size() == 40 && field<uint32_t>(&result[36]) == destination.size() ? 0 : -1;
+        if (id == IUWP_POLL_BACKGROUND)
+            return result.size() == 40 ? field<int32_t>(&result[36]) : -1;
         return 0;
     };
     auto poll = [&] { return submit(IUWP_POLL_INPUT, 0, 0, 24); };
+    auto background = [&] { return submit(IUWP_POLL_BACKGROUND, 0, 0, 24); };
+    CHECK(background() == 0 && submit(IUWP_POLL_BACKGROUND) == -304);
+    SceneVisibility scene;
+    kernel.visibility = &scene;
+    scene.show(true);
+    CHECK(!scene.pending(false));
+    // A slow guest must not lose a minimize/restore pair followed by close.
+    scene.show(false);
+    scene.show(false);
+    scene.show(true);
+    scene.close();
+    CHECK(scene.pending(false) && !scene.pending(true) && !background());
+    scene.delivered();
+    CHECK(!scene.pending(false) && scene.pending(true) && !background());
+    scene.delivered();
+    CHECK(scene.pending(false) && !scene.pending(true) && !background());
+    scene.delivered();
+    CHECK(!scene.pending(true) && background() == 1);
+    SceneVisibility minimized;
+    minimized.show(false);
+    minimized.delivered();
+    CHECK(!minimized.terminateInBackground());
+    minimized.close();
+    minimized.show(true); // A late resize may arrive during WM_CLOSE.
+    CHECK(!minimized.pending(true) && minimized.terminateInBackground());
+    kernel.visibility = nullptr;
     const uint32_t length = uint32_t(source.size());
     CHECK(!queue.pushKey(IUWP_KEY_COPY) && !queue.pushKey(IUWP_KEY_PASTE, {}, copy));
     CHECK(!queue.pushKey(IUWP_KEY_CUT, u"x", copy) && !queue.pushKey(IUWP_KEY_RETURN, {}, paste));

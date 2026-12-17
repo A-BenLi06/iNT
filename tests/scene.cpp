@@ -106,6 +106,36 @@ static int checkScene(uint64_t cid, std::string bundle, double width, double hei
     return 0;
 }
 
+static int checkVisibility(bool visible) {
+    constexpr uint64_t cid = 0xe012345600000002;
+    auto bytes = ioswine::scene::visibility(cid, "org.iuwp.scene", visible);
+    auto msg = ioswine::xpc::decode(bytes);
+    CHECK(msg && msg->cid == cid && msg->reverse == true);
+    CHECK(msg->selector == "sceneID:updateWithSettingsDiff:transitionContext:completion:");
+    Value root{std::span(bytes).subspan(8)};
+    CHECK(root["bsxpc"].bytes.empty() && root["4"].bytes.empty());
+    auto identity = root["1"], diff = root["2"], main = diff["mainDiff"];
+    CHECK(identity["bsx_class"].text("FBSSceneIdentity") && identity["w"].text("default"));
+    CHECK(identity["i"].text("sceneID:org.iuwp.scene-default"));
+    CHECK(identity["iw"].text("sceneID:org.iuwp.scene-default"));
+    CHECK(root["3"]["bsx_class"].text("UIApplicationSceneTransitionContext"));
+    CHECK(diff["bsx_class"].text("FBSSceneSettingsDiff") && diff["otherDiff"].bytes.empty());
+    CHECK(diff["settingsClass"].text("UIApplicationSceneSettings"));
+    CHECK(main["bsx_class"].text("BSKeyedSettingsDiff"));
+    auto remove = main["_flagRemovals"], changes = main["_changes"];
+    if (!visible) {
+        CHECK(changes.bytes.empty() && remove.at(0).text("foreground") && remove.at(1).bytes.empty());
+    } else {
+        CHECK(remove.bytes.empty() && changes["bsx_class"].text("BSMutableKeyedSettings"));
+        CHECK(changes["BSKeys"].at(0).text("foreground") && changes["BSKeys"].at(1).bytes.empty());
+        auto flags = changes["flags"];
+        CHECK(flags.at(1).bytes.empty() && flags.at(0).at(0).number(0x2a71e1c084937645ULL));
+        uint32_t value = 0;
+        CHECK(flags.at(0).at(1).payload(wire::boolean).word(value) && value == 1);
+    }
+    return 0;
+}
+
 int main(int argc, char** argv) {
     if (argc == 2) {
         std::ifstream file(argv[1], std::ios::binary);
@@ -116,6 +146,8 @@ int main(int argc, char** argv) {
     }
     if (int r = checkScene(0xfedcba9876543210ULL, "org.example.first", 393, 852, 3, 3, 0)) return r;
     if (int r = checkScene(42, "org.example.second", 800, 412, 2.5, 2, 2.5)) return r;
+    if (int r = checkVisibility(false)) return r;
+    if (int r = checkVisibility(true)) return r;
     if (int r = checkScene(1, std::string(175, 'a'), 640, 480, 0.5, 1, 0.5)) return r;
     CHECK(create(1, {}, 1, 1, 1).empty());
     CHECK(create(1, std::string_view("a\0b", 3), 1, 1, 1).empty());

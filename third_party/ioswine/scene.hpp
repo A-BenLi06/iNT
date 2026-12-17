@@ -259,17 +259,14 @@ inline std::vector<uint8_t> invalidate(uint64_t cid) {
     return body;
 }
 
-// CPX@ v5 body for FBSWorkspaceScenesClient. Width and height are points.
-// Use the workspace child CID. The caller supplies its Mach envelope.
-inline std::vector<uint8_t> create(uint64_t cid, std::string_view bundleID,
-                                   double width, double height, double scale) {
+// CPX@ v5, one-way on the original workspace child and callback port.
+template<class Fill>
+inline std::vector<uint8_t> callout(uint64_t cid, std::string_view bundleID,
+                                    std::string_view selector, Fill fill) {
     constexpr std::string_view prefix = "sceneID:", suffix = "-default";
     constexpr size_t sceneIDCapacity = 192; // fakeboard.c g_fb_scene_id, including NUL
     if (bundleID.empty() || bundleID.size() >= sceneIDCapacity - prefix.size() - suffix.size() ||
         bundleID.find('\0') != std::string_view::npos) return {};
-    // FBSDisplayMode encodes pixel dimensions and the preferred scale as u64.
-    if (!(scale > 0 && scale < 0x1p64 && width * scale >= 1 && width * scale < 0x1p64 &&
-          height * scale >= 1 && height * scale < 0x1p64)) return {};
     std::string sceneID(prefix);
     sceneID.append(bundleID).append(suffix);
     std::vector<uint8_t> body;
@@ -279,7 +276,7 @@ inline std::vector<uint8_t> create(uint64_t cid, std::string_view bundleID,
     writer.word(detail::wire::version);
     writer.container({}, detail::wire::dictionary, [&](detail::Writer& root) {
         // No "bsxpc" kind on a method call. Positional arguments are root keys.
-        root.text("bsxpc_SEL", "createSceneWithIdentity:parameters:transitionContext:completion:");
+        root.text("bsxpc_SEL", selector);
         root.unsignedInteger("bsxpc_CID", cid);
         root.boolean("bsxpc_CIDr", true);
         root.object("1", "FBSSceneIdentity", [&](detail::Writer& identity) {
@@ -287,14 +284,47 @@ inline std::vector<uint8_t> create(uint64_t cid, std::string_view bundleID,
             identity.text("w", "default");
             identity.text("iw", sceneID);
         });
+        fill(root);
+        root.object("3", "UIApplicationSceneTransitionContext", [](detail::Writer&) {});
+    });
+    return body;
+}
+
+inline std::vector<uint8_t> create(uint64_t cid, std::string_view bundleID,
+                                   double width, double height, double scale) {
+    // FBSDisplayMode encodes pixel dimensions and the preferred scale as u64.
+    if (!(scale > 0 && scale < 0x1p64 && width * scale >= 1 && width * scale < 0x1p64 &&
+          height * scale >= 1 && height * scale < 0x1p64)) return {};
+    return callout(cid, bundleID, "createSceneWithIdentity:parameters:transitionContext:completion:",
+                   [&](detail::Writer& root) {
         root.object("2", "FBSSceneParameters", [&](detail::Writer& params) {
             params.text("specification", "UIApplicationSceneSpecification");
             params.object("settings", "FBSSceneSettingsDiff", [&](detail::Writer& diff) {
                 detail::settings(diff, {width, height, scale});
             });
         });
-        root.object("3", "UIApplicationSceneTransitionContext", [](detail::Writer&) {});
     });
-    return body;
+}
+
+// ioswine fakeboard.c fb_build_scene_settings_diff, incremental variant.
+// Removing the key is significant. A stored false is a different change.
+inline std::vector<uint8_t> visibility(uint64_t cid, std::string_view bundleID, bool visible) {
+    using detail::Writer;
+    return callout(cid, bundleID, "sceneID:updateWithSettingsDiff:transitionContext:completion:",
+                   [&](Writer& root) {
+        root.object("2", "FBSSceneSettingsDiff", [&](Writer& diff) {
+            diff.text("settingsClass", "UIApplicationSceneSettings");
+            diff.object("mainDiff", "BSKeyedSettingsDiff", [&](Writer& main) {
+                if (!visible) {
+                    main.array("_flagRemovals", [](Writer& a) { a.text({}, "foreground"); });
+                    return;
+                }
+                main.object("_changes", "BSMutableKeyedSettings", [](Writer& changes) {
+                    changes.array("BSKeys", [](Writer& a) { a.text({}, "foreground"); });
+                    changes.array("flags", [](Writer& a) { detail::flag(a, detail::foreground, true); });
+                });
+            });
+        });
+    });
 }
 } // namespace ioswine::scene

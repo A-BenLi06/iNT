@@ -15,6 +15,12 @@ ZIG = ROOT / ".venv/Lib/site-packages/ziglang/zig.exe"
 
 # Pin the app inputs independently of the compiler and linker versions.
 UPSTREAM = {
+    "SceneLifecycleProbe": {
+        "main.m": "fef73b75041ae9418f9ade2c58acb1d3c112a75d0278b7bec89b7de890d01f15",
+        "SceneAPI.h": "222db8e84a21ed9693c8f8a52c55256a70c2ef6d9a22d3a7e0f43d0ac14147f5",
+        "Info.plist": "b4cd1a7b139ee7ece42268cf8a09a00ed13484e984f715e2bcd05ace922b27c2",
+        "Foundation.tbd": "b0f2ccf4ecbb7b9b4f8ecda61e3a3bb0632cf767ead25f1c292f57d5a5714970",
+    },
     "TapLamp": {
         "main.m": "46667022d03bf397fb3bf2da3470bcea9bc620ade6a6d1c022169439234867e8",
         "UIKitAPI.h": "2b7c965368b4fce4ced9a6e66f26290f6d72b0e08a4548c872622c92d68bde4d",
@@ -75,11 +81,13 @@ def build_app(source):
     shared = SOURCE / "TapLamp"
     inputs = UPSTREAM[source.name]
     frameworks = []
+    if "Foundation.tbd" in inputs:
+        frameworks.append(source / "Foundation.tbd")
     if source.name == "DocumentPickerProbe":
         frameworks.append(source / "UniformTypeIdentifiers.tbd")
-    if source.name in ("EditProbe", "DocumentPickerProbe"):
-        # Both upstream builds use the same NetProbe Foundation stub.
+    if source.name == "DocumentPickerProbe":
         frameworks.append(SOURCE / "EditProbe/Foundation.tbd")
+    uikit = (source if "UIKit.tbd" in inputs else shared) / "UIKit.tbd"
     objc = (source if "libobjc.tbd" in inputs else shared) / "libobjc.tbd"
     info = (source / "Info.plist").read_bytes()
     name = plistlib.loads(info)["CFBundleExecutable"]
@@ -91,7 +99,7 @@ def build_app(source):
                         "-fno-stack-protector", "-fblocks", "-O2", "-fobjc-arc", "-c",
                         "main.m", "-o", obj], cwd=source, check=True)
         subprocess.run([*linker(), "-arch", "arm64", "-platform_version", "ios", "17.0", "17.0",
-                        "-fixup_chains", "-e", "_main", "-o", exe, obj, "UIKit.tbd", *frameworks, objc,
+                        "-fixup_chains", "-e", "_main", "-o", exe, obj, uikit, *frameworks, objc,
                         shared / "CoreFoundation.tbd", shared / "libSystem.tbd"], cwd=source, check=True)
         image = exe.read_bytes()
         check_image(image, frameworks)

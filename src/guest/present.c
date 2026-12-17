@@ -26,7 +26,7 @@ typedef struct {
 #pragma pack(push, 4)
 typedef struct { Reply base; IuwpPointer event; } PointerReply;
 typedef struct { Reply base; IuwpInput event; } InputReply;
-typedef struct { Reply base; uint32_t length; } PasteReply;
+typedef struct { Reply base; uint32_t value; } WordReply;
 typedef struct {
     Header header;
     uint32_t ndr[2];
@@ -47,7 +47,7 @@ typedef union {
     InputReply input;
     TextRequest text;
     DocumentRequest document;
-    PasteReply paste;
+    WordReply word;
     unsigned char receive[sizeof(InputReply) + 8]; // Include the default Mach trailer.
 } Message;
 _Static_assert(sizeof(Header) == 24 && sizeof(Request) == 56 && offsetof(Request, address) == 32 &&
@@ -55,7 +55,7 @@ _Static_assert(sizeof(Header) == 24 && sizeof(Request) == 56 && offsetof(Request
 _Static_assert(sizeof(Reply) == 36 && offsetof(Reply, result) == 32, "display reply ABI");
 _Static_assert(sizeof(DocumentRequest) == 56 && offsetof(DocumentRequest, capacity) == 52, "picker ABI");
 _Static_assert(sizeof(TextRequest) == 44 && offsetof(TextRequest, units) == 40 &&
-               sizeof(PasteReply) == 40, "clipboard ABI");
+               sizeof(WordReply) == 40, "clipboard ABI");
 _Static_assert(sizeof(IuwpInput) == 160 && offsetof(IuwpInput, text) == 32 &&
                sizeof(InputReply) == 196 && offsetof(InputReply, event) == 36, "input reply ABI");
 _Static_assert(sizeof(IuwpPointer) == 24 && offsetof(IuwpPointer, time_ns) == 16 &&
@@ -129,6 +129,12 @@ int iuwp_poll_input(IuwpInput *event) {
     return 1;
 }
 
+int iuwp_poll_background(void) {
+    Message message;
+    if (exchange(&message, IUWP_POLL_BACKGROUND, sizeof(Header), sizeof(WordReply))) return -1;
+    return message.word.value <= 1 ? (int)message.word.value : -1;
+}
+
 int iuwp_copy_text(const uint16_t *text, uint32_t length) {
     if (!text || !length || length > IUWP_CLIPBOARD_UNITS) return -1;
     Message message;
@@ -140,8 +146,8 @@ int iuwp_paste_text(uint16_t *text, uint32_t capacity) {
     if (!text || !capacity || capacity > IUWP_CLIPBOARD_UNITS) return -1;
     Message message;
     message.text = (TextRequest){{0}, {0, 1}, (uintptr_t)text, capacity};
-    if (exchange(&message, IUWP_PASTE_TEXT, sizeof(TextRequest), sizeof(PasteReply))) return -1;
-    uint32_t n = message.paste.length;
+    if (exchange(&message, IUWP_PASTE_TEXT, sizeof(TextRequest), sizeof(WordReply))) return -1;
+    uint32_t n = message.word.value;
     return n && n <= capacity ? (int)n : -1;
 }
 
@@ -153,8 +159,8 @@ int iuwp_pick_document(const char *extensions, char *path, uint32_t capacity) {
     Message message;
     message.document = (DocumentRequest){{0}, {0, 1}, (uintptr_t)extensions,
                                           (uintptr_t)path, length, capacity};
-    if (exchange(&message, IUWP_PICK_DOCUMENT, sizeof(DocumentRequest), sizeof(PasteReply))) return -1;
-    uint32_t n = message.paste.length;
+    if (exchange(&message, IUWP_PICK_DOCUMENT, sizeof(DocumentRequest), sizeof(WordReply))) return -1;
+    uint32_t n = message.word.value;
     return n < capacity && !path[n] ? (int)n : -1;
 }
 

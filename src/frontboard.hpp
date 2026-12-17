@@ -12,7 +12,7 @@ struct FrontBoard {
     bool hid = false;
     uint64_t observer = 0, manager = 0, keyboard = 0;
     bool observesChanges = false, observesKeyboards = false;
-    enum class Scene { none, creating, foreground };
+    enum class Scene { none, creating, connected };
     Scene scene = Scene::none;
     bool active = false;
     uint64_t support = 0, workspace = 0;
@@ -85,7 +85,7 @@ struct FrontBoard {
         if (cid == workspace && scene != Scene::none &&
             msg.selector == "sceneID:didUpdateClientSettingsWithDiff:transitionContext:completion:" &&
             msg.sceneID == "sceneID:" + std::string(bundle) + "-default") {
-            scene = Scene::foreground;
+            scene = Scene::connected;
             return reply ? Delivery{reply, ioswine::xpc::channelReply(cid)} : Delivery{};
         }
         // A valid send to a multiplexed connection is not a transport

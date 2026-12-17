@@ -65,7 +65,17 @@ ARM64 机器使用 `build/Library-arm64/iUWP.Library.exe`。只构建 x64 时可
 
 ## 启动未链接显示代码的 IPA
 
-使用 `IUWPLocalApplication` 的桌面应用随窗口运行。关闭窗口即结束进程。当前没有 RunningBoard 提供后台执行时长，因此应用对象对后台任务接口的能力查询返回否，直接申请也会得到 UIKit 的 `UIBackgroundTaskInvalid`。其他接口继续交给 UIKit 处理。可用 `Firmware.test_desktop_foreground` 验证此行为。
+使用 `IUWPLocalApplication` 的桌面应用随窗口运行。最小化时，宿主通过已连接的 FrontBoard 会话移除当前场景的前台标记，UIKit 负责通知应用退到后台。还原窗口会恢复前台标记，普通切换焦点不会触发退后台。最小化期间停止抓帧，客体主循环仍可处理状态变化。
+
+已有画面时点击 Windows 关闭按钮，窗口先关闭。UIKit 进入后台后，桥继续运行主循环约一秒，给应用处理保存任务的时间，再请求 UIKit 正常终止。如果应用无响应，宿主在约 12 秒后请求停止执行。启动时还没有画面可直接取消。无窗口的 `--frame` 仍在完成指定抓帧后结束。强制终止、超时或应用本身不保存时，进度可能丢失。
+
+目前没有 RunningBoard 提供后台执行时长，因此应用对象对后台任务接口的能力查询返回否，直接申请也会得到 UIKit 的 `UIBackgroundTaskInvalid`。可用 `Firmware.test_desktop_foreground` 验证此行为。
+
+构建后运行以下命令可独立检查窗口行为。脚本在独立的不可见 Win32 桌面上运行 [ioswine 的 SceneLifecycleProbe](third_party/ioswine/SceneLifecycleProbe/README.md)，验证启动中取消、点击、最小化保存 B、恢复后改为 C、直接关窗保存 C、重新启动读回 C 和从最小化状态退出。只检查应用主动写入的文件，未验证系统归档的 `NSUserActivity` 恢复。
+
+```powershell
+.venv/Scripts/python.exe -B tests/lifecycle.py .cache/sysroot -v
+```
 
 在 Windows 10 x64 上已用 [ioswine 的 TapLamp](third_party/ioswine/TapLamp/README.md) 验证。运行原始应用入口、场景委托与按钮回调。打开蓝底白字的 OFF 画面后，点击窗口中央，按钮切换到黄底黑字的 ON 状态，再次点击恢复。
 

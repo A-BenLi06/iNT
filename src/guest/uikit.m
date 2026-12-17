@@ -16,6 +16,7 @@ extern char *getenv(const char *);
 extern int strcmp(const char *, const char *);
 extern Class objc_getClass(const char *);
 extern id const UIApplicationDidBecomeActiveNotification;
+extern id const UIApplicationDidEnterBackgroundNotification;
 extern const unsigned long UIBackgroundTaskInvalid;
 
 __attribute__((objc_root_class))
@@ -29,6 +30,8 @@ __attribute__((objc_root_class))
 @end
 @class UIWindow;
 @interface UIApplication : NSObject
++ (instancetype)sharedApplication;
+- (void)terminateWithSuccess;
 - (unsigned long)beginBackgroundTaskWithExpirationHandler:(id)handler;
 - (unsigned long)beginBackgroundTaskWithName:(id)name expirationHandler:(id)handler;
 - (void)endBackgroundTask:(unsigned long)identifier;
@@ -57,7 +60,8 @@ __attribute__((objc_root_class))
 - (void)endBackgroundTask:(unsigned long)identifier {}
 @end
 
-static _Bool trace, needsFrame;
+static _Bool trace, needsFrame, background;
+static double terminateAfter;
 #define TRACE(s) do { if (trace) write(2, "iUWPUIKit " s "\n", sizeof("iUWPUIKit " s)); } while (0)
 
 static void tick(CFRunLoopTimerRef timer, void *context) {
@@ -68,6 +72,22 @@ static void tick(CFRunLoopTimerRef timer, void *context) {
     static _Bool pending;
     static double nextRefresh;
     @autoreleasepool {
+        if (background) {
+            // Allow asynchronous writes scheduled by the scene delegates and
+            // notification observers to run before UIKit tears down the app.
+            if (iuwp_poll_background() == 1) {
+                double now = CFAbsoluteTimeGetCurrent();
+                if (!terminateAfter) terminateAfter = now + 1;
+                else if (now >= terminateAfter) {
+                    UIApplication *app = [UIApplication sharedApplication];
+                    if ([app respondsToSelector:@selector(terminateWithSuccess)]) {
+                        TRACE("terminate");
+                        [app terminateWithSuccess];
+                    }
+                }
+            }
+            return;
+        }
         UIWindow *window = contact ? contact : iuwp_key_window();
         if (!contact && window && iuwp_update_picker(window)) {
             needsFrame = 1;
@@ -132,6 +152,7 @@ static void tick(CFRunLoopTimerRef timer, void *context) {
         if (!needsFrame && status <= 0 && start < nextRefresh) return;
         if (iuwp_present_windows()) return; // The scene may still be attaching.
         if (needsFrame) TRACE("frame submitted");
+        else TRACE("idle frame submitted");
         needsFrame = 0;
         // Keep sampling independent app changes, backing off on slow CPU renders.
         double finish = CFAbsoluteTimeGetCurrent();
@@ -141,11 +162,18 @@ static void tick(CFRunLoopTimerRef timer, void *context) {
 
 @interface IUWPDisplayObserver : NSObject
 + (void)activated:(id)notification;
++ (void)enteredBackground:(id)notification;
 @end
 @implementation IUWPDisplayObserver
++ (void)enteredBackground:(id)notification {
+    TRACE("background");
+    background = 1;
+}
 + (void)activated:(id)notification {
     static CFRunLoopTimerRef timer;
     TRACE("active");
+    background = 0;
+    terminateAfter = 0;
     needsFrame = 1;
     if (timer) return;
     timer = CFRunLoopTimerCreate(0, CFAbsoluteTimeGetCurrent(), 1. / 30, 0, 0, tick, 0);
@@ -170,5 +198,7 @@ static void observeApplication(void) {
         NSNotificationCenter *center = [objc_getClass("NSNotificationCenter") defaultCenter];
         [center addObserver:[IUWPDisplayObserver class] selector:@selector(activated:)
                        name:UIApplicationDidBecomeActiveNotification object:0];
+        [center addObserver:[IUWPDisplayObserver class] selector:@selector(enteredBackground:)
+                       name:UIApplicationDidEnterBackgroundNotification object:0];
     }
 }

@@ -10,6 +10,7 @@
 #define IUWP_PASTE_TEXT 5u
 #define IUWP_PICK_DOCUMENT 6u
 #define IUWP_DECLINE_DOCUMENT 7u
+#define IUWP_POLL_BACKGROUND 8u
 #define IUWP_BGRA_PREMULTIPLIED 1u
 
 #define IUWP_POINTER_DOWN 1u
@@ -59,6 +60,9 @@ int iuwp_submit_frame(const void *bgra, unsigned width, unsigned height, unsigne
 // Nonblocking. Returns 1 for an event, 0 for an empty queue, -1 on error.
 int iuwp_poll_pointer(IuwpPointer *event);
 int iuwp_poll_input(IuwpInput *event);
+// Called on the main loop after UIKit enters the background. Returns 1
+// for window close, 0 while minimized, and -1 on a transport error.
+int iuwp_poll_background(void);
 
 // One transfer per desktop shortcut. Counts are UTF-16 units without a NUL.
 // Copy returns zero on success. Paste returns the number of units or -1.

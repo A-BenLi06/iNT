@@ -103,6 +103,7 @@ try {
             Invoke-BuildTool .venv/Scripts/python.exe tests/defaults.py $Sysroot
             Invoke-BuildTool .venv/Scripts/python.exe tests/sqlite.py $Sysroot
             Invoke-BuildTool .venv/Scripts/python.exe tests/firmware.py $Sysroot
+            Invoke-BuildTool .venv/Scripts/python.exe tests/lifecycle.py $Sysroot
         }
         if ($Arm64) {
             Invoke-BuildTool .venv/Scripts/python.exe tests/arm64.py

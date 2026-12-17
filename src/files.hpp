@@ -35,6 +35,7 @@ struct Mounts {
     std::string cacheName, executableName, bundleIdentifier;
     Display display;
     Present present;
+    SceneVisibility* visibility = nullptr;
     PollPointer pollPointer;
     PollInput pollInput;
     PickDocument pickDocument;

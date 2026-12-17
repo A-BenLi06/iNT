@@ -97,6 +97,7 @@ public:
     Present present;
     PollPointer pollPointer;
     PollInput pollInput;
+    SceneVisibility* visibility = nullptr;
     PickDocument pickDocument;
     // The display bridge is local to this task. Never expose a guest
     // pointer to the UI thread, or copy the unused end of a padded row.
@@ -159,6 +160,11 @@ public:
             auto event = pollPointer ? pollPointer() : std::nullopt;
             auto words = std::bit_cast<std::array<uint32_t, 6>>(event.value_or(IuwpPointer{}));
             return response(m, 0, words);
+        }
+        if (m.id == IUWP_POLL_BACKGROUND) {
+            if (request.size() != 24) return response(m, badArguments);
+            const uint32_t terminate[] = {visibility && visibility->terminateInBackground()};
+            return response(m, 0, terminate);
         }
         if (m.id == IUWP_POLL_INPUT) {
             if (request.size() != 24) return response(m, badArguments);
