@@ -456,7 +456,7 @@ Windows x64 上，iOS 27.3 的 [URLSession 测试](tests/system/urlsession.m)对
 
 客体可用 MAP_PRIVATE 读取按页对齐的文件区间，以 MAP_FIXED 替换自己预留的动态映射。普通文件内容在映射时复制，只有最后一页允许不足一页，写入私有页不改原文件。翻译后端允许从只读应用包和系统目录映射可执行代码。原生后端尚不支持动态加载代码。
 
-同一任务的 `mach_vm_remap` 和 `mach_vm_remap_new` 支持复制可读页面、保留源页权限限制和按字节偏移返回地址。可执行目标只能来自允许执行的源映射。未实现可写页面之间的共享别名。
+同一任务的 `mach_vm_remap` 和 `mach_vm_remap_new` 支持复制可读页面、保留源页权限限制和按字节偏移返回地址。可执行目标只能来自允许执行的源映射。Unicorn 下的普通可写数据页支持 `copy=false` 共享映射，任一地址解除映射后另一方仍有效。原生后端、可执行页、永久页、可清除页和媒体页尚不支持这种共享。
 
 应用模式下可以加载包内的 ARM64 动态库。支持 `@executable_path`、`@loader_path`、主程序及当前库的 `@rpath`，按依赖顺序执行初始化器。支持经典 LC_DYLD_INFO 指针重定位与绑定、普通导出符号、重导出，以及 PTR_64 和 PTR_64_OFFSET 链式修复。暂不支持弱符号合并。切片选择和指针修复逻辑来自 [ioswine](third_party/ioswine/README.md)，命令结构复用 [x86Sim](third_party/x86sim/README.md)。
 

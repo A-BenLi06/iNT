@@ -33,12 +33,12 @@ _Static_assert(sizeof(Request) == 100 && sizeof(Reply) == 52, "mach_vm_remap MIG
 static u32 task, port;
 static union { Request request; Reply reply; } message;
 
-static u32 remap(u32 id, word target, word source, word length, u32 flags, u32 current, u32 maximum) {
+static u32 map_range(u32 id, word target, word source, word length, u32 flags, u32 current, u32 maximum, u32 copy) {
     u32 size = id == remap_new ? sizeof(Request) : sizeof(Request) - 8;
     message.request = (Request){
         .bits = 0x80000000u | 19 | (21 << 8), .size = size, .remote = task, .local = port, .id = id,
         .descriptors = 1, .source_task = task, .disposition = 19 << 16, .ndr = {0, 1},
-        .target = target, .length = length, .flags = flags, .source = source, .copy = 1,
+        .target = target, .length = length, .flags = flags, .source = source, .copy = copy,
         .args.modern = {current, maximum, inherit_copy}
     };
     if (id == remap_old) message.request.args.inheritance = inherit_copy;
@@ -46,6 +46,50 @@ static u32 remap(u32 id, word target, word source, word length, u32 flags, u32 c
     Reply *r = &message.reply;
     if (r->id != id + 100 || r->local != port || r->size != (r->code ? 36 : sizeof *r)) return ~0u;
     return r->code;
+}
+
+static u32 remap(u32 id, word target, word source, word length, u32 flags, u32 current, u32 maximum) {
+    return map_range(id, target, source, length, flags, current, maximum, 1);
+}
+
+static int shared_pages(void) {
+    // AttributeGraph grows a writable 1 MiB arena by mapping it into the
+    // beginning of a new 4 MiB allocation. Preserve the rest of the new area.
+    const word size = 64 * page;
+    word small = 0, large = 0;
+    if (call(-10, task, (word)&small, size, anywhere, 0, 0) ||
+        call(-10, task, (word)&large, 4 * size, anywhere, 0, 0)) return 17;
+    volatile unsigned char *a = (volatile unsigned char *)small;
+    volatile unsigned char *b = (volatile unsigned char *)large;
+    a[0] = 17;
+    a[size - 1] = 18;
+    b[0] = 19;
+    b[size] = 20;
+    if (map_range(remap_new, large, small, size, overwrite, rw, rwx, 0) != protection_failure ||
+        a[0] != 17 || b[0] != 19) return 18;
+    if (map_range(remap_old, large, small, size, overwrite, 0, 0, 0) ||
+        message.reply.target != large || message.reply.current != rw || message.reply.maximum != rw ||
+        b[0] != 17 || b[size - 1] != 18 || b[size] != 20) return 19;
+    b[0] = 21;
+    a[size - 1] = 22;
+    if (a[0] != 21 || b[size - 1] != 22) return 20;
+
+    // Share an unaligned slice across two pages through a second alias.
+    if (map_range(remap_new, 0, large + page - 3, 8, anywhere, read, rw, 0)) return 21;
+    word third = message.reply.target;
+    volatile unsigned char *c = (volatile unsigned char *)third;
+    if (third % page != page - 3 || message.reply.current != read || message.reply.maximum != rw) return 22;
+    a[page - 3] = 23;
+    b[page + 4] = 24;
+    if (c[0] != 23 || c[7] != 24 || call(-14, task, third, 8, 0, rw, 0)) return 23;
+    c[7] = 25;
+    if (a[page + 4] != 25 || b[page + 4] != 25) return 24;
+    if (call(-12, task, small, size, 0, 0, 0) || call(-12, task, large, page, 0, 0, 0)) return 25;
+    c[7] = 26;
+    if (c[0] != 23 || b[page + 4] != 26 || b[size - 1] != 22 || b[size] != 20) return 26;
+    if (call(-12, task, third, 8, 0, 0, 0) || b[page + 4] != 26) return 27;
+    if (call(-12, task, large + page, 4 * size - page, 0, 0, 0)) return 28;
+    return 0;
 }
 
 int main(void) {
@@ -91,5 +135,5 @@ int main(void) {
     if (call(-12, task, base + page, page, 0, 0, 0)) return 15;
     if (remap(remap_old, target, base, 2 * page, overwrite, 0, 0) != invalid_address ||
         dst[0] != 12 || dst[page + 4] != 56) return 16;
-    return 0;
+    return shared_pages();
 }

@@ -278,8 +278,12 @@ class Process {
             throw std::runtime_error("overlapping guest mapping");
         if (view) memory.mapShared(base, size, prot, view.get());
         else if (!media) memory.map(base, size, prot, data);
-        for (auto p = base; p < base + size; p += kPage)
-            pages.emplace(p, Page{prot, maximum ? maximum : prot, releasable, bool(media), media, {}, view});
+        for (auto p = base; p < base + size; p += kPage) {
+            Page page{prot, maximum ? maximum : prot, releasable, bool(media), media};
+            // A subsequent remap can start in the middle of a file view.
+            if (view) page.view = {view, static_cast<uint8_t*>(view.get()) + (p - base)};
+            pages.emplace(p, std::move(page));
+        }
         if (media) mediaPages += size / kPage;
     }
 
@@ -936,6 +940,52 @@ class Process {
         return krSuccess;
     }
 
+    // mach_vm_remap(copy=false) keeps the memory object alive independently
+    // of either virtual address. Promote ordinary data pages to the same
+    // pointer-backed mappings used for MAP_SHARED, once per source page.
+    uint32_t sharePages(uint64_t& address, uint64_t source, uint64_t size, uint64_t mask,
+                        uint32_t flags, uint32_t prot, uint32_t maximum) {
+        if (!memory.supportsSharedFiles()) return krUnsupported;
+        struct alignas(64) Storage { uint8_t bytes[kPage]; };
+        std::vector<std::shared_ptr<void>> backing;
+        backing.reserve(size / kPage);
+        for (auto p = source; p < source + size; p += kPage) {
+            const auto& page = pages.at(p);
+            if (!page.releasable || page.permanent || page.media || page.purgeState || (page.maximum & 4))
+                return krUnsupported;
+            if (page.view) backing.push_back(page.view);
+            else {
+                auto storage = std::make_shared<Storage>();
+                memory.read(p, storage->bytes, kPage);
+                backing.emplace_back(storage, storage->bytes);
+            }
+        }
+        // Capture the entire source first. A fixed overwrite can remove
+        // part or all of it. Validation failures must leave both sides intact.
+        if (auto error = prepareMapping(address, size, mask, flags)) return error;
+        auto first = pages.lower_bound(source), last = pages.lower_bound(source + size);
+        while (first != last) {
+            if (first->second.view) { ++first; continue; }
+            // Unmap each run once: splitting a large Unicorn region one
+            // page at a time would repeatedly copy its unmodified suffix.
+            auto start = first->first, end = start;
+            auto it = first;
+            do {
+                end += kPage;
+                ++first;
+            } while (first != last && first->first == end && !first->second.view);
+            memory.unmap(start, end - start);
+            for (; it != first; ++it) {
+                auto& page = it->second;
+                page.view = backing[(it->first - source) / kPage];
+                memory.mapShared(it->first, kPage, page.prot, page.view.get());
+            }
+        }
+        for (size_t i = 0; i < backing.size(); ++i)
+            reserve(address + i * kPage, kPage, prot, {}, true, maximum, {}, std::move(backing[i]));
+        return krSuccess;
+    }
+
     uint32_t remap(uint64_t& address, uint64_t length, uint64_t mask, uint32_t flags,
                    uint64_t source, bool copy, bool modern, uint32_t& prot, uint32_t& maximum) {
         if (ports.trace) std::fprintf(stderr, " remap=%llx->%llx size=%llx mask=%llx flags=%x copy=%d prot=%u/%u",
@@ -954,7 +1004,7 @@ class Process {
             auto& page = pages.at(p);
             current &= page.prot;
             limit &= page.maximum;
-            mutableSource |= (page.maximum & 2) != 0;
+            mutableSource |= (page.maximum & 2) != 0 || bool(page.view);
         }
         if (!(current & 1)) return krProtection;
         if (!modern) {
@@ -964,10 +1014,13 @@ class Process {
         if (maximum > 7 || (maximum & 6) == 6 || (prot & ~maximum) ||
             ((maximum & 4) && (!(limit & 4) || !memory.canMapGuestCode())) ||
             (!copy && ((prot & ~current) || (maximum & ~limit)))) return krProtection;
-        // An immutable source has no writes to propagate. Mutable shared
-        // aliases require shared backing pages, so only allow private copies.
-        if (!copy && mutableSource) return krUnsupported;
         if (!(flags & overwrite) && size > privateAvailable()) return krSpace;
+        if (!copy && mutableSource) {
+            if (auto error = sharePages(address, source, size, mask, flags & ~returnData, prot, maximum))
+                return error;
+            address += offset;
+            return krSuccess;
+        }
         std::vector<uint8_t> data(size);
         if (!copyIn(source, data.data(), data.size())) return krProtection;
         if (auto error = prepareMapping(address, size, mask, flags & ~returnData)) return error;
