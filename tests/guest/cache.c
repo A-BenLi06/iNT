@@ -9,6 +9,19 @@ int main(int argc, char **argv) {
     const word page = 16384;
     volatile word *data = (volatile word *)(base + 2 * page);
     if (data[0] != base + 128 || data[1] != base + 64) return 5;
+    word tag = 0x8000000000000000ul;
+    if (*(volatile word *)((word)data | tag) != base + 128) return 15;
+    volatile word sample = 0;
+    *(volatile word *)((word)&sample | tag) = 23;
+    if (sample != 23) return 16;
+    if (argc > 1 && argv[1][0] == 'h') return *(volatile char *)(base + 11 * page);
+    if (argc > 1 && argv[1][0] == 't') *(volatile char *)(base | tag) = 0;
+    if (argc > 1 && argv[1][0] == 'r') {
+        word task = call(-28, 0, 0, 0, 0, 0, 0);
+        data[0] = 13;
+        if (call(-14, task, (word)data, page, 0, 1, 0)) return 17;
+        data[0] = 14;
+    }
     if (argc > 1 && argv[1][0] == 'w') *(volatile char *)base = 0;
     if (argc > 1 && argv[1][0] == 'd') {
         word offset = *(volatile word *)(base + 0x1f0);

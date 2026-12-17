@@ -49,7 +49,7 @@ $LASTEXITCODE
 
 可选的 `-AppContainer` 在 Windows 创建临时无附加能力的容器配置，复制测试程序并仅向该容器授予副本的读取和执行权限。它检查每个进程的 AppContainer 令牌、退出码和两个输出流，结束后清理配置和副本。该测试覆盖了 Win32 宿主在 AppContainer 下的行为。上面的独立 UWP 开发包使用另外的部署流程。
 
-默认直接调用 `LC_MAIN`，只适用于可信、无动态绑定依赖的 ARM64 测试程序。支持参数、标准输出和错误输出、退出、进程 ID，以及 16 KiB 匿名私有内存的映射、保护与释放。x64 宿主每次进入客体最多执行 1,000 万条指令，所有初始化器和主程序合计最多运行 5 秒，宿主错误返回 125。图形框架和 Windows ARM64 真机仍待验证。
+默认直接调用 `LC_MAIN`，只适用于可信、无动态绑定依赖的 ARM64 测试程序。支持参数、标准输出和错误输出、退出、进程 ID，以及 16 KiB 匿名私有内存的映射、保护与释放。x64 宿主默认每次进入客体最多执行 1,000 万条指令，所有初始化器和主程序合计最多运行 5 秒。通过 dyld 和共享缓存启动时，整个进程按基本块预扣最多 1 亿条指令，限时 15 秒。宿主错误返回 125。图形框架和 Windows ARM64 真机仍待验证。
 
 在 x64 上可执行 `./build/iuwp.exe --dyld ./build/linker-probe ./build/hello iUWP` 测试动态加载器入口。`--dyld` 显式指定 ARM64 MH_DYLINKER 文件，宿主映射到主程序上方，按 LC_UNIXTHREAD 设置 PC 并在栈上提供 KernelArgs。随测试构建的探针只检查启动约定并转交主程序，不做符号绑定。
 
@@ -77,9 +77,12 @@ $dir = 'System/Library/Caches/com.apple.dyld'
 ```powershell
 ./build.ps1 -Test -Arm64 -AppContainer -Sysroot .cache/sysroot
 ./build/iuwp.exe --sysroot .cache/sysroot ./build/system 你好
+./build/iuwp.exe --sysroot .cache/sysroot ./build/foundation 'Straße 你好'
 ```
 
 预期输出 `IUWPProbe 42 - 你好`。程序通过动态绑定调用 Apple 的内存分配、主线程查询、格式化和输出函数。它注册 Objective-C 根类和方法，通过 objc_msgSend 验证回调、类初始化和返回值。测试用的 TBD 只有符号声明。指定 `-Sysroot` 还会安装计数器 IPA 并连续运行两次，验证同一个数据目录中的计数递增。已有构建时可单独运行 `.venv/Scripts/python tests/firmware.py .cache/sysroot`。排查问题时加 `--trace` 可在标准错误流查看 x64 宿主的客体系统调用、寄存器和中止原因，日志可能含应用数据。
+
+第二个程序用 Objective-C 的自动释放池和 Foundation 的 NSString 转换大小写，预期输出 `STRASSE 你好`。x64 后端用 Unicorn 虚拟 TLB 把离散的共享缓存页映射到连续分配的内存，按客体虚拟页检查访问权限。
 
 当前只模拟单进程主线程。Windows 宿主预先分配应用的 HOME，客体以 `/Data` 访问。没有启动 Apple 的 launchd、MobileContainerManager 或其他系统守护进程。本地 bootstrap 端口没有注册外部服务。已支持部分 Mach 时钟、信号量、voucher、线程注册及内存接口。依赖完整 XPC 服务、后台工作线程或 UIKit 的应用仍需后续适配。
 

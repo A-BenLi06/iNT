@@ -19,6 +19,10 @@ class UnicornAuth final : public PointerAuth {
 
     uint64_t invoke(uint64_t value, unsigned key, uint64_t modifier, bool verify) {
         if (key > 3) throw std::runtime_error("invalid PAC key");
+        // For an ARM64 main executable XNU leaves EnIA and EnDA clear.
+        // PAC/AUT with either disabled key is the identity operation. Avoid
+        // starting the second CPU for every such fixup in the shared cache.
+        if (!arm64eABI && (key == 0 || key == 2)) return value;
         check(uc_reg_write(signer, UC_ARM64_REG_X0, &value));
         check(uc_reg_write(signer, UC_ARM64_REG_X1, &modifier));
         auto pc = code + key * 4 + (verify ? 16 : 0);
@@ -84,6 +88,52 @@ class Engine final : public Memory {
     Process process{*this};
     std::exception_ptr failure;
     bool trace = false;
+    // The cache's physical pages live in a dense pool inside its reserved
+    // address range. Guest accesses go through Unicorn's virtual TLB. The
+    // physical slots are never exposed as guest mappings by identity.
+    struct Slot { uint64_t address; unsigned prot; };
+    std::map<uint64_t, Slot> slots;
+    SharedCache* cache = nullptr;
+    uint64_t physicalEnd = 0;
+    uint64_t remainingInstructions = 100'000'000;
+    static void countBlock(uc_engine* uc, uint64_t, uint32_t bytes, void* data) noexcept {
+        auto& left = static_cast<Engine*>(data)->remainingInstructions;
+        // AArch64 instructions are four bytes. Charge a whole translated
+        // block before entering it, even if a fault will interrupt it.
+        auto instructions = std::max(1u, bytes / 4);
+        if (instructions > left) {
+            left = 0;
+            uc_emu_stop(uc);
+        } else left -= instructions;
+    }
+
+    void mapCache(uint64_t base, uint64_t length, unsigned prot, Bytes data) {
+        auto next = cache->base() + slots.size() * kPage;
+        if (next + length > physicalEnd) {
+            // Keep physical regions few even when hundreds of unrelated
+            // framework pages are faulted in during the same launch.
+            auto end = std::min(cache->end(), next + std::max<uint64_t>(length, 1 << 20));
+            if (end < next + length) throw std::runtime_error("shared cache slot overflow");
+            check(uc_mem_map(uc, physicalEnd, end - physicalEnd, UC_PROT_ALL));
+            physicalEnd = end;
+        }
+        for (uint64_t off = 0; off < length; off += kPage)
+            slots.emplace(base + off, Slot{next + off, prot});
+        if (!data.empty()) check(uc_mem_write(uc, next, data.data(), data.size()));
+    }
+
+    template<class F>
+    void translate(uint64_t base, size_t length, F transfer) {
+        if (!cache || !cache->overlaps(base, length)) return transfer(base, 0, length);
+        for (size_t i = 0; i < length;) {
+            auto page = round_down(base + i);
+            auto offset = base + i - page;
+            auto count = std::min<size_t>(kPage - offset, length - i);
+            auto address = cache->overlaps(page, kPage) ? slots.at(page).address : page;
+            transfer(address + offset, i, count);
+            i += count;
+        }
+    }
     static constexpr uint64_t returnPC = kGuestLo - kPage;
     static constexpr uint64_t carry = 1ull << 29;
 
@@ -141,15 +191,31 @@ class Engine final : public Memory {
             uc_emu_stop(uc);
         }
     }
-    static bool onFault(uc_engine* uc, uc_mem_type type, uint64_t address, int, int64_t, void* data) noexcept {
+    static bool onFill(uc_engine* uc, uint64_t address, uc_mem_type type, uc_tlb_entry* entry, void* data) noexcept {
         auto self = static_cast<Engine*>(data);
         try {
-            unsigned prot = type == UC_MEM_WRITE_UNMAPPED ? UC_PROT_WRITE :
-                            type == UC_MEM_FETCH_UNMAPPED ? UC_PROT_EXEC : UC_PROT_READ;
-            if (self->process.pageIn(address, prot)) return true;
-            if (self->trace) std::fprintf(stderr, "unmapped access=%u address=%llx\n", prot,
-                                         (unsigned long long)address);
-            return false;
+            // UC_TLB_VIRTUAL replaces the ARM stage-1 walker. Reproduce
+            // TBI0 for data in the lower address range, never for fetches.
+            bool tagged = type != UC_MEM_FETCH && !(address & (1ull << 55)) && (address >> 56);
+            if (tagged)
+                address &= 0x00ffffffffffffffull;
+            auto prot = type == UC_MEM_WRITE ? UC_PROT_WRITE : type == UC_MEM_FETCH ? UC_PROT_EXEC : UC_PROT_READ;
+            if (!self->cache->overlaps(address, 1)) {
+                entry->paddr = address;
+                entry->perms = prot;
+                return true;
+            }
+            auto page = round_down(address);
+            if (!self->slots.contains(page) && !self->process.pageIn(address, 0))
+                check(type == UC_MEM_WRITE ? UC_ERR_WRITE_UNMAPPED :
+                      type == UC_MEM_FETCH ? UC_ERR_FETCH_UNMAPPED : UC_ERR_READ_UNMAPPED);
+            auto slot = self->slots.at(page);
+            if (!(slot.prot & prot))
+                check(type == UC_MEM_WRITE ? UC_ERR_WRITE_PROT :
+                      type == UC_MEM_FETCH ? UC_ERR_FETCH_PROT : UC_ERR_READ_PROT);
+            entry->paddr = slot.address + address - page;
+            entry->perms = uc_prot(tagged ? slot.prot & ~UC_PROT_EXEC : slot.prot);
+            return true;
         } catch (...) {
             self->failure = std::current_exception();
             uc_emu_stop(uc);
@@ -168,31 +234,51 @@ public:
     void threadPointer(uint64_t value) override { set(UC_ARM64_REG_TPIDRRO_EL0, value); }
 
     void map(uint64_t base, uint64_t length, unsigned prot, Bytes data) override {
+        if (cache && cache->overlaps(base, length)) return mapCache(base, length, prot, data);
         check(uc_mem_map(uc, base, length, prot));
         if (!data.empty()) write(base, data.data(), data.size());
     }
     void unmap(uint64_t base, uint64_t length) override { check(uc_mem_unmap(uc, base, length)); }
     void protect(uint64_t base, uint64_t length, unsigned prot) override {
-        check(uc_mem_protect(uc, base, length, prot));
+        if (cache && cache->overlaps(base, length)) {
+            for (auto p = base; p < base + length; p += kPage) {
+                if (cache->overlaps(p, kPage)) slots.at(p).prot = prot;
+                else check(uc_mem_protect(uc, p, kPage, prot));
+            }
+            check(uc_ctl_flush_tlb(uc));
+        } else check(uc_mem_protect(uc, base, length, prot));
     }
     void read(uint64_t base, void* data, size_t length) override {
-        check(uc_mem_read(uc, base, data, length));
+        translate(base, length, [&](uint64_t address, size_t off, size_t count) {
+            check(uc_mem_read(uc, address, static_cast<uint8_t*>(data) + off, count));
+        });
     }
     void write(uint64_t base, const void* data, size_t length) override {
-        check(uc_mem_write(uc, base, data, length));
+        translate(base, length, [&](uint64_t address, size_t off, size_t count) {
+            check(uc_mem_write(uc, address, static_cast<const uint8_t*>(data) + off, count));
+        });
     }
 
     int execute(const Image& image, Bytes file, std::span<const std::string> args, const Mounts& paths) {
         trace = image.trace;
         if (image.auth) static_cast<UnicornAuth&>(*image.auth).configure(uc);
+        cache = image.cache.get();
+        uc_hook fill;
+        if (cache) {
+            physicalEnd = cache->base();
+            check(uc_ctl_tlb_mode(uc, UC_TLB_VIRTUAL));
+            check(uc_hook_add(uc, &fill, UC_HOOK_TLB_FILL, reinterpret_cast<void*>(onFill),
+                              this, 1, 0));
+        }
         process.load(image, file, args, paths);
         uc_hook hook;
         check(uc_hook_add(uc, &hook, UC_HOOK_INTR, reinterpret_cast<void*>(onInterrupt), this, 1, 0));
-        uc_hook fault;
-        if (image.cache)
-            check(uc_hook_add(uc, &fault, UC_HOOK_MEM_UNMAPPED, reinterpret_cast<void*>(onFault), this, 1, 0));
         using namespace std::chrono;
-        auto deadline = steady_clock::now() + seconds(5);
+        bool system = image.viaDyld && cache;
+        uc_hook budget;
+        if (system)
+            check(uc_hook_add(uc, &budget, UC_HOOK_BLOCK, reinterpret_cast<void*>(countBlock), this, 1, 0));
+        auto deadline = steady_clock::now() + seconds(system ? 15 : 5);
         for (size_t i = 0; i <= image.initializers.size(); ++i) {
             set(UC_ARM64_REG_SP, process.sp);
             if (!image.viaDyld) {
@@ -205,7 +291,9 @@ public:
             auto pc = i == image.initializers.size() ? image.entry : image.initializers[i];
             auto remaining = duration_cast<microseconds>(deadline - steady_clock::now()).count();
             if (remaining <= 0) throw std::runtime_error("guest exceeded execution budget");
-            auto result = uc_emu_start(uc, pc, returnPC, remaining, 10000000);
+            auto result = uc_emu_start(uc, pc, returnPC, remaining, system ? 0 : 10'000'000);
+            if (trace && system) std::fprintf(stderr, "cache_pages=%zu instructions_left=%llu\n",
+                slots.size(), (unsigned long long)remainingInstructions);
             if (failure) {
                 if (trace) std::fputc('\n', stderr);
                 std::rethrow_exception(failure);

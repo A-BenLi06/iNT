@@ -53,6 +53,9 @@ int main(int argc, char **argv) {
     word pid = call(20, 0, 0, 0, 0, 0, 0), info[7];
     if (pid <= 1 || call(336, 2, pid, 17, 0, (word)info, 56) != 56 || !info[2]) return 18;
     if (call(336, 2, pid+1, 17, 0, (word)info, 56) != -3) return 19;
+    m[8] = 15; m[9] = 8;
+    if (query(m, task, 3405, 40, 0) || m[8] || m[9] != 8 || m[15] != pid) return 23;
+    if (m[11] != call(25, 0, 0, 0, 0, 0, 0) || m[12] != call(43, 0, 0, 0, 0, 0, 0)) return 24;
     if (call(3, 0, (word)m, 1, 0, 0, 0) || call(6, 1, 0, 0, 0, 0, 0)) return 20;
     if (call(5, (word)"/dev/null", 0x20002, 0, 0, 0, 0) != 1) return 21;
     if (output(1, "discard", 7) != 7 || call(199, 1, 2, 0, 0, 0, 0)) return 22;

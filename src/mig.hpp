@@ -61,8 +61,12 @@ public:
     static constexpr uint32_t taskVoucher = 0x603;
     Image::Code allImages{};
     bool arm64e = false;
+    // The iOS mobile account inside the guest. No Windows privileges are
+    // inferred from these virtual credentials.
+    uint32_t uid = 501, gid = 501, pid = 0;
     KernelMessages() = default;
-    KernelMessages(Image::Code images, bool pac) : allImages(images), arm64e(pac) {}
+    KernelMessages(Image::Code images, bool pac, uint32_t process)
+        : allImages(images), arm64e(pac), pid(process) {}
 
     template<class Create, class Destroy, class Map>
     std::vector<uint8_t> reply(const idroid::ipc::MsgArgs& m, Bytes request,
@@ -149,6 +153,17 @@ public:
         if (request.size() != 40 || request[28] != 1) return response(m, badArguments);
         auto flavor = field<uint32_t>(request.data() + 32);
         auto capacity = field<uint32_t>(request.data() + 36);
+        if (m.id == MIG_task_info_from_user && m.remote == kTaskName && flavor == 15) {
+            if (capacity < 8) return response(m, invalidArgument);
+            // TASK_AUDIT_TOKEN. One audit session per guest process.
+            uint32_t info[] = {8, uid, uid, gid, uid, gid, pid, pid, 1};
+            return response(m, 0, info);
+        }
+        if (m.id == MIG_task_info_from_user && m.remote == kTaskName && flavor == 13) {
+            if (capacity < 2) return response(m, invalidArgument);
+            uint32_t info[] = {2, uid, gid};
+            return response(m, 0, info);
+        }
         if (m.id == MIG_task_info_from_user && m.remote == kTaskName && flavor == 17) {
             // TASK_DYLD_INFO predates the 64-bit format field. The capacity
             // determines which of the two layouts the caller expects.

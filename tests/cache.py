@@ -60,9 +60,11 @@ class Cache(unittest.TestCase):
             self.assertEqual(Path(str(self.path) + ".01.data").read_bytes(), self.sub)
 
     def test_permissions(self):
-        p = self.launch("write")
-        self.assertEqual(p.returncode, 125)
-        self.assertIn(b"UC_ERR_WRITE_PROT", p.stderr)
+        for case in ("write", "tagged", "revoke"):
+            p = self.launch(case)
+            self.assertEqual(p.returncode, 125, case)
+            self.assertIn(b"UC_ERR_WRITE_PROT", p.stderr, case)
+        self.assertIn(b"UC_ERR_READ_UNMAPPED", self.launch("hole").stderr)
 
     def test_dynamic_region_and_copy(self):
         struct.pack_into("<QQ", self.main, 0x1f0, 4 * PAGE, PAGE)

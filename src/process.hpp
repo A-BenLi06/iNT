@@ -191,6 +191,10 @@ class Process {
         if (file.error) return file;
         idroid::darwin::stat64_ data{};
         auto result = files.stat(file.value, data);
+        if (!result.error && !files.readOnlyMount(file.value) && !files.device(file.value)) {
+            data.uid = ports.kernel.uid;
+            data.gid = ports.kernel.gid;
+        }
         if (byPath) files.close(file.value);
         if (result.error) return result;
         if (!copyOut(buffer, &data, sizeof data)) return {idroid::darwin::EFAULT_, true};
@@ -434,7 +438,7 @@ public:
         output = paths.output;
         cache = image.cache;
         loadDynamicRegion(paths);
-        ports.kernel = {image.allImages, bool(image.auth)};
+        ports.kernel = {image.allImages, bool(image.auth), ports.selfPid};
         for (auto address : {kCommpage, kCommpageRo}) {
             if (cache && cache->overlaps(address, kPage))
                 throw std::runtime_error("shared cache overlaps commpage");
@@ -572,6 +576,9 @@ public:
         case B_close: case B_close_nocancel: return files.close(a[0]);
         case B_lseek: return files.seek(a[0], int64_t(a[1]), a[2]);
         case B_getpid: return {ports.selfPid};
+        case B_getuid: case B_geteuid: return {ports.kernel.uid};
+        case B_getgid: case B_getegid: return {ports.kernel.gid};
+        case B_gettid: return {ESRCH_, true}; // no identity assumed with settid
         case B___mac_syscall: return queryContainer(a);
         case B_issetugid: return {0}; // no set-ID exec in this namespace
         case B_proc_info: {
