@@ -8,7 +8,10 @@ typedef unsigned char byte;
 typedef byte uuid[16];
 enum {
     close_fd = 6, dup = 41, fcntl = 92, socket = 97, setsockopt = 105,
-    getsockopt = 118, poll = 230, guarded_close_np = 442, change_fdguard_np = 444,
+    getsockopt = 118, poll = 230, workq_open = 367, guarded_close_np = 442, change_fdguard_np = 444,
+    absolute_time = -3, mach_msg = -31, timebase_info = -89,
+    timer_create = -91, timer_destroy = -92, timer_arm = -93,
+    MACH_RCV_MSG = 2, MACH_RCV_TIMEOUT = 0x100,
     necp_open = 501, necp_client_action = 502, GUARD_CLOSE = 1, GUARD_DUP = 2,
     ADD = 1, REMOVE = 2, COPY_PARAMETERS = 3, COPY_RESULT = 4, COPY_INTERFACE = 9,
     COPY_UPDATED = 16, ADD_FLOW = 17, REMOVE_FLOW = 18, COPY_FINAL = 26,
@@ -235,6 +238,30 @@ int main(int argc, char **argv) {
     CHECK(!action(fd, REMOVE, id, 0, 0));
     CHECK(!action(fd, ADD, second, v4, sizeof v4) && readable(fd) == 1);
     CHECK(!action(fd, REMOVE, second, 0, 0) && readable(fd) == 0);
+
+    // A drained NECP notification has no polling deadline. Once workqueue
+    // scheduling is live, an unrelated Mach timer must still wake the caller.
+    CHECK(!action(fd, ADD, second, v4, sizeof v4));
+    CHECK(result(fd, COPY_UPDATED, wild, second, AF_INET));
+    CHECK(readable(fd) == 0 && read_event(fd, EV_ENABLE) == 0);
+    CHECK(!call(workq_open, 0, 0, 0, 0, 0, 0));
+    struct {
+        unsigned bits, size, remote, local, voucher, id;
+        word unused[3];
+        unsigned trailer_type, trailer_size;
+    } expiration;
+    unsigned ratio[2];
+    CHECK(!call(timebase_info, (word)ratio, 0, 0, 0, 0, 0) && ratio[0] && ratio[1]);
+    long timer = call(timer_create, 0, 0, 0, 0, 0, 0);
+    CHECK(timer > 0);
+    word deadline = call(absolute_time, 0, 0, 0, 0, 0, 0) + 50000000ul * ratio[1] / ratio[0];
+    CHECK(!call(timer_arm, timer, deadline, 0, 0, 0, 0));
+    CHECK(!call(mach_msg, (word)&expiration, MACH_RCV_MSG | MACH_RCV_TIMEOUT, 0, sizeof expiration, timer, 1000));
+    CHECK(expiration.size == 48 && expiration.local == timer);
+    CHECK((word)call(absolute_time, 0, 0, 0, 0, 0, 0) >= deadline);
+    CHECK(!call(timer_destroy, timer, 0, 0, 0, 0, 0));
+    CHECK(!action(fd, REMOVE, second, 0, 0));
+
     CHECK(!call(change_fdguard_np, fd, 0, 0, (word)&key, guards, 0));
     CHECK(!call(guarded_close_np, fd, (word)&key, 0, 0, 0, 0));
     CHECK(call(close_fd, fd, 0, 0, 0, 0, 0) == -EBADF);

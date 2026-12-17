@@ -179,17 +179,19 @@ class Engine final : public Memory {
         auto next = collect();
         for (;;) {
             if (process.newPthread()) break;
-            auto timer = idle.empty() ? Clock::time_point::max() : process.nextTimer();
-            next = std::min(next, timer);
-            if (!idle.empty() && (reason != Switch::rotate || timer <= Clock::now()) && process.workPending())
-                break;
+            if (!idle.empty()) {
+                if ((reason != Switch::rotate || process.nextTimer() <= Clock::now()) && process.workPending())
+                    break;
+                // Sampling sockets and vnode watches advances their deadlines.
+                next = std::min(next, process.nextTimer());
+            }
             if (!ready.empty()) return resume(next);
             if (next == Clock::time_point::max()) throw std::runtime_error("no runnable guest threads");
             if (next >= deadline) throw std::runtime_error("guest wait exceeds execution budget");
             // Keep a distant guest timer from delaying a desktop close request.
             if (closing()) return 0;
             auto wake = cancelled ? std::min(next, Clock::now() + std::chrono::milliseconds(25)) : next;
-            std::this_thread::sleep_until(wake);
+            if (wake > Clock::now()) std::this_thread::sleep_until(wake);
             next = collect();
         }
         auto pthread = process.newPthread();

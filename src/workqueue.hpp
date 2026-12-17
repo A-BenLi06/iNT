@@ -282,7 +282,7 @@ private:
             e.flags &= ~(enable | disable | receipt);
             if (!qos(e.qos)) e.qos = manager;
             Note n{e, enabled, false, false, loop};
-            if (p.files.socket(e.ident)) n.deadline = Time::min();
+            if (p.files.socket(e.ident)) n.deadline = Clock::now();
             if (it == notes.end()) notes.push_back(std::move(n));
             else *it = std::move(n);
             return 0;
@@ -305,12 +305,14 @@ private:
         else if (e.flags & enable) n.enabled = true;
         if (n.deleting || e.filter == -7) return 0;
         if (n.watch) {
-            if (e.flags & enable) n.deadline = Time::min(); // Include changes while disabled.
+            if (e.flags & enable) n.deadline = Clock::now(); // Include changes while disabled.
             return 0;
         }
         if (network) {
             if (e.flags & enable) {
-                n.deadline = Time::min();
+                // NECP state changes synchronously in the guest. Only real
+                // sockets need the host poll timer, including after rearm.
+                n.deadline = p.files.socket(e.ident) ? Clock::now() : Time::max();
                 if (e.filter != -13) n.observed = 0;
             }
             return 0;
