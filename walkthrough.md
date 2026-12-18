@@ -2047,3 +2047,9 @@ Windows x64 passed 39 runtime, 42 IPA and 44 cache tests. The new ARM64 test spa
 The manifest-matched 24C69 kernel policy requires category 1 targets to have a platform validation, authorized system volume, launch type 1 and init parent. Enforce those predicates in the verified firmware service path. Reuse the remap implementation for page-aligned MAP_MEM_VM_SHARE. Local aliases keep their backing after source unmap and port release. Copy mappings get independent snapshots. Live aliases cannot travel through the snapshot-only session channel yet.
 
 Windows x64 passed 39 runtime, 42 IPA and 44 cache tests including alias lifetime and independent writes. On 24C69 the original dirs_cleaner exited zero. Launchd opened its service configuration and received a shared memory entry via MIG 4817. The next required helper launchd_cache_loader requests additional spawn attributes at offset 0xc8. Host exited 125 after launchd reported ENOTSUP. Full boot remains unverified.
+
+## 2026-12-19 04:29:58 UTC+08:00
+
+Added a validated single registered port action for system workers. The Windows handle list carries a section with restricted mapping rights. Child lookup returns a local send right and the registered slot retains its own reference. Nonmatching action pointers and unsupported ports fail before launch. Already aliased source pages and additional port actions cannot be exported yet.
+
+Windows x64 passed 39 runtime, 42 IPA and 45 cache tests. The ARM64 probe verifies a child write is visible in the parent and checks rejected actions. On iOS 27.3 24C69 launchd started the original launchd_cache_loader with a 0x2a8000 shared entry. It read the matching detached configuration signature, then reported Unable to find AMFI and raised SIGABRT. The host correctly stopped with 125. Service startup and SpringBoard remain pending.

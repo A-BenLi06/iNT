@@ -197,6 +197,12 @@ static int runSystemChild(int argc, wchar_t** argv) {
             return value;
         };
         Mounts paths;
+        if (state.entryMapping || state.entryLength || state.entryProtection) {
+            if (state.applicationChild || !state.entryMapping) return 125;
+            paths.registeredMemory = SharedEntry::map(IpcHandle(reinterpret_cast<HANDLE>(state.entryMapping)),
+                                                      state.entryLength, state.entryProtection);
+            if (!paths.registeredMemory) return 125;
+        }
         if (!state.applicationChild) {
             BOOL inJob = FALSE;
             if (!IsProcessInJob(GetCurrentProcess(), nullptr, &inJob) || !inJob) return 125;

@@ -105,6 +105,10 @@ inline bool defaultExtensions(std::span<uint8_t> data, const Policy& policy) {
 }
 
 struct ActionHeader { int32_t capacity, count; };
+struct PortAction {
+    uint32_t type, mask, name, behavior, flavor, which;
+};
+static_assert(sizeof(PortAction) == 24);
 enum Action : int32_t { openFile, closeFile, duplicateFile, inheritFile };
 struct FileAction {
     int32_t kind, fd;

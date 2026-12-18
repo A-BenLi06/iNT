@@ -1,4 +1,4 @@
-"""Check iOS userspace startup through creation of the launchd configuration entry."""
+"""Check iOS userspace startup through launchd_cache_loader signature access."""
 import argparse
 from pathlib import Path
 import re
@@ -57,6 +57,9 @@ def check_startup(trace, identifiers):
         ("cleaner exit", r"exit\[1\] 0 -> 0\b"),
         ("launchd configuration", r"open\[5\].* path=/System/Library/xpc/launchd\.plist -> [0-9a-f]+$"),
         ("shared memory entry", r"memory-entry=.*permission=400043 mig=4817 .* kr=0 -> 0\b"),
+        ("registered entry spawn", r"posix_spawn\[244\].* path=/usr/libexec/launchd_cache_loader .*spawn-registered-memory=[0-9a-f]+ .*host-pid=\d+ suspended=1 -> 0\b"),
+        ("child memory entry", r"registered-memory=[0-9a-f]+ length=[0-9a-f]+"),
+        ("configuration signature", r"open\[5\].* path=/System/Library/xpc/launchd\.plist\.sig -> [0-9a-f]+$"),
     ]
     lines = iter(trace.splitlines())
     for label, pattern in milestones:
@@ -103,7 +106,7 @@ def main():
     for line in trace.splitlines():
         if "<Emergency>" in line:
             print(line[line.index("<Emergency>"):])
-        elif line.startswith("iuwp:"):
+        elif line.startswith(("iuwp:", "system child:")):
             print(line)
     if run.returncode:
         print("Runtime stopped with an error. Full userspace boot is unverified.")

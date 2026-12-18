@@ -111,6 +111,52 @@ static int suspended_child(char *const *args) {
     return 0;
 }
 
+static int registered_memory(long pid) {
+    enum { page = 16384, masked_rw = 0x43, vm_share = 0x400000, rpc = 19 | (21 << 8) };
+    unsigned task = call(-28, 0, 0, 0, 0, 0, 0), reply = call(-26, 0, 0, 0, 0, 0, 0);
+    if (pid != 1) {
+        unsigned lookup[32] = {rpc, 24, task, reply, 0, 3404};
+        if (call(-31, (word)lookup, 3, 24, sizeof lookup, reply, 0) || lookup[5] != 3504 ||
+            lookup[6] != 3 || !lookup[7] || lookup[9] != (17 << 16) || lookup[10] || lookup[13]) return 71;
+        // mach_vm_map with copy=false must refer to the parent's backing page.
+        unsigned map[32] = {0x80000000u | rpc, 100, task, reply, 0, 4811, 1, lookup[7], 0, 19 << 16,
+                            0, 1, 0, 0, page, 0, 0, 0, 1, 0, 0, 0, masked_rw, masked_rw, 2};
+        if (call(-31, (word)map, 3, 100, sizeof map, reply, 0) || map[5] != 4911 || map[8]) return 72;
+        word address = map[9] | ((word)map[10] << 32);
+        volatile unsigned *data = (volatile unsigned *)address;
+        if (!address || address % page || data[0] != 0x12345678) return 73;
+        data[1] = 0x87654321;
+        return 0;
+    }
+
+    word source = 0;
+    if (call(-10, task, (word)&source, page, 1, 0, 0) || !source || source % page) return 74;
+    volatile unsigned *data = (volatile unsigned *)source;
+    data[0] = 0x12345678;
+    data[1] = 0;
+    unsigned entry[32] = {0x80000000u | rpc, 68, task, reply, 0, 4817, 1, 0, 0, 19 << 16,
+                          0, 1, page, 0, (unsigned)source, (unsigned)(source >> 32), vm_share | masked_rw};
+    if (call(-31, (word)entry, 3, 68, sizeof entry, reply, 0) || entry[5] != 4917 ||
+        entry[6] != 1 || !entry[7] || entry[12] != page) return 75;
+    unsigned actions[8] = {2, 1, 4, 0, entry[7], 0, 0, 0};
+    word attrs[32] = {0};
+    attrs[0xc8 / sizeof(word)] = (word)actions;
+    word desc[18] = {sizeof attrs, (word)attrs, 0, 0, sizeof actions, (word)actions};
+    char *args[] = {"spawn-child", 0}, *env[] = {"SPAWN_MEMORY=1", 0};
+    unsigned child, status;
+    attrs[0xc8 / sizeof(word)] = 0;
+    if (spawn(&child, "/sbin/spawn-child", desc, args, env) != -22) return 80;
+    attrs[0xc8 / sizeof(word)] = (word)actions;
+    actions[4] = task;
+    if (spawn(&child, "/sbin/spawn-child", desc, args, env) != -45) return 81;
+    actions[4] = entry[7];
+    if (spawn(&child, "/sbin/spawn-child", desc, args, env)) return 76;
+    if (call(7, child, (word)&status, 0, 0, 0, 0) != child) return 77;
+    if (status) return status >> 8 ? status >> 8 : 78;
+    if (data[1] != 0x87654321) return 79;
+    return 0;
+}
+
 static int nested_child(char *role, unsigned expected_pid, unsigned expected_exit) {
     char *args[] = {"spawn-child", role, 0};
     char *env[] = {"SPAWN_TREE=1", 0};
@@ -288,6 +334,7 @@ int main(int argc, char **argv, char **envp, char **apple) {
     int mib[] = {1, 6}, maxproc = 0;
     word bytes = sizeof maxproc;
     if (call(202, (word)mib, 2, (word)&maxproc, (word)&bytes, 0, 0) || maxproc != 9) return 22;
+    if (envp[0] && same(envp[0], "SPAWN_MEMORY=1")) return registered_memory(pid);
     if (envp[0] && same(envp[0], "SPAWN_TREE=1")) return spawn_tree(pid, argc, argv);
     if (envp[0] && (same(envp[0], "EXEC_PROBE=parent") || same(envp[0], "EXEC_PROBE=before") ||
                     same(envp[0], "EXEC_PROBE=after"))) return exec_probe(pid, argc, argv, envp, apple);

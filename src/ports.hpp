@@ -130,6 +130,7 @@ class Ports {
         std::vector<uint8_t> bytes;
         uint32_t protection, inFlight;
         std::vector<std::shared_ptr<void>> shared{};
+        std::shared_ptr<SharedEntry> section{};
         size_t size() const { return shared.empty() ? bytes.size() : shared.size() * kPage; }
     };
     std::map<uint32_t, MemoryEntry> memoryEntries;
@@ -221,7 +222,8 @@ class Ports {
         MemoryEntry entry{{}, permission & 3u, 1};
         if (mode == vmShare) {
             if (source % kPage || length % kPage) return invalidArgument;
-            if (auto error = guest.capturePages(source, length, entry.shared, entry.protection, permission & isMask))
+            if (auto error = guest.capturePages(source, length, entry.shared, entry.protection, permission & isMask,
+                                                &entry.section))
                 return error;
         } else {
             entry.bytes.resize(round_up(length));
@@ -330,7 +332,9 @@ class Ports {
             if (!validateOnly) ++it->second.inFlight;
         }
         if (validateOnly) return success;
-        auto old = ports.find(std::exchange(slot, name));
+        auto previous = std::exchange(slot, name);
+        if (releaseEntry(previous, false)) return success;
+        auto old = ports.find(previous);
         if (old != ports.end()) {
             --old->second.inFlight;
             checkSenders(old->second);
@@ -1192,8 +1196,11 @@ class Ports {
             auto& envelope = reply->second.queue.back();
             if (m.remote == idroid::ipc::kTaskName && m.id == idroid::gen::MIG_mach_ports_lookup &&
                 envelope.bytes.size() == 64) {
-                for (auto name : kernel.registered)
-                    if (name) ++ports.at(name).inFlight;
+                for (auto name : kernel.registered) {
+                    if (!name) continue;
+                    if (auto it = memoryEntries.find(name); it != memoryEntries.end()) ++it->second.inFlight;
+                    else ++ports.at(name).inFlight;
+                }
                 envelope.localDescriptor = true;
             } else if ((m.id == idroid::gen::MIG_task_get_special_port_from_user ||
                  m.id == idroid::gen::MIG_host_get_special_port_from_user) &&
@@ -1599,6 +1606,24 @@ public:
     uint32_t selfPid;
     bool trace = false;
     bool localPasteboard = false;
+    std::shared_ptr<SharedEntry> registeredEntry(uint32_t name) const {
+        auto it = memoryEntries.find(name);
+        if (it == memoryEntries.end() || !kernelSends.contains(name)) return {};
+        return it->second.section;
+    }
+    void adoptRegisteredEntry(const std::shared_ptr<SharedEntry>& entry) {
+        auto name = newName();
+        if (!name || entry->length % kPage || entry->length > (64u << 20) - entryBytes)
+            throw std::runtime_error("invalid registered memory entry");
+        MemoryEntry value{{}, entry->protection, 1};
+        value.section = entry;
+        for (size_t i = 0; i < entry->length; i += kPage)
+            value.shared.emplace_back(entry->view, static_cast<uint8_t*>(entry->view.get()) + i);
+        memoryEntries.emplace(name, std::move(value));
+        entryBytes += entry->length;
+        kernel.registered[0] = name;
+        if (trace) std::fprintf(stderr, "registered-memory=%x length=%x\n", name, entry->length);
+    }
     BootstrapEndpoint copyChildBootstrap() {
         auto it = ports.find(kernel.bootstrapPort);
         if (it == ports.end() || !it->second.inFlight || !canReceive(it->first)) return {};

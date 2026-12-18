@@ -24,6 +24,8 @@ struct Startup {
     uint32_t bootstrapName = 0, trustBytes = 0;
     uint32_t applicationChild = 0, networkMode = 0;
     uint64_t pidMapping = 0;
+    uint64_t entryMapping = 0;
+    uint32_t entryLength = 0, entryProtection = 0;
     uint64_t instructions, bootstrapInput = 0, bootstrapOutput = 0, executable = 0, trustMapping = 0;
 };
 inline constexpr size_t maxText = 128 * 1024, maxStrings = 1024;
@@ -254,7 +256,8 @@ public:
                   const std::vector<std::string>& argv, const std::vector<std::string>& env,
                   std::span<const BootDescriptor> descriptors, BootstrapGrant grantBootstrap,
                   const std::shared_ptr<const codesign::BootTrust>& trust, const Mounts* application,
-                  bool suspended, bool wantsBootstrap, const spawn_abi::Policy& policy, bool trace) {
+                  bool suspended, bool wantsBootstrap, const spawn_abi::Policy& policy, bool trace,
+                  const std::shared_ptr<SharedEntry>& entry) {
         using namespace idroid::darwin;
         if (full()) return {EAGAIN_, true};
         std::filesystem::path target;
@@ -336,6 +339,17 @@ public:
         const bool needsBootstrap = wantsBootstrap && !endpoint.name;
         if (needsBootstrap && !suspended) return {ENOTSUP_, true};
         auto executableHandle = duplicate(program.handle);
+        Handle section;
+        if (entry) {
+            HANDLE inheritedEntry = nullptr;
+            DWORD rights = FILE_MAP_READ | ((entry->protection & 2) ? FILE_MAP_WRITE : 0);
+            if (application || !DuplicateHandle(GetCurrentProcess(), entry->section.get(), GetCurrentProcess(),
+                                                &inheritedEntry, rights, TRUE, 0)) return {EAGAIN_, true};
+            section.reset(inheritedEntry);
+            state.entryMapping = uintptr_t(inheritedEntry);
+            state.entryLength = entry->length;
+            state.entryProtection = entry->protection;
+        }
         auto counter = application ? Handle{} : duplicate(pidMapping.get());
         if (!application && !counter) return {EAGAIN_, true};
         state.pidMapping = uintptr_t(counter.get());
@@ -367,6 +381,7 @@ public:
         auto out = duplicate(GetStdHandle(STD_OUTPUT_HANDLE)), err = duplicate(GetStdHandle(STD_ERROR_HANDLE));
         std::vector<HANDLE> inherited{shared.get(), executableHandle.get()};
         if (counter) inherited.push_back(counter.get());
+        if (section) inherited.push_back(section.get());
         if (trustHandle) inherited.push_back(trustHandle.get());
         if (out) inherited.push_back(out.get());
         if (err) inherited.push_back(err.get());

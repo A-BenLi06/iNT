@@ -25,6 +25,7 @@
 
 namespace iuwp {
 struct BootstrapEndpoint;
+struct SharedEntry;
 namespace codesign { class BootTrust; }
 namespace system_process { class Table; }
 class GuestSocket;
@@ -74,6 +75,7 @@ struct Mounts {
     std::shared_ptr<ExecutionBudget> execBudget;
     std::shared_ptr<system_process::Table> systemChildren;
     std::shared_ptr<BootstrapEndpoint> systemBootstrap;
+    std::shared_ptr<SharedEntry> registeredMemory;
     struct Signing {
         uint32_t flags = 0;
         std::string identifier;

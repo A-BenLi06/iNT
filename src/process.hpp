@@ -553,7 +553,7 @@ class Process {
         return {7, true}; // Darwin E2BIG.
     }
 
-    Result spawnAttributes(spawn_abi::Block block, system_process::Startup& state,
+    Result spawnAttributes(spawn_abi::Block block, spawn_abi::Block actions, system_process::Startup& state,
                            bool& closeUnlisted, bool& suspended, spawn_abi::Policy& policy) {
         using namespace idroid::darwin;
         namespace abi = spawn_abi;
@@ -565,6 +565,11 @@ class Process {
         std::array<uint8_t, abi::ios27AttributeBytes> bytes{};
         auto input = std::span(bytes).first(size_t(block.size));
         if (!copyIn(block.pointer, input.data(), input.size())) return {EFAULT_, true};
+        if (actions.size) {
+            const size_t offset = input.size() - 7 * sizeof(uint64_t);
+            if (field<uint64_t>(input.data() + offset) != actions.pointer) return {EINVAL_, true};
+            std::ranges::fill(input.subspan(offset, sizeof(uint64_t)), 0);
+        }
         abi::Attributes attr;
         std::memcpy(&attr, input.data(), sizeof attr);
         policy = abi::readPolicy(input);
@@ -703,14 +708,29 @@ class Process {
         spawn_abi::Descriptor desc{};
         bool closeUnlisted = false, suspended = false;
         spawn_abi::Policy policy;
+        std::shared_ptr<SharedEntry> registered;
         if (a[2]) {
             if (!copyIn(a[2], &desc, sizeof desc)) return {EFAULT_, true};
             if (ports.trace) std::fprintf(stderr, " spawn-attr=%llu spawn-files=%llu",
                                           (unsigned long long)desc.attributes.size, (unsigned long long)desc.actions.size);
             if (!desc.attributes.valid() || !desc.actions.valid()) return {EINVAL_, true};
-            if (auto result = spawnAttributes(desc.attributes, state, closeUnlisted, suspended, policy);
+            auto actions = desc.extensions[0];
+            if (!actions.valid() || (actions.size && !desc.attributes.size)) return {EINVAL_, true};
+            if (auto result = spawnAttributes(desc.attributes, actions, state, closeUnlisted, suspended, policy);
                 result.error) return result;
-            for (size_t i = 0; i < desc.extensions.size(); ++i) {
+            if (actions.size) {
+                struct Request { spawn_abi::ActionHeader header; spawn_abi::PortAction action; } request{};
+                if (application || actions.size != sizeof request) return {ENOTSUP_, true};
+                if (!copyIn(actions.pointer, &request, sizeof request)) return {EFAULT_, true};
+                if (request.header.count != 1 || request.header.capacity < 1) return {EINVAL_, true};
+                auto& action = request.action;
+                if (action.type != 4 || action.mask || action.behavior || action.flavor || action.which)
+                    return {ENOTSUP_, true}; // PSPA_REGISTERED_PORTS, first slot only.
+                registered = ports.registeredEntry(action.name);
+                if (!registered) return {ENOTSUP_, true};
+                if (ports.trace) std::fprintf(stderr, " spawn-registered-memory=%x", action.name);
+            }
+            for (size_t i = 1; i < desc.extensions.size(); ++i) {
                 auto extension = desc.extensions[i];
                 if (!extension.valid()) return {EINVAL_, true};
                 if (extension.size) {
@@ -738,7 +758,7 @@ class Process {
         auto child = children->create(processRoot, systemData, path, state, args, env, descriptors,
                                       [this] { return ports.copyChildBootstrap(); }, processTrust, application,
                                       suspended, !application && ports.kernel.bootstrapPort != 0,
-                                      policy, ports.trace);
+                                      policy, ports.trace, registered);
         if (child.error) return child;
         const auto pid = uint32_t(child.value);
         if (a[0]) memory.write(a[0], &pid, sizeof pid);
@@ -1274,11 +1294,10 @@ class Process {
     // pointer-backed mappings used for MAP_SHARED, once per source page.
     using SharedPages = std::vector<std::shared_ptr<void>>;
     uint32_t capturePages(uint64_t source, uint64_t size, SharedPages& backing,
-                          uint32_t& access, bool masked) {
+                          uint32_t& access, bool masked, std::shared_ptr<SharedEntry>* section = nullptr) {
         if (!memory.supportsSharedFiles()) return krUnsupported;
         if (!range_in_guest(source, size)) return krAddress;
-        struct alignas(64) Storage { uint8_t bytes[kPage]; };
-        backing.reserve(size / kPage);
+        bool fresh = true;
         for (auto p = source; p < source + size; p += kPage) {
             if (!pages.contains(p)) return krAddress;
             const auto& page = pages.at(p);
@@ -1286,7 +1305,25 @@ class Process {
             if (!(access & 1) || (access & ~page.prot)) return krProtection;
             if (!page.releasable || page.permanent || page.media || page.purgeState || (page.maximum & 4))
                 return krUnsupported;
+            if (page.view) fresh = false;
+        }
+        if (section && fresh) {
+            IpcHandle handle(CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0, DWORD(size), nullptr));
+            *section = SharedEntry::map(std::move(handle), uint32_t(size), 3);
+            if (!*section) return krSpace;
+            (*section)->protection = access;
+        }
+        struct alignas(64) Storage { uint8_t bytes[kPage]; };
+        backing.reserve(size / kPage);
+        for (auto p = source; p < source + size; p += kPage) {
+            const auto& page = pages.at(p);
             if (page.view) backing.push_back(page.view);
+            else if (section && *section) {
+                auto& view = (*section)->view;
+                auto data = static_cast<uint8_t*>(view.get()) + (p - source);
+                memory.read(p, data, kPage);
+                backing.emplace_back(view, data);
+            }
             else {
                 auto storage = std::make_shared<Storage>();
                 memory.read(p, storage->bytes, kPage);
@@ -1820,6 +1857,7 @@ public:
             ports.kernel.parentPid = paths.systemParent;
             threads[0].signalMask = paths.systemSignalMask;
             login = paths.systemLogin;
+            if (paths.registeredMemory) ports.adoptRegisteredEntry(paths.registeredMemory);
             if (!paths.applicationChild) {
                 ports.kernel.bootstrapPort = 0;
                 if (paths.systemBootstrap) ports.adoptChildBootstrap(std::move(*paths.systemBootstrap));
