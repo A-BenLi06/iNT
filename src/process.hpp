@@ -94,7 +94,7 @@ class Process {
     Sysctls sysctls;
     Ports ports;
     uint32_t sessionId = 0, groupId = 0;
-    std::array<char, 256> login{};
+    Mounts::Login login{};
     Files files;
     VnodeMonitor vnodes;
     Network network;
@@ -613,11 +613,12 @@ class Process {
         return {0};
     }
 
-    Result spawnFiles(spawn_abi::Block block, bool closeUnlisted, std::vector<BootDescriptor>& output) {
+    Result spawnFiles(spawn_abi::Block block, bool closeUnlisted, std::vector<BootDescriptor>& output,
+                      Files::Transfer transfer) {
         using namespace idroid::darwin;
         namespace abi = spawn_abi;
         if (!files.spawnAtRoot()) return {ENOTSUP_, true};
-        auto table = files.spawnFiles();
+        auto table = files.spawnFiles(transfer);
         if (block.size) {
             abi::ActionHeader header{};
             if (block.size < sizeof header) return {EINVAL_, true};
@@ -637,7 +638,7 @@ class Process {
         for (auto& [fd, file] : table) {
             if ((file.flags & O_CLOEXEC_) || (closeUnlisted && !file.explicitInherit)) continue;
             if (!file.synthetic || file.guarded || output.size() == maxBootDescriptors) return {ENOTSUP_, true};
-            output.push_back({fd, file.flags & uint32_t(O_ACCMODE_ | O_NONBLOCK_), file.console});
+            output.push_back({fd, file.flags & BootDescriptor::allowedFlags, file.console});
         }
         return {0};
     }
@@ -716,7 +717,8 @@ class Process {
             }
         }
         std::vector<BootDescriptor> descriptors;
-        if (auto result = spawnFiles(desc.actions, closeUnlisted, descriptors); result.error) return result;
+        if (auto result = spawnFiles(desc.actions, closeUnlisted, descriptors, Files::Transfer::spawn); result.error)
+            return result;
         std::vector<std::string> args, env;
         size_t remaining = system_process::maxText - path.size() - 1;
         if (auto result = spawnStrings(a[3], args, remaining); result.error) return result;
@@ -739,8 +741,11 @@ class Process {
         if (auto read = spawnStrings(a[1], next.args, remaining); read.error) return read;
         if (next.args.empty()) return {EINVAL_, true};
         if (auto read = spawnStrings(a[2], next.env, remaining); read.error) return read;
-        if (auto result = spawnFiles({}, false, next.files); result.error) return result;
+        if (auto result = spawnFiles({}, false, next.files, Files::Transfer::exec); result.error) return result;
         next.signalMask = threads[current].signalMask;
+        next.group = groupId;
+        next.session = sessionId;
+        next.login = login;
         auto result = replaceImage(std::move(next));
         if (!result.error) exited = true;
         return result;
@@ -1777,6 +1782,7 @@ public:
             processSigning = paths.signing;
             ports.kernel.parentPid = paths.systemParent;
             threads[0].signalMask = paths.systemSignalMask;
+            login = paths.systemLogin;
             ports.kernel.bootstrapPort = 0;
             if (paths.systemBootstrap) ports.adoptChildBootstrap(std::move(*paths.systemBootstrap));
         }
@@ -1796,7 +1802,8 @@ public:
             auto data = idroid::commpage::page(address == kCommpage, ports.kernel.memorySize,
                                                 bool(image.auth), memory.hasThreadPointer());
             if (address == kCommpage)
-                sysctls.configure(data, bool(image.auth), children || paths.systemPid ? system_process::Table::processLimit : 1);
+                sysctls.configure(data, bool(image.auth), children || paths.systemPid ? system_process::Table::processLimit : 1,
+                                  paths.init || paths.systemPid ? &files : nullptr);
             reserve(address, kPage, 1, data, false);
         }
         for (auto s : image.segments) {
@@ -2175,7 +2182,7 @@ public:
         case B_getpgrp: return {groupId};
         case B_setlogin: {
             if (ports.kernel.uid) return {EPERM_, true};
-            std::array<char, 256> next{};
+            Mounts::Login next{};
             for (size_t i = 0; i < next.size(); ++i) {
                 if (!copyIn(a[0] + i, &next[i], 1)) return {EFAULT_, true};
                 if (!next[i]) {

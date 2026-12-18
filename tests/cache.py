@@ -265,6 +265,15 @@ class SystemRoot(unittest.TestCase):
         self.assertEqual(p.returncode, 0, p.stderr)
         self.assertGreater(struct.unpack("<q", p.stdout)[0], 1)
 
+    def test_boot_jetsam_profile(self):
+        self.install_init()
+        folder = self.root / "System/Library/LaunchDaemons"
+        folder.mkdir(parents=True)
+        for suffix, expected in [("NonUI", b""), ("X42", b"X42\0"), ("Y33", b"")]:
+            (folder / f"com.apple.jetsamproperties.{suffix}.plist").touch()
+            p = subprocess.run([HOST, "--boot", "--sysroot", self.root], capture_output=True, timeout=10)
+            self.assertEqual((p.returncode, p.stdout), (0, expected + struct.pack("<q", 1)), p.stderr)
+
     def test_boot_system_data(self):
         self.install_init()
         data = self.root.parent / "可写数据"

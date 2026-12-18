@@ -85,6 +85,9 @@ static int runSystemProcess(Mounts& paths, bool trace, std::span<const std::stri
         target.environment = std::move(request.env);
         target.systemFiles = std::move(request.files);
         target.systemSignalMask = request.signalMask;
+        target.systemGroup = request.group;
+        target.systemSession = request.session;
+        target.systemLogin = request.login;
         next.request = std::move(request);
         pending.emplace(std::move(next));
         return {0};

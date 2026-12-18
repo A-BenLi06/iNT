@@ -105,11 +105,14 @@ static int suspended_child(char *const *args) {
 }
 
 static int exec_probe(long pid, int argc, char **argv, char **envp, char **apple) {
+    enum { append = 0x8, cloexec = 0x1000000, clofork = 0x8000000 };
     if (pid == 1) {
         unsigned child, status;
         char *args[] = {"before", 0};
         char *env[] = {"EXEC_PROBE=before", 0};
-        if (spawn(&child, "/sbin/spawn-child", 0, args, env) || child != 2) return 31;
+        // The child's first open should reuse this descriptor after spawn.
+        if (call(5, (word)"/dev/null", 1 | clofork, 0, 0, 0, 0) != 3 ||
+            spawn(&child, "/sbin/spawn-child", 0, args, env) || child != 2) return 31;
         if (call(7, child, (word)&status, 0, 0, 0, 0) != child) return 32;
         if (status != (43 << 8)) return status >> 8 ? status >> 8 : 42;
         if (call(7, -1, (word)&status, 1, 0, 0, 0) != -10) return 33;
@@ -121,8 +124,11 @@ static int exec_probe(long pid, int argc, char **argv, char **envp, char **apple
         char *env[] = {"EXEC_PROBE=after", 0};
         if (argc != 1 || !same(argv[0], "before") ||
             !same(*apple, "executable_path=/sbin/spawn-child")) return 35;
-        if (call(5, (word)"/dev/null", 1, 0, 0, 0, 0) != 3 ||
-            call(5, (word)"/dev/null", 1 | 0x1000000, 0, 0, 0, 0) != 4) return 36;
+        unsigned mask = 1u << 1;
+        if (call(147, 0, 0, 0, 0, 0, 0) != pid || call(50, (word)"operator", 0, 0, 0, 0, 0) ||
+            call(48, 3, (word)&mask, 0, 0, 0, 0)) return 44;
+        if (call(5, (word)"/dev/null", 1 | append | clofork, 0, 0, 0, 0) != 3 ||
+            call(5, (word)"/dev/null", 1 | cloexec, 0, 0, 0, 0) != 4) return 36;
         // A failed replacement must leave even the close-on-exec descriptor open.
         if (call(59, (word)"/sbin/missing", (word)args, (word)env, 0, 0, 0) != -2 ||
             output(4, "before", 6) != 6) return 37;
@@ -131,7 +137,13 @@ static int exec_probe(long pid, int argc, char **argv, char **envp, char **apple
     }
     if (!same(envp[0], "EXEC_PROBE=after") || argc != 2 || !same(argv[0], "custom argv0") ||
         !same(argv[1], "new argument") || !same(*apple, "executable_path=/sbin/replacement")) return 39;
-    if (output(3, "after", 5) != 5 || output(4, "closed", 6) != -9) return 40;
+    if (output(3, "after", 5) != 5 || output(4, "closed", 6) != -9 ||
+        call(92, 3, 3, 0, 0, 0, 0) != (1 | append)) return 40;
+    char login[32];
+    unsigned mask = 0;
+    if (call(81, 0, 0, 0, 0, 0, 0) != pid || call(310, 0, 0, 0, 0, 0, 0) != pid ||
+        call(49, (word)login, sizeof login, 0, 0, 0, 0) || !same(login, "operator") ||
+        call(48, 0, 0, (word)&mask, 0, 0, 0) || mask != (1u << 1)) return 45;
     return output(1, "exec child\n", 11) == 11 ? 43 : 41;
 }
 

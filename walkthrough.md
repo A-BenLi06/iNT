@@ -1794,3 +1794,9 @@ Windows x64 passed 38 runtime, 41 IPA and 39 cache tests including WSM bootstrap
 Added child execve under the shared Windows worker. The replacement is validated before retiring the current engine. PID, session, signal mask, synthetic descriptors and execution budgets survive replacement. CLOEXEC closes only on success. Bootstrap-bearing tasks and unsupported descriptor types still reject replacement. Reported EXCLAVES_STATUS_NOT_SUPPORTED and the default OS environment following iDroid.
 
 Windows x64 passed 40 cache, 38 runtime and 41 IPA tests. The new ARM64 probe covers failed and successful execve, PID preservation, argv, environment and descriptor behavior. With iOS 27.3 24C69 and a separate writable guest data directory, the original mount executed apfs_boot_util, which opened /private/var and exited zero. Launchd reached init-with-data-volume and then aborted on missing hw.jetsam_properties_product_type. Host exit 125. No complete service tree or graphical session yet.
+
+## 2026-12-19 03:27:09 UTC+08:00
+
+Resolve the unique target profile through guest directory enumeration. Missing and ambiguous profiles leave the product type unset. Guest root can store and query hw.mempath locally. Exec preserves CLOFORK, append mode, group, session, login and signal mask. The firmware test uses an explicit instruction budget because cc_fips_test exceeds the normal application limit.
+
+Windows x64 passed 38 runtime, 41 IPA and 41 cache tests. On iOS 27.3 24C69 launchd opened the D27 profile and started the original cc_fips_test. Corecrypto reported all tests passed and the guest exited zero. The next required program dirs_cleaner failed launch policy validation with ENOTSUP. Host exit 125. The partial sysroot omits optional services. No user session or SpringBoard yet.

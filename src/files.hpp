@@ -43,18 +43,23 @@ struct Result {
 // Boot children pass only synthetic descriptors. This table never grants a host handle.
 struct BootDescriptor {
     uint32_t fd, flags, console;
+    static constexpr uint32_t allowedFlags = idroid::darwin::O_ACCMODE_ | idroid::darwin::O_NONBLOCK_ |
+                                             idroid::darwin::O_APPEND_ | idroid::darwin::O_CLOFORK_;
 };
 inline constexpr size_t maxBootDescriptors = 64;
 
 struct Mounts {
     bool init = false;
     uint32_t systemPid = 0, systemParent = 0, systemGroup = 0, systemSession = 0, systemSignalMask = 0;
+    using Login = std::array<char, 256>;
+    Login systemLogin{};
     std::vector<BootDescriptor> systemFiles;
     struct Exec {
         std::string path;
         std::vector<std::string> args, env;
         std::vector<BootDescriptor> files;
-        uint32_t signalMask;
+        uint32_t signalMask, group, session;
+        Login login;
     };
     std::function<Result(Exec)> replaceImage;
     struct ExecutionBudget {
@@ -263,10 +268,11 @@ public:
         uint8_t console;
         bool synthetic, guarded, explicitInherit = false;
     };
-    std::map<uint32_t, SpawnFile> spawnFiles() const {
+    enum class Transfer { spawn, exec };
+    std::map<uint32_t, SpawnFile> spawnFiles(Transfer transfer) const {
         std::map<uint32_t, SpawnFile> snapshot;
         for (auto& [fd, file] : files) {
-            if (file.flags & idroid::darwin::O_CLOFORK_) continue;
+            if (transfer == Transfer::spawn && (file.flags & idroid::darwin::O_CLOFORK_)) continue;
             bool synthetic = !file.handle && !file.guardFlags &&
                 (file.name == "/dev/null" || file.name == "/dev/console");
             uint32_t flags = file.flags & ~idroid::darwin::O_NONBLOCK_;
@@ -283,7 +289,7 @@ public:
         bool first = true;
         for (auto file : descriptors) {
             if ((!first && file.fd <= last) || file.fd >= descriptorLimit || file.console > 2 ||
-                (file.flags & ~(O_ACCMODE_ | O_NONBLOCK_)) ||
+                (file.flags & ~BootDescriptor::allowedFlags) ||
                 (file.flags & O_ACCMODE_) == O_ACCMODE_) return false;
             first = false;
             last = file.fd;

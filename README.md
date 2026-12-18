@@ -451,9 +451,10 @@ $dir = 'System/Library/Caches/com.apple.dyld'
 Use the same trusted IPSW for the OS files and the Cryptex cache set above. To start the system's own PID 1 without installing an app, run
 
 ```powershell
-./build/iuwp-firmware.exe -paths -out .cache/sysroot $ipsw sbin/launchd sbin/fsck sbin/mount System/Library/Filesystems/apfs.fs/apfs_boot_util usr/lib/dyld System/Library/CoreServices/SystemVersion.plist System/Library/xpc/launchd.plist
+./build/iuwp-firmware.exe -paths -out .cache/sysroot $ipsw sbin/launchd sbin/fsck sbin/mount usr/libexec/cc_fips_test usr/libexec/dirs_cleaner System/Library/LaunchDaemons System/Library/Filesystems/apfs.fs/apfs_boot_util usr/lib/dyld System/Library/CoreServices/SystemVersion.plist System/Library/xpc/launchd.plist
 ./build/iuwp-firmware.exe -static-trust-cache -device d27ap -out .cache/sysroot/StaticTrustCache $ipsw
-./build/iuwp.exe --boot --sysroot .cache/sysroot --trace --timeout-ms 30000
+New-Item -ItemType Directory -Path .cache/boot-var -Force
+./build/iuwp.exe --boot --sysroot .cache/sysroot --system-data .cache/boot-var --trace --timeout-ms 30000 --instruction-limit 2000000000
 ```
 
 The host loads `/sbin/launchd` through the firmware's dyld with guest PID 1, parent PID 0, root credentials and no inherited bootstrap port. The system tree stays read-only. Guest credentials do not change Windows permissions. The usual app launcher keeps its own bootstrap services. This entry point exercises early startup. The system boot remains at the early jobs and does not reach SpringBoard.
@@ -462,7 +463,7 @@ The x64 Unicorn host creates translated system children with guest PIDs separate
 
 Use the device class from your IPSW in place of `d27ap` for other hardware. The tool checks the static trust cache against the BuildManifest digest. The runtime verifies executable pages and checks their CodeDirectory hashes against the supplied cache. Use a trusted local sysroot. This does not authenticate the firmware signing chain.
 
-On Windows x64, run `.venv/Scripts/python.exe -B tests/userspace.py .cache/sysroot` to check early startup. The script reports the runtime exit separately. With iOS 27.3 (24C69), launchd creates its system domain and runs `/sbin/fsck`, which skips the OS container check. The first mount task exits successfully. The second requests apfs_boot_util via execve. Pass --system-data with a separate existing directory to mount it at /private/var and /var. Use an empty directory dedicated to the guest. The translated host supports up to eight direct children of PID 1 with independent address spaces. General file descriptor inheritance, nested spawning and shared bootstrap services remain incomplete.
+On Windows x64, run `.venv/Scripts/python.exe -B tests/userspace.py .cache/sysroot --system-data .cache/boot-var` to check early startup. The script reports the runtime exit separately. With iOS 27.3 (24C69), launchd creates its system domain and runs `/sbin/fsck`, which skips the OS container check. The first mount task exits successfully. The second executes apfs_boot_util in the same worker. With one target-specific Jetsam profile under LaunchDaemons, launchd reads that profile and the original cc_fips_test completes its self-tests. The larger instruction budget covers this step. Startup currently stops at the launch policy for dirs_cleaner. Pass --system-data with a separate existing directory to mount it at /private/var and /var. Use an empty directory dedicated to the guest. The translated host supports up to eight direct children of PID 1 with independent address spaces. General file descriptor inheritance, nested spawning and shared bootstrap services remain incomplete.
 
 #### 系统信任根
 

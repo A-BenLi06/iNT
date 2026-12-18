@@ -26,8 +26,38 @@ class Sysctls {
         entries.push_back({name, oid, {bytes, bytes + sizeof value}, std::is_integral_v<T>});
     }
 
+    // A single-target firmware can identify its jetsam profile without a
+    // device tree. Leave the key absent if the directory is ambiguous.
+    void addJetsamProfile(Files& files) {
+        auto dir = files.open("/System/Library/LaunchDaemons", idroid::darwin::O_DIRECTORY_);
+        if (dir.error) return;
+        std::string product;
+        size_t count = 0;
+        auto result = files.bulkEntries(dir.value, count, [&](std::string_view name) {
+            constexpr std::string_view prefix = "com.apple.jetsamproperties.", suffix = ".plist";
+            if (!name.starts_with(prefix)) return true;
+            name.remove_prefix(prefix.size());
+            if (!name.ends_with(suffix)) return true;
+            name.remove_suffix(suffix.size());
+            if (name.empty() || name == "NonUI" || name.size() > 31 ||
+                name.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789") != name.npos)
+                return true;
+            if (!product.empty()) {
+                product.clear();
+                return false;
+            }
+            product = name;
+            return true;
+        });
+        files.close(dir.value);
+        if (result.error || product.empty()) return;
+        product.push_back('\0');
+        entries.push_back({"hw.jetsam_properties_product_type", {0x1000 + uint32_t(entries.size()), 0},
+                           {product.begin(), product.end()}, false});
+    }
+
 public:
-    void configure(Bytes page, bool auth, int32_t processLimit = 1) {
+    void configure(Bytes page, bool auth, int32_t processLimit = 1, Files* system = nullptr) {
         entries.clear();
         auto ncpu = uint32_t(page[0x034]);
         auto memory = field<uint64_t>(page.data() + 0x038);
@@ -66,6 +96,10 @@ public:
         if (auth) feature(19);
         feature(49);
         add("hw.optional.arm.caps", caps);
+        if (system) {
+            addJetsamProfile(*system);
+            add("hw.mempath", "");
+        }
     }
 
     template<class Guest>
@@ -121,9 +155,10 @@ public:
                 return {uint64_t(err), err != 0};
             }
             if (!a[4] && !a[5]) return reply(entry.data, entry.numeric);
-            // The guest hostname belongs to this kernel instance only.
-            if (entry.name != "kern.hostname" || guest.ports.kernel.uid) return {EPERM_, true};
-            if (a[5] >= 256) return {EINVAL_, true};
+            // launchd publishes its selected memory policy path in the guest.
+            bool path = entry.name == "hw.mempath";
+            if ((!path && entry.name != "kern.hostname") || guest.ports.kernel.uid) return {EPERM_, true};
+            if (a[5] >= (path ? 1024u : 256u)) return {EINVAL_, true};
             std::vector<uint8_t> next(a[5] + 1);
             if (a[5] && !guest.copyIn(a[4], next.data(), a[5])) return {EFAULT_, true};
             next.erase(std::find(next.begin(), next.end(), 0) + 1, next.end());

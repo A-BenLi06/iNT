@@ -1,4 +1,4 @@
-"""Check iOS userspace startup through data volume initialization."""
+"""Check iOS userspace startup through the original corecrypto self-test."""
 import argparse
 from pathlib import Path
 import re
@@ -49,6 +49,10 @@ def check_startup(trace, identifiers):
         ("mount image replacement", r"execve\[59\].* path=/System/Library/Filesystems/apfs\.fs/apfs_boot_util -> 0\b"),
         ("second mount exit", r"exit\[1\] 0 -> 0\b"),
         ("data volume initialization", r"\(init-with-data-volume\) <Notice>: Doing boot task"),
+        ("Jetsam profile", r"open\[5\].* path=/System/Library/LaunchDaemons/com\.apple\.jetsamproperties\.[^. /]+\.plist -> [0-9a-f]+$"),
+        ("FIPS process", r"posix_spawn\[244\].* path=/usr/libexec/cc_fips_test .* pid=\d+ host-pid=\d+ suspended=1 -> 0\b"),
+        ("corecrypto self-test", r"FIPSPOST_USER .*all tests PASSED"),
+        ("FIPS exit", r"exit\[1\] 0 -> 0\b"),
     ]
     lines = iter(trace.splitlines())
     for label, pattern in milestones:
@@ -67,16 +71,19 @@ def main():
     parser.add_argument("--host", type=Path, default=default_host())
     parser.add_argument("--system-data", type=Path)
     parser.add_argument("--timeout-ms", type=int, default=30000)
+    parser.add_argument("--instruction-limit", type=int, default=2_000_000_000)
     parser.add_argument("--require-clean-exit", action="store_true",
                         help="Also fail if the runtime exits with nonzero status after the milestone")
     args = parser.parse_args()
     if args.timeout_ms <= 0:
         parser.error("--timeout-ms must be positive")
+    if args.instruction_limit <= 0:
+        parser.error("--instruction-limit must be positive")
     try:
         identifiers = executable_uuids(args.sysroot / "sbin/launchd")
         data = ["--system-data", args.system_data] if args.system_data else []
         run = subprocess.run([args.host, "--boot", "--sysroot", args.sysroot, *data, "--trace",
-                              "--timeout-ms", str(args.timeout_ms)], capture_output=True,
+                              "--timeout-ms", str(args.timeout_ms), "--instruction-limit", str(args.instruction_limit)], capture_output=True,
                              timeout=args.timeout_ms / 1000 + 10)
     except (OSError, ValueError, subprocess.TimeoutExpired) as error:
         parser.error(str(error))

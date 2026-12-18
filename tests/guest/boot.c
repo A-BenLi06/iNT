@@ -127,6 +127,23 @@ static int boot_files(long executable) {
     return 0;
 }
 
+static int memory_profile(void) {
+    const char product[] = "hw.jetsam_properties_product_type", key[] = "hw.mempath";
+    const char path[] = "/test/policy";
+    char buf[64];
+    word n = sizeof buf;
+    long found = call(274, (word)product, sizeof product - 1, (word)buf, (word)&n, 0, 0);
+    if (!found) {
+        if (!n || n > sizeof buf || buf[n - 1] || output(1, buf, n) != (long)n) return 68;
+        if (call(274, (word)product, sizeof product - 1, 0, 0, (word)path, sizeof path) != -1) return 69;
+    } else if (found != -2) return 70;
+    n = sizeof buf;
+    if (call(274, (word)key, sizeof key - 1, 0, 0, (word)path, sizeof path - 1) ||
+        call(274, (word)key, sizeof key - 1, (word)buf, (word)&n, 0, 0) ||
+        n != sizeof path || !equal(buf, path)) return 71;
+    return 0;
+}
+
 int main(int argc, char **argv, char **envp, char **apple) {
     (void)envp;
     if (argc != 1 || !argv[0] || argv[1]) return 1;
@@ -160,6 +177,7 @@ int main(int argc, char **argv, char **envp, char **apple) {
     if (fd < 3 || call(92, fd, 50, (word)path, 0, 0, 0) || !equal(path, argv[0])) return 10;
     if (call(5, (word)path, 1, 0, 0, 0, 0) != -30) return 11;
     if (init && call(5, (word)"/App", 0, 0, 0, 0, 0) != -2) return 12;
+    if (init && (error = memory_profile())) return error;
     if (init && (error = boot_volumes())) return error;
     if (init && (error = boot_files(fd))) return error;
     return output(1, &pid, sizeof pid) == sizeof pid ? 0 : 13;
