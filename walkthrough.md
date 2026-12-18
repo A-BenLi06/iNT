@@ -1918,3 +1918,13 @@ Application Mode 复用 System Mode 的 Windows 子进程启动、Job、客体 P
 Windows x64 重建及全部 14 项 SystemRoot 通过，包括原有 WSM bootstrap 和签名退出策略。应用库的 25 项启动器回归和同安装助手测试通过。真实安装探针检查同一数据目录的往返、准确的客体 PPID、网络关闭、客体退出码 37 及 reap 后 ECHILD。拒绝了另一已安装应用的实际 Windows 路径、嵌套 .appex、系统守护程序、遍历、启动后添加的助手和篡改摘要的助手。使用原版 iOS 27.3 24C69 dyld 和共享缓存复测签名的受控应用。应用 Windows PID 34568，助手 Windows PID 34588，客体子 PID 2，wait4 正常收集退出。日志在 build/app-spawn-original-24C69.log，未执行系统守护程序。
 
 现有路径只覆盖受信安装的直接子进程、默认 /Data 工作目录及原有合成文件描述符继承。未验收递归启动、嵌套 App 扩展、子进程的 WSM/XPC、剪贴板、共享 Keychain、第三方 IPA 中的实际助手和 Windows ARM64 真机。
+
+## 2026-12-19 01:40:12 UTC+08:00 · 原版 SwiftUI Calculator 离线运算及历史持久化
+
+选取 c12n 自行发布的 MIT 计算工具 SwiftUI Calculator 1.1.1 (3)，源码标签提交 eb6097733c9d5191437508ce61f7f1af408e4cab。官方资产 679602423 为 387573 字节，下载 SHA-256 与 GitHub 发布元数据中的 7c309a4575f10f05f0a97e6e4459182d68256620759dcacd5e93c98d1fadc662 相同。复用 iDroid 静态检查确认 com.c12n.calculator、ARM64、cryptid=0、最低 iOS 17.0，包内无 provisioning profile。安装后主程序与发布包内主程序的字节一致。[官方发布](https://github.com/c12n/swiftui-calculator/releases/tag/v1.1.1) · [MIT 许可证](https://github.com/c12n/swiftui-calculator/blob/v1.1.1/LICENSE)
+
+在独立工作树 d20edc8 上使用现有 IPA 安装和帧回放，Windows 10 x64 / Unicorn、原版 iOS 27.3 24C69、390×844、禁网。固定现有宿主快照 SHA-256 e971556f1fa73e39e4fbea17e96f4371065303be654219391eb614a5de68cdb0。原版界面首帧通过。在同一测试容器按下 `2 3 + 1 9 =`，屏幕显示 42，关闭时退出码为 0。应用自己的 UserDefaults 在该容器保存一条记录，表达式为 23 + 19、显示结果为 42、精确数值为 42。重新启动一个客体进程，点开左上角 History 后显示同一条记录，第二次退出码也是 0。[原版历史存储](https://github.com/c12n/swiftui-calculator/blob/v1.1.1/Calculator/History.swift)
+
+统一沿用 `tools/ipa.py run --uikit --network off --display 390x844 --frame ... --close-after-frame`。回放先等 4 帧，再按归一化坐标 `0.377,0.825`、`0.618,0.825`、`0.862,0.825`、`0.138,0.825`、`0.618,0.603`、`0.862,0.936`，输入间隔 2 帧，最后等待 8 帧。重启后等 4 帧，点击 `0.092,0.036` 再等 8 帧。第一次带跟踪的较长回放在输入等号前达到预算，缩短帧等待并使用无跟踪回放后完成操作和重启验证。
+
+兼容级别评为 B。操作键的 Liquid Glass 色底不完整，原版 UIKit 另有场景归档写入 EACCES。转换器、触感反馈、独立 Win32 窗口和 Windows ARM64 暂未验收。主工作区证据和本地回放脚本在 .cache/roadmap-calculator，文件为 calculator-first.png、calculator-computed.png、calculator-reopened.png、calculator-replay.log 和 replay-calculator.py。
