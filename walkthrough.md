@@ -1553,11 +1553,33 @@ Windows x64 重新构建宿主、WSM DLL、守护进程和应用库。4 项 Rust
 
 Windows x64、iOS 27.3 实测 --parallel 通过。第一组客户端、会话、服务 PID 分别为 27180、20148、30308，第二组为 24388、22480、32352。强退后第二组仍保有 192 KiB 文本和原修改计数，256 KiB 往返、超限和替换通过，服务未重启，最终六个进程句柄均有退出信号。另有 25 项启动器测试通过。两个应用标识使用相同的受控程序，尚未验收两个不同的真实应用或 ARM64，不构成不可信应用沙箱。
 
+## 2026-12-18 21:23:06 UTC+08:00
+
+Added an explicit --boot --sysroot entry for the firmware's /sbin/launchd and shared the mounted image loader with trustd. A system process keeps its real guest path and has no synthetic /App directory. PID 1 starts with guest root credentials, no parent and no inherited app bootstrap service. BSD and Mach expose the same identity. The Windows account and read-only firmware mount are unchanged.
+
+Fast-forwarded to origin/master 1f79148 and rebuilt the x64 host. All 33 cache tests passed, including the same ARM64 executable as init and as an ordinary app. All 37 runtime tests passed on rerun after one vnode timing failure. The baseline build stopped at tests/desktop-shortcut.ps1 with empty shortcut arguments, reproduced separately in PowerShell 7 STA. Extracted launchd, dyld, SystemVersion.plist and launchd.plist from iOS 27.3 24C69. The offline probe verifies the initial ABI only. Real firmware startup still needs the cache set. Windows ARM64 was not tested.
+
+## 2026-12-18 21:38:19 UTC+08:00
+
+Implemented task bootstrap and local host special-port registration using the XNU MIG layouts. Host service slots are local to this guest and require guest root. Pending replies keep a separate send right until delivery or queue destruction. The kernel sender identity is preserved. The ARM64 probe checks independent slots, visible references and no-senders notification after the last slot is cleared. All nine SystemRoot tests passed on x64. The full 87-file Cryptex cache set was extracted locally. With iOS 27.3 24C69 the original dyld reaches libSystem initialization as PID 1 and stops on the unsupported root device status fsctl. This does not yet exercise the special ports from Apple launchd.
+
+## 2026-12-18 22:21:38 UTC+08:00
+
+Merged upstream 55d342d and retained the independent PID 1 bootstrap state alongside WSM. Added the per-boot executable hash, root device status, console duplication, working directory, session controls, guest hostname and atomic registered-port handling. Kernel-held rights survive caller deallocation. Invalid port tuples leave prior registrations intact.
+
+On Windows x64 with the original iOS 27.3 24C69 dyld, shared cache and launchd, PID 1 creates the system domain, registers the host service and starts the exclaves-boot and fsck tasks. Main-thread termination still fails. The x64 runtime, IPA and cache suites passed 37, 40 and 33 tests respectively. All nine SystemRoot tests passed again with the expanded ARM64 fixture.
+
 ## 2026-12-18 22:25:36 UTC+08:00
 
 把原版 trustd 从应用内翻译线程移到按需启动的同宿主独立 Windows 进程。沿用 ioswine 的内联 op 8 解码、回复校验和原有 Channel 的 16 个请求上限、顺序、超时及本地 Mach 回复权。匿名管道只传带长度的消息体，并在应用端复核回复。启动时限定继承句柄和环境，以 Windows 作业对象回收子进程，超时也会停止服务。服务损坏或中断后拒绝未完成请求，不退回宿主验证。复用完整用户态分支 9c3b4fa 的 runSystemProcess，按系统根和客体路径打开受检文件，避免将扩展路径前缀传入挂载目录遍历器。
 
 Windows x64 重建默认宿主，tests/public_trust.py .cache/trust-launch-24C69 --chain .cache/public-netprobe/public-chain.plist 五项离线回放通过（应用和服务 PID 分离，示例 30892 / 29472）。tests/tls.py 的损坏服务拒绝测试及 trust_ports.exe 通过。精简 .cache/sysroot 不含守护程序，已让测试提前说明。独立服务按应用分配，尚未接入通用 WSM 会话，未验证 Dynarmic、ARM64 或不可信应用沙箱。远端用户态分支已推进到 80cd34b，合并时 configureTrust 保留独立 Worker 和共用 runSystemProcess，ports.hpp 的 localDescriptor 与主线 holdsDestinationSend、memoryReply 需一并保留。本轮未合并分支。
+
+## 2026-12-18 22:31:20 UTC+08:00
+
+Integrated origin/master f64512e. Preserved guest descriptors and upstream WSM memory reply ownership. Allowed the main pthread to retire through the translated scheduler, mapped relative BSD semaphore waits onto Mach permits and deadlines, and added empty exception-port queries. Signal masks are thread-local. A suspended signal waiter parks without spinning. Asynchronous delivery remains unavailable.
+
+On Windows x64 all 38 runtime, 33 cache and 40 IPA tests passed. The new ARM64 probe verifies thread-port death, semaphore handoff and ETIMEDOUT. iOS 27.3 24C69 launchd now reaches posix_spawn for /sbin/fsck and reports ENOSYS. The worker logs its own failure after the initial thread exits.
 
 ## 2026-12-18 22:32:03 UTC+08:00
 
@@ -1570,3 +1592,9 @@ Windows x64 桌面宿主在安装配套 iuwp_phase3.dll 时，复用 teamCreatin
 将 iNT Roadmap 2.0 的双模式架构、OS 与工程范围、并行工作线、首批任务、0.5 发布目标及后续版本写入 docs。状态表按 704fb25 与 3e1d7c4 区分已有证据和仍缺的验收，记录首款真实应用及已知性能。README 采用 iNT 名称并链接新文档，历史部署路径留作兼容。
 
 新增 test.ps1，复用已有启动、内核、框架、应用、服务、性能、启动和平台检查。每次运行生成独立日志和 JSON 报告，以独立退出码区分失败和缺少资产。Windows 10 x64 实跑 Quick（25 项）和 Kernel（运行时、缓存）通过。当前主线缺 System Mode 启动测试时，SystemBoot 忠实记录 unavailable，退出码为 2。还未验收新环境全量构建及发布矩阵。
+
+## 2026-12-18 23:09:55 UTC+08:00
+
+合并 codex/ios27-userspace 的 3e1d7c4 到 0.5 公共基线。保留 System Mode 的原版 launchd 加载、PID 1、启动域、线程退休和局部 Mach 行为，同时在 configureTrust 冲突处使用主线的独立 Worker 和 WSM 双任务会话。两种模式及系统守护进程使用同一 runSystemProcess 加载函数。保留、按时间合并双方 walkthrough 条目。
+
+Windows x64 隔离工作树构建宿主和新客体探针，运行三项 System Mode 启动 ABI 检查、工作队列及信号量定向回归、独立 trustd 并发证书和 Mach 路由检查，均通过。SystemBoot 统一入口记录 passed。当前工作区缺少原版 launchd 本体，本次只检查开发探针。原版 launchd 历史验证仍止于 posix_spawn，完整启动及真实守护程序继续单独验收。

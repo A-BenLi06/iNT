@@ -36,6 +36,7 @@ class Ports {
         uint32_t senderTask = 0;
         std::vector<std::shared_ptr<void>> sections{};
         size_t sectionBytes = 0;
+        bool localDescriptor = false;
         bool holdsDestinationSend = false;
         uint32_t memoryReply = 0;
     };
@@ -286,6 +287,23 @@ class Ports {
         if (port.shared) return; // Checked against WSM after the queue drains.
         if (!port.sends && !port.inFlight && port.noSenders)
             notify(std::exchange(port.noSenders, 0u), 70, port.makeCount);
+    }
+
+    uint32_t replaceSpecial(uint32_t& slot, uint32_t name, bool validateOnly) {
+        // COPY_SEND keeps the caller's urefs. The slot itself holds a send
+        // right even after the caller drops its last visible reference.
+        if (name) {
+            auto it = ports.find(name);
+            if (it == ports.end() || !it->second.sends) return invalidRight;
+            if (!validateOnly) ++it->second.inFlight;
+        }
+        if (validateOnly) return success;
+        auto old = ports.find(std::exchange(slot, name));
+        if (old != ports.end()) {
+            --old->second.inFlight;
+            checkSenders(old->second);
+        }
+        return success;
     }
 
     void nameGone(uint32_t name, bool dead) {
@@ -596,7 +614,7 @@ class Ports {
     }
 
     static uint32_t descriptors(const Envelope& e) {
-        return (e.local || field<uint32_t>(e.bytes.data() + 20) == 69) &&
+        return (e.local || e.localDescriptor || field<uint32_t>(e.bytes.data() + 20) == 69) &&
                (field<uint32_t>(e.bytes.data()) & complexMessage)
             ? field<uint32_t>(e.bytes.data() + 24) : 0;
     }
@@ -630,6 +648,9 @@ class Ports {
             // can itself enqueue a notification addressed to this port.
             auto detached = ports.extract(it);
             auto dying = detached.key();
+            if (kernel.bootstrapPort == dying) kernel.bootstrapPort = 0;
+            std::replace(kernel.hostPorts.begin(), kernel.hostPorts.end(), dying, 0u);
+            std::replace(kernel.registered.begin(), kernel.registered.end(), dying, 0u);
             if (!services.empty()) std::erase_if(services, [&](const auto& e) { return e.second == dying; });
             timers.erase(dying);
             auto& old = detached.mapped();
@@ -1034,7 +1055,10 @@ class Ports {
         if (kernelSends.contains(m.remote)) {
             constexpr uint32_t makeSendOnce = 21;
             uint32_t expected = copySend | (makeSendOnce << 8);
-            if (m.id == idroid::gen::MIG_semaphore_destroy || m.id == idroid::gen::MIG_mach_vm_map ||
+            if (m.id == idroid::gen::MIG_mach_ports_register ||
+                m.id == idroid::gen::MIG_task_set_special_port_from_user ||
+                m.id == idroid::gen::MIG_host_set_special_port_from_user ||
+                m.id == idroid::gen::MIG_semaphore_destroy || m.id == idroid::gen::MIG_mach_vm_map ||
                 KernelMessages::makesMemoryEntry(m.id) ||
                 m.id == idroid::gen::MIG_mach_vm_remap || m.id == idroid::gen::MIG_mach_vm_remap_new)
                 expected |= 0x80000000u;
@@ -1084,6 +1108,8 @@ class Ports {
                              ports.at(connection).connectionFor == service && ports.at(service).published;
                 if (trace) std::fprintf(stderr, " connection=%x service=%x match=%d", connection, service, match);
                 return match;
+            }, [&](uint32_t& slot, uint32_t name, bool validateOnly = false) {
+                return replaceSpecial(slot, name, validateOnly);
             });
             if (trace && m.remote == KernelMessages::bootstrap && request.size() >= 24) {
                 auto name = ioswine::xpc::lookupName(Bytes(request).subspan(24));
@@ -1101,6 +1127,23 @@ class Ports {
             reply->second.queue.push_back({std::move(bytes), {}, 0, false,
                                            m.remote == KernelMessages::bootstrap, std::move(outOfLine)});
             reply->second.queue.back().memoryReply = memoryReply;
+            // A special-port reply carries a guest right with a kernel
+            // sender. Retain it until copyout or destruction of the queue.
+            auto& envelope = reply->second.queue.back();
+            if (m.remote == idroid::ipc::kTaskName && m.id == idroid::gen::MIG_mach_ports_lookup &&
+                envelope.bytes.size() == 64) {
+                for (auto name : kernel.registered)
+                    if (name) ++ports.at(name).inFlight;
+                envelope.localDescriptor = true;
+            } else if ((m.id == idroid::gen::MIG_task_get_special_port_from_user ||
+                 m.id == idroid::gen::MIG_host_get_special_port_from_user) &&
+                envelope.bytes.size() == 40 && (field<uint32_t>(envelope.bytes.data()) & complexMessage)) {
+                auto it = ports.find(field<uint32_t>(envelope.bytes.data() + 28));
+                if (it != ports.end()) {
+                    ++it->second.inFlight;
+                    envelope.localDescriptor = true;
+                }
+            }
             if (m.remote == kernel.presentPort && request.size() == sizeof(Header) &&
                 (m.id == IUWP_POLL_INPUT || m.id == IUWP_POLL_BACKGROUND))
                 pollVisibility(m.id == IUWP_POLL_BACKGROUND);
@@ -1235,7 +1278,7 @@ class Ports {
             // The kernel display service returns a single OOL plist.
             if (!local && !envelope.outOfLine.empty())
                 bodyError = mapPayload(guest, bytes.data() + 28, envelope.outOfLine);
-            if (!local && size >= 40 && (field<uint32_t>(bytes.data()) & 0x80000000u) &&
+            if (!local && !envelope.localDescriptor && size >= 40 && (field<uint32_t>(bytes.data()) & 0x80000000u) &&
                 field<uint32_t>(bytes.data() + 24) == 1 && field<uint32_t>(bytes.data() + 36) == (17u << 16))
                 copySendRight(field<uint32_t>(bytes.data() + 28));
             if (envelope.voucher && (m.options & 0x800)) {

@@ -56,13 +56,48 @@ static int completed(unsigned count) {
     }
 }
 
-int main(void) {
+static int after_retirement(word initial) {
+    // bsdthread_terminate signals this semaphore as it retires the main thread.
+    if (call(timedwait, sem, 5, 0, 0, 0, 0)) return 13;
+    unsigned type;
+    word task = call(-28, 0, 0, 0, 0, 0, 0);
+    if (call(-76, task, initial, (word)&type, 0, 0, 0) || type != (1u << 20)) return 14;
+
+    // A relative __semwait_signal_nocancel timeout returns BSD ETIMEDOUT.
+    unsigned ratio[2];
+    if (call(-89, (word)ratio, 0, 0, 0, 0, 0) || !ratio[0] || !ratio[1]) return 15;
+    word before = call(-3, 0, 0, 0, 0, 0, 0);
+    if (call(423, sem, 0, 1, 1, 0, 1000000) != -60) return 16;
+    word elapsed = (word)call(-3, 0, 0, 0, 0, 0, 0) - before;
+    if (elapsed * ratio[0] < 1000000ul * ratio[1]) return 17;
+    return output(1, "continued\n", 10) == 10 ? 0 : 18;
+}
+
+static void thread_start(word self, word port, int (*entry)(word), word arg) {
+    int valid = self && port && port != arg && port == (word)call(-27, 0, 0, 0, 0, 0, 0);
+    call(1, valid ? entry(arg) : 20, 0, 0, 0, 0, 0);
+    __builtin_trap();
+}
+
+static int retire_initial(void) {
+    static _Alignas(16) char stack[65536], thread[16384];
+    word initial = call(-27, 0, 0, 0, 0, 0, 0);
+    // Keep an extra send right so the pthread can observe the dead name.
+    if ((word)call(-27, 0, 0, 0, 0, 0, 0) != initial ||
+        (word)call(360, (word)after_retirement, initial, (word)(stack + sizeof stack),
+             (word)thread, 0x01000000, 0) != (word)thread) return 12;
+    call(361, 0, 0, initial, sem, 0, 0);
+    return 19;
+}
+
+int main(int argc, char **argv) {
     static word registration[7] = {56, 0, 0, 64, 16};
     static word config[3] = {2, 8, 16};
-    if (call(366, (word)worker, (word)worker, 16384, (word)registration, 56, 0) < 0 ||
+    if (call(366, (word)thread_start, (word)worker, 16384, (word)registration, 56, 0) < 0 ||
         call(368, 0x400, (word)config, sizeof config, 0, 0, 0) ||
         call(367, 0, 0, 0, 0, 0, 0)) return 1;
     if (!semaphore_rpc(create)) return 2;
+    if (argc == 2 && argv[1][0] == 'r') return retire_initial();
 
     unsigned ratio[2];
     if (call(-89, (word)ratio, 0, 0, 0, 0, 0) || !ratio[0] || !ratio[1]) return 3;

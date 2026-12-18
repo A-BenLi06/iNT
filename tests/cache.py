@@ -233,6 +233,39 @@ class SystemRoot(unittest.TestCase):
         return subprocess.run([HOST, "--sysroot", self.root, BUILD / exe, *args],
                               capture_output=True, timeout=10)
 
+    def install_init(self):
+        image = self.root / "sbin/launchd"
+        image.parent.mkdir()
+        image.write_bytes((BUILD / "boot").read_bytes())
+        return image
+
+    def test_boot_identity(self):
+        image = self.install_init()
+        p = subprocess.run([HOST, "--boot", "--sysroot", self.root], capture_output=True, timeout=10)
+        self.assertEqual((p.returncode, p.stdout), (0, struct.pack("<q", 1)), p.stderr)
+        self.assertEqual(p.stderr, b"console")
+        # Running the same file directly must retain the normal app identity.
+        p = self.run_image(image)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertGreater(struct.unpack("<q", p.stdout)[0], 1)
+
+    def test_boot_requires_system_image(self):
+        command = [HOST, "--boot", "--sysroot", self.root]
+        p = subprocess.run(command, capture_output=True, timeout=10)
+        self.assertEqual(p.returncode, 125)
+        self.assertIn(b"/sbin/launchd", p.stderr)
+
+    def test_boot_rejects_app_and_loader_overrides(self):
+        image = self.install_init()
+        root = ["--sysroot", self.root]
+        for args in ([], [*root, image], [*root, "--home", self.root.parent],
+                     [*root, "--dyld", self.dyld], [*root, "--cache", self.cache],
+                     [*root, "--bundle-id", "org.iuwp.test"], [*root, "--uikit-runtime", self.root]):
+            with self.subTest(args=args):
+                p = subprocess.run([HOST, "--boot", *args], capture_output=True, timeout=10)
+                self.assertEqual((p.returncode, p.stdout), (125, b""), p.stderr)
+                self.assertIn(b"--boot", p.stderr)
+
     def test_readonly_system(self):
         p = self.run_image()
         self.assertEqual((p.returncode, p.stdout, p.stderr), (0, b"dyld_v1", b""))

@@ -71,7 +71,7 @@ try {
     Invoke-RegressionCase Services pasteboard-parallel @('tests/pasted.py', $Sysroot, '--parallel') @($hostFile, 'build/phase3-sessiond.exe', 'build/iuwp_phase3.dll', 'build/Runtime/iUWPPasted', '.cache/ioswine/.git/HEAD', "$Sysroot/usr/lib/dyld") $serviceMissing
     Invoke-RegressionCase Services trust-offline @('tests/public_trust.py', $TrustSysroot, '--chain', $TrustChain) @($hostFile, "$TrustSysroot/usr/libexec/trustd", $TrustChain) $trustMissing
     Invoke-RegressionCase Performance aidoku-first-frame @('tests/aidoku_benchmark.py', $Sysroot, $AidokuIpa, '--repeat', "$Repeat") @($hostFile, "$Sysroot/usr/lib/dyld", $AidokuIpa, 'build/Runtime/iUWPUIKit.dylib') $appMissing
-    Invoke-RegressionCase SystemBoot boot-abi @('tests/cache.py', '-k', 'boot') @($hostFile, 'build/boot') $bootMissing
+    Invoke-RegressionCase SystemBoot boot-abi @('tests/cache.py', '-k', 'boot') @($hostFile, 'build/boot', 'build/linker-probe') $bootMissing
     $platformName = if ($architecture -eq 'Arm64') { 'arm64-runtime' } else { 'pe-headers-and-x64-runtime' }
     Invoke-RegressionCase Platform $platformName @('tests/arm64.py') @('build/iuwp.exe', 'build/iuwp-arm64.exe', 'build/iuwp-native-arm64.exe')
     $commit = git rev-parse HEAD 2>$null

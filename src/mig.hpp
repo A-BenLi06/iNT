@@ -261,7 +261,12 @@ public:
     bool arm64e = false;
     // The iOS mobile account inside the guest. No Windows privileges are
     // inferred from these virtual credentials.
-    uint32_t uid = 501, gid = 501, pid = 0;
+    uint32_t uid = 501, gid = 501, pid = 0, parentPid = 1;
+    uint32_t bootstrapPort = bootstrap;
+    // XNU host_special_ports.h reserves 0..7 for the kernel.
+    static constexpr uint32_t lastKernelPort = 7;
+    std::array<uint32_t, 36> hostPorts{};
+    std::array<uint32_t, 3> registered{};
     uint64_t memorySize = maxMapped;
     KernelMessages() = default;
     KernelMessages(Image::Code images, bool pac, uint32_t process)
@@ -275,10 +280,10 @@ public:
                id == idroid::gen::MIG_mach_make_memory_entry_64;
     }
     template<class Create, class Destroy, class Entry, class Map, class Remap,
-             class Attributes, class Context, class Connection>
+             class Attributes, class Context, class Connection, class Replace>
     std::vector<uint8_t> reply(const idroid::ipc::MsgArgs& m, Bytes request, std::vector<uint8_t>& outOfLine,
                                Create createSemaphore, Destroy destroySemaphore, Entry makeEntry, Map map, Remap remap,
-                               Attributes attributes, Context context, Connection connection) {
+                               Attributes attributes, Context context, Connection connection, Replace replace) {
         using namespace idroid::ipc;
         using namespace idroid::gen;
         if (m.remote == kTaskName && m.id == MIG_mach_port_is_connection_for_service) {
@@ -436,12 +441,70 @@ public:
                 (request[38] != 17 && request[38] != 19)) return response(m, badArguments);
             return response(m, destroySemaphore(field<uint32_t>(request.data() + 28)));
         }
+        if ((m.remote == kHostName && m.id == MIG_host_get_exception_ports) ||
+            (m.remote == kTaskName && m.id == MIG_task_get_exception_ports_from_user)) {
+            if (request.size() != 36 || request[28] != 1) return response(m, badArguments);
+            // As in iDroid, MIG uses a fixed array of null descriptors followed
+            // by NDR and a shared count of zero for the variable-length arrays.
+            constexpr uint32_t count = 32, ndr = 7 + 3 * count;
+            std::array<uint32_t, ndr + 3> words{0x80001200, 0, 0, m.local, 0, m.id + 100, count};
+            words[1] = sizeof words;
+            for (size_t i = 0; i < count; ++i) words[9 + 3 * i] = 17u << 16;
+            words[ndr + 1] = 1;
+            std::vector<uint8_t> bytes(sizeof words);
+            std::memcpy(bytes.data(), words.data(), sizeof words);
+            return bytes;
+        }
+        if (m.remote == kTaskName && m.id == MIG_mach_ports_lookup) {
+            if (request.size() != 24) return response(m, badArguments);
+            // _kernelrpc_mach_ports_lookup3 returns three inline rights, including null slots.
+            uint32_t words[] = {0x80001200, 64, 0, m.local, 0, m.id + 100, 3,
+                                registered[0], 0, 17u << 16, registered[1], 0, 17u << 16,
+                                registered[2], 0, 17u << 16};
+            std::vector<uint8_t> bytes(sizeof words);
+            std::memcpy(bytes.data(), words, sizeof words);
+            return bytes;
+        }
+        if (m.remote == kTaskName && m.id == MIG_mach_ports_register) {
+            if (request.size() != 64 || field<uint32_t>(request.data() + 24) != registered.size())
+                return response(m, badArguments);
+            std::array<uint32_t, 3> names{};
+            for (size_t i = 0; i < names.size(); ++i) {
+                auto d = request.data() + 28 + 12 * i;
+                if (d[10] != 19 || d[11]) return response(m, badArguments);
+                names[i] = field<uint32_t>(d);
+                if (auto error = replace(registered[i], names[i], true)) return response(m, error);
+            }
+            for (size_t i = 0; i < names.size(); ++i) replace(registered[i], names[i], false);
+            return response(m, 0);
+        }
+        if ((m.id == MIG_task_set_special_port_from_user && m.remote == kTaskName) ||
+            (m.id == MIG_host_set_special_port_from_user && m.remote == kHostName)) {
+            if (request.size() != 52 || field<uint32_t>(request.data() + 24) != 1 ||
+                request[38] != 19 || request[39] || request[44] != 1) return response(m, badArguments);
+            auto which = field<uint32_t>(request.data() + 48);
+            auto name = field<uint32_t>(request.data() + 28);
+            if (m.remote == kTaskName) {
+                if (which != 4) return response(m, invalidArgument);
+                return response(m, replace(bootstrapPort, name));
+            }
+            if (uid || which <= lastKernelPort || which >= hostPorts.size()) return response(m, invalidArgument);
+            return response(m, replace(hostPorts[which], name));
+        }
+        if (m.id == MIG_host_get_special_port_from_user && m.remote == kHostName) {
+            if (request.size() != 40 || request[28] != 1) return response(m, badArguments);
+            auto node = field<int32_t>(request.data() + 32);
+            auto which = field<uint32_t>(request.data() + 36);
+            if (uid || node != -1 || which <= lastKernelPort || which >= hostPorts.size())
+                return response(m, invalidArgument);
+            return portReply(m, hostPorts[which]);
+        }
         if (m.id == MIG_task_get_special_port_from_user && m.remote == kTaskName) {
             if (request.size() != 36 || request[28] != 1) return response(m, badArguments);
             switch (field<uint32_t>(request.data() + 32)) {
             case 1: return portReply(m, kTaskName);
             case 2: return portReply(m, kHostName);
-            case 4: return portReply(m, bootstrap);
+            case 4: return portReply(m, bootstrapPort);
             case 10: return portReply(m, 0); // No TASK_DEBUG_CONTROL_PORT installed
             default: return response(m, invalidArgument);
             }

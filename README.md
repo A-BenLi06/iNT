@@ -437,6 +437,19 @@ $dir = 'System/Library/Caches/com.apple.dyld'
 ./build/iuwp-firmware.exe -volume 'Cryptex1,SystemOS' -cache-set -out ".cache/sysroot/System/Cryptexes/OS/$dir" $ipsw $dir
 ```
 
+#### Experimental iOS userspace boot
+
+Use the same trusted IPSW for the OS files and the Cryptex cache set above. To start the system's own PID 1 without installing an app, run
+
+```powershell
+./build/iuwp-firmware.exe -paths -out .cache/sysroot $ipsw sbin/launchd usr/lib/dyld System/Library/CoreServices/SystemVersion.plist System/Library/xpc/launchd.plist
+./build/iuwp.exe --boot --sysroot .cache/sysroot --trace --timeout-ms 30000
+```
+
+The host loads `/sbin/launchd` through the firmware's dyld with guest PID 1, parent PID 0, root credentials and no inherited bootstrap port. The system tree stays read-only. Guest credentials do not change Windows permissions. The usual app launcher keeps its own bootstrap services. This entry point exercises early startup. It does not yet launch a service tree or display SpringBoard.
+
+#### 系统信任根
+
 若要使用系统信任根，再从同一份 IPSW 加入 [trustd 和证书资源](tools/firmware/trust.paths)。下例使用 iPhone14,7 的 iOS 27.3 24C69。最后一步仅适用于这一构建，校验可执行文件、服务配置和证书包的本地摘要，并交叉核对 152 个系统根的索引。不会修改 Windows 证书库，也不验证整套系统的 Apple 签名。请使用可信系统目录，并将它和可写的应用数据目录分开，两者不能互相包含。
 
 ```powershell

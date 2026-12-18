@@ -33,6 +33,11 @@ public:
         auto memory = field<uint64_t>(page.data() + 0x038);
         auto boot = field<uint64_t>(page.data() + 0x0a0);
         add("kern.ostype", "Darwin", 1, 1);
+        add("kern.hostname", "localhost", 1, 10);
+        add("kern.bootargs", ""); // The host supplies no kernel command line.
+        // One process per guest namespace until child tasks can be spawned.
+        add("kern.maxproc", int32_t{1}, 1, 6);
+        add("kern.maxfilesperproc", int32_t(Files::descriptorLimit), 1, 29);
         add("kern.boottime", std::array<uint64_t, 2>{boot / 1000000, boot % 1000000}, 1, 21);
         add("kern.usrstack64", guest_hi(), 1, 59);
         add("hw.ncpu", ncpu, 6, 3);
@@ -59,7 +64,7 @@ public:
     }
 
     template<class Guest>
-    Result query(Guest& guest, const Args& a, bool byName) const {
+    Result query(Guest& guest, const Args& a, bool byName) {
         using namespace idroid::darwin;
         std::array<uint32_t, 12> oid{};
         auto count = a[1];
@@ -78,7 +83,6 @@ public:
             while (!name.empty() && !name.back()) name.remove_suffix(1);
         }
         auto reply = [&](std::span<const uint8_t> data, bool numeric) -> Result {
-            if (a[4] || a[5]) return {EPERM_, true};
             if (!a[3]) return a[2] ? Result{EFAULT_, true} : Result{0};
             uint64_t capacity = 0, length = data.size();
             bool truncated = false;
@@ -95,7 +99,10 @@ public:
             return truncated ? Result{ENOMEM_, true} : Result{0};
         };
         if (!byName && guest.network.mode != NetworkMode::off) {
-            if (auto interfaces = interfaceList(std::span(oid).first(count))) return reply(*interfaces, false);
+            if (auto interfaces = interfaceList(std::span(oid).first(count))) {
+                if (a[4] || a[5]) return {EPERM_, true};
+                return reply(*interfaces, false);
+            }
         }
         for (auto& entry : entries) {
             uint64_t words = entry.oid[1] ? 2 : 1;
@@ -108,7 +115,16 @@ public:
                     [&](uint64_t dst, const void* src, size_t size) { return guest.copyOut(dst, src, size); });
                 return {uint64_t(err), err != 0};
             }
-            return reply(entry.data, entry.numeric);
+            if (!a[4] && !a[5]) return reply(entry.data, entry.numeric);
+            // The guest hostname belongs to this kernel instance only.
+            if (entry.name != "kern.hostname" || guest.ports.kernel.uid) return {EPERM_, true};
+            if (a[5] >= 256) return {EINVAL_, true};
+            std::vector<uint8_t> next(a[5] + 1);
+            if (a[5] && !guest.copyIn(a[4], next.data(), a[5])) return {EFAULT_, true};
+            next.erase(std::find(next.begin(), next.end(), 0) + 1, next.end());
+            auto status = reply(entry.data, false);
+            if (!status.error) entry.data = std::move(next);
+            return status;
         }
         return {ENOENT_, true};
     }

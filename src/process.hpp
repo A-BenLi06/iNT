@@ -23,6 +23,48 @@ inline bool randomBytes(void* buffer, ULONG count) {
                            BCRYPT_USE_SYSTEM_PREFERRED_RNG) >= 0;
 }
 
+// XNU kern_exec.c hashes a per-boot salt, the NUL-terminated session UUID
+// and the executable's 20-byte CodeDirectory hash. One host owns one boot.
+inline std::string executableBootHash(Bytes file) {
+    auto signature = codesign::signature(file);
+    if (!signature) return {};
+    auto cd = codesign::directory(file.subspan(signature->dataoff, signature->datasize));
+    if (cd.empty()) return {};
+    static const auto session = [] {
+        std::array<uint8_t, 4 + 37 + 20> input{};
+        uint8_t uuid[16];
+        if (!randomBytes(input.data(), 4) || !randomBytes(uuid, sizeof uuid))
+            throw std::runtime_error("cannot initialize boot session");
+        uuid[6] = (uuid[6] & 15) | 0x40;
+        uuid[8] = (uuid[8] & 63) | 0x80;
+        size_t pos = 4;
+        constexpr char hex[] = "0123456789ABCDEF";
+        for (size_t i = 0; i < sizeof uuid; ++i) {
+            if (i == 4 || i == 6 || i == 8 || i == 10) input[pos++] = '-';
+            input[pos++] = hex[uuid[i] >> 4];
+            input[pos++] = hex[uuid[i] & 15];
+        }
+        return input;
+    }();
+    auto input = session;
+    uint8_t digest[32];
+    auto sha256 = [&](Bytes bytes) {
+        if (BCryptHash(BCRYPT_SHA256_ALG_HANDLE, nullptr, 0, const_cast<PUCHAR>(bytes.data()),
+                       ULONG(bytes.size()), digest, sizeof digest) < 0)
+            throw std::runtime_error("cannot hash guest image");
+    };
+    sha256(cd);
+    std::copy_n(digest, 20, input.end() - 20);
+    sha256(input);
+    std::string result = "executable_boothash=";
+    constexpr char hex[] = "0123456789abcdef";
+    for (size_t i = 0; i < 20; ++i) {
+        result += hex[digest[i] >> 4];
+        result += hex[digest[i] & 15];
+    }
+    return result;
+}
+
 class Memory {
 public:
     virtual void map(uint64_t base, uint64_t length, unsigned prot, Bytes data) = 0;
@@ -53,6 +95,8 @@ class Process {
     friend class LegacyQueue;
     Sysctls sysctls;
     Ports ports;
+    uint32_t sessionId = 0, groupId = 0;
+    std::array<char, 256> login{};
     Files files;
     VnodeMonitor vnodes;
     Network network;
@@ -72,6 +116,8 @@ class Process {
         uint64_t tsd = 0, qos = 0, stack = 0;
         uint32_t port = 0;
         uint64_t workInterval = 0, identifier = 0;
+        uint32_t signalMask = 0;
+        bool bsdSemaphore = false, signalWait = false;
     };
     // Workqueue slots retain their stack and TLS between upcalls. Ordinary
     // pthreads use a separate range and bring their own libpthread stack.
@@ -186,6 +232,7 @@ class Process {
         if (!port) return {EAGAIN_, true};
         auto& state = threads[index];
         state.identifier = nextThreadId++;
+        state.signalMask = threads[current].signalMask;
         state.port = uint32_t(port);
         state.tsd = a[3] + thread.tsdOffset;
         state.qos = flags & 0x00ffffff;
@@ -197,7 +244,9 @@ class Process {
 
     Result terminatePthread(const Args& a) {
         using namespace idroid::darwin;
-        if (current < firstPthread) return {ENOSYS_, true};
+        // dispatch_main can retire the initial pthread while workers continue.
+        // Workqueue threads return through workq_kernreturn instead.
+        if (!memory.supportsPthreads() || (current && current < firstPthread)) return {ENOSYS_, true};
         if (a[2] && !ports.isSelfThread(uint32_t(a[2]))) return {EINVAL_, true};
         if (a[0] && a[1]) machChange({idroid::ipc::kTaskName, a[0], a[1]}, true);
         if (a[3]) ports.trap(*this, idroid::gen::M_semaphore_signal_trap, {a[3]});
@@ -1292,7 +1341,16 @@ class Process {
 public:
     // One Windows app process hosts one guest. PID 1 is reserved for launchd.
     explicit Process(Memory& mem) : ports(GetCurrentProcessId()), memory(mem) {}
-    bool waiting() const { return locks.blocking || ports.blocking || network.blocking; }
+    bool waiting() const {
+        return locks.blocking || ports.blocking || network.blocking || threads[current].signalWait;
+    }
+    static Result semaphoreResult(uint32_t kr) {
+        using namespace idroid::darwin;
+        if (!kr) return {0};
+        if (kr == 49) return {ETIMEDOUT_, true};
+        if (kr == 14) return {EINTR_, true};
+        return {EINVAL_, true};
+    }
     bool wakePending() const { return !locks.completed.empty() || ports.receiverReady(); }
     bool awaitingService() const { return ports.awaitingService(); }
     // Only idle CPUs sleep here. A service reply may arrive sooner than
@@ -1315,7 +1373,8 @@ public:
         ports.blocking = locks.blocking = false;
         ports.fireTimers();
         auto next = ports.pollReceivers(*this, [&](size_t thread, uint32_t value) {
-            notify(thread, Result{value});
+            notify(thread, std::exchange(threads[thread].bsdSemaphore, false)
+                ? semaphoreResult(value) : Result{value});
         });
         next = std::min({next, locks.expire(), ports.nextTimer(), network.pollWaits(notify)});
         while (!locks.completed.empty()) {
@@ -1447,12 +1506,19 @@ public:
         ports.configurePasteboard(paths.localPasteboard, paths.isolatedPasteboard);
         cache = image.cache;
         loadDynamicRegion(paths);
+        if (paths.init) ports.selfPid = 1;
+        sessionId = groupId = paths.init ? 0 : 1;
         ports.kernel = {image.allImages, bool(image.auth), ports.selfPid};
+        if (paths.init) {
+            ports.kernel.uid = ports.kernel.gid = 0;
+            ports.kernel.parentPid = 0;
+            ports.kernel.bootstrapPort = 0;
+        }
         // A system application holds framework resources while allocating
         // its own arenas. Keep the per-image and per-request limits separate.
         if (image.viaDyld && cache) {
             ports.kernel.memorySize = 1ull << 30;
-            ports.enableTrust(paths.systemTrust, paths.trustServer);
+            if (!paths.init) ports.enableTrust(paths.systemTrust, paths.trustServer);
         }
         ports.setDisplay(paths.display, paths.bundleIdentifier, paths.present, paths.pollPointer, paths.pollInput,
                          paths.pickDocument, paths.visibility, paths.inputWaiting);
@@ -1551,6 +1617,8 @@ public:
             add("th_port", {ports.threadSelf()});
             addFile("executable_file", paths.executable, args.front());
             addFile("dyld_file", paths.interpreter, image.interpreter);
+            if (auto hash = executableBootHash(file); !hash.empty())
+                pointers.push_back(push(hash.c_str(), hash.size() + 1));
         }
         pointers.push_back(0);
         if (pointers.size() % 2) pointers.push_back(0);
@@ -1638,6 +1706,14 @@ public:
         case B_recvmsg: case B_recvmsg_nocancel: case B_sendmsg: case B_sendmsg_nocancel:
             return network.syscall(*this, number, a);
         case B_open: case B_open_nocancel: return openFile(a[0], uint32_t(a[1]));
+        case B_chdir: {
+            auto fd = openFile(a[0], O_DIRECTORY_, true);
+            if (fd.error) return fd;
+            auto result = files.changeDirectory(fd.value);
+            files.close(fd.value);
+            return result;
+        }
+        case B_fchdir: return files.changeDirectory(a[0]);
         case B_guarded_open_np: {
             // XNU guarded_open_np requires GUARD_DUP and immutable O_CLOEXEC.
             auto guardFlags = uint32_t(a[2]), flags = uint32_t(a[3]);
@@ -1668,6 +1744,21 @@ public:
         case B_renameat: case B_renameatx_np:
             return renamePath(int32_t(a[0]), a[1], int32_t(a[2]), a[3], number == B_renameatx_np ? uint32_t(a[4]) : 0);
         case B_fstatat64: return statFile(a[1], a[2], true, int32_t(a[0]));
+        case B_fsctl: case B_ffsctl: {
+            // iOS 27 libSystem queries APFS device status with _IOR('J', 106, uint64_t).
+            // A directory-backed system root has no underlying APFS device flags.
+            constexpr uint32_t deviceStatus = 0x40084a6a;
+            if (uint32_t(a[1]) != deviceStatus || a[3]) return {ENOTSUP_, true};
+            auto fd = number == B_fsctl ? openFile(a[0], 0, true) : Result{a[0]};
+            if (fd.error) return fd;
+            VolumeInfo info{};
+            auto status = files.volume(fd.value, ports.kernel.uid, info);
+            if (number == B_fsctl) files.close(fd.value);
+            if (status.error) return status;
+            if (std::string_view(info.f_mntonname) != "/") return {ENOTSUP_, true};
+            uint64_t flags = 0;
+            return copyOut(a[2], &flags, sizeof flags) ? Result{0} : Result{EFAULT_, true};
+        }
         case B_statfs64: case B_fstatfs64: {
             auto fd = number == B_statfs64 ? openFile(a[0], 0, true) : Result{a[0]};
             if (fd.error) return fd;
@@ -1730,6 +1821,12 @@ public:
             return transfer(a[0], a[2], a[3], true, number == B_guarded_pwrite_np ? &a[4] : nullptr, &guard);
         }
         case B_dup: return files.duplicate(int(a[0]));
+        case B_dup2: {
+            auto target = uint32_t(a[1]);
+            auto result = files.duplicate(int(a[0]), target);
+            if (!result.error && target != uint32_t(a[0])) work.closeDescriptor(target);
+            return result;
+        }
         case B_change_fdguard_np: {
             // XNU kern_guarded.c. fdflagsp is an in/out pointer. Return the
             // previous close flags before switching guard ownership.
@@ -1754,8 +1851,37 @@ public:
         }
         case B_lseek: return files.seek(a[0], int64_t(a[1]), a[2]);
         case B_getpid: return {ports.selfPid};
+        case B_getppid: return {ports.kernel.parentPid};
+        case B_setsid:
+            if (groupId == ports.selfPid) return {EPERM_, true};
+            sessionId = groupId = ports.selfPid;
+            return {sessionId};
+        case B_getpgrp: return {groupId};
+        case B_setlogin: {
+            if (ports.kernel.uid) return {EPERM_, true};
+            std::array<char, 256> next{};
+            for (size_t i = 0; i < next.size(); ++i) {
+                if (!copyIn(a[0] + i, &next[i], 1)) return {EFAULT_, true};
+                if (!next[i]) {
+                    login = next;
+                    return {0};
+                }
+            }
+            return {EINVAL_, true};
+        }
+        case B_getlogin:
+            return copyOut(a[0], login.data(), std::min<uint64_t>(a[1], login.size()))
+                ? Result{0} : Result{EFAULT_, true};
+        case B_getsid: case B_getpgid:
+            if (uint32_t(a[0]) && uint32_t(a[0]) != ports.selfPid) return {ESRCH_, true};
+            return {number == B_getsid ? sessionId : groupId};
         case B_getuid: case B_geteuid: return {ports.kernel.uid};
         case B_getgid: case B_getegid: return {ports.kernel.gid};
+        case B_proc_rlimit_control:
+            if (int32_t(a[0]) != -1 && uint32_t(a[0]) != ports.selfPid) return {ESRCH_, true};
+            // XNU kern_resource.c retired RLIMIT_WAKEUPS_MONITOR. No argument is read.
+            if (uint32_t(a[1]) == 1) return {0};
+            return {ENOTSUP_, true};
         case B_getrlimit: {
             // Darwin libc asks for the POSIX variant before opening a FILE.
             // As in iDroid, use the guest descriptor table's own ceiling.
@@ -1789,6 +1915,37 @@ public:
         case B_bsdthread_register: return registerThread(a);
         case B_bsdthread_create: return createPthread(a);
         case B_bsdthread_terminate: return terminatePthread(a);
+        case B___semwait_signal: case B___semwait_signal_nocancel: {
+            // Reuse Mach's permit queue. Only the BSD caller sees errno on wake.
+            if (!memory.supportsPthreads() || !a[0] || (a[2] && !a[3])) return {ENOTSUP_, true};
+            if (a[2] && (a[4] > UINT32_MAX || a[5] >= 1000000000)) return {EINVAL_, true};
+            if (a[1] && ports.trap(*this, M_semaphore_signal_trap, {a[1]})) return {EINVAL_, true};
+            auto kr = ports.trap(*this, a[2] ? M_semaphore_timedwait_trap : M_semaphore_wait_trap,
+                                 {a[0], a[4], a[5]});
+            threads[current].bsdSemaphore = ports.blocking;
+            return semaphoreResult(kr);
+        }
+        case B_sigprocmask: case B___pthread_sigmask: {
+            auto& mask = threads[current].signalMask;
+            uint32_t next = mask;
+            if (a[1]) {
+                uint32_t set;
+                if (!copyIn(a[1], &set, sizeof set)) return {EFAULT_, true};
+                if (a[0] == 1) next |= set;
+                else if (a[0] == 2) next &= ~set;
+                else if (a[0] == 3) next = set;
+                else return {EINVAL_, true};
+            }
+            if (a[2] && !copyOut(a[2], &mask, sizeof mask)) return {EFAULT_, true};
+            mask = next & ~((1u << 8) | (1u << 16)); // SIGKILL and SIGSTOP
+            return {0};
+        }
+        case B_sigsuspend: case B_sigsuspend_nocancel:
+            // No signal delivery source yet. Suspend only this thread and let
+            // runnable workers, timers and the host execution deadline proceed.
+            if (!memory.supportsPthreads()) return {ENOTSUP_, true};
+            threads[current].signalWait = true;
+            return {0};
         case B_psynch_mutexwait: case B_psynch_mutexdrop:
             if (!memory.hasThreadPointer()) return {ENOSYS_, true};
             return locks.mutex(current, number == B_psynch_mutexdrop, a);
