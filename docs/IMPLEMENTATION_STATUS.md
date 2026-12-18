@@ -27,7 +27,7 @@
 | 系统剪贴板 | UIKit 文本往返和一次性授权已测。 | 实际 Windows 剪贴板和窗口焦点。 |
 | 拖放及选择 | UIKit 文件、照片选择有定向探针。 | Windows 文件拖放和授权分享。 |
 | 用户故障诊断 | 启动器错误及命令行跟踪。 | 图形化故障定位和发行包验证。 |
-| Windows 10 x64 / Windows 11 x64 / ARM64 | Windows 10 x64 为当前验证环境，ARM64 有交叉构建。 | Windows 11、ARM64 真机、DPI/尺寸和无开发工具发行环境。 |
+| Windows 10 x64 / Windows 11 x64 / ARM64 | Windows 10 x64 已验证解压自包含便携预览，并在隔离 PATH 下导入、启动和关闭样例。ARM64 已交叉构建。 | Windows 11、ARM64 真机、DPI/尺寸和无开发工具的独立机器。 |
 
 ## 真实应用兼容性
 

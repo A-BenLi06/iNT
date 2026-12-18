@@ -1714,3 +1714,9 @@ Windows x64 主线重建，原版 SecItem probe 和独立 trustd 并发 WSM 证�
 集成 codex/int-spawn-policy 的 9b9d06a。按原版 24C69 libsystem_kernel 初始化、_posix_spawn 和属性 setter 核对 256 字节布局，在既有 248 字节路径旁接受同等的已实现属性。按各字段实际尺寸检查附加策略及扩展指针。非默认启动类型、应用类型、崩溃行为或任务安全政策在 Windows 进程创建前明确拒绝，未将静态信任缓存命中用作跳过启动限制。
 
 Windows x64 主线重建与 SystemBoot 两组通过。原版 24C69 在普通文件的只读验证目录重跑，三次签名状态和系统域建立成功。真实首个 fsck 请求报告 spawn-attr=256、spawn-files=3128、spawn-flags=408c、spawn-type=400、spawn-crash=3、spawn-launch=1、spawn-security=0，因 launch-type 返回 ENOTSUP。未执行维护程序。现场日志保留在 build/launchd-policy-24C69-main.log。
+
+## 2026-12-19 00:13:32 UTC+08:00
+
+集成 codex/int-portable 的 4ccfc3b。在可复现打包入口固定自包含 .NET、CPython 及 Pillow，核对上游依赖摘要并生成逐文件哈希清单和许可资料。应用库从包内加载 Python，也可继续使用开发目录的虚拟环境。保持原数据路径和快捷方式身份。只产出本地应用模式 ZIP，不打包固件、IPA、用户文件、Zig 和 WSM 独立进程剪贴板。
+
+隔离工作树在缺少开发工具的 PATH 和无效全局 DOTNET_ROOT/PYTHONHOME 下，实际完成管理器导入外部 TapLamp、打开独立 UIKit 窗口和正常关闭，确认使用包内运行时。原版预览 572 项文件摘要全部通过。当前主线合入后既有 WPF 网络、剪贴板和快捷方式回归通过。Windows 11、ARM64 和独立无开发工具机器仍需验收，ZIP 不上传远端。

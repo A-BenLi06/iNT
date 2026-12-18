@@ -122,7 +122,9 @@ public sealed class LibraryClient(Folders paths)
 
     async Task<(int Code, string Output)> Invoke(string[] arguments, bool allowExisting = false)
     {
-        var python = Path.Combine(Root, ".venv", "Scripts", "python.exe");
+        var bundledPython = Path.Combine(Root, "python");
+        var python = Directory.Exists(bundledPython) ? Path.Combine(bundledPython, "python.exe")
+            : Path.Combine(Root, ".venv", "Scripts", "python.exe");
         var tool = Path.Combine(Root, "tools", "ipa.py");
         foreach (var file in new[] { python, tool })
             if (!File.Exists(file)) throw new FileNotFoundException(App.Text("MissingTools", file));
@@ -131,7 +133,7 @@ public sealed class LibraryClient(Folders paths)
             RedirectStandardOutput = true, RedirectStandardError = true,
             StandardOutputEncoding = Encoding.UTF8, StandardErrorEncoding = Encoding.UTF8,
         };
-        foreach (var arg in new[] { "-X", "utf8", tool, "--library", Paths.Library }.Concat(arguments))
+        foreach (var arg in new[] { "-B", "-X", "utf8", tool, "--library", Paths.Library }.Concat(arguments))
             start.ArgumentList.Add(arg);
         using var child = Process.Start(start)!;
         var stdout = ReadPipe(child.StandardOutput, arguments[0] == "run" ? 0 : int.MaxValue);
