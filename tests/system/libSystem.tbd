@@ -4,7 +4,7 @@ targets: [ arm64-ios ]
 install-name: '/usr/lib/libSystem.B.dylib'
 exports:
   - targets: [ arm64-ios ]
-    symbols: [ __Unwind_Resume, _malloc, _free, _snprintf, _strcmp, _write, _getpid, _pthread_main_np, _getenv, _strlen,
+    symbols: [ __Unwind_Resume, _malloc, _free, _snprintf, _strcmp, _memcmp, _bzero, _write, _getpid, _pthread_main_np, _getenv, _strlen,
                __NSConcreteStackBlock, __Block_object_assign, __Block_object_dispose,
                _dispatch_async, __dispatch_main_q, _bootstrap_port, _bootstrap_look_up, _mach_task_self_,
                _mach_port_mod_refs, _mach_port_deallocate, _mach_reply_port, _mach_msg, _vm_deallocate,

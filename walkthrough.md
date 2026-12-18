@@ -1570,3 +1570,9 @@ Windows x64 桌面宿主在安装配套 iuwp_phase3.dll 时，复用 teamCreatin
 将 iNT Roadmap 2.0 的双模式架构、OS 与工程范围、并行工作线、首批任务、0.5 发布目标及后续版本写入 docs。状态表按 704fb25 与 3e1d7c4 区分已有证据和仍缺的验收，记录首款真实应用及已知性能。README 采用 iNT 名称并链接新文档，历史部署路径留作兼容。
 
 新增 test.ps1，复用已有启动、内核、框架、应用、服务、性能、启动和平台检查。每次运行生成独立日志和 JSON 报告，以独立退出码区分失败和缺少资产。Windows 10 x64 实跑 Quick（25 项）和 Kernel（运行时、缓存）通过。当前主线缺 System Mode 启动测试时，SystemBoot 忠实记录 unavailable，退出码为 2。还未验收新环境全量构建及发布矩阵。
+
+## 2026-12-18 23:18:04 UTC+08:00
+
+为 iNT 0.5 图形线接通可选的 UIWindow 纹理增量传输。复用 ioswine 6abc931e 的 MIT op20 绘制记录和 ca_layer_scene.c 的按顺序追加纹理方式，沿用已签名 UIKit 桥、Mach 显示端口、现有 Direct2D 位图缓存和 CPU 抓帧。传入 --guest-env IUWP_RETAINED_WINDOWS=1 可启用。客体只从 Mach 提交发生变化的纹理，引用上一个已确认的场景中的其余纹理。宿主核对场景尺寸、纹理数、绘制参数、变化位图及引用代次，并在窗口漏掉中间帧时使用宿主序号校验。旧桥和未识别的请求沿用全帧。当前每个 UIWindow 仍由原版 CoreGraphics 绘制，宿主保留一份完整像素快照。
+
+Windows 10 x64 已构建宿主、签名 UIKit 桥和客体探针。三个隔离桌面用例通过，覆盖未知代次、重复纹理标识、越界变化位图拒绝、半透明像素、TapLamp 点击和缩放、以及相同帧的复用。Aidoku 0.9-4 在 iOS 27.3 设置页及滚动冒烟通过。390×844 的两层首次上传 2,633,280 字节，第二帧上传一层 1,316,640 字节，第三和第四帧未上传纹理。滚动后显示区域有变化。Aidoku 该轮开启完整 trace，未作同条件 CPU 或其他版本的截图和耗时对照。只读日志在独立工作树的 build/retained-smoke.log 与 build/aidoku-retained-frames.log。尚未验证 ARM64 或实际显示帧率。UTM Remote 的 CARenderServer 查询仍需单独实现远程渲染服务。当前也没有通用 CALayer 属性更新、DirectComposition 或 Metal。
