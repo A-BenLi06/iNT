@@ -1938,3 +1938,9 @@ Windows 10 x64、原版 iOS 27.3 24C69 和现有便携宿主通过短程验证�
 ## 2026-12-19 01:41:15 UTC+08:00
 
 对 7816d72 已打包 x64 宿主复用既有 Aidoku 客体 PC 采样，使用与三轮复测相同的 IPA、24C69、UIKit 桥和隔离窗口。画面摘要一致。依据原版共享缓存的指令窗口，释放至合成的 6,364 个样本中有 1,416 个含至少一种指针认证相关指令，启动首帧前为 1,264/6,398。Swift 核心库在释放至合成中占 26.9%，263 个去除 PAC 样本中 162 个来自该库。结果用于缩小宿主归因范围，保留原有认证及错误语义。客体 PC 全部保存在本地 build/aidoku-packaged-guest-pc.log，统计见 docs/PERFORMANCE.md。
+
+## 2026-12-19 01:49:31 UTC+08:00 · ClassiPod 原版离线音乐播放器选型及首帧阻塞
+
+选取维护者自发的 ClassiPod 2.1.0 (27)，BSD-4-Clause，标签提交 71f70fc6968111c5145b8da50f0616c985893b96。11,273,363 字节的原始 IPA 与 GitHub 资产元数据及独立发布的 SHA-256 文件一致，摘要为 cc5688ad22dfa6114dd158a355870973ee720a63baa4d4df7ceadff3d455f35f。iDroid 检查确认 com.adeeteya.classipod、ARM64、cryptid=0、iOS 15.0 起，无内嵌 provisioning profile。安装后的 Runner 和 Flutter 主映像与发布包内的原始字节一致。该应用可索引本地音乐目录并在无网络时播放。[官方发布及摘要文件](https://github.com/adeeteya/Classipod/releases/tag/2.1.0) · [许可证](https://github.com/adeeteya/Classipod/blob/2.1.0/LICENSE) · [原版 iOS 发行及本地文件验收](https://github.com/adeeteya/Classipod/blob/2.1.0/docs/apple-releases.md)
+
+独立工作树 ff144b0 使用 Windows 10 x64、Unicorn、同一现有宿主快照和 24C69，禁网运行一次。原版 dyld 映射 Flutter 3.47.5，Metal 在两次 mach_host 205（host_get_io_main）请求之后报告 IOMainPort failed fffffed1，后续栈帧落在已映射的 Flutter 代码范围，最终于 0x18959fa54 触发 BRK。宿主退出码 125，未提交首帧，兼容级别为 D。选目录、索引、播放和重启持久化待验收。后续与现有 Metal 工作共用 IOKit 服务端口和真实图形设备验证。主工作区证据为 .cache/roadmap-classipod/classipod-first.log。[XNU 的 host_get_io_main 接口](https://github.com/apple-oss-distributions/xnu/blob/main/osfmk/mach/mach_host.defs#L135) · [Flutter iOS 渲染后端](https://docs.flutter.dev/perf/impeller#ios)
