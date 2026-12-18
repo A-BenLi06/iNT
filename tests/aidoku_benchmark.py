@@ -364,15 +364,19 @@ class Benchmark(InstalledAidoku):
                         self.check_tab(restored, 3, "after fast reversal")
                         diff = ImageChops.difference(image, restored).crop((20, 160, 370, 735)).convert("L")
                         self.assertLess(sum(diff.histogram()[24:]), 1000)
+            drag_end_us = 0
             if args.scroll:
                 events.clear()
 
                 def before_up():
+                    nonlocal drag_end_us
+                    drag_end_us = time.perf_counter_ns() // 1000
                     reached(b"submitted")
                     print(f"{host.name} before-Win32-up={sum(p == b'submitted' for p, t in events)} "
                           f"submissions in {time.perf_counter()-drag_start:.3f}s", flush=True)
 
-                drag_start = time.perf_counter()
+                drag_start_us = time.perf_counter_ns() // 1000
+                drag_start = drag_start_us / 1e6
                 if args.drag_preview:
                     # Hold after two moves until UIKit draws the new list.
                     app.post(0x201, 1, app.point(.5, .75))
@@ -446,13 +450,25 @@ class Benchmark(InstalledAidoku):
             app.close()
             if args.direct_composition:
                 paints, uploaded = 0, 0
+                previews = []
                 with (self.work / "stderr.log").open("rb") as trace:
                     for line in trace:
-                        if line.startswith(b"desktop paint ") and b"backend=dcomp upload=" in line:
+                        if b"desktop paint " in line and b"backend=dcomp upload=" in line:
                             paints += 1
                             uploaded += int(line.rsplit(b"=", 1)[-1])
+                        _, marker, fields = line.partition(b"desktop DirectComposition preview commit=")
+                        if marker:
+                            stamp, _, upload = fields.split()
+                            previews.append((int(stamp), int(upload.removeprefix(b"upload="))))
                 self.assertGreater(paints, 0, "Aidoku used the fallback instead of DirectComposition")
                 print(f"{host.name} DirectComposition paints={paints} upload={uploaded} bytes", flush=True)
+                if drag_end_us:
+                    # Both host clocks use the Windows performance counter.
+                    # Count only spatial preview commits before releasing input.
+                    within_drag = [n for timestamp, n in previews if drag_start_us <= timestamp <= drag_end_us]
+                    seconds = (drag_end_us - drag_start_us) / 1e6
+                    print(f"{host.name} DirectComposition drag previews={len(within_drag)} "
+                          f"commits/s={len(within_drag)/seconds:.2f} upload={sum(within_drag)} bytes", flush=True)
             if args.profile_guest:
                 report_profile(host, self.work / "stderr.log")
             if args.profile_translation or args.profile_dispatch:

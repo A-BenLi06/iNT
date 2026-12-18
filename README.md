@@ -98,7 +98,7 @@ Aidoku 默认关闭点按翻页。要在窗口里用鼠标点按翻页，可将�
 
 持续拖动可用 `--window-settings --scroll --drag-ms 1600` 复测，默认仍为 350 毫秒。`before-Win32-up` 统计发送抬手消息前已读到的提交，`before-scroll-release` 统计 UIKit 处理完抬手前的提交。交互窗口收到至少两个移动点且本批没有后续排队输入时，复用转场缩放逻辑绘制拖动预览，停下后恢复正常分辨率。x64 实测 1.6 秒拖动期间提交两次，350 毫秒快滑仍可能在 UIKit 首次提交前结束。
 
-在 `--window` 启动参数中加 `--guest-env IUWP_DIRECT_COMPOSITION=1` 可试用 D3D11/DirectComposition。该路径让每个 UIWindow 纹理对应独立的合成表面，保留同一套层序和预乘透明度。可同时开启 `IUWP_RETAINED_WINDOWS=1` 让应用桥仅发送变化的纹理。窗口拖动预览和合成设备故障时会回退到原有画面路径。`--trace` 输出 `backend=dcomp` 和提交的纹理字节数。[DirectComposition 表面更新](https://learn.microsoft.com/en-us/windows/desktop/api/dcomp/nf-dcomp-idcompositionsurface-begindraw)
+在 `--window` 启动参数中加 `--guest-env IUWP_DIRECT_COMPOSITION=1` 可试用 D3D11/DirectComposition。该路径让每个 UIWindow 纹理对应独立的合成表面，保留同一套层序和预乘透明度。可同时开启 `IUWP_RETAINED_WINDOWS=1` 让应用桥仅发送变化的纹理。滚动预览有完整边缘纹理时，DirectComposition 通过裁剪和平移同一张列表纹理移动可见内容，沿用固定栏和边缘像素。边缘不足或合成设备故障由原有画面路径处理。`--trace` 输出 `backend=dcomp` 和提交的纹理字节数。[DirectComposition 表面更新](https://learn.microsoft.com/en-us/windows/desktop/api/dcomp/nf-dcomp-idcompositionsurface-begindraw)
 
 Windows 还会用最近一次画面做短距离拖动预览。UIKit 桥提供全屏纵向 UITableView 或 UICollectionView 的可见范围和剩余行程。宿主仅平移列表区域内的缓存像素，最多移动可见区域高度的 1/12，新露出的区域优先使用列表图层中被固定栏遮住的内容。空闲刷新时，UIKit 桥将上下两段像素随当前帧提交，合计仍受 64 MiB 限制。首帧和输入后的首次重绘跳过额外绘制。Direct2D 在拖动时按需上传这张纹理，CPU 和 PrintWindow 在临时副本上使用相同的行范围。缺少可用行时沿用边缘底色。有模态控制器、上层窗口像素遮挡或几何条件不满足时跳过预览。拖动取消、新画面到达或松手 1.2 秒后撤销。应用仍由 UIKit 命中测试并决定实际滚动，固定分区标题、自定义手势和动态栏可能造成预览与最终位置不同。
 

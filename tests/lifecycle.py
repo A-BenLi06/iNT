@@ -317,8 +317,11 @@ class Lifecycle(unittest.TestCase):
                 pixel = app.client_image().getpixel((3 * w // 4, h // 2))
                 return max(abs(a - b) for a, b in zip(pixel, (64, 32, 16))) <= 2
             app.wait(updated, "transparent texel update", 10)
-            output = b"\n".join(line for line in (root / "stderr.log").read_bytes().splitlines()
-                                if line.startswith(b"desktop ")) + b"\n"
+            # Guest syscall traces can be appended to the same stderr line
+            # just before a host paint record.
+            output = b"\n".join(b"desktop " + line.split(b"desktop ", 1)[1]
+                                for line in (root / "stderr.log").read_bytes().splitlines()
+                                if b"desktop " in line) + b"\n"
             if retained:
                 self.assertIn(b"desktop retained frame=2 base=1 changed=4", output)
             if b"backend=d2d" in output and b"backend=cpu" not in output:
@@ -335,6 +338,8 @@ class Lifecycle(unittest.TestCase):
         cmd = [args.host, "--window", "--trace", "--display", "320x480", "--sysroot", args.sysroot,
                BUILD / "present", "viewport", "scroll"]
         with desktop_window(cmd, root) as app:
+            app.wait(lambda: b"desktop paint " in (root / "stderr.log").read_bytes(), "initial list paint", 15)
+
             def image():
                 return app.client_image().resize((320, 480))
 
@@ -395,10 +400,23 @@ class Lifecycle(unittest.TestCase):
             app.close()
 
     def test_list_preview(self):
+        self.list_preview(False)
+
+    def test_direct_composition_list_preview(self):
+        self.list_preview(True)
+
+    def list_preview(self, composition):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         cmd = [args.host, "--window", "--trace", "--display", "320x480", "--sysroot", args.sysroot,
                BUILD / "present", "viewport"]
+        if composition:
+            cmd[1:1] = ["--guest-env", "IUWP_DIRECT_COMPOSITION=1"]
         with desktop_window(cmd, root) as app:
+            output = root / "stderr.log"
+            app.wait(lambda: b"desktop paint " in output.read_bytes(), "initial list paint", 15)
+            if composition and b"backend=dcomp" not in output.read_bytes():
+                self.skipTest("DirectComposition hardware is unavailable")
+
             def image():
                 return app.client_image().resize((320, 480))
 
@@ -416,10 +434,33 @@ class Lifecycle(unittest.TestCase):
             self.assertFalse(red(248))
             self.assertEqual(current.getpixel((160, 402)), (255, 0, 255))
             self.assertEqual(current.getpixel((160, 414)), (0, 255, 255))
+            line = b"desktop DirectComposition preview commit="
+            def preview(shift, upload):
+                expected = f"shift={shift} upload={upload}".encode()
+                return sum(line in row and row.endswith(expected)
+                           for row in output.read_bytes().splitlines())
+            if composition:
+                app.wait(lambda: preview(-24, 53760), "negative preview and edge texture upload", 5)
             # Reverse while still held. The top strip blends over white.
             app.post(0x200, 1, app.point(.5, .8))
             app.wait(lambda: red(266), "reverse preview", 5)
             self.assertEqual(image().getpixel((160, 70)), (127, 255, 127))
+            if composition:
+                app.wait(lambda: preview(18, 0), "positive preview using the retained edge texture", 5)
+                frame = wt.RECT()
+                width, height = app.client_size()
+                self.assertTrue(user.GetWindowRect(app.hwnd, ct.byref(frame)))
+                flags = 0x16  # SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE
+                self.assertTrue(user.SetWindowPos(app.hwnd, None, 0, 0, 480 + frame.right - frame.left - width,
+                                                  720 + frame.bottom - frame.top - height, flags))
+                app.wait(lambda: app.client_size() == (480, 720), "resize during DirectComposition preview", 5)
+                app.wait(lambda: red(248), "resize cancels stale preview", 5)
+                app.post(0x201, 1, app.point(.5, .7))
+                app.post(0x200, 1, app.point(.5, .3))
+                app.wait(lambda: red(224), "new preview fits the resized window", 5)
+                app.wait(lambda: preview(-24, 0), "resized preview uses the retained edge texture", 5)
+                self.assertEqual(image().getpixel((160, 414)), (0, 255, 255))
+                self.assertEqual(image().getpixel((160, 30)), (0, 0, 255))
             app.post(0x1F)  # WM_CANCELMODE must restore the original texture.
             app.wait(lambda: red(248), "cancel drag preview", 5)
             app.click()

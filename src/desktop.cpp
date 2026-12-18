@@ -351,10 +351,18 @@ struct Desktop {
         PAINTSTRUCT ps{};
         HDC dc = BeginPaint(window, &ps);
         const auto bounds = viewport();
-        bool composed = dc && !shift && composition.paint(window, bounds, image, trace);
+        bool composed = dc && composition.paint(window, bounds, image, shift, trace);
         if (!composed) composition.hide(trace);
         bool hardware = !composed && dc && compositor.paint(window, dc, bounds, image, shift);
-        if (trace && shift) std::fprintf(stderr, "desktop list preview shift=%d\n", shift);
+        if (trace && shift) {
+            std::fprintf(stderr, "desktop list preview shift=%d\n", shift);
+            if (composed && composition.committedFrame()) {
+                auto timestamp = std::chrono::steady_clock::now().time_since_epoch();
+                std::fprintf(stderr, "desktop DirectComposition preview commit=%lld shift=%d upload=%zu\n",
+                    (long long)std::chrono::duration_cast<std::chrono::microseconds>(timestamp).count(),
+                    shift, composition.uploadBytes());
+            }
+        }
         if (trace && !image.bgra.empty())
             std::fprintf(stderr, "desktop paint %ux%u layers=%u backend=%s upload=%zu\n",
                          image.width, image.height, image.layers, composed ? "dcomp" : hardware ? "d2d" : "cpu",
