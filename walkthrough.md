@@ -1464,3 +1464,9 @@ Aidoku 0.9-4 --window-settings --wheel-inflight 通过，偏移、布局、绘�
 WSM Phase 3 独立验证将内联收发改走标准 mach_msg 和 mach_msg2 陷入，复用 Ports 解析后的参数和本地名字分配器，只有注册、查找与共享端口分配仍用实验接口。回复成功后移除一次性别名，后续 MOVE_SEND_ONCE 按原宿主规则返回 INVALID_RIGHT。拒绝把本地回复权带到共享会话。
 
 Windows x64 验证两个方向的真实 ARM64 进程请求和回复、本地回环、零超时、混用权利拒绝、会话资源恢复。两套临时宿主的 machwait 均通过，未复跑上游测试。当前限固定长度内联消息和同步等待，未改正式宿主。
+
+## 2026-12-18 21:23:06 UTC+08:00
+
+Added an explicit --boot --sysroot entry for the firmware's /sbin/launchd and shared the mounted image loader with trustd. A system process keeps its real guest path and has no synthetic /App directory. PID 1 starts with guest root credentials, no parent and no inherited app bootstrap service. BSD and Mach expose the same identity. The Windows account and read-only firmware mount are unchanged.
+
+Fast-forwarded to origin/master 1f79148 and rebuilt the x64 host. All 33 cache tests passed, including the same ARM64 executable as init and as an ordinary app. All 37 runtime tests passed on rerun after one vnode timing failure. The baseline build stopped at tests/desktop-shortcut.ps1 with empty shortcut arguments, reproduced separately in PowerShell 7 STA. Extracted launchd, dyld, SystemVersion.plist and launchd.plist from iOS 27.3 24C69. The offline probe verifies the initial ABI only. Real firmware startup still needs the cache set. Windows ARM64 was not tested.

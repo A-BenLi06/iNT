@@ -260,7 +260,8 @@ public:
     bool arm64e = false;
     // The iOS mobile account inside the guest. No Windows privileges are
     // inferred from these virtual credentials.
-    uint32_t uid = 501, gid = 501, pid = 0;
+    uint32_t uid = 501, gid = 501, pid = 0, parentPid = 1;
+    uint32_t bootstrapPort = bootstrap;
     uint64_t memorySize = maxMapped;
     KernelMessages() = default;
     KernelMessages(Image::Code images, bool pac, uint32_t process)
@@ -440,7 +441,7 @@ public:
             switch (field<uint32_t>(request.data() + 32)) {
             case 1: return portReply(m, kTaskName);
             case 2: return portReply(m, kHostName);
-            case 4: return portReply(m, bootstrap);
+            case 4: return portReply(m, bootstrapPort);
             case 10: return portReply(m, 0); // No TASK_DEBUG_CONTROL_PORT installed
             default: return response(m, invalidArgument);
             }

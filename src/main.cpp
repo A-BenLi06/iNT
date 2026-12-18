@@ -25,6 +25,19 @@
 namespace iuwp {
 int run(const Image&, Bytes, std::span<const std::string>, const Mounts&);
 
+static int runSystemProcess(Mounts& paths, bool trace) {
+    // Resolve the guest path relative to the same root that dyld will see.
+    paths.executable = paths.sysroot / fs::path(paths.executableName).relative_path();
+    inbox::Entry program;
+    if (!openMountedImage(paths.executable, program))
+        throw std::runtime_error("cannot load system executable " + paths.executableName);
+    auto file = readMountedImage(program);
+    auto image = parse(file, LoadMode::dynamic);
+    image.trace = trace;
+    prepareSystem(image, file, paths);
+    return run(image, file, {&paths.executableName, 1}, paths);
+}
+
 #ifndef IUWP_NATIVE_BACKEND
 static void configureTrust(Mounts& paths, bool trace) {
     std::wstring program;
@@ -42,24 +55,19 @@ static void configureTrust(Mounts& paths, bool trace) {
             if (worker.joinable()) worker.join();
         }
     };
-    paths.systemTrust = [root=paths.sysroot, program, trace, helper=std::make_shared<Helper>()]() -> trust::Channel& {
+    paths.systemTrust = [root=paths.sysroot, trace, helper=std::make_shared<Helper>()]() -> trust::Channel& {
         // A separate guest instance runs only the sysroot's daemon. Do not
         // share the application's files, environment, ports, keys or network.
-        if (!helper->worker.joinable()) helper->worker = std::thread([root, program, trace, &txn=helper->channel] {
+        if (!helper->worker.joinable()) helper->worker = std::thread([root, trace, &txn=helper->channel] {
             if (!txn.receive()) return;
             try {
                 Mounts daemon;
                 daemon.trustServer = &txn;
                 daemon.sysroot = root;
-                daemon.executable = program;
                 daemon.executableName = "/usr/libexec/trustd";
                 daemon.interactive = true;
                 daemon.cancelled = [&] {return txn.closed();};
-                auto file = readImage(program);
-                auto image = parse(file, LoadMode::dynamic);
-                image.trace = trace;
-                prepareSystem(image, file, daemon);
-                run(image, file, {&daemon.executableName, 1}, daemon);
+                runSystemProcess(daemon, trace);
             } catch (const std::exception& error) {
                 if (trace) std::fprintf(stderr, "trustd stopped: %s\n", error.what());
             }
@@ -130,6 +138,7 @@ int wmain(int argc, wchar_t** argv) {
         catch (const std::exception& e) { std::fprintf(stderr, "%s\n", e.what()); return 125; }
     }
     int first = 1;
+    bool boot = false;
     bool trace = false, window = false, reuse = false, localPasteboard = false, closeAfterFrame = false;
     auto network = iuwp::NetworkMode::off;
     iuwp::Display display;
@@ -155,6 +164,7 @@ int wmain(int argc, wchar_t** argv) {
     const wchar_t *dyld = nullptr, *home = nullptr, *cache = nullptr, *sysroot = nullptr;
     while (first < argc) {
         auto arg = std::wstring_view(argv[first]);
+        if (arg == L"--boot" && !boot) { boot = true; ++first; continue; }
         if (arg == L"--trace") { trace = true; ++first; continue; }
         if (arg == L"--local-pasteboard") { localPasteboard = true; ++first; continue; }
         if (arg == L"--network") {
@@ -331,6 +341,12 @@ int wmain(int argc, wchar_t** argv) {
         else if (arg == L"--sysroot") sysroot = argv[first++];
         else cache = argv[first++];
     }
+    if (boot && (!sysroot || !*sysroot || first != argc || dyld || cache || home || runtime ||
+                 !bundleIdentifier.empty() || window || reuse || display.available() || framePath ||
+                 localPasteboard || !steps.empty() || !pickedFiles.empty() || cancelPicker || closeAfterFrame)) {
+        std::fprintf(stderr, "usage: iuwp --boot --sysroot <dir> [--trace] [--timeout-ms N] [--instruction-limit N] [--network off|loopback|client] [--guest-env NAME=VALUE]...\n");
+        return 125;
+    }
     if (reuse && (!window || !home || bundleIdentifier.empty())) {
         std::fprintf(stderr, "--reuse-window requires --window, --home and --bundle-id\n");
         return 125;
@@ -360,7 +376,7 @@ int wmain(int argc, wchar_t** argv) {
         std::fprintf(stderr, "use either --pick-file or --cancel-picker with --uikit-runtime and --frame\n");
         return 2;
     }
-    if (argc <= first || (framePath && !display.available()) || (!steps.empty() && !framePath)) {
+    if ((!boot && argc <= first) || (framePath && !display.available()) || (!steps.empty() && !framePath)) {
         std::fprintf(stderr, "usage: iuwp [--trace] [--local-pasteboard] [--network off|loopback|client] [--timeout-ms N] [--instruction-limit N] [--window [--reuse-window]] [--display WIDTHxHEIGHT[@SCALE] [--frame FILE.bmp [--close-after-frame] [--tap X,Y | --swipe X1,Y1,X2,Y2 | --wait-frames N | --wait-picker]... [--type-text TEXT] [--key ACTION]... [--pick-file FILE ... | --cancel-picker]]] [--guest-env NAME=VALUE]... [--bundle-id ID] [--sysroot <dir>] [--uikit-runtime <dir>] [--dyld <MH_DYLINKER>] [--cache <dyld_shared_cache>] [--home <dir>] <ARM64 Mach-O> [args...]\n");
         return 125;
     }
@@ -369,6 +385,19 @@ int wmain(int argc, wchar_t** argv) {
         _setmode(_fileno(stdout), _O_BINARY);
         _setmode(_fileno(stderr), _O_BINARY);
 #endif
+        iuwp::Mounts paths;
+        paths.localPasteboard = localPasteboard;
+        paths.network = network;
+        paths.display = display;
+        paths.environment = std::move(environment);
+        if (sysroot) paths.sysroot = std::filesystem::canonical(sysroot);
+        if (boot) {
+            paths.init = true;
+            paths.executableName = "/sbin/launchd";
+            paths.instructionLimit = instructions;
+            paths.timeoutMs = timeout;
+            return iuwp::runSystemProcess(paths, trace);
+        }
         for (auto& pickedFile : pickedFiles) {
             pickedFile = std::filesystem::absolute(pickedFile);
             if (!std::filesystem::is_regular_file(pickedFile))
@@ -386,11 +415,6 @@ int wmain(int argc, wchar_t** argv) {
                     (home || cache) ? iuwp::LoadMode::embedded : iuwp::LoadMode::direct;
         auto image = iuwp::parse(bytes, mode);
         image.trace = trace;
-        iuwp::Mounts paths;
-        paths.localPasteboard = localPasteboard;
-        paths.network = network;
-        paths.display = display;
-        paths.environment = std::move(environment);
         if (runtime) {
             if (!sysroot || !home || bundleIdentifier.empty() || (!window && !framePath && !localPasteboard))
                 throw std::runtime_error("runtime requires an installed app, a sysroot and a window, frame or local pasteboard");
@@ -506,7 +530,6 @@ int wmain(int argc, wchar_t** argv) {
             paths.cache = cache;
             paths.cacheName = "/" + utf8(paths.cache.filename().native());
         }
-        if (sysroot) paths.sysroot = std::filesystem::canonical(sysroot);
         iuwp::prepareSystem(image, bytes, paths);
         std::vector<std::string> args;
         for (auto i = first; i < argc; ++i) args.push_back(utf8(argv[i]));

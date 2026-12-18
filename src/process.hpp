@@ -1435,12 +1435,18 @@ public:
         ports.localPasteboard = paths.localPasteboard;
         cache = image.cache;
         loadDynamicRegion(paths);
+        if (paths.init) ports.selfPid = 1;
         ports.kernel = {image.allImages, bool(image.auth), ports.selfPid};
+        if (paths.init) {
+            ports.kernel.uid = ports.kernel.gid = 0;
+            ports.kernel.parentPid = 0;
+            ports.kernel.bootstrapPort = 0;
+        }
         // A system application holds framework resources while allocating
         // its own arenas. Keep the per-image and per-request limits separate.
         if (image.viaDyld && cache) {
             ports.kernel.memorySize = 1ull << 30;
-            ports.enableTrust(paths.systemTrust, paths.trustServer);
+            if (!paths.init) ports.enableTrust(paths.systemTrust, paths.trustServer);
         }
         ports.setDisplay(paths.display, paths.bundleIdentifier, paths.present, paths.pollPointer, paths.pollInput,
                          paths.pickDocument, paths.visibility, paths.inputWaiting);
@@ -1742,6 +1748,7 @@ public:
         }
         case B_lseek: return files.seek(a[0], int64_t(a[1]), a[2]);
         case B_getpid: return {ports.selfPid};
+        case B_getppid: return {ports.kernel.parentPid};
         case B_getuid: case B_geteuid: return {ports.kernel.uid};
         case B_getgid: case B_getegid: return {ports.kernel.gid};
         case B_getrlimit: {

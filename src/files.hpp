@@ -32,6 +32,7 @@ struct Result {
 };
 
 struct Mounts {
+    bool init = false;
     trust::Client systemTrust;
     trust::Channel* trustServer = nullptr;
     std::filesystem::path home;
@@ -182,12 +183,15 @@ public:
         if (paths.network != NetworkMode::off) known[hostsId] = "/etc/hosts";
         for (auto name : mounts.runtimeLibraries)
             remember(mounts.runtime / name, std::string(Mounts::runtimeRoot) + std::string(name));
-        if (mounts.bundle.empty() && !mounts.executable.empty()) {
+        if (standaloneApp()) {
             known[appDirectory] = "/App";
             executableInode = remember(mounts.executable, mounts.executableName).second;
         }
     }
     bool hasHome() const { return !mounts.home.empty(); }
+    bool standaloneApp() const {
+        return mounts.bundle.empty() && !mounts.executable.empty() && mounts.executableName.starts_with(Mounts::app);
+    }
     bool hasRuntime() const { return !mounts.runtime.empty(); }
 
     FileId remember(const std::filesystem::path& file, const std::string& guest) {
@@ -349,7 +353,7 @@ public:
             readOnlyMount = true;
             if (writable || (flags & O_CREAT_)) return {EROFS_, true};
             base = mounts.bundle;
-            if (base.empty() && !mounts.executable.empty()) {
+            if (standaloneApp()) {
                 // A standalone image has a guest bundle directory, but the
                 // host directory containing the image is never mounted.
                 if (path == "/App") {
