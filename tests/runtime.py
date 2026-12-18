@@ -196,6 +196,10 @@ class Runtime(unittest.TestCase):
         self.assertEqual(p.returncode, 125)
         self.assertIn(b"--frame", p.stderr)
 
+    def test_immediate_flags_and_branches(self):
+        p = run("traps", "zero")
+        self.assertEqual(p.returncode, 0, p.stderr)
+
     def test_execution_limits(self):
         for option, value in (("--timeout-ms", "0"), ("--timeout-ms", "4294967296"),
                               ("--instruction-limit", "-1"), ("--instruction-limit", "1e8")):

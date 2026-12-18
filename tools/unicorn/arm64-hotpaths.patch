@@ -760,7 +760,37 @@ diff --git a/qemu/target/arm/translate-a64.c b/qemu/target/arm/translate-a64.c
 +        }
          return false;
      }
-@@ -1510,4 +1517,12 @@
+@@ -1383,5 +1390,28 @@
+         /* genuinely conditional branches */
+         TCGLabel *label_match = gen_new_label(tcg_ctx);
+-        arm_gen_test_cc(tcg_ctx, cond, label_match);
++        /* CMP immediate leaves Rn intact. For the very next instruction
++         * in this block, compare Rn directly instead of reconstructing
++         * signed relations from NZCV. Keep the flag writes for both exits. */
++        if (s->iuwp_cmp_next == s->base.num_insns &&
++            (cond < 4 || cond >= 8) &&
++            !HOOK_EXISTS_BOUNDED(s->uc, UC_HOOK_CODE, s->pc_curr)) {
++            static const TCGCond relations[] = {
++                TCG_COND_EQ, TCG_COND_NE, TCG_COND_GEU, TCG_COND_LTU,
++                TCG_COND_GTU, TCG_COND_LEU, TCG_COND_GE, TCG_COND_LT,
++                TCG_COND_GT, TCG_COND_LE
++            };
++            TCGCond rel = relations[cond < 4 ? cond : cond - 4];
++            TCGv_i64 rn = cpu_reg_sp(s, s->iuwp_cmp_rn);
++            if (s->iuwp_cmp_sf) {
++                tcg_gen_brcondi_i64(tcg_ctx, rel, rn, s->iuwp_cmp_imm, label_match);
++            } else {
++                TCGv_i32 w = tcg_temp_new_i32(tcg_ctx);
++                tcg_gen_extrl_i64_i32(tcg_ctx, w, rn);
++                tcg_gen_brcondi_i32(tcg_ctx, rel, w, s->iuwp_cmp_imm, label_match);
++                tcg_temp_free_i32(tcg_ctx, w);
++            }
++        } else {
++            arm_gen_test_cc(tcg_ctx, cond, label_match);
++        }
+         gen_goto_tb(s, 0, s->base.pc_next);
+         gen_set_label(tcg_ctx, label_match);
+@@ -1510,4 +1540,12 @@
      tcg_gen_movi_i64(tcg_ctx, tcg_ctx->cpu_exclusive_addr, -1);
  }
 +
@@ -773,6 +803,47 @@ diff --git a/qemu/target/arm/translate-a64.c b/qemu/target/arm/translate-a64.c
 +}
 
  /* CLREX, DSB, DMB, ISB */
+@@ -3956,3 +3994,9 @@
+     tcg_result = tcg_temp_new_i64(tcg_ctx);
++    if (setflags && sub_op && rd == 31 && s->uc->iuwp_budget) {
++        s->iuwp_cmp_next = s->base.num_insns + 1;
++        s->iuwp_cmp_rn = rn;
++        s->iuwp_cmp_sf = is_64bit;
++        s->iuwp_cmp_imm = imm;
++    }
+     if (!setflags) {
+         if (sub_op) {
+@@ -3962,5 +4006,14 @@
+             tcg_gen_addi_i64(tcg_ctx, tcg_result, tcg_rn, imm);
+         }
++    } else if (imm == 0) {
++        /* CMP #0 (including objc_msgSend), SUBS and ADDS preserve the
++         * operand at the selected width. There is no signed overflow,
++         * and subtracting zero always sets the no-borrow flag. */
++        tcg_gen_mov_i64(tcg_ctx, tcg_result, tcg_rn);
++        gen_logic_CC(tcg_ctx, is_64bit, tcg_result);
++        if (sub_op) {
++            tcg_gen_movi_i32(tcg_ctx, tcg_ctx->cpu_CF, 1);
++        }
+     } else {
+         TCGv_i64 tcg_imm = tcg_const_i64(tcg_ctx, imm);
+         if (sub_op) {
+@@ -14629,3 +14682,4 @@
+     dc->aarch64 = 1;
++    dc->iuwp_cmp_next = 0;
+     /* If we are coming from secure EL0 in a system with a 32-bit EL3, then
+      * there is no secure EL1, so we route exceptions to EL3.
+diff --git a/qemu/target/arm/translate.h b/qemu/target/arm/translate.h
+--- a/qemu/target/arm/translate.h
++++ b/qemu/target/arm/translate.h
+@@ -15,3 +15,7 @@
+     target_ulong pc_curr;
++    int iuwp_cmp_next;
++    unsigned iuwp_cmp_rn;
++    bool iuwp_cmp_sf;
++    uint32_t iuwp_cmp_imm;
+     target_ulong page_start;
+     uint32_t insn;
 diff --git a/qemu/tcg/i386/tcg-target.inc.c b/qemu/tcg/i386/tcg-target.inc.c
 --- a/qemu/tcg/i386/tcg-target.inc.c
 +++ b/qemu/tcg/i386/tcg-target.inc.c
