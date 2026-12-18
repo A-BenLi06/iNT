@@ -334,6 +334,31 @@ fn pair_compare_checks_both_words_and_retains_data_tags() {
 }
 
 #[test]
+fn vectors_preserve_both_lanes_across_svc() {
+    let mut g = Guest::new().unwrap();
+    let code = 0x1_0000_0000;
+    let data = code + GUEST_PAGE_SIZE;
+    let rw = PROT_READ | PROT_WRITE;
+    let rx = PROT_READ | PROT_EXEC;
+    // ldr q0,[x0]; str q31,[x1]; svc #0x80
+    let bytes: Vec<u8> = [0x3dc00000u32, 0x3d80003f, 0xd4001001]
+        .into_iter().flat_map(u32::to_le_bytes).collect();
+    g.vm.map_bytes_fixed(code, GUEST_PAGE_SIZE, &bytes, rx, rx, false).unwrap();
+    g.vm.map_anon_fixed(data, GUEST_PAGE_SIZE, rw, rw).unwrap();
+    g.regs.v = std::array::from_fn(|i| [i as u64, !(i as u64)]);
+    let mut expected = g.regs.v;
+    expected[0] = [130, 181];
+    assert!(g.vm.write_u64(data, expected[0][0]));
+    assert!(g.vm.write_u64(data + 8, expected[0][1]));
+    g.regs.pc = code;
+    g.regs.x[..2].copy_from_slice(&[data, data + 16]);
+    assert_eq!(g.run(), StepExit::Svc(0x80));
+    assert_eq!(g.regs.v, expected);
+    assert_eq!(g.vm.read_u64(data + 16), Some(expected[31][0]));
+    assert_eq!(g.vm.read_u64(data + 24), Some(expected[31][1]));
+}
+
+#[test]
 fn windows_cas_fallback_preserves_operand_width() {
     let mut g = Guest::new().unwrap();
     let code = 0x1_0000_0000;
