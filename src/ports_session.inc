@@ -197,7 +197,8 @@ void pollShared() {
         sessionPoll = next;
         if (port.transit == UINT32_MAX) {
             if ((!port.sends && !port.inFlight) ||
-                (deathNotices.contains(name) && session.call(SessionIpc::type, port.shared) == idroid::ipc::TYPE_DEAD_NAME))
+                ((port.backup || deathNotices.contains(name)) &&
+                 session.call(SessionIpc::type, port.shared) == idroid::ipc::TYPE_DEAD_NAME))
                 dead.push_back(name);
             continue;
         }

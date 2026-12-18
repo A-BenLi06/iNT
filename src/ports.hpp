@@ -599,6 +599,12 @@ class Ports {
             auto& port = it->second;
             auto backup = std::exchange(port.backup, 0u);
             if (backup != it->first && canReceive(backup) && notify(backup, 69, it->first)) {
+                // The backup notification carries the receive right back to
+                // this task. Retire the old WSM name before local copyout.
+                if (port.shared) {
+                    session.call(SessionIpc::destroy, std::exchange(port.shared, 0u));
+                    if (trace) std::fprintf(stderr, " ipc=port-destroyed port=%x ", it->first);
+                }
                 port.transit = backup;
                 port.guarded = port.strict = false;
                 port.context = 0;
