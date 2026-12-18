@@ -8,6 +8,7 @@
 #include "files.hpp"
 #include "network.hpp"
 #include "codesign.hpp"
+#include "system_process.hpp"
 #include "kernel/commpage.h"
 #include <bcrypt.h>
 #include <array>
@@ -81,6 +82,7 @@ public:
         throw std::runtime_error("shared file mapping unavailable");
     }
     virtual bool supportsPthreads() const { return false; }
+    virtual bool supportsChildWait() const { return false; }
     virtual void threadPointer(uint64_t) { throw std::runtime_error("guest TLS unavailable"); }
     virtual ~Memory() = default;
 };
@@ -112,12 +114,17 @@ class Process {
     Workqueue work;
     Ulocks locks;
     size_t current = 0;
+    std::unique_ptr<system_process::Table> children;
+    std::filesystem::path processRoot;
+    uint64_t childInstructions = 0;
+    uint32_t childTimeout = 0;
     struct ThreadState {
         uint64_t tsd = 0, qos = 0, stack = 0;
         uint32_t port = 0;
         uint64_t workInterval = 0, identifier = 0;
         uint32_t signalMask = 0;
         bool bsdSemaphore = false, signalWait = false;
+        std::optional<Args> childWait;
     };
     // Workqueue slots retain their stack and TLS between upcalls. Ordinary
     // pthreads use a separate range and bring their own libpthread stack.
@@ -505,18 +512,18 @@ class Process {
         return copyOut(args[2], path.c_str(), path.size() + 1) ? Result{0} : Result{EFAULT_, true};
     }
 
-    Result copyPath(uint64_t addr, std::string& path) {
+    Result copyPath(uint64_t addr, std::string& path, size_t limit = idroid::path::kMax, bool log = true) {
         using namespace idroid::darwin;
         // Stop at each page boundary so a terminator in the final readable
         // byte never requires access to the following page.
         char chunk[256];
-        while (path.size() < idroid::path::kMax) {
-            auto count = std::min<size_t>({sizeof chunk, kPage - addr % kPage, idroid::path::kMax - path.size()});
+        while (path.size() < limit) {
+            auto count = std::min<size_t>({sizeof chunk, kPage - addr % kPage, limit - path.size()});
             if (!copyIn(addr, chunk, count)) return {EFAULT_, true};
             auto end = std::find(chunk, chunk + count, '\0');
             path.append(chunk, end);
             if (end != chunk + count) {
-                if (ports.trace) {
+                if (log && ports.trace) {
                     auto label = path;
                     for (auto& c : label) if (static_cast<unsigned char>(c) < 32 || c == 127) c = '?';
                     std::fprintf(stderr, " path=%s", label.c_str());
@@ -526,6 +533,58 @@ class Process {
             addr += count;
         }
         return {ENAMETOOLONG_, true};
+    }
+
+    Result spawnStrings(uint64_t vector, std::vector<std::string>& strings, size_t& remaining) {
+        using namespace idroid::darwin;
+        if (!vector) return {0};
+        for (size_t i = 0; i <= system_process::maxStrings; ++i) {
+            uint64_t pointer = 0;
+            if (!copyIn(vector + i * sizeof pointer, &pointer, sizeof pointer)) return {EFAULT_, true};
+            if (!pointer) return {0};
+            if (!remaining || i == system_process::maxStrings) break;
+            std::string text;
+            auto read = copyPath(pointer, text, remaining, false);
+            if (read.error) return read.value == ENAMETOOLONG_ ? Result{7, true} : read;
+            remaining -= text.size() + 1;
+            strings.push_back(std::move(text));
+        }
+        return {7, true}; // Darwin E2BIG.
+    }
+
+    Result spawn(const Args& a) {
+        using namespace idroid::darwin;
+        if (!children) return {ENOSYS_, true};
+        if (a[0] && !accessible(a[0], sizeof(uint32_t), 2)) return {EFAULT_, true};
+        if (a[2]) {
+            // XNU spawn_internal.h, nine 64-bit size/pointer pairs.
+            std::array<uint64_t, 18> desc{};
+            if (!copyIn(a[2], desc.data(), sizeof desc)) return {EFAULT_, true};
+            if (std::ranges::any_of(desc, [](uint64_t value) { return value != 0; })) return {ENOTSUP_, true};
+        }
+        if (!files.defaultSpawnFiles() || threads[current].signalMask || ports.kernel.bootstrapPort)
+            return {ENOTSUP_, true};
+        std::string path;
+        if (auto result = copyPath(a[1], path); result.error) return result;
+        std::vector<std::string> args, env;
+        size_t remaining = system_process::maxText - path.size() - 1;
+        if (auto result = spawnStrings(a[3], args, remaining); result.error) return result;
+        if (auto result = spawnStrings(a[4], env, remaining); result.error) return result;
+        system_process::Startup startup{ports.selfPid, groupId, sessionId, 0, 0, 0, childTimeout, childInstructions};
+        auto child = children->create(processRoot, path, startup, args, env, ports.trace);
+        if (child.error) return child;
+        const auto pid = uint32_t(child.value);
+        if (a[0]) memory.write(a[0], &pid, sizeof pid);
+        return {0};
+    }
+
+    std::optional<Result> waitChild(const Args& a) {
+        using namespace idroid::darwin;
+        if (a[2] & ~1ull || a[3]) return Result{ENOTSUP_, true};
+        if (!children) return Result{ECHILD_, true};
+        return children->wait(int32_t(a[0]), groupId, bool(a[2]), [&](uint32_t status) {
+            return !a[1] || copyOut(a[1], &status, sizeof status);
+        });
     }
 
     Result openFile(uint64_t addr, uint32_t flags, bool metadata = false,
@@ -1342,7 +1401,8 @@ public:
     // One Windows app process hosts one guest. PID 1 is reserved for launchd.
     explicit Process(Memory& mem) : ports(GetCurrentProcessId()), memory(mem) {}
     bool waiting() const {
-        return locks.blocking || ports.blocking || network.blocking || threads[current].signalWait;
+        return locks.blocking || ports.blocking || network.blocking ||
+            threads[current].signalWait || threads[current].childWait.has_value();
     }
     static Result semaphoreResult(uint32_t kr) {
         using namespace idroid::darwin;
@@ -1366,6 +1426,8 @@ public:
         if (cancellable) wake = std::min(wake, now + milliseconds(25));
         if (wake <= now) return;
         if (awaitingService()) ports.waitForService(wake);
+        else if (children && std::ranges::any_of(threads, [](const auto& t) { return t.childWait.has_value(); }))
+            children->idleUntil(wake);
         else std::this_thread::sleep_until(wake);
     }
     template<class Notify>
@@ -1381,6 +1443,16 @@ public:
             auto [index, result] = locks.completed.front();
             locks.completed.pop_front();
             notify(index, result);
+        }
+        for (size_t index = 0; index < threads.size(); ++index) {
+            auto& wait = threads[index].childWait;
+            if (!wait) continue;
+            if (auto result = waitChild(*wait)) {
+                wait.reset();
+                notify(index, *result);
+            } else {
+                next = std::min(next, std::chrono::steady_clock::now() + std::chrono::milliseconds(10));
+            }
         }
         return next;
     }
@@ -1506,12 +1578,19 @@ public:
         ports.configurePasteboard(paths.localPasteboard, paths.isolatedPasteboard);
         cache = image.cache;
         loadDynamicRegion(paths);
-        if (paths.init) ports.selfPid = 1;
-        sessionId = groupId = paths.init ? 0 : 1;
-        ports.kernel = {image.allImages, bool(image.auth), ports.selfPid};
         if (paths.init) {
+            ports.selfPid = 1;
+            if (memory.supportsChildWait()) children = std::make_unique<system_process::Table>();
+            processRoot = paths.sysroot;
+            childInstructions = paths.instructionLimit;
+            childTimeout = paths.timeoutMs;
+        }
+        sessionId = paths.init ? 0 : paths.systemParent ? paths.systemSession : 1;
+        groupId = paths.init ? 0 : paths.systemParent ? paths.systemGroup : 1;
+        ports.kernel = {image.allImages, bool(image.auth), ports.selfPid};
+        if (paths.init || paths.systemParent) {
             ports.kernel.uid = ports.kernel.gid = 0;
-            ports.kernel.parentPid = 0;
+            ports.kernel.parentPid = paths.systemParent;
             ports.kernel.bootstrapPort = 0;
         }
         // A system application holds framework resources while allocating
@@ -1692,6 +1771,11 @@ public:
             throw std::runtime_error("guest abort (namespace " + std::to_string(uint32_t(a[0])) +
                 ", code " + std::to_string(a[1]) + ") " + reason);
         }
+        case B_posix_spawn: return spawn(a);
+        case B_wait4: case B_wait4_nocancel:
+            if (auto result = waitChild(a)) return *result;
+            threads[current].childWait = a;
+            return {0};
         case B_exit:
             exited = true;
             status = int(a[0] & 255);

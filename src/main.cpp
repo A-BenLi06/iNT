@@ -6,6 +6,7 @@
 #include "desktop.hpp"
 #include "document.hpp"
 #include "codesign.hpp"
+#include "system_process.hpp"
 #include <algorithm>
 #include <cstdio>
 #include <fstream>
@@ -28,9 +29,9 @@
 namespace iuwp {
 int run(const Image&, Bytes, std::span<const std::string>, const Mounts&);
 
-static int runSystemProcess(Mounts& paths, bool trace) {
-    // Resolve the guest path relative to the same root that dyld will see.
-    paths.executable = paths.sysroot / fs::path(paths.executableName).relative_path();
+static int runSystemProcess(Mounts& paths, bool trace, std::span<const std::string> args) {
+    auto resolved = system_process::executable(paths.sysroot, paths.executableName, paths.executable);
+    if (resolved.error) throw std::runtime_error("invalid system executable " + paths.executableName);
     inbox::Entry program;
     if (!openMountedImage(paths.executable, program))
         throw std::runtime_error("cannot load system executable " + paths.executableName);
@@ -38,7 +39,53 @@ static int runSystemProcess(Mounts& paths, bool trace) {
     auto image = parse(file, LoadMode::dynamic);
     image.trace = trace;
     prepareSystem(image, file, paths);
-    return run(image, file, {&paths.executableName, 1}, paths);
+    return run(image, file, args, paths);
+}
+
+static int runSystemProcess(Mounts& paths, bool trace) {
+    return runSystemProcess(paths, trace, {&paths.executableName, 1});
+}
+
+static int runSystemChild(int argc, wchar_t** argv) {
+    using namespace system_process;
+    if (argc != 6) return 125;
+    try {
+        auto length = std::stoul(argv[3]);
+        if (length <= sizeof(Startup) || length > sizeof(Startup) + maxText) return 125;
+        Handle data(reinterpret_cast<HANDLE>(std::stoull(argv[2])));
+        View view(MapViewOfFile(data.get(), FILE_MAP_READ, 0, 0, length));
+        if (!view) return 125;
+        Startup state;
+        std::memcpy(&state, view.get(), sizeof state);
+        if (state.parent != 1 || state.arguments > maxStrings || state.environment > maxStrings ||
+            state.textBytes != length - sizeof state) return 125;
+        auto input = std::string_view(static_cast<const char*>(view.get()) + sizeof state, state.textBytes);
+        auto next = [&] {
+            auto boundary = input.find(char{});
+            if (boundary == input.npos) throw std::runtime_error("invalid system child startup data");
+            std::string value(input.substr(0, boundary));
+            input.remove_prefix(boundary + 1);
+            return value;
+        };
+        Mounts paths;
+        paths.sysroot = fs::canonical(argv[4]);
+        paths.executableName = next();
+        paths.systemParent = state.parent;
+        paths.systemGroup = state.group;
+        paths.systemSession = state.session;
+        paths.timeoutMs = state.timeout;
+        paths.instructionLimit = state.instructions;
+        std::vector<std::string> arguments;
+        for (uint32_t n = 0; n < state.arguments; ++n) arguments.push_back(next());
+        for (uint32_t n = 0; n < state.environment; ++n) paths.environment.push_back(next());
+        if (!input.empty()) return 125;
+        view.reset();
+        data.reset();
+        return runSystemProcess(paths, std::wstring_view(argv[5]) == L"1", arguments);
+    } catch (const std::exception& error) {
+        std::fprintf(stderr, "system child: %s\n", error.what());
+        return 0x100;
+    }
 }
 
 #ifndef IUWP_NATIVE_BACKEND
@@ -145,6 +192,11 @@ int wmain(int argc, wchar_t** argv) {
 #ifndef IUWP_NATIVE_BACKEND
     if (argc > 1 && std::wstring_view(argv[1]) == L"--trust-worker") return iuwp::runTrust(argc, argv);
 #endif
+    if (argc > 1 && std::wstring_view(argv[1]) == L"--system-child") {
+        _setmode(_fileno(stdout), _O_BINARY);
+        _setmode(_fileno(stderr), _O_BINARY);
+        return iuwp::runSystemChild(argc, argv);
+    }
     if (argc == 3 && std::wstring_view(argv[1]) == L"--activate-window") {
         try { return iuwp::activateDesktop(argv[2]) ? 0 : 1; }
         catch (const std::exception& e) { std::fprintf(stderr, "%s\n", e.what()); return 125; }

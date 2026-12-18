@@ -249,6 +249,17 @@ class SystemRoot(unittest.TestCase):
         self.assertEqual(p.returncode, 0, p.stderr)
         self.assertGreater(struct.unpack("<q", p.stdout)[0], 1)
 
+    def test_boot_spawns_and_waits_for_child(self):
+        image = self.root / "sbin/launchd"
+        image.parent.mkdir()
+        probe = (BUILD / "spawn").read_bytes()
+        image.write_bytes(probe)
+        (image.parent / "spawn-child").write_bytes(probe)
+        (image.parent / "invalid-child").write_bytes(b"invalid executable")
+        p = subprocess.run([HOST, "--boot", "--sysroot", self.root, "--timeout-ms", "10000"],
+                           capture_output=True, timeout=15)
+        self.assertEqual((p.returncode, p.stdout, p.stderr), (0, b"spawn child\n", b""))
+
     def test_boot_requires_system_image(self):
         command = [HOST, "--boot", "--sysroot", self.root]
         p = subprocess.run(command, capture_output=True, timeout=10)

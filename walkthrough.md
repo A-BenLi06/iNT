@@ -1599,8 +1599,20 @@ Windows x64 桌面宿主在安装配套 iuwp_phase3.dll 时，复用 teamCreatin
 
 Windows x64 隔离工作树构建宿主和新客体探针，运行三项 System Mode 启动 ABI 检查、工作队列及信号量定向回归、独立 trustd 并发证书和 Mach 路由检查，均通过。SystemBoot 统一入口记录 passed。当前工作区缺少原版 launchd 本体，本次只检查开发探针。原版 launchd 历史验证仍止于 posix_spawn，完整启动及真实守护程序继续单独验收。
 
+## 2026-12-18 23:10:23 UTC+08:00
+
+Track A 实现系统启动模式下的基础 posix_spawn 和 wait4。参考本地 XNU f6217f8 的 ARM64 参数描述符和 iDroid a64df1c 的客体进程及退出状态语义。仅允许经宿主检查的系统目录内 ARM64 Mach-O。复用原有挂载加载器和 Windows Job Object 的创建时加入语义。应用继承客体父 PID、进程组和会话，Windows 子进程仅继承只读启动映射及诊断输出所需句柄。wait4 可让出调度器，退出后按 Darwin 布局返回状态并释放进程句柄。
+
+Windows x64 Unicorn 重建通过，tests/cache.py SystemRoot 10 项全部通过。受控 ARM64 子进程验证参数和环境、父 PID、只读系统根和退出码 37。父进程验证拒绝越界路径和非 Mach-O、无效或重复退出请求、尚未支持的 spawn 描述符。实际原版 launchd 的启动记录来自基线 3e1d7c4，本轮只执行受控程序。后续需要实现文件和端口动作、通用继承及信号，并验证原版系统守护进程。Dynarmic 和 ARM64 未运行。
+
 ## 2026-12-18 23:12:25 UTC+08:00
 
 将 codex/int-utm 的 c09cb6a ARM64 物理计数器兼容应用到集成主线。CNTPCT_EL0、CNTVCT_EL0 都复用客体 24 MHz 时基，UIKit WebKit 测试核对计数、频率和 XZR。Windows x64 宿主重建和 Firmware.test_webkit_agent 通过。官方 UTM Remote 5.0.9 (132) 下载摘要 1b0911ebb7675312518c6e592a9d8d478688f893b5d500125ed2d5d434f69c0b 对照发布记录，禁网启动已越过原来的 CNTPCT 异常，进入 UIKit 场景和 TipKit SQLite。原版 UIKitCore 在 CARenderServer 请求 40202 遇到远程上下文错误，未出首帧。
 
 补录 Aidoku 0.9-4 的 Windows x64 三轮隔离窗口基线，首帧中位数 14.596 秒，设置点击至客体提交 12.854 秒，松开至合成 11.809 秒。直接唤回 0.101–0.130 秒不含 Shell 查找。三轮拖动后画面变化，拖动期间均无客体提交，未测实际显示 FPS。按这组真实数据更新 0.5 验收表，两个应用核心流程和真机平台仍待验收。
+
+## 2026-12-18 23:15:17 UTC+08:00
+
+将 da04636 的 PID 1 客体创建和 wait4 回收集成到主线公共基线。Windows 宿主内部入口同时处理原版 trustd 工作进程与受控 System Mode 子进程。保留应用侧 WSM 信任服务，将参数和环境通过受限的只读启动映射交给使用同一系统加载器的子进程。SystemBoot 入口补充 spawn 客体文件检测。
+
+Windows 10 x64 重建后，SystemRoot 十项、SystemBoot 入口及 trustd 并发证书回放通过。独立客体 Windows 进程验证 argv/env、父 PID、只读系统、退出状态和等待。真实 iOS 27.3 launchd 的启动属性、文件动作与 bootstrap 权利需要继续验证。未运行文件系统维护任务。
