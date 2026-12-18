@@ -1984,3 +1984,9 @@ fetch 复核完整用户态远端 9062f8b。该分支复用主线共享任务、
 在私有窗口站测试中，失败时立即记录对应的 Win32 API 和错误号，身份或可见性校验失败时单独报告原因。具名和系统分配名称的创建仍使用 CWF_CREATE_ONLY。只有进程窗口站和线程桌面均确认属于本次创建的非交互对象后，测试才执行真实剪贴板往返。
 
 Windows 10 x64 上独立构建并运行 tests/clipboard.cpp。文本转换和内存适配器通过。真实往返在创建阶段跳过，准确原因为 `CreateWindowStationW(system-assigned name) failed (183)`。具名创建先返回访问拒绝，随后 Windows 用登录会话派生的名称发现窗口站已经存在。测试在打开任何剪贴板前即退出，真实 Win32 往返仍待验收。[Microsoft CreateWindowStationW](https://learn.microsoft.com/windows/win32/api/winuser/nf-winuser-createwindowstationw) · [Win32 错误码](https://learn.microsoft.com/windows/win32/debug/system-error-codes--0-499-)
+
+## 2026-12-19 02:05:56 UTC+08:00 · 为原版 dyld 保留独立的常驻缓存额度
+
+BlindRSS 启动后的订阅、SwiftUI 列表和阅读器逐步加载原版固件。0.1.16 同一进程在 16,384 个 16 KiB 缓存页处退出。系统 dyld 启用共享缓存时，按进程将这部分独立上限设为 512 MiB，并沿用现有页保护、冷页计数、永久替换与进程退出回收。客体私有预算、单次映射和直接执行的范围使用原有限制。此改动增加最坏情况下的缓存预留额度，缓存仍按页实际装入。
+
+Windows 10 x64、原版 24C69、官方原版 BlindRSS 0.1.16，在全新容器用 Win32 输入订阅回环源，监听器返回 HTTP 200，客体显示文章正文，达到 16,567 缓存页仍正常关闭。SwiftData 保留已读和打开时间。首次自动回放的 SQLite 诊断连接在重启前未关闭，干扰了 WAL 打开；退出诊断后从同一目录独立禁网重启，原版界面恢复已读状态、显示相同正文并正常关闭。0.1.36 的默认 ImagePlayground 阅读故障另列。通过 7 项定向缓存、映射权限、固件检测和客体故障回归。Windows ARM64 实际运行待验证。证据见 build/blindrss-actions/full-budget-16 与 restore-clean-16。

@@ -271,6 +271,36 @@
         "build/blindrss-actions/reopen/stderr.log"
       ]
     },
+    "blindrss_016": {
+      "bundle_id": "org.serrebidev.BlindRSS",
+      "release": "0.1.16",
+      "build": "16",
+      "ipa_sha256": "c3b8d478ce65a3efb19aa7b90c4c59cb663230b0d21c41dadce77f8ce065f9bd",
+      "source": "https://github.com/serrebidev/BlindRSS-iOS/releases/tag/v0.1.16",
+      "grade": "B",
+      "runtime": "iOS 27.3 24C69",
+      "host": "Windows 10 x64",
+      "cpu": "Unicorn",
+      "graphics": "UIKit local CAContext and CPU snapshot",
+      "services": ["SwiftUI", "SwiftData", "loopback URLSession"],
+      "permissions": ["loopback for the fixture RSS feed", "network off on relaunch", "private app data"],
+      "verified": [
+        "Win32 input adds the RSS URL and the local fixture serves the original app's request",
+        "the application displays the article body and persists read state",
+        "a fresh guest process displays the same article and read state offline"
+      ],
+      "known_issues": [
+        "the first run reached 16,567 cache pages and requires the larger original-dyld cache budget",
+        "podcast audio and Windows ARM64 remain unverified"
+      ],
+      "evidence": [
+        "build/blindrss-actions/full-budget-16/requests.log",
+        "build/blindrss-actions/full-budget-16/windows/stderr.log",
+        "build/blindrss-actions/full-budget-16/06-reader.png",
+        "build/blindrss-actions/restore-clean-16/09-restored-list.png",
+        "build/blindrss-actions/restore-clean-16/10-restored-reader.png"
+      ]
+    },
     "classipod": {
       "bundle_id": "com.adeeteya.classipod",
       "release": "2.1.0",

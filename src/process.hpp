@@ -298,8 +298,8 @@ class Process {
     // Framework pages faulted in from dyld have their own bounded backing
     // store. Loading a framework must not consume the application's heap
     // allowance. Cache mappings are non-releasable for this process.
-    static constexpr size_t maxCachePages = maxMapped / kPage;
-    size_t cachePages = 0;
+    static constexpr size_t dyldCachePages = (512ull << 20) / kPage;
+    size_t cachePages = 0, cachePageLimit = maxMapped / kPage;
     // Charge every page in a resilient file mapping, including cold pages.
     // Replacing a resource with writable memory must still fit the heap.
     size_t mediaPages = 0;
@@ -1163,7 +1163,7 @@ class Process {
             if (current.permanent || (maximum & ~current.maximum) || !(current.prot & 2))
                 return krProtection;
         }
-        if (cold > maxCachePages - cachePages) return krSpace;
+        if (cold > cachePageLimit - cachePages) return krSpace;
         std::array<uint8_t, kPage> zero{};
         for (auto p = address; p < address + size; p += kPage) {
             if (pages.contains(p)) memory.write(p, zero.data(), zero.size());
@@ -1730,7 +1730,9 @@ public:
         std::array<uint8_t, kPage> page;
         Page rights;
         if (!cachePage(base, rights) || (rights.prot & access) != access) return false;
-        if (cachePages >= maxCachePages) throw std::runtime_error("shared cache exceeds resident memory budget");
+        if (cachePages >= cachePageLimit)
+            throw std::runtime_error("shared cache exceeds resident memory budget (" +
+                                     std::to_string(cachePageLimit * kPage / (1u << 20)) + " MiB)");
         if (!cache->readPage(base, page)) return false;
         memory.map(base, kPage, rights.prot, page);
         pages.emplace(base, rights);
@@ -1780,9 +1782,11 @@ public:
             }
         }
         // A system application holds framework resources while allocating
-        // its own arenas. Keep the per-image and per-request limits separate.
+        // its own arenas. Real SwiftUI screens can exceed 256 MiB of mapped
+        // firmware alone. Keep the independent per-image and per-request caps.
         if (image.viaDyld && cache) {
             ports.kernel.memorySize = 1ull << 30;
+            cachePageLimit = dyldCachePages;
             if (!paths.init) ports.enableTrust(paths.systemTrust, paths.trustServer);
             if (!paths.init && !paths.systemPid && !paths.home.empty() && !paths.trustServer)
                 ports.enableKeychain();
