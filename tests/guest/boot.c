@@ -127,6 +127,23 @@ static int boot_files(long executable) {
     return 0;
 }
 
+static int coalition_lifecycle(void) {
+    word resource = 0, jetsam = 0, limit = 1024, n = sizeof limit;
+    if (call(458, 1, (word)&resource, 0x400, 0, 0, 0) || resource <= 1 ||
+        call(458, 1, (word)&jetsam, 0x410, 0, 0, 0) || !jetsam || jetsam == resource) return 72;
+    if (call(532, 1, (word)&resource, (word)&limit, (word)&n, 0, 0) ||
+        call(532, 1, (word)&jetsam, (word)&limit, (word)&n, 0, 0) != -22 ||
+        call(459, 2, (word)&jetsam, (word)"testname", (word)&n, 0, 0)) return 73;
+    limit = 0;
+    if (call(532, 1, (word)&resource, (word)&limit, (word)&n, 0, 0) != -22 ||
+        call(458, 3, (word)&resource, 0, 0, 0, 0) != -16 ||
+        call(458, 2, (word)&resource, 0, 0, 0, 0) ||
+        call(458, 2, (word)&resource, 0, 0, 0, 0) != -37 ||
+        call(458, 3, (word)&resource, 0, 0, 0, 0) ||
+        call(458, 3, (word)&resource, 0, 0, 0, 0) != -3) return 74;
+    return 0;
+}
+
 static int memory_profile(void) {
     const char product[] = "hw.jetsam_properties_product_type", key[] = "hw.mempath";
     const char path[] = "/test/policy";
@@ -178,6 +195,8 @@ int main(int argc, char **argv, char **envp, char **apple) {
     if (call(5, (word)path, 1, 0, 0, 0, 0) != -30) return 11;
     if (init && call(5, (word)"/App", 0, 0, 0, 0, 0) != -2) return 12;
     if (init && (error = memory_profile())) return error;
+    if (init && (error = coalition_lifecycle())) return error;
+    if (init && call(33, (word)path, 1, 0, 0, 0, 0)) return 75;
     if (init && (error = boot_volumes())) return error;
     if (init && (error = boot_files(fd))) return error;
     return output(1, &pid, sizeof pid) == sizeof pid ? 0 : 13;

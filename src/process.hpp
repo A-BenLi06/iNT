@@ -112,6 +112,14 @@ class Process {
     Ulocks locks;
     size_t current = 0;
     std::shared_ptr<system_process::Table> children;
+    struct Coalition {
+        uint32_t flags;
+        bool terminated = false;
+        int64_t logicalWriteLimit = -1;
+        std::array<char, 32> name{}; // THREAD_GROUP_MAXNAME
+    };
+    std::map<uint64_t, Coalition> coalitions;
+    uint64_t nextCoalition = 2; // COALITION_ID_KERNEL is reserved.
     std::filesystem::path processRoot;
     const Mounts* application = nullptr;
     std::shared_ptr<const codesign::BootTrust> processTrust;
@@ -2147,6 +2155,55 @@ public:
             auto fd = openFile(a[0], flags | O_CLOFORK_);
             if (!fd.error) files.setGuard(fd.value, guard, guardFlags);
             return fd;
+        }
+        case B_coalition_info: case B_coalition_ledger: {
+            if (ports.selfPid != 1 || ports.kernel.uid) return {EPERM_, true};
+            if (number == B_coalition_info ? a[0] != 2 : a[0] != 1) return {ENOTSUP_, true};
+            uint64_t id, length;
+            if (!copyIn(a[1], &id, sizeof id) || !copyIn(a[3], &length, sizeof length)) return {EFAULT_, true};
+            auto it = coalitions.find(id);
+            if (it == coalitions.end()) return {ESRCH_, true};
+            if (number == B_coalition_info) {
+                if (!(it->second.flags & 0xf0)) return {EINVAL_, true};
+                decltype(it->second.name) name{};
+                if (!copyIn(a[2], name.data(), std::min<uint64_t>(length, name.size() - 1))) return {EFAULT_, true};
+                it->second.name = name;
+                return {0};
+            }
+            if (it->second.flags & 0xf0) return {EINVAL_, true};
+            int64_t limit = 0;
+            if (!copyIn(a[2], &limit, std::min<uint64_t>(length, sizeof limit))) return {EFAULT_, true};
+            if (!limit || limit < -1 || limit > (1ll << 24)) return {EINVAL_, true};
+            it->second.logicalWriteLimit = limit;
+            if (ports.trace) std::fprintf(stderr, " logical-writes-limit=%lld", (long long)limit);
+            return {0};
+        }
+        case B_coalition: {
+            // XNU mach/coalition.h, sys_coalition.c. Only init owns the
+            // resource and jetsam groups in this boot session.
+            if (ports.selfPid != 1 || ports.kernel.uid) return {EPERM_, true};
+            const auto op = uint32_t(a[0]), flags = uint32_t(a[2]);
+            if (op == 1) {
+                if ((flags & ~0xff3u) || ((flags >> 4) & 15) > 1 || (flags >> 8) > 4)
+                    return {EINVAL_, true};
+                if (coalitions.size() >= 4096) return {ENOMEM_, true};
+                if (!copyOut(a[1], &nextCoalition, sizeof nextCoalition)) return {EFAULT_, true};
+                coalitions.emplace(nextCoalition++, Coalition{flags});
+                return {0};
+            }
+            if ((op != 2 && op != 3) || flags) return {EINVAL_, true};
+            uint64_t id;
+            if (!copyIn(a[1], &id, sizeof id)) return {EFAULT_, true};
+            auto it = coalitions.find(id);
+            if (it == coalitions.end()) return {ESRCH_, true};
+            if (op == 2) {
+                if (it->second.terminated) return {EALREADY_, true};
+                it->second.terminated = true;
+            } else {
+                if (!it->second.terminated) return {EBUSY_, true};
+                coalitions.erase(it);
+            }
+            return {0};
         }
         case B_access: return accessFile(a[0], uint32_t(a[1]));
         case B_chmod: case B_fchmod: return changeMode(a[0], uint32_t(a[1]), number == B_chmod);

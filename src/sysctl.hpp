@@ -97,6 +97,9 @@ public:
         feature(49);
         add("hw.optional.arm.caps", caps);
         if (system) {
+            // iDroid kernel/bsd_sysctl.cpp. The virtual device has no
+            // user-selected Lockdown Mode configuration.
+            add("security.mac.lockdown_mode_state_public", int32_t{0});
             addJetsamProfile(*system);
             add("hw.mempath", "");
         }
@@ -120,6 +123,7 @@ public:
             if (!guest.copyIn(nameToOid ? a[4] : a[0], buffer.data(), length)) return {EFAULT_, true};
             name = {buffer.data(), size_t(length)};
             while (!name.empty() && !name.back()) name.remove_suffix(1);
+            if (guest.ports.trace) std::fprintf(stderr, " sysctl-name=%.*s", int(name.size()), name.data());
         }
         auto reply = [&](std::span<const uint8_t> data, bool numeric) -> Result {
             if (!a[3]) return a[2] ? Result{EFAULT_, true} : Result{0};

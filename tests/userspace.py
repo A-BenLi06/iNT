@@ -1,4 +1,4 @@
-"""Check iOS userspace startup through launchd scheduling SpringBoard."""
+"""Check iOS userspace startup through launchd importing the SpringBoard service."""
 import argparse
 from pathlib import Path
 import re
@@ -66,7 +66,12 @@ def check_startup(trace, identifiers):
         ("guest accounts", r"open_nocancel\[398\].* path=/etc/master\.passwd -> [0-9a-f]+$"),
         ("early boot completion", r"\(boot\) <Notice>: Early boot complete\. Continuing system boot\."),
         ("user domain", r"\(user/\d+\) <Notice>: created"),
-        ("SpringBoard scheduling", r"\(user/\d+/com\.apple\.SpringBoard\) <Notice>: service state: spawning"),
+        ("SpringBoard executable access", r"access\[33\].* 1 path=/System/Library/CoreServices/SpringBoard\.app/SpringBoard -> 0\b"),
+        ("SpringBoard direct launch policy", r"\(user/\d+/com\.apple\.SpringBoard\) <Notice>: service will attempt to elide xpcproxy"),
+        ("resource coalition", r"coalition\[458\] 1 .* -> 0\b"),
+        ("logical write limit", r"coalition_ledger\[532\] 1 .* -> 0\b"),
+        ("jetsam coalition", r"coalition\[458\] 1 .* -> 0\b"),
+        ("coalition name", r"coalition_info\[459\] 2 .* -> 0\b"),
     ]
     lines = iter(trace.splitlines())
     for label, pattern in milestones:

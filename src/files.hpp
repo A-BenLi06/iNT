@@ -2,6 +2,8 @@
 #include "display.hpp"
 #include "trust_service.hpp"
 #include "kernel/darwin.h"
+#include "kernel/macho.h"
+#include "../third_party/x86sim/macho.h"
 #include "kernel/path.h"
 #include "kernel/vm.h"
 #include <algorithm>
@@ -962,6 +964,26 @@ public:
         out.dev = int32_t(guestDevice(uint32_t(id.VolumeSerialNumber), files.at(fd).name));
         std::memcpy(&out.ino, id.FileId.Identifier, sizeof out.ino);
         out.mode = standard.Directory ? 0040555 : 0100444;
+        // Windows extraction loses POSIX execute bits. Identify runnable
+        // thin binaries on the immutable system mount. The launch path
+        // still validates the full image, signature and launch constraints.
+        if (!standard.Directory && readOnlyMount(fd) && (mounts.init ||
+            (mounts.systemPid && !mounts.applicationChild)) && standard.EndOfFile.QuadPart >= 32) {
+            using namespace idroid::macho;
+            auto input = ReOpenFile(h, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, 0);
+            if (input != INVALID_HANDLE_VALUE) {
+                uint8_t bytes[kHeaderSize];
+                DWORD read = 0;
+                if (ReadFile(input, bytes, sizeof bytes, &read, nullptr) && read == sizeof bytes) {
+                    auto header = parse_header(bytes);
+                    if (header.magic == kMagic64 && header.cputype == kCpuTypeArm64 &&
+                        header.filetype == a64::MH_EXECUTE &&
+                        commands_in_file(header.sizeofcmds, uint64_t(standard.EndOfFile.QuadPart)))
+                        out.mode |= 0111;
+                }
+                CloseHandle(input);
+            }
+        }
         if (!readOnlyMount(fd) && !(basic.FileAttributes & FILE_ATTRIBUTE_READONLY)) out.mode |= 0200;
         out.nlink = uint16_t(standard.NumberOfLinks);
         out.size = standard.EndOfFile.QuadPart;
