@@ -1262,3 +1262,9 @@ P3 私有 trustd 邮箱修复。服务端已在时限内提交回复，应用调
 P4 离线检查 iSH 494 的 term.js，只读取消息调用方式，未执行 IPA。复用可信应用显式开关和客体内的 JavaScriptCore 桥。镜像 WKUserContentController 的普通注册、按名移除及全部移除操作，保留原生 WebKit 调用。未导航视图在每次脚本运行前同步名称，window.webkit.messageHandlers[name].postMessage 在发送时执行有界数据复制。每批最多 16 条，执行结束后按顺序回调客体主队列上的原生处理器，即使脚本没有 completion 也会交付。没有导出原生处理器到 JS。
 
 Windows x64、iOS 27.3，独立 .cache/p4 UIKit 桥与宿主，Firmware.test_webkit_agent 通过。验证发送后修改参数不影响结果、消息顺序、循环值拒绝、跨视图隔离、旧处理器引用失效和超出上限时前 16 条仍交付。回调参数是提供 name、body、webView 的客体桥对象，未实现 WKScriptMessage 精确类身份、frameInfo、指定 content world、reply、DOM 或网页加载。未在 ARM64 实机验证。
+
+## 2026-12-18 14:52:39 UTC+08:00
+
+P1 为 NSFileManager 的 containerURLForSecurityApplicationGroupIdentifier: 增加可选兼容桥，参考 ioswine libsystem_kernel/src/containermanager.h 的私有 AppGroups 布局。仅加载 UIKit 桥且显式传入 --guest-env IUWP_PRIVATE_APP_GROUP=group.app.ish.iSH 等有效单个组名时安装。组名以 group. 开头，限 127 个 ASCII 字符，仅允许字母、数字、点、下划线和短横线，拒绝连续点和尾点。只返回显式配置的精确名称，路径始终从配置构造，使用当前安装自己的 /Data/Library/SharedResources/AppGroups，不读取 IPA 声明授权、不增加宿主挂载、不共享其他应用的数据。未实现 containermanagerd、跨应用 App Group、扩展进程或 NSUserDefaults suite。
+
+Windows x64、iOS 27.3，复用 ioswine ControlProbe 清单和现有桥构建脚本，用 .cache/p1 独立宿主和桥运行 tests/groups.py。可信 ARM64 客体在未注册桥的对照组退出 12，注册后五次启动验证首次写入、重开读取、默认不开启、错误配置拒绝、另一安装同组名独立写入，另测未授权名称和路径穿越查询。未运行 iSH，未在 ARM64 实机测试。

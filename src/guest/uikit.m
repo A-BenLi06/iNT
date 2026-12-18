@@ -13,6 +13,7 @@ extern IuwpList (*iuwp_list_hint)(void *, double, unsigned, void **);
 extern int iuwp_compose_windows(_Bool *animating, _Bool preview);
 extern double CACurrentMediaTime(void);
 extern void iuwp_install_scroll_clock(void);
+extern void iuwp_install_groups(void);
 extern void iuwp_install_webkit(_Bool trace);
 extern void *iuwp_key_window(void);
 extern int iuwp_deliver_pointer(void *, const IuwpPointer *);
@@ -367,6 +368,7 @@ static void observeApplication(void) {
         iuwp_install_scroll_clock();
         iuwp_install_photos(trace);
         iuwp_install_webkit(trace);
+        iuwp_install_groups();
         NSNotificationCenter *center = [objc_getClass("NSNotificationCenter") defaultCenter];
         [center addObserver:[IUWPDisplayObserver class] selector:@selector(activated:)
                        name:UIApplicationDidBecomeActiveNotification object:0];
