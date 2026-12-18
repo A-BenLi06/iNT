@@ -24,7 +24,7 @@ pwsh -NoProfile -File tools/wsm/phase3/build.ps1 -RuntimeOnly -OutputDirectory b
 
 ### System Mode 启动端口权
 
-`phase3_boot_root` 创建独立于应用和命名服务目录的 WSM 内核。可信 Windows 宿主可调用 `phase3_boot_copy_send` 把已持有的普通发送权复制到新任务，随 Windows 进程启动传递专用管道和新任务自己的端口名。`phase3_boot_attach` 校验该任务确实持有发送权。没有复制接收权，也没有接受任意任务编号作为目标。Windows 启动器通过显式句柄列表传递管道，在客体 dyld 启动前安装 `TASK_BOOTSTRAP_PORT`。x64 的 `tests/cache.py SystemRoot` 以两个独立 Windows 子进程通过标准 Mach 陷入验证查询、请求、一次性回复和退出。需同时更新宿主和 DLL。此通道目前报告 WSM 任务身份，真实固件服务所需的 Darwin 审计凭据映射尚待验证。
+`phase3_boot_root_v2` 创建独立于应用和命名服务目录的 WSM 内核。可信 Windows 宿主可调用 `phase3_boot_copy_send_v2` 把已持有的普通发送权复制到新任务，随 Windows 进程启动传递专用管道和新任务自己的端口名。`phase3_boot_attach` 校验该任务确实持有发送权。没有复制接收权，也没有接受任意任务编号作为目标。Windows 启动器通过显式句柄列表传递管道，在客体 dyld 启动前安装 `TASK_BOOTSTRAP_PORT`。x64 的 `tests/cache.py SystemRoot` 以两个独立 Windows 子进程通过标准 Mach 陷入验证查询、请求、一次性回复和退出。需同时更新宿主和 DLL。私有启动通道由宿主在创建任务时绑定 Darwin PID 与现有客体 UID/GID，并在发送时保存审计身份。接收者可通过标准 Mach 审计尾部读取它。WSM 传输任务号仍用于连接与端口权利，应用 TCP 协议不携带此启动身份。客体审计登录会话和 exec 后的 PID 版本暂未实现。
 
 完整验证需要先完成[实验宿主构建](../README.md)。
 

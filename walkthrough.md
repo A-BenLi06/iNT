@@ -2144,3 +2144,9 @@ Windows x64 passed 39 runtime, 42 IPA and 48 cache tests plus the expanded port 
 Keep the registered bootstrap slot distinct from the task special port. Use WSM to copy only a send right from a guarded receive port and keep its attached task alive across image replacement. Support the Nano allocator apple string. Accept combined process subscriptions and deliver observed exits with the requested status. Standalone fork and exec notifications remain pending.
 
 Windows x64 passed 39 runtime, 42 IPA and 49 cache tests including guarded registered-slot round trips. Original 24C69 mount phase two retains the WSM task across exec. Launchd now reaps terminated proxies and starts more workers. The real startup check passed through the direct SpringBoard request. The guest still reaches its budget with exit 125. The proxy now receives a reply but rejects its WSM task number as the Darwin audit PID. SpringBoard needs its credential and resource attributes.
+
+## 2026-12-19 07:42:25 UTC+08:00
+
+- 系统启动专用 WSM 内核在创建任务时绑定宿主分配的 Darwin PID 及现有客体 UID/GID。消息入队即保存该身份，在私有管道和宿主接收队列中一直保留到客体的 Mach 审计尾部。WSM 任务号仍用于路由、端口权和普通应用会话，TCP 消息格式保持原样。私有引导使用新版 DLL 入口，客体消息体和普通连接都不能登记启动身份。
+- Windows x64 宿主及 WSM bridge 构建成功。7 项 WSM 定向测试通过，含发送者退出后接收排队消息、普通任务不带启动身份。现有 bootipc 的 task bootstrap 和 guarded registered slot 两项通过。原宿主同一 registered-slot 探针以状态 19 退出，传输编号 101；新宿主验证 101→Darwin PID 2、102→PID 3、两次回复均为 100→PID 1，消息体的 PID 不能改变审计值。
+- 本轮未复跑原版固件和 ARM64。审计登录会话与 exec 后的 PID 版本仍沿用兼容层的简化值，角色权限继续由现有端口权和进程策略决定。

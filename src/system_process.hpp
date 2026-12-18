@@ -348,7 +348,7 @@ public:
         state.environment = uint32_t(env.size());
         state.textBytes = uint32_t(strings.size());
         if (!Files::validBootFiles(descriptors)) return {EINVAL_, true};
-        auto endpoint = wantsBootstrap ? grantBootstrap() : BootstrapEndpoint{};
+        auto endpoint = wantsBootstrap ? grantBootstrap(state.pid) : BootstrapEndpoint{};
         const bool needsBootstrap = wantsBootstrap && !endpoint.name;
         if (needsBootstrap && !suspended) return {ENOTSUP_, true};
         auto executableHandle = duplicate(program.handle);

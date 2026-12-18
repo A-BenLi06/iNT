@@ -35,6 +35,7 @@ class Ports {
         Sender sender = Sender::normal;
         // Session metadata and leases live until copyout or queue disposal.
         uint32_t senderTask = 0;
+        BootAudit bootAudit{};
         std::vector<std::shared_ptr<void>> sections{};
         size_t sectionBytes = 0;
         bool localDescriptor = false;
@@ -1345,8 +1346,17 @@ class Ports {
                 uid = gid = pid ? 501u : 0u;
             }
             auto context = it->second.context;
+            auto auditUid = uid;
+            if (envelope.bootAudit.pid) {
+                pid = envelope.bootAudit.pid;
+                uid = envelope.bootAudit.uid;
+                gid = envelope.bootAudit.gid;
+                // No guest audit login/session is established during system boot.
+                auditUid = UINT32_MAX;
+                asid = 0;
+            }
             uint32_t trailer[] = {0, trailerBytes, it->second.sequence, uid, pid ? gid : 1u,
-                                  uid, uid, gid, uid, gid, pid, asid, pid ? 1u : 0u,
+                                  auditUid, uid, gid, uid, gid, pid, asid, pid ? 1u : 0u,
                                   uint32_t(context), uint32_t(context >> 32), 0, 0};
             // Install transferred rights only when the message leaves the queue.
             bodyError = copyout(guest, envelope, false);
@@ -1655,14 +1665,14 @@ public:
             checkSenders(port);
         }
     }
-    BootstrapEndpoint copyChildBootstrap(bool registered) {
+    BootstrapEndpoint copyChildBootstrap(bool registered, uint32_t childPid) {
         auto it = ports.find(registered ? kernel.registered[0] : kernel.bootstrapPort);
         if (it == ports.end() || !it->second.inFlight || !canReceive(it->first)) return {};
         auto& port = it->second;
         // Only the send right crosses the worker boundary. The receive
         // right, including its guard and context, stays in the parent.
         if (port.published || port.connectionFor || timers.contains(it->first) ||
-            !session.bootRoot()) return {};
+            !session.bootRoot({selfPid, kernel.uid, kernel.gid})) return {};
         bool fresh = !port.shared;
         auto raw = fresh ? session.call(SessionIpc::allocate) : port.shared;
         if (!raw) return {};
@@ -1672,7 +1682,9 @@ public:
             if (fresh) session.call(SessionIpc::destroy, raw);
             return {};
         }
-        auto child = session.copyBootstrap(raw);
+        // The child inherits its validated guest credentials. Its PID was
+        // allocated by the host child table before granting the capability.
+        auto child = session.copyBootstrap(raw, {childPid, kernel.uid, kernel.gid});
         if (!child.name) {
             if (fresh) session.call(SessionIpc::destroy, raw);
             else if (makeShadow) session.call(SessionIpc::release, raw);

@@ -836,7 +836,9 @@ class Process {
             if (state.registeredBootstrap && ports.kernel.bootstrapPort) return {ENOTSUP_, true};
         }
         auto child = children->create(processRoot, systemData, path, state, args, env, descriptors,
-                                      [&] { return ports.copyChildBootstrap(state.registeredBootstrap); },
+                                      [&](uint32_t childPid) {
+                                          return ports.copyChildBootstrap(state.registeredBootstrap, childPid);
+                                      },
                                       processTrust, application,
                                       suspended, !application && (state.registeredBootstrap || ports.kernel.bootstrapPort),
                                       policy, ports.trace, registered);

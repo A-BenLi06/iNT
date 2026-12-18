@@ -29,6 +29,11 @@ struct SharedEntry {
     }
 };
 
+struct BootAudit {
+    uint32_t pid = 0, uid = 0, gid = 0;
+};
+static_assert(sizeof(BootAudit) == 3 * sizeof(uint32_t));
+
 struct BootstrapEndpoint {
     IpcHandle input, output;
     uint32_t name = 0;
@@ -54,7 +59,8 @@ class SessionIpc {
                name.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-_") ==
                    std::string_view::npos;
     }
-    uint32_t (*bootCopy)(void*, uint32_t, HANDLE, HANDLE) = nullptr;
+    uint32_t (*bootCopy)(void*, uint32_t, HANDLE, HANDLE, uint32_t, uint32_t, uint32_t) = nullptr;
+    void (*bootAudit)(const void*, BootAudit*) = nullptr;
 
     static HMODULE loadBridge() {
         return LoadLibraryExW(L"iuwp_phase3.dll", nullptr,
@@ -124,22 +130,24 @@ public:
         if (open && bind(dll)) task = open();
         return task != nullptr;
     }
-    bool bootRoot() {
+    bool bootRoot(BootAudit identity) {
         if (task) return bootCopy && !lost();
         auto dll = bootBridge();
         if (module || hasServices() || !dll) return false;
-        auto root = std::bit_cast<void*(*)()>(GetProcAddress(dll, "phase3_boot_root"));
-        bootCopy = std::bit_cast<decltype(bootCopy)>(GetProcAddress(dll, "phase3_boot_copy_send"));
-        if (!root || !bootCopy || !bind(dll)) return false;
+        auto root = std::bit_cast<void*(*)(uint32_t, uint32_t, uint32_t)>(GetProcAddress(dll, "phase3_boot_root_v2"));
+        bootCopy = std::bit_cast<decltype(bootCopy)>(GetProcAddress(dll, "phase3_boot_copy_send_v2"));
+        bootAudit = std::bit_cast<decltype(bootAudit)>(GetProcAddress(dll, "phase3_boot_received_audit"));
+        if (!root || !bootCopy || !bootAudit || !bind(dll)) return false;
         module = std::shared_ptr<void>(dll, [](void*) {});
-        task = root();
+        task = root(identity.pid, identity.uid, identity.gid);
         return task != nullptr;
     }
     bool bootChild(BootstrapEndpoint& endpoint) {
         auto dll = bootBridge();
         if (task || module || hasServices() || !dll) return false;
         auto attach = std::bit_cast<void*(*)(HANDLE, HANDLE, uint32_t)>(GetProcAddress(dll, "phase3_boot_attach"));
-        if (!attach || !bind(dll)) return false;
+        bootAudit = std::bit_cast<decltype(bootAudit)>(GetProcAddress(dll, "phase3_boot_received_audit"));
+        if (!attach || !bootAudit || !bind(dll)) return false;
         module = std::shared_ptr<void>(dll, [](void*) {});
         if (!endpoint.attached) {
             auto child = attach(endpoint.input.release(), endpoint.output.release(), endpoint.name);
@@ -150,16 +158,23 @@ public:
         task = attached.get();
         return task != nullptr;
     }
-    BootstrapEndpoint copyBootstrap(uint32_t name) {
+    BootstrapEndpoint copyBootstrap(uint32_t name, BootAudit identity) {
         if (!bootCopy || !task) return {};
         HANDLE input, output;
         if (!CreatePipe(&input, &output, nullptr, 0)) return {};
         IpcHandle parentInput(input), childOutput(output);
         if (!CreatePipe(&input, &output, nullptr, 0)) return {};
         IpcHandle childInput(input), parentOutput(output);
-        auto childName = bootCopy(task, name, parentInput.release(), parentOutput.release());
+        auto childName = bootCopy(task, name, parentInput.release(), parentOutput.release(),
+                                  identity.pid, identity.uid, identity.gid);
         if (!childName) return {};
         return {std::move(childInput), std::move(childOutput), childName};
+    }
+    bool bootSession() const { return bootAudit != nullptr; }
+    BootAudit lastBootAudit() const {
+        BootAudit audit;
+        bootAudit(task, &audit);
+        return audit;
     }
     enum Action : uint32_t { allocate = 1, publish, lookup, destroy, insert, release, type, limit, pid, senders, sender, checkIn, disconnected, generation };
     bool lost() { return task && call(disconnected) == 1; }
