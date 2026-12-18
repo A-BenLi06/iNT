@@ -5,6 +5,7 @@
 #include "link.hpp"
 #include "boot_signing.hpp"
 #include "session_ipc.hpp"
+#include <atomic>
 #include <chrono>
 #include <type_traits>
 
@@ -23,7 +24,7 @@ struct Startup {
     uint32_t arguments, environment, textBytes, timeout, descriptorCount, signalMask;
     uint32_t bootstrapName = 0, trustBytes = 0;
     uint32_t applicationChild = 0, networkMode = 0;
-    uint64_t pidMapping = 0;
+    uint64_t pidMapping = 0, identityMapping = 0;
     uint64_t entryMapping = 0;
     uint32_t entryLength = 0, entryProtection = 0;
     uint64_t instructions, bootstrapInput = 0, bootstrapOutput = 0, executable = 0, trustMapping = 0;
@@ -68,6 +69,70 @@ inline Handle duplicate(HANDLE original) {
     return Handle(copy);
 }
 
+struct QueryIdentity {
+    uint32_t flags = 0, identifierBytes = 0;
+    std::string identifier;
+};
+
+// Private host metadata for csops. The parent maps this section read-only.
+// The worker builds the next slot before publishing its generation. If the
+// worker exits mid-update, the last committed slot remains readable.
+struct IdentityUpdates {
+    static constexpr size_t maxIdentifier = 32 * 1024;
+
+    struct Slot {
+        uint32_t flags, length;
+        std::array<char, maxIdentifier> identifier;
+    };
+    uint64_t generation;
+    std::array<Slot, 2> slots;
+
+    static_assert(std::atomic_ref<uint64_t>::is_always_lock_free &&
+                  std::atomic_ref<uint32_t>::is_always_lock_free &&
+                  std::atomic_ref<char>::is_always_lock_free);
+
+    void publish(const Mounts::Signing& signing) {
+        auto commit = std::atomic_ref(generation);
+        const auto next = commit.load() + 1;
+        auto& slot = slots[next % slots.size()];
+        const auto size = signing.identifier.size();
+        std::atomic_ref(slot.flags).store(signing.flags);
+        std::atomic_ref(slot.length).store(uint32_t(size));
+        if (size <= slot.identifier.size())
+            for (size_t i = 0; i < size; ++i)
+                std::atomic_ref(slot.identifier[i]).store(signing.identifier[i]);
+        commit.store(next);
+    }
+
+    template<class T>
+    static T load(const T& value) {
+        // The bundled libc++ cannot load through atomic_ref<const T>.
+        // This is a lock-free load from the parent's read-only view.
+        return std::atomic_ref(const_cast<T&>(value)).load();
+    }
+
+    Result read(QueryIdentity& output, bool wantIdentifier) const {
+        for (unsigned attempt = 0; attempt < 4; ++attempt) {
+            const auto current = load(generation);
+            if (!current) return {0}; // The parent still has the original signing identity.
+            const auto& slot = slots[current % slots.size()];
+            const auto flags = load(slot.flags);
+            const auto size = load(slot.length);
+            std::string identifier;
+            if (wantIdentifier && size <= slot.identifier.size()) {
+                identifier.resize(size);
+                for (size_t i = 0; i < size; ++i)
+                    identifier[i] = load(slot.identifier[i]);
+            }
+            if (load(generation) == current) {
+                output = {flags, size, std::move(identifier)};
+                return {1};
+            }
+        }
+        return {idroid::darwin::EAGAIN_, true};
+    }
+};
+
 // The private child status distinguishes a normal guest exit, a known
 // guest signal, and a Windows or wrapper failure.
 inline constexpr DWORD guestExitTag = 0x200, guestSignalTag = 0x300, guestCrashTag = 0x400;
@@ -107,6 +172,7 @@ struct Child {
     bool needsBootstrap;
     uint32_t crashBehavior;
     Mounts::Signing signing;
+    View identityView;
     std::optional<DWORD> exitCode() const noexcept {
         DWORD code;
         if (WaitForSingleObject(process.get(), 0) != WAIT_OBJECT_0 || !GetExitCodeProcess(process.get(), &code))
@@ -176,9 +242,18 @@ public:
 
     bool full() const { return children.size() == processLimit - 1; }
     bool has(uint32_t pid) { return child(pid) != nullptr; }
-    const Mounts::Signing* signing(uint32_t pid) {
+    Result signing(uint32_t pid, QueryIdentity& output, bool wantIdentifier) {
         auto record = child(pid);
-        return record ? &record->signing : nullptr;
+        if (!record) return {idroid::darwin::ESRCH_, true};
+        if (record->identityView) {
+            auto updates = static_cast<const IdentityUpdates*>(record->identityView.get());
+            auto result = updates->read(output, wantIdentifier);
+            if (result.error || result.value) return result;
+        }
+        auto& original = record->signing;
+        output = {original.flags, uint32_t(original.identifier.size()),
+                  wantIdentifier ? original.identifier : std::string{}};
+        return {0};
     }
     std::optional<int> status(uint32_t pid) {
         auto record = child(pid);
@@ -353,6 +428,20 @@ public:
         auto counter = application ? Handle{} : duplicate(pidMapping.get());
         if (!application && !counter) return {EAGAIN_, true};
         state.pidMapping = uintptr_t(counter.get());
+        View identityView;
+        Handle identityWriter;
+        if (!application) {
+            Handle identity(CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0,
+                                               sizeof(IdentityUpdates), nullptr));
+            if (!identity) return {ENOMEM_, true};
+            identityView.reset(MapViewOfFile(identity.get(), FILE_MAP_READ, 0, 0, sizeof(IdentityUpdates)));
+            if (!identityView) return {ENOMEM_, true};
+            HANDLE writer = nullptr;
+            if (!DuplicateHandle(GetCurrentProcess(), identity.get(), GetCurrentProcess(), &writer,
+                                 FILE_MAP_WRITE, TRUE, 0)) return {EAGAIN_, true};
+            identityWriter.reset(writer);
+            state.identityMapping = uintptr_t(writer);
+        }
         auto trustHandle = trust ? duplicate(trust->handle()) : Handle{};
         if (!executableHandle || (trust && !trustHandle)) return {EAGAIN_, true};
         state.executable = uintptr_t(executableHandle.get());
@@ -381,6 +470,7 @@ public:
         auto out = duplicate(GetStdHandle(STD_OUTPUT_HANDLE)), err = duplicate(GetStdHandle(STD_ERROR_HANDLE));
         std::vector<HANDLE> inherited{shared.get(), executableHandle.get()};
         if (counter) inherited.push_back(counter.get());
+        if (identityWriter) inherited.push_back(identityWriter.get());
         if (section) inherited.push_back(section.get());
         if (trustHandle) inherited.push_back(trustHandle.get());
         if (out) inherited.push_back(out.get());
@@ -434,7 +524,7 @@ public:
         Handle thread(process.hThread);
         children.push_back({state.pid, state.group, state.session, Handle(process.hProcess),
                             suspended ? std::move(thread) : Handle{}, needsBootstrap, policy.crashBehavior,
-                            std::move(signing)});
+                            std::move(signing), std::move(identityView)});
         if (trace) {
             std::fprintf(stderr, " pid=%u host-pid=%lu suspended=%d%s", state.pid, process.dwProcessId,
                          suspended, needsBootstrap ? " bootstrap-pending" : "");

@@ -2098,22 +2098,29 @@ public:
         case B_csops: {
             if (!processSigning) return {ENOSYS_, true};
             auto pid = uint32_t(a[0]);
-            const auto* signing = pid && pid != ports.selfPid ?
-                (children ? children->signing(pid) : nullptr) : &*processSigning;
-            if (!signing) return {ESRCH_, true};
+            system_process::QueryIdentity signing;
+            if (pid && pid != ports.selfPid) {
+                if (!children) return {ESRCH_, true};
+                auto result = children->signing(pid, signing, a[1] == 11);
+                if (result.error) return result;
+            } else {
+                signing.flags = processSigning->flags;
+                signing.identifierBytes = uint32_t(processSigning->identifier.size());
+                if (a[1] == 11) signing.identifier = processSigning->identifier;
+            }
             if (!a[1]) { // CS_OPS_STATUS
-                if (a[3] < sizeof signing->flags) return {EINVAL_, true};
-                if (ports.trace) std::fprintf(stderr, " flags=%x", signing->flags);
-                return copyOut(a[2], &signing->flags, sizeof signing->flags) ? Result{0} : Result{EFAULT_, true};
+                if (a[3] < sizeof signing.flags) return {EINVAL_, true};
+                if (ports.trace) std::fprintf(stderr, " flags=%x", signing.flags);
+                return copyOut(a[2], &signing.flags, sizeof signing.flags) ? Result{0} : Result{EFAULT_, true};
             }
             if (a[1] != 11) return {ENOTSUP_, true}; // CS_OPS_IDENTITY
-            if (signing->identifier.empty()) return {ENOENT_, true};
-            const auto length = uint32_t(signing->identifier.size()) + 9;
+            if (!signing.identifierBytes) return {ENOENT_, true};
+            const auto length = signing.identifierBytes + 9;
             const uint32_t header[] = {0, _byteswap_ulong(length)};
             if (a[3] < sizeof header) return {ERANGE_, true};
             if (!copyOut(a[2], header, sizeof header)) return {EFAULT_, true};
-            if (a[3] < length) return {ERANGE_, true};
-            return copyOut(a[2] + sizeof header, signing->identifier.c_str(), signing->identifier.size() + 1)
+            if (a[3] < length || signing.identifier.size() != signing.identifierBytes) return {ERANGE_, true};
+            return copyOut(a[2] + sizeof header, signing.identifier.c_str(), signing.identifier.size() + 1)
                 ? Result{0} : Result{EFAULT_, true};
         }
         case B_execve: return execve(a);
