@@ -102,8 +102,9 @@ def json_server(*, session=False, ipv6=False, named=False):
 
 
 @contextmanager
-def dnssd_provider(regtype="_int_probe._tcp", *, withdraw=True, publish=True, require_txt=False):
-    """Authoritative PTR data for a disposable TCP listener on loopback."""
+def dnssd_provider(regtype="_int_probe._tcp", *, withdraw=True, publish=True, require_txt=False,
+                   target_name="localhost", publish_srv=True, srv_port=None):
+    """Authoritative DNS-SD data for a disposable TCP listener on loopback."""
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as dns, socket.create_server(("127.0.0.1", 0)) as endpoint:
         dns.bind(("127.0.0.1", 0))
         dns.settimeout(.1)
@@ -117,12 +118,11 @@ def dnssd_provider(regtype="_int_probe._tcp", *, withdraw=True, publish=True, re
         queried_txt = False
         target = bytes([len(label)]) + label + b"\xc0\x0c"
         ptr = b"\xc0\x0c" + struct.pack("!HHIH", 12, 1, 5, len(target)) + target
-        # SRV target and empty TXT are valid DNS-SD additional data. The
-        # guest browse test relies only on PTR and never connects here.
         full_name = bytes([len(label)]) + label + owner
-        host = b"\x09localhost\x05local\0"
-        srv_data = struct.pack("!HHH", 0, 0, endpoint.getsockname()[1]) + host
+        host = b"".join(bytes([len(part)]) + part.encode("ascii") for part in target_name.split(".")) + b"\0"
+        srv_data = struct.pack("!HHH", 0, 0, srv_port or endpoint.getsockname()[1]) + host
         srv = full_name + struct.pack("!HHIH", 33, 1, 5, len(srv_data)) + srv_data
+        srv_question = full_name + struct.pack("!HH", 33, 1)
         txt_question = full_name + struct.pack("!HH", 16, 1)
         txt = full_name + struct.pack("!HHIH", 16, 1, 5, len(txt_data)) + txt_data
         addr = host + struct.pack("!HHIH", 1, 1, 5, 4) + b"\x7f\0\0\x01"
@@ -142,8 +142,8 @@ def dnssd_provider(regtype="_int_probe._tcp", *, withdraw=True, publish=True, re
                         requests[key] = requests.get(key, 0) + 1
                         present = publish and (not withdraw or
                                                (not queried_txt if require_txt else requests[key] == 1))
-                        records = ptr + srv + txt + addr if present else b""
-                        counts = (int(present), 0, 3 if present else 0)
+                        records = ptr + (srv if publish_srv else b"") + txt + addr if present else b""
+                        counts = (int(present), 0, 2 + int(publish_srv) if present else 0)
                         if require_txt and not present:
                             queried_txt = False  # Allow a new browse after the withdrawal.
                     elif data[12:] == txt_question:
@@ -152,6 +152,11 @@ def dnssd_provider(regtype="_int_probe._tcp", *, withdraw=True, publish=True, re
                         records = txt
                         counts = (1, 0, 0)
                         queried_txt = True
+                    elif data[12:] == srv_question:
+                        key = (peer, 33)
+                        requests[key] = requests.get(key, 0) + 1
+                        records = srv if publish_srv else b""
+                        counts = (int(publish_srv), 0, 0)
                     else:
                         raise AssertionError(f"unexpected DNS question {data[12:]!r}")
                     dns.sendto(data[:2] + struct.pack("!HHHHH", 0x8400, 1, *counts)
@@ -257,6 +262,35 @@ class Network(unittest.TestCase):
             ptr = [count for (_, qtype), count in requests.items() if qtype == 12]
             self.assertEqual(len(ptr), 2)
             self.assertTrue(all(count >= 2 for count in ptr))
+
+    def test_local_dns_resolve(self):
+        key = "INT_DNSSD_LOOPBACK_PORT"
+        env = os.environ.copy()
+        env.pop(key, None)
+        self.assertEqual(self.guest("dnssd", "--resolve", "disabled", env=env).stdout, b"dnssd ok\n")
+        with socket.create_server(("127.0.0.1", 0)) as endpoint:
+            port = str(endpoint.getsockname()[1])
+            with dnssd_provider(withdraw=False, srv_port=int(port)) as (provider, requests):
+                env[key] = provider
+                self.assertEqual(self.guest("dnssd", "--resolve", "disabled", mode="client", env=env).stdout,
+                                 b"dnssd ok\n")
+                self.assertFalse(requests)
+                p = self.guest("dnssd", "--resolve", port, env=env)
+                self.assertEqual(p.stdout, b"dnssd ok\n")
+                self.assertIn(f"dns=resolve done status=0 port={port}".encode(), p.stderr)
+                self.assertNotIn(b"dns=windows", p.stderr)
+                self.assertEqual(sorted(kind for _, kind in requests), [12, 16, 33])
+        for options, expected, kinds in (
+            (dict(publish=False), "missing", [12]),
+            (dict(publish_srv=False), "missing", [12, 16, 33]),
+            (dict(target_name="outside.example"), "outside", [12, 16, 33]),
+        ):
+            with self.subTest(options=options), dnssd_provider(withdraw=False, **options) as (provider, requests):
+                env[key] = provider
+                p = self.guest("dnssd", "--resolve", expected, env=env)
+                self.assertEqual(p.stdout, b"dnssd ok\n")
+                self.assertNotIn(b"dns=windows", p.stderr)
+                self.assertEqual(sorted(kind for _, kind in requests), kinds)
 
     def machine_name(self):
         # No public DNS dependency. Compare the local computer's A records

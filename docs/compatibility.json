@@ -57,7 +57,7 @@
         "DNS-SD",
         "original trustd for Basic X.509 during PKCS#12 import",
         "process-local software identity storage",
-        "DNSServiceResolve required for the discovered server"
+        "DNSServiceResolve for an explicitly configured loopback provider"
       ],
       "permissions": [
         "network off for first frame and parallel test",
@@ -69,10 +69,11 @@
         "actual loopback discovery and populated connection editor",
         "parallel window and forced exit",
         "official client generates an RSA-4096 key and imports its PKCS#12 identity with Security and original trustd",
-        "official client registers both the certificate and private key and initiates Bonjour resolution"
+        "official client registers both the certificate and private key",
+        "official client receives Bonjour resolution with the live loopback listener's SRV port and original TXT"
       ],
       "known_issues": [
-        "DNSServiceResolve operation 7 is unsupported",
+        "connection attempt times out after Bonjour resolution, before the loopback listener observes TCP or TLS",
         "identity storage lasts only for the guest process and copied identities require a query without a policy filter",
         "no verified remote connection or configuration persistence"
       ],
@@ -92,7 +93,9 @@
         ".cache/roadmap-app002/utm-native-import.log",
         ".cache/roadmap-app002/utm-native-import.png",
         ".cache/roadmap-app002/utm-native-identity.log",
-        ".cache/roadmap-app002/utm-native-identity.png"
+        ".cache/roadmap-app002/utm-native-identity.png",
+        ".cache/roadmap-app002/utm-native-resolve.log",
+        ".cache/roadmap-app002/utm-native-resolve.png"
       ]
     },
     "yattee": {

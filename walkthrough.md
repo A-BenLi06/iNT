@@ -1838,3 +1838,11 @@ Windows x64 Unicorn 下复用原版 KeychainProbe 验证。仅加入证书时身
 Windows x64 重建、13 项 SystemRoot 回归和签名专用夹具通过。受控签名父进程的子进程返回 0 时继续运行，ARM64 BRK 导致的宿主异常结束不会触发非零退出策略。其他崩溃位、截止时间和显式 false 权限均在建进程前拒绝。返回 37 时分别验证休眠等待中的父进程和正在执行循环的父进程都会退出。在休眠场景中，Windows Job 同时回收了仍挂起的兄弟进程，两个 Windows PID 均已退出。日志在隔离工作树 build/critical-exit-*.log。
 
 原版 24C69 launchd 在 fsck 和 mount 缺席的只读根中再次通过签名父约束并进入系统域。首个请求仍因 launch-type=1 返回 ENOTSUP，未创建宿主子进程。crash=3 还需建模崩溃信号与退出原因。XNU 的 DAEMON_INTERACTIVE 包含 Mach 静态优先级捐赠，目前仍拒绝该类型。未执行维护程序或验收真实系统服务，Windows ARM64 真机尚待验证。[XNU 守护进程策略](https://github.com/apple-oss-distributions/xnu/blob/ac9718fb/osfmk/kern/task_policy.c#L1947)
+
+## 2026-12-19 01:03:42 +08:00 · 回环 Bonjour SRV/TXT 解析
+
+沿用 ioswine 派生的共享 DNS-SD 连接、Windows DNS 编解码和显式回环提供者。DNSServiceResolve 独立连接先向同一已授权提供者确认 PTR，再并行请求 SRV 和 TXT。仅接受 localhost 及其保留子域的 SRV 目标，回送实际端口和原始 TXT，缺少 SRV 返回 NoSuchRecord。支持请求完成前取消，目前每次请求在首次完整结果后释放查询。未扩大 DNS 或连接授权。Apple mDNSResponder d4658af3 参考：https://github.com/apple-oss-distributions/mDNSResponder/blob/d4658af3/mDNSShared/dnssd_clientstub.c
+
+Windows x64 Unicorn 下本地 DNS、browse、TXT 与新增 Resolve 回归通过。覆盖了正确端口和二进制 TXT、取消、缺少 PTR、缺少 SRV、非回环目标、未设置提供者及 client 模式隔离。
+
+官方 UTM Remote 5.0.9-2 在禁用外部网络的独立回环夹具收到原版 op 67 Resolve 回复，对应本地 TLS 监听端口 61531。PTR、SRV、TXT 的 UDP 请求和客服端读回均见跟踪。此后应用提示连接超时，本地监听端未收到 TCP 或 TLS 流量，采集脚本最终达到执行预算。主工作区证据为 .cache/roadmap-app002/utm-native-resolve.log 和 utm-native-resolve.png。远程连接未验收。
