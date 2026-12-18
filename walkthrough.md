@@ -1792,3 +1792,7 @@ Windows x64 链接通过。本地直接比较从上游及候选源码提取的�
 Windows x64 下 trust_wire 回归通过，含禁用 NoNetworkAccess 的反向测试。复用 ioswine KeychainProbe 生成临时 RSA-4096 及与 UTM 同格式的 PKCS#12，原版 SecPKCS12Import 返回一项，导出的证书 DER 与本地夹具完全一致，自签名证书仍未通过信任评估。原有临时 Keychain 隔离测试、TLS 证书接受/拒绝和 trustd 失败路径也通过。测试使用同版 24C69 原始固件、禁网和独立应用目录。
 
 官方 UTM Remote 5.0.9-2 IPA（SHA-256 1b0911ebb7675312518c6e592a9d8d478688f893b5d500125ed2d5d434f69c0b）在 Windows x64、Unicorn、显式回环 DNS-SD 夹具上验证。原版应用完成 RSA-4096 生成并经原版 trustd 评估导入链，随后首次抵达 SecItemAdd，返回 -4 并显示在连接编辑器内。采集脚本随后耗尽执行预算。未验证身份持久化、TLS 握手或远程连接。复用同版独立固件目录，普通文件为复制件，保持原有硬链接保护。主工作区证据为 .cache/roadmap-app002/utm-native-import.log 和 utm-native-import.png。
+
+## 2026-12-19 00:54:09 UTC+08:00
+
+- 根据现有 Windows 宿主、应用容器、会话授权、剪贴板和 System Mode 签名检查记录权限边界，供 Roadmap 2.0 的隔离验收使用。检查架构与测试入口链接。当前仍仅限可信 IPA 和固件，持续跟踪真实应用授权撤销和两种架构的 Windows 资源隔离。
