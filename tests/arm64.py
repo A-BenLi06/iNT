@@ -79,6 +79,21 @@ def check_authenticated_calls(exe, root):
                                f"stdout={p.stdout!r}, stderr={p.stderr!r}")
         print(f"{exe.name} {name}: exit={p.returncode}")
 
+    # Keep Clang's PACIBSP, return 56 and exercise RETAB with and without
+    # a flipped signature bit. A backend treating both instructions as plain
+    # NOP/RET would otherwise also pass the positive call tests above.
+    sample = authenticated_image(1)
+    start = sample.index(struct.pack("<I", 0xD503237F))
+    for corrupt in (False, True):
+        # mov w0,#56; nop or eor x30,x30,#(1<<48); retab
+        struct.pack_into("<III", sample, start + 4, 0x52800700,
+                         0xD25003DE if corrupt else 0xD503201F, 0xD65F0FFF)
+        guest.write_bytes(sample)
+        p = subprocess.run([exe, "--home", home, guest], capture_output=True, timeout=15)
+        if p.returncode != (125 if corrupt else 56) or p.stdout or bool(p.stderr) != corrupt:
+            raise RuntimeError(f"{exe.name} RETAB corrupt={corrupt}: {p!r}")
+    print(f"{exe.name} RETAB accepted an intact return address and rejected a damaged signature")
+
 
 def package():
     # Use an explicit list. The build tree also contains installed apps,

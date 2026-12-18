@@ -1368,7 +1368,14 @@ public:
     }
     bool pageIn(uint64_t addr, unsigned access) {
         auto base = round_down(addr);
-        if (!cache || pages.contains(base)) return false;
+        if (auto it = pages.find(base); it != pages.end()) {
+            // A lazy media reservation already has logical permissions but
+            // no backing in the CPU page table until its first read.
+            if (access != 1 || !it->second.source || !(it->second.prot & 1)) return false;
+            loadMedia(base, it->second);
+            return true;
+        }
+        if (!cache) return false;
         std::array<uint8_t, kPage> page;
         Page rights;
         if (!cachePage(base, rights) || (rights.prot & access) != access) return false;
@@ -1503,6 +1510,26 @@ public:
         argv = sp + 16;
         envp = argv + (args.size() + 1) * sizeof(uint64_t);
         apple = sp + appleIndex * sizeof(uint64_t);
+    }
+
+    Result invoke(uint64_t pc, int32_t number, const Args& args) {
+        if (ports.trace) {
+            using namespace idroid::gen;
+            auto table = number < 0 ? std::span<const TrapName>(kMach) : std::span<const TrapName>(kBsd);
+            auto index = number < 0 ? uint64_t(-int64_t(number)) : uint64_t(number);
+            auto entry = index < table.size() ? table[index] : TrapName{};
+            std::fprintf(stderr, "pc=%llx %s[%d]", (unsigned long long)pc,
+                         entry.name ? entry.name : "trap", number);
+            for (size_t i = 0; i < std::min<size_t>(args.size(), entry.nargs); ++i)
+                std::fprintf(stderr, " %llx", (unsigned long long)args[i]);
+        }
+        auto result = syscall(number, args);
+        if (ports.trace) {
+            if (waiting()) std::fprintf(stderr, " -> waiting thread=%zu\n", current + 1);
+            else std::fprintf(stderr, " -> %s%llx\n", result.error ? "errno " : "",
+                              (unsigned long long)result.value);
+        }
+        return result;
     }
 
     Result syscall(int32_t number, Args a) {

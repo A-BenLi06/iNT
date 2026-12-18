@@ -808,3 +808,9 @@ Windows x64 实测五项窗口、四项固件和带 sysroot 的 19 项网络检�
 把原版 Aidoku v0.9-4 的添加书源面板纳入可选窗口回归。复用关窗续读测试的窗口启动逻辑、标签颜色识别和 SQLite 只读检查。在独立桌面安装到临时库，用鼠标打开 Browse，点加号，核对 Import Source 和四个内建 GET 按钮，关闭面板后逐像素对照原 Browse，继续点击 Settings。测试不安装书源，不使用个人应用库。
 
 在 Windows x64、iOS 27.3 上执行 Aidoku.test_window_source_sheet，用时 103.799 秒，关窗后两份 SQLite 数据库均通过 quick_check 和 WAL 检查。两次独立启动得到相同的添加书源截图，文件为 build/aidoku-check-add-source.png。本次实际应用只捕获到开合前后的稳定画面，转场中间帧仅在 ModalProbe 中确认。另把离线验证包解压到临时目录，核对 33 个条目的 CRC 并以 python -I -S tests/arm64.py 在 x64 完成独立运行。
+
+## 2026-12-18 08:33:32 UTC+08:00
+
+把 Unicorn 的进程级指针认证助手抽到 src/unicorn_auth.hpp，让加载器和实验翻译器使用相同的密钥、ABI 开关与地址位数。补齐 PACGA。早期实验中频繁变更 uc_emu_start 的停止地址会让短代码块反复失效，UIKit 启动期间出现异常。改为九个固定指令槽，各自以独立 CPU 的 SVC 退出并检查异常种类。将两个宿主通用的 Darwin 系统调用追踪移入 Process，并让已经预留的媒体页在第一次可读缺页时加载。
+
+在 tests/arm64.py 加入同一段自编译 PACIBSP 和 RETAB 的正反例，完整地址必须返回 56，翻转签名的一位必须被拒绝。两种 x64 翻译宿主都通过三种链式修复与上述正反例。PowerShell 7 运行 ./build.ps1 -Test -Arm64 -Library 成功，默认宿主另用本机 iOS 27.3 系统目录补跑 19 项网络测试全部通过。重新生成 build/iUWP-desktop-check.zip。Windows ARM64 只做了交叉构建和 PE 检查，未在真机执行。

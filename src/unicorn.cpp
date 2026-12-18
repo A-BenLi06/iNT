@@ -1,90 +1,10 @@
-#include "process.hpp"
-#include <unicorn/unicorn.h>
+#include "unicorn_auth.hpp"
 #include <exception>
 #include <chrono>
 #include <thread>
 
 namespace iuwp {
 namespace {
-void check(uc_err result) {
-    if (result != UC_ERR_OK) throw std::runtime_error(uc_strerror(result));
-}
-
-// A second CPU executes PAC instructions for the loader. Never reenter the
-// running guest CPU from a page fault. Both CPUs use the same per-process keys.
-class UnicornAuth final : public PointerAuth {
-    uc_engine* signer = nullptr;
-    std::array<uint64_t, 10> keys;
-    bool arm64eABI;
-    static constexpr uint64_t code = 0x10000;
-
-    uint64_t invoke(uint64_t value, unsigned key, uint64_t modifier, bool verify) {
-        if (key > 3) throw std::runtime_error("invalid PAC key");
-        // For an ARM64 main executable XNU leaves EnIA and EnDA clear.
-        // PAC/AUT with either disabled key is the identity operation. Avoid
-        // starting the second CPU for every such fixup in the shared cache.
-        if (!arm64eABI && (key == 0 || key == 2)) return value;
-        check(uc_reg_write(signer, UC_ARM64_REG_X0, &value));
-        check(uc_reg_write(signer, UC_ARM64_REG_X1, &modifier));
-        auto pc = code + key * 4 + (verify ? 16 : 0);
-        check(uc_emu_start(signer, pc, pc + 4, 0, 0));
-        check(uc_reg_read(signer, UC_ARM64_REG_X0, &value));
-        return value;
-    }
-
-public:
-    void configure(uc_engine* cpu) const {
-        check(uc_ctl_set_cpu_model(cpu, UC_CPU_ARM64_MAX));
-        auto system = [cpu](unsigned op1, unsigned n, unsigned m, unsigned op2, uint64_t value,
-                            bool preserve = false) {
-            uc_arm64_cp_reg reg{n, m, 3, op1, op2, 0};
-            if (preserve) check(uc_reg_read(cpu, UC_ARM64_REG_CP_REG, &reg));
-            reg.val |= value;
-            check(uc_reg_write(cpu, UC_ARM64_REG_CP_REG, &reg));
-        };
-        // Non-secure AArch64 EL0 with pointer authentication enabled in
-        // SCR_EL3, HCR_EL2 and SCTLR_EL1. Use XNU's 47-bit address
-        // range and preserve the tag byte of authenticated data pointers.
-        system(6, 1, 1, 0, (3ull << 16) | (1 << 10) | 1, true);
-        system(4, 1, 1, 0, (3ull << 40) | (1ull << 31), true);
-        // XNU selects user JOP signing from the main executable's subtype.
-        // ARM64 passes ordinary C callbacks to arm64e system libraries.
-        constexpr uint64_t bKeys = (1ull << 30) | (1 << 13);
-        constexpr uint64_t aKeys = (1ull << 31) | (1 << 27);
-        constexpr uint64_t dze = 1ull << 14; // Allow EL0 DC ZVA, used by libsystem_platform bzero.
-        system(0, 1, 0, 0, dze | bKeys | (arm64eABI ? aKeys : 0), true);
-        constexpr uint64_t tbi0 = 1ull << 37, tbid0 = 1ull << 51;
-        system(0, 2, 0, 2, 17 | (17 << 16) | tbi0 | tbid0);
-        system(0, 1, 0, 2, 3 << 20, true);
-        for (unsigned i = 0; i < keys.size(); ++i)
-            system(0, 2, 1 + i / 4, i % 4, keys[i]);
-        uint64_t el0 = 0;
-        check(uc_reg_write(cpu, UC_ARM64_REG_PSTATE, &el0));
-    }
-    explicit UnicornAuth(bool abi) : arm64eABI(abi) {
-        if (!randomBytes(keys.data(), sizeof keys)) throw std::runtime_error("cannot initialize guest PAC keys");
-        check(uc_open(UC_ARCH_ARM64, UC_MODE_ARM, &signer));
-        try {
-            configure(signer);
-            // PAC{IA,IB,DA,DB} X0,X1, then their AUT counterparts.
-            constexpr uint32_t instructions[] = {0xdac10020, 0xdac10420, 0xdac10820, 0xdac10c20,
-                                                 0xdac11020, 0xdac11420, 0xdac11820, 0xdac11c20};
-            check(uc_mem_map(signer, code, kPage, UC_PROT_READ | UC_PROT_EXEC));
-            check(uc_mem_write(signer, code, instructions, sizeof instructions));
-        } catch (...) {
-            uc_close(signer);
-            throw;
-        }
-    }
-    ~UnicornAuth() override { uc_close(signer); }
-    uint64_t sign(uint64_t value, unsigned key, uint64_t modifier) override {
-        return invoke(value, key, modifier, false);
-    }
-    uint64_t authenticate(uint64_t value, unsigned key, uint64_t modifier) override {
-        return invoke(value, key, modifier, true);
-    }
-};
-
 class Engine final : public Memory {
     uc_engine* uc;
     Process process{*this};
@@ -327,27 +247,13 @@ class Engine final : public Memory {
                 code, (unsigned long long)pc, instruction, (unsigned long long)reg(UC_ARM64_REG_LR));
             throw std::runtime_error(message);
         }
-        read(reg(UC_ARM64_REG_PC) - 4, &instruction, sizeof instruction);
+        auto pc = reg(UC_ARM64_REG_PC) - 4;
+        read(pc, &instruction, sizeof instruction);
         if (instruction != 0xd4001001) throw std::runtime_error("expected Darwin svc #0x80");
         Args args;
         for (int i = 0; i < int(args.size()); ++i) args[i] = reg(UC_ARM64_REG_X0 + i);
         auto number = int32_t(reg(UC_ARM64_REG_X16));
-        if (trace) {
-            using namespace idroid::gen;
-            auto table = number < 0 ? std::span<const TrapName>(kMach) : std::span<const TrapName>(kBsd);
-            auto index = number < 0 ? uint64_t(-int64_t(number)) : uint64_t(number);
-            auto entry = index < table.size() ? table[index] : TrapName{};
-            std::fprintf(stderr, "pc=%llx %s[%d]", (unsigned long long)reg(UC_ARM64_REG_PC) - 4,
-                         entry.name ? entry.name : "trap", number);
-            for (size_t i = 0; i < std::min<size_t>(args.size(), entry.nargs); ++i)
-                std::fprintf(stderr, " %llx", (unsigned long long)args[i]);
-        }
-        auto result = process.syscall(number, args);
-        if (trace) {
-            if (process.waiting()) std::fprintf(stderr, " -> waiting thread=%zu\n", current + 1);
-            else std::fprintf(stderr, " -> %s%llx\n", result.error ? "errno " : "",
-                              (unsigned long long)result.value);
-        }
+        auto result = process.invoke(pc, number, args);
         setResult(result);
         if (process.waiting()) action = Switch::wait;
         else if (process.pthreadExited()) action = Switch::retire;
