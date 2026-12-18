@@ -35,8 +35,11 @@
 | --- | --- | --- | --- | --- |
 | Aidoku | `app.aidoku.Aidoku` | 0.9-4 | Windows 10 x64，Unicorn，CPU 渲染，iOS 27.3 24C69 | B。书源、阅读、设置及续读已覆盖。性能、在线同步和其余宿主待验证。 |
 | UTM Remote | `com.utmapp.UTM-Remote` | 5.0.9 (132) | Windows 10 x64，Unicorn，iOS 27.3 24C69 | C。已验证服务器选择和手动连接编辑器输入。真实发现结果、连接和持久化待验收。 |
+| Yattee | `stream.yattee.app` | 2.0.0 beta.278 | Windows 10 x64，Unicorn，iOS 27.3 | D。已越过 GnuTLS 随机设备初始化。CloudKit 异常阻止首帧。 |
 | iSH | 见[离线核对脚本](../tests/ish.py) | 494 | 本地 IPA 仅做离线核对 | U。运行需要有效来源与可用样本。 |
 
 UTM Remote 维护者发布的原始 IPA SHA-256 为 `1b0911ebb7675312518c6e592a9d8d478688f893b5d500125ed2d5d434f69c0b`。三次全新安装到首帧为 13.303、17.631 和 15.436 秒，RGB 一致。显式回环 DNS-SD 提供器下已打开连接编辑器并输入回环地址。发现结果和连接持久化还需验证。与 Aidoku 的并行窗口和强退已验证。[官方发布](https://github.com/utmapp/UTM/releases/tag/v5.0.9-2)
+
+Yattee 为官方维护者发布的原始 ARM64 IPA，SHA-256 `144be06eed90a11b38a8866e9d236a4e4580777dc5b594857d9ade84981f94c1`。未运行媒体播放。启动日志显示原版客户端的 `csops_audittoken` 状态和 DER 权限查询缺失，随后发生 CloudKit 异常。[官方发布](https://github.com/yattee/yattee/releases/tag/2.0.0-beta.278)
 
 Aidoku 测试分别使用本地书库和受控本机 HTTP，IPA 摘要由[测试](../tests/aidoku.py)核对。受控客体与 ioswine 探针不计入真实应用数量。新增证据时在此表记录版本、环境、任务覆盖和提交，保留原始日志及指标。
