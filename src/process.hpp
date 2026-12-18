@@ -110,7 +110,7 @@ class Process {
     Workqueue work;
     Ulocks locks;
     size_t current = 0;
-    std::unique_ptr<system_process::Table> children;
+    std::shared_ptr<system_process::Table> children;
     std::filesystem::path processRoot;
     const Mounts* application = nullptr;
     std::shared_ptr<const codesign::BootTrust> processTrust;
@@ -1783,9 +1783,9 @@ public:
         cache = image.cache;
         loadDynamicRegion(paths);
         if (paths.init) ports.selfPid = 1;
-        if (memory.supportsChildWait() && (paths.init || !paths.spawnHelpers.empty())) {
-            children = std::make_unique<system_process::Table>();
-            if (!paths.init) application = &paths;
+        if (memory.supportsChildWait() && (paths.init || paths.systemChildren || !paths.spawnHelpers.empty())) {
+            children = paths.systemChildren ? paths.systemChildren : std::make_shared<system_process::Table>();
+            if (!paths.init && !paths.systemChildren) application = &paths;
             processRoot = paths.sysroot;
             systemData = paths.systemData;
             processTrust = paths.bootTrust;

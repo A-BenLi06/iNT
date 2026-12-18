@@ -180,9 +180,9 @@ static int runSystemChild(int argc, wchar_t** argv) {
             bool(state.trustMapping) != bool(state.trustBytes) ||
             length != sizeof state + fileBytes + state.textBytes) return 125;
         if (state.applicationChild) {
-            if (state.parent <= 1 || state.trustMapping || state.bootstrapName ||
+            if (state.parent <= 1 || state.trustMapping || state.bootstrapName || state.pidMapping ||
                 state.networkMode > uint32_t(NetworkMode::client)) return 125;
-        } else if (state.parent != 1 || state.networkMode) return 125;
+        } else if (!state.parent || state.parent >= state.pid || state.networkMode || !state.pidMapping) return 125;
         inbox::Entry program;
         program.handle = reinterpret_cast<HANDLE>(state.executable);
         if (GetFileType(program.handle) != FILE_TYPE_DISK ||
@@ -197,6 +197,11 @@ static int runSystemChild(int argc, wchar_t** argv) {
             return value;
         };
         Mounts paths;
+        if (!state.applicationChild) {
+            BOOL inJob = FALSE;
+            if (!IsProcessInJob(GetCurrentProcess(), nullptr, &inJob) || !inJob) return 125;
+            paths.systemChildren = std::make_shared<Table>(Handle(reinterpret_cast<HANDLE>(state.pidMapping)));
+        }
         if (*argv[4]) paths.sysroot = fs::canonical(argv[4]);
         if (argc == 7) {
             if (state.applicationChild || paths.sysroot.empty()) return 125;

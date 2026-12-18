@@ -2035,3 +2035,9 @@ Windows x64 passed 38 runtime, 41 IPA and 41 cache tests. On iOS 27.3 24C69 laun
 Integrated master 88d62b6 with the guest exit and crash handling from 75f4e58. Kept system data and child exec separate from application helper privileges. System service launch now uses the shared verified init, firmware profile and target category checks. Interactive early helpers without a bootstrap channel remain supported. Mach importance donation across workers remains unimplemented.
 
 Rebuilt Unicorn and ARM64 probes. Windows x64 passed 39 runtime, 42 IPA and 43 cache tests including entitled crash behavior, app helpers, bootstrap, exec and writable system data. Verified the real 24C69 init, fsck category 3, mount category 12, the APFS helper, Jetsam profile and complete corecrypto self-test. Launchd stops at the unsupported category 1 image for dirs_cleaner. Host exit 125.
+
+## 2026-12-19 03:46:06 UTC+08:00
+
+Give system workers their own child tables and keep them alive across exec. A session-local Interlocked counter assigns guest PIDs across generations. Only the root owns the Windows Job handle. Descendants inherit Job membership and the aggregate active worker limit. Installed app helpers do not receive the PID mapping. Orphan adoption and full bootstrap forwarding remain open.
+
+Windows x64 passed 39 runtime, 42 IPA and 44 cache tests. The new ARM64 test spawns PID 2 then 3, checks parent identity and reaping, writes through the shared guest data mount and then gets PID 4 for a new direct child of init. Real 24C69 verified through the corecrypto self-test. The host still stopped at 125 following the dirs_cleaner policy rejection.

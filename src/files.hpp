@@ -6,6 +6,7 @@
 #include "kernel/vm.h"
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cstring>
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
@@ -25,6 +26,7 @@
 namespace iuwp {
 struct BootstrapEndpoint;
 namespace codesign { class BootTrust; }
+namespace system_process { class Table; }
 class GuestSocket;
 class Necp;
 class LegacyQueue;
@@ -70,6 +72,7 @@ struct Mounts {
         uint64_t remaining = 0;
     };
     std::shared_ptr<ExecutionBudget> execBudget;
+    std::shared_ptr<system_process::Table> systemChildren;
     std::shared_ptr<BootstrapEndpoint> systemBootstrap;
     struct Signing {
         uint32_t flags = 0;

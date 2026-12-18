@@ -111,6 +111,44 @@ static int suspended_child(char *const *args) {
     return 0;
 }
 
+static int nested_child(char *role, unsigned expected_pid, unsigned expected_exit) {
+    char *args[] = {"spawn-child", role, 0};
+    char *env[] = {"SPAWN_TREE=1", 0};
+    unsigned child, status;
+    if (spawn(&child, "/sbin/spawn-child", 0, args, env) || child != expected_pid) return 60;
+    if (call(7, child, (word)&status, 0, 0, 0, 0) != child) return 61;
+    if (status != (expected_exit << 8)) return status >> 8 ? status >> 8 : 62;
+    if (call(7, child, (word)&status, 1, 0, 0, 0) != -10) return 63;
+    return 0;
+}
+
+static int spawn_tree(long pid, int argc, char **argv) {
+    long parent = call(39, 0, 0, 0, 0, 0, 0);
+    if (call(24, 0, 0, 0, 0, 0, 0) || call(47, 0, 0, 0, 0, 0, 0)) return 64;
+    if (argc == 1) {
+        if (pid != 1 || parent) return 65;
+        int error = nested_child("child", 2, 37);
+        // PID 3 was allocated by the child, so init must advance past it.
+        return error ? error : nested_child("sibling", 4, 39);
+    }
+    if (argc != 2) return 66;
+    if (same(argv[1], "child")) {
+        if (pid != 2 || parent != 1) return 67;
+        int error = nested_child("grandchild", 3, 38);
+        return error ? error : 37;
+    }
+    if (same(argv[1], "grandchild")) {
+        if (pid != 3 || parent != 2) return 68;
+        long fd = call(5, (word)"/var/spawn-tree", 0x601, 0600, 0, 0, 0);
+        unsigned record[] = {pid, parent};
+        if (fd < 0 || output(fd, record, sizeof record) != sizeof record ||
+            call(6, fd, 0, 0, 0, 0, 0)) return 69;
+        return 38;
+    }
+    if (!same(argv[1], "sibling") || pid != 4 || parent != 1) return 70;
+    return 39;
+}
+
 static int exec_probe(long pid, int argc, char **argv, char **envp, char **apple) {
     enum { append = 0x8, cloexec = 0x1000000, clofork = 0x8000000 };
     if (pid == 1) {
@@ -250,6 +288,7 @@ int main(int argc, char **argv, char **envp, char **apple) {
     int mib[] = {1, 6}, maxproc = 0;
     word bytes = sizeof maxproc;
     if (call(202, (word)mib, 2, (word)&maxproc, (word)&bytes, 0, 0) || maxproc != 9) return 22;
+    if (envp[0] && same(envp[0], "SPAWN_TREE=1")) return spawn_tree(pid, argc, argv);
     if (envp[0] && (same(envp[0], "EXEC_PROBE=parent") || same(envp[0], "EXEC_PROBE=before") ||
                     same(envp[0], "EXEC_PROBE=after"))) return exec_probe(pid, argc, argv, envp, apple);
     if (pid != 1) {

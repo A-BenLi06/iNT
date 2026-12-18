@@ -23,6 +23,7 @@ struct Startup {
     uint32_t arguments, environment, textBytes, timeout, descriptorCount, signalMask;
     uint32_t bootstrapName = 0, trustBytes = 0;
     uint32_t applicationChild = 0, networkMode = 0;
+    uint64_t pidMapping = 0;
     uint64_t instructions, bootstrapInput = 0, bootstrapOutput = 0, executable = 0, trustMapping = 0;
 };
 inline constexpr size_t maxText = 128 * 1024, maxStrings = 1024;
@@ -131,8 +132,20 @@ struct Child {
 
 class Table {
     Handle job;
+    Handle pidMapping;
+    View pidView;
     std::vector<Child> children;
-    uint32_t nextPid = 2;
+
+    uint32_t allocatePid() {
+        auto last = static_cast<volatile LONG*>(const_cast<void*>(pidView.get()));
+        LONG current = InterlockedCompareExchange(last, 0, 0);
+        while (current > 0 && current < INT32_MAX) {
+            auto previous = InterlockedCompareExchange(last, current + 1, current);
+            if (previous == current) return uint32_t(current + 1);
+            current = previous;
+        }
+        return 0;
+    }
 
     Child* child(uint32_t pid) {
         auto it = std::ranges::find(children, pid, &Child::pid);
@@ -140,18 +153,26 @@ class Table {
     }
 
 public:
-    static constexpr int32_t processLimit = 9; // Init plus direct children.
-    Table() {
+    static constexpr int32_t processLimit = 9; // Init plus all live descendants.
+    explicit Table(Handle inherited = {}) : pidMapping(std::move(inherited)) {
+        children.reserve(processLimit - 1);
+        const bool nested = bool(pidMapping);
+        if (!nested)
+            pidMapping.reset(CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0, sizeof(LONG), nullptr));
+        pidView.reset(MapViewOfFile(pidMapping.get(), FILE_MAP_WRITE, 0, 0, sizeof(LONG)));
+        if (!pidView) throw std::runtime_error("cannot map guest process counter");
+        if (nested) return;
+        *static_cast<LONG*>(const_cast<void*>(pidView.get())) = 1;
         job.reset(CreateJobObjectW(nullptr, nullptr));
         JOBOBJECT_EXTENDED_LIMIT_INFORMATION config{};
-        config.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        config.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_ACTIVE_PROCESS;
+        config.BasicLimitInformation.ActiveProcessLimit = processLimit - 1;
         if (!job || !SetInformationJobObject(job.get(), JobObjectExtendedLimitInformation,
                                              &config, sizeof config))
             throw std::runtime_error("cannot create system process job");
-        children.reserve(processLimit - 1);
     }
 
-    bool full() const { return children.size() == processLimit - 1 || nextPid > INT32_MAX; }
+    bool full() const { return children.size() == processLimit - 1; }
     bool has(uint32_t pid) { return child(pid) != nullptr; }
     const Mounts::Signing* signing(uint32_t pid) {
         auto record = child(pid);
@@ -303,7 +324,8 @@ public:
             }
         }
         if (strings.size() > maxText) return {7, true}; // Darwin E2BIG.
-        state.pid = nextPid;
+        state.pid = allocatePid();
+        if (!state.pid) return {EAGAIN_, true};
         if (state.group == childIdentity) state.group = state.pid;
         if (state.session == childIdentity) state.session = state.pid;
         state.arguments = uint32_t(argv.size());
@@ -314,6 +336,9 @@ public:
         const bool needsBootstrap = wantsBootstrap && !endpoint.name;
         if (needsBootstrap && !suspended) return {ENOTSUP_, true};
         auto executableHandle = duplicate(program.handle);
+        auto counter = application ? Handle{} : duplicate(pidMapping.get());
+        if (!application && !counter) return {EAGAIN_, true};
+        state.pidMapping = uintptr_t(counter.get());
         auto trustHandle = trust ? duplicate(trust->handle()) : Handle{};
         if (!executableHandle || (trust && !trustHandle)) return {EAGAIN_, true};
         state.executable = uintptr_t(executableHandle.get());
@@ -341,6 +366,7 @@ public:
         Handle shared(copy);
         auto out = duplicate(GetStdHandle(STD_OUTPUT_HANDLE)), err = duplicate(GetStdHandle(STD_ERROR_HANDLE));
         std::vector<HANDLE> inherited{shared.get(), executableHandle.get()};
+        if (counter) inherited.push_back(counter.get());
         if (trustHandle) inherited.push_back(trustHandle.get());
         if (out) inherited.push_back(out.get());
         if (err) inherited.push_back(err.get());
@@ -349,17 +375,20 @@ public:
             inherited.push_back(bootstrapOutput.get());
         }
         SIZE_T attrBytes = 0;
-        InitializeProcThreadAttributeList(nullptr, 2, 0, &attrBytes);
+        // Descendants automatically join their parent's Windows Job. Only
+        // the root owns the Job handle so its exit always tears down the tree.
+        DWORD attributeCount = job ? 2 : 1;
+        InitializeProcThreadAttributeList(nullptr, attributeCount, 0, &attrBytes);
         std::vector<uint8_t> storage(attrBytes);
         auto attributes = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(storage.data());
-        if (!InitializeProcThreadAttributeList(attributes, 2, 0, &attrBytes)) return {EAGAIN_, true};
+        if (!InitializeProcThreadAttributeList(attributes, attributeCount, 0, &attrBytes)) return {EAGAIN_, true};
         std::unique_ptr<std::remove_pointer_t<LPPROC_THREAD_ATTRIBUTE_LIST>, decltype(&DeleteProcThreadAttributeList)>
             owned(attributes, DeleteProcThreadAttributeList);
         HANDLE owner = job.get();
         if (!UpdateProcThreadAttribute(attributes, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, inherited.data(),
                                        inherited.size() * sizeof(HANDLE), nullptr, nullptr) ||
-            !UpdateProcThreadAttribute(attributes, 0, PROC_THREAD_ATTRIBUTE_JOB_LIST, &owner,
-                                       sizeof owner, nullptr, nullptr)) return {EAGAIN_, true};
+            (owner && !UpdateProcThreadAttribute(attributes, 0, PROC_THREAD_ATTRIBUTE_JOB_LIST, &owner,
+                                       sizeof owner, nullptr, nullptr))) return {EAGAIN_, true};
 
         std::wstring host(32768, 0);
         auto length = GetModuleFileNameW(nullptr, host.data(), DWORD(host.size()));
@@ -391,7 +420,6 @@ public:
         children.push_back({state.pid, state.group, state.session, Handle(process.hProcess),
                             suspended ? std::move(thread) : Handle{}, needsBootstrap, policy.crashBehavior,
                             std::move(signing)});
-        ++nextPid;
         if (trace) {
             std::fprintf(stderr, " pid=%u host-pid=%lu suspended=%d%s", state.pid, process.dwProcessId,
                          suspended, needsBootstrap ? " bootstrap-pending" : "");
