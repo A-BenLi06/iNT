@@ -9,6 +9,8 @@ exports:
                _kSecAttrAccount, _kSecAttrService, _kSecAttrAccessGroup, _kSecValueData, _kSecReturnData,
                _kSecReturnAttributes, _kSecReturnRef, _kSecMatchLimit, _kSecMatchLimitOne,
                _kSecMatchPolicy, _SecPKCS12Import, _SecIdentityCopyCertificate,
-               _SecCertificateCopyData, _SecTrustEvaluateWithError,
+               _SecCertificateCopyData, _SecTrustEvaluateWithError, _kSecValueRef,
+               _SecIdentityCopyPrivateKey, _SecCertificateCopyKey, _SecKeyCreateSignature,
+               _SecKeyVerifySignature, _kSecKeyAlgorithmRSASignatureMessagePKCS1v15SHA256,
                _kSecImportExportPassphrase, _kSecImportItemIdentity, _kSecImportItemTrust ]
 ...

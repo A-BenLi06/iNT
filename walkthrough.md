@@ -1746,3 +1746,11 @@ Windows x64 构建通过。定向验证覆盖禁网管道、双 FD 回传、读�
 Windows x64 下 trust_wire 回归通过，含禁用 NoNetworkAccess 的反向测试。复用 ioswine KeychainProbe 生成临时 RSA-4096 及与 UTM 同格式的 PKCS#12，原版 SecPKCS12Import 返回一项，导出的证书 DER 与本地夹具完全一致，自签名证书仍未通过信任评估。原有临时 Keychain 隔离测试、TLS 证书接受/拒绝和 trustd 失败路径也通过。测试使用同版 24C69 原始固件、禁网和独立应用目录。
 
 官方 UTM Remote 5.0.9-2 IPA（SHA-256 1b0911ebb7675312518c6e592a9d8d478688f893b5d500125ed2d5d434f69c0b）在 Windows x64、Unicorn、显式回环 DNS-SD 夹具上验证。原版应用完成 RSA-4096 生成并经原版 trustd 评估导入链，随后首次抵达 SecItemAdd，返回 -4 并显示在连接编辑器内。采集脚本随后耗尽执行预算。未验证身份持久化、TLS 握手或远程连接。复用同版独立固件目录，普通文件为复制件，保持原有硬链接保护。主工作区证据为 .cache/roadmap-app002/utm-native-import.log 和 utm-native-import.png。
+
+## 2026-12-19 00:55:27 +08:00 · 原版 SecIdentity 证书和 RSA 私钥往返
+
+沿用 ioswine XPC/DER 解析器和每客体进程的易失 Keychain。按原版 SecItemAdd 的两条请求存储软件 RSA 证书和 PKCS#1 私钥。查询用证书 pkhh 和私钥 klbl 配对，并核对两侧 DER 中的 RSA 公钥参数，经原版 Security 还原 SecIdentity。只接受受支持的本地条目属性，未处理的访问分组和证书策略均返回错误。私钥代码未写盘，退出清零存储缓冲区，未调整证书信任或 TLS。参考 https://github.com/apple-oss-distributions/Security/blob/main/OSX/sec/Security/SecItem.m
+
+Windows x64 Unicorn 下复用原版 KeychainProbe 验证。仅加入证书时身份查询返回未找到。加入完整身份后可以用查得的私钥签名，并以证书公钥验签，导出的证书 DER 与临时夹具相同。另验证重复登记、拒绝未实现的策略、同一数据目录重启后身份为空，以及原有口令条目隔离。该范围未实现持久化、证书策略过滤或删除。
+
+官方 UTM Remote 5.0.9-2、原版 iOS 27.3 24C69 和显式回环 DNS-SD 夹具，实测证书与私钥两次登记均成功。连接编辑器越过先前的 -4，进入连接等待并发出 mDNSResponder DNSServiceResolve 操作 7。目前操作 7 仍未实现，未到达 TLS 握手，也未验收远程连接。主工作区记录为 .cache/roadmap-app002/utm-native-identity.log 和 utm-native-identity.png。

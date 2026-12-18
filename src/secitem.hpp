@@ -4,8 +4,11 @@
 #pragma once
 #include "trust_bootstrap.hpp"
 #include <algorithm>
+#include <array>
 #include <cstdio>
 #include <map>
+#include <optional>
+#include <wincrypt.h>
 
 namespace iuwp::secitem {
 using Bytes = std::span<const uint8_t>;
@@ -72,24 +75,36 @@ inline void append(Buffer& out, uint8_t type, Bytes value) {
     out.insert(out.end(), value.begin(), value.end());
 }
 
-inline Buffer attributes(std::string_view account, std::string_view service, const Bytes* secret) {
+inline void wipe(Buffer& bytes) {
+    if (!bytes.empty()) SecureZeroMemory(bytes.data(), bytes.size());
+}
+
+inline Buffer encodeAttributes(const Fields& fields) {
     std::vector<Buffer> entries;
-    const auto entry = [&](std::string_view key, uint8_t type, Bytes input) {
+    for (const auto& [key, value] : fields) {
         Buffer pair;
         append(pair, string, bytes(key));
-        append(pair, type, input);
+        append(pair, value.type, value.body);
         append(entries.emplace_back(), sequence, pair);
-    };
-    entry("class", string, bytes("genp"));
-    entry("acct", string, bytes(account));
-    entry("svce", string, bytes(service));
-    if (secret) entry("v_Data", data, *secret);
+        wipe(pair);
+    }
     // DER SET sorts complete encoded entries, not their key strings.
     std::sort(entries.begin(), entries.end());
     Buffer body, result;
-    for (auto& pair : entries) body.insert(body.end(), pair.begin(), pair.end());
+    for (auto& pair : entries) {
+        body.insert(body.end(), pair.begin(), pair.end());
+        wipe(pair);
+    }
     append(result, set, body);
+    wipe(body);
     return result;
+}
+
+inline Buffer attributes(std::string_view account, std::string_view service, const Bytes* secret) {
+    Fields fields{{"class", {string, bytes("genp")}}, {"acct", {string, bytes(account)}},
+                  {"svce", {string, bytes(service)}}};
+    if (secret) fields.emplace("v_Data", Value{data, *secret});
+    return encodeAttributes(fields);
 }
 
 inline Buffer response(int status, Bytes value = {}) {
@@ -119,10 +134,14 @@ class Store {
     static constexpr size_t itemLimit = 128, secretLimit = 12000, nameLimit = 1024;
     enum Op { add, copy, update, erase };
     std::map<std::pair<std::string, std::string>, Buffer> passwords;
+    using KeyLabel = std::array<uint8_t, 20>;
+    struct Certificate {
+        KeyLabel key;
+        Buffer der;
+    };
+    std::map<std::pair<Buffer, Buffer>, Certificate> certificates;
+    std::map<KeyLabel, Buffer> privateKeys;
 
-    static void wipe(Buffer& bytes) {
-        if (!bytes.empty()) SecureZeroMemory(bytes.data(), bytes.size());
-    }
     static bool validText(Bytes value) {
         if (value.size() > nameLimit) return false;
         return value.empty() || MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS,
@@ -134,22 +153,120 @@ class Store {
     }
     static bool flag(Value value) { return value.type == boolean && value.body[0]; }
 
+    static bool positiveInteger(Bytes& sequence, Bytes& value) {
+        if (!take(sequence, integer, value) || value.empty() || (value.front() & 0x80)) return false;
+        if (value.front()) return true;
+        if (value.size() < 2 || !(value[1] & 0x80)) return false;
+        value = value.subspan(1);
+        return true;
+    }
+
+    struct RsaPublic {
+        Bytes modulus, exponent;
+    };
+    static std::optional<RsaPublic> privateKeyPublic(Bytes der) {
+        RsaPublic key;
+        Bytes body, version, parameter;
+        if (!take(der, sequence, body) || !der.empty() || !take(body, integer, version) ||
+            version.size() != 1 || version[0] || !positiveInteger(body, key.modulus) ||
+            !positiveInteger(body, key.exponent)) return {};
+        // Two-prime PKCS#1 is the software key format in this slice.
+        for (unsigned i = 0; i < 6; ++i)
+            if (!positiveInteger(body, parameter)) return {};
+        if (!body.empty()) return {};
+        return key;
+    }
+
+    static bool certificateMatches(Bytes der, const std::optional<RsaPublic>& expected = {}) {
+        auto cert = CertCreateCertificateContext(X509_ASN_ENCODING, der.data(), DWORD(der.size()));
+        if (!cert) return false;
+        const auto& key = cert->pCertInfo->SubjectPublicKeyInfo;
+        Bytes payload{key.PublicKey.pbData, key.PublicKey.cbData}, body;
+        RsaPublic actual;
+        bool matched = !std::strcmp(key.Algorithm.pszObjId, szOID_RSA_RSA) && !key.PublicKey.cUnusedBits &&
+            take(payload, sequence, body) && payload.empty() && positiveInteger(body, actual.modulus) &&
+            positiveInteger(body, actual.exponent) && body.empty() &&
+            (!expected || (std::ranges::equal(expected->modulus, actual.modulus) &&
+                           std::ranges::equal(expected->exponent, actual.exponent)));
+        CertFreeCertificateContext(cert);
+        return matched;
+    }
+
+    Buffer addIdentityPart(const Fields& query, bool isCert) {
+        const auto* der = get(query, "v_Data");
+        const auto* label = get(query, isCert ? "pkhh" : "klbl");
+        if (!der || der->type != data || der->body.empty() || der->body.size() > secretLimit ||
+            !label || label->type != data || label->body.size() != KeyLabel{}.size()) return response(parameter);
+        KeyLabel digest;
+        std::copy(label->body.begin(), label->body.end(), digest.begin());
+        for (const auto& [key, value] : query) {
+            if (key == "class" || key == "v_Data" || key == (isCert ? "pkhh" : "klbl") ||
+                (key == "nleg" && value.type == boolean) ||
+                (key == "r_PersistentRef" && value.type == boolean && !flag(value))) continue;
+            if (isCert) {
+                if ((key == "cenc" || key == "ctyp") && value.type == integer) continue;
+                if ((key == "issr" || key == "slnr" || key == "subj" || key == "skid") && value.type == data) continue;
+                if (key == "labl" && value.type == string && validText(value.body)) continue;
+            } else {
+                if ((key == "bsiz" || key == "esiz") && value.type == integer) continue;
+                if (key == "type" && value.type == string && text(value.body) == "42") continue; // RSA
+                if (key == "kcls" && value.type == string && text(value.body) == "1") continue; // private key
+                constexpr std::string_view properties[]{"asen", "decr", "drve", "encr", "extr", "modi",
+                    "next", "perm", "priv", "sens", "sign", "snrc", "unwp", "vrfy", "vyrc", "wrap"};
+                if (value.type == boolean && std::ranges::find(properties, key) != std::end(properties)) continue;
+            }
+            return response(unimplemented);
+        }
+        if (isCert) {
+            auto issuer = get(query, "issr"), serial = get(query, "slnr");
+            if (!issuer || !serial || issuer->body.empty() || serial->body.empty() ||
+                !certificateMatches(der->body)) return response(parameter);
+            std::pair id{Buffer(issuer->body.begin(), issuer->body.end()),
+                         Buffer(serial->body.begin(), serial->body.end())};
+            if (certificates.contains(id)) return response(duplicate);
+            if (certificates.size() >= itemLimit) return response(full);
+            certificates.emplace(std::move(id), Certificate{digest, {der->body.begin(), der->body.end()}});
+        } else {
+            if (!get(query, "type") || !get(query, "kcls") || !privateKeyPublic(der->body)) return response(parameter);
+            if (privateKeys.contains(digest)) return response(duplicate);
+            if (privateKeys.size() >= itemLimit) return response(full);
+            privateKeys.try_emplace(digest, der->body.begin(), der->body.end());
+        }
+        return response(0);
+    }
+
     Buffer identity(unsigned op, const Fields& query, bool trace) const {
         if (op != copy) return response(unimplemented);
-        // An identity store is not provisioned in this per-launch backend.
-        // A supported query is therefore empty even when a policy is given.
+        bool returnRef = false, hasPolicy = false;
         for (const auto& [key, value] : query) {
-            if (key == "class" || (key == "r_Ref" && flag(value)) ||
-                (key == "nleg" && value.type == boolean) ||
+            if (key == "r_Ref" && value.type == boolean) { returnRef = flag(value); continue; }
+            if (key == "class" || (key == "nleg" && value.type == boolean) ||
                 (key == "m_Limit" && value.type == string && text(value.body) == "m_LimitOne")) continue;
             if (key == "m_Policy" && (value.type == sequence || value.type == set) &&
                 !value.body.empty() && value.body.size() <= 4096) {
                 Bytes policy = value.body, item;
                 while (!policy.empty() && take(policy, policy.front(), item)) {}
-                if (policy.empty()) continue;
+                if (policy.empty()) { hasPolicy = true; continue; }
             }
             if (trace) std::fprintf(stderr, " secitem invalid identity field type=%x", value.type);
             return response(parameter);
+        }
+        for (const auto& [id, certificate] : certificates) {
+            auto key = privateKeys.find(certificate.key);
+            if (key == privateKeys.end()) continue;
+            auto publicKey = privateKeyPublic(key->second);
+            if (!publicKey || !certificateMatches(certificate.der, publicKey)) continue;
+            // Policy filtering must be performed before returning a pair.
+            if (hasPolicy) return response(unimplemented);
+            if (!returnRef) return response(0);
+            auto encoded = encodeAttributes({{"class", {string, bytes("idnt")}},
+                                               {"certdata", {data, certificate.der}},
+                                               {"kcls", {string, bytes("1")}},
+                                               {"type", {string, bytes("42")}},
+                                               {"v_Data", {data, key->second}}});
+            auto result = response(0, encoded);
+            wipe(encoded);
+            return result;
         }
         if (trace) std::fprintf(stderr, " secitem identity status=%d", notFound);
         return response(notFound);
@@ -206,6 +323,7 @@ class Store {
 public:
     ~Store() {
         for (auto& [key, value] : passwords) wipe(value);
+        for (auto& [key, value] : privateKeys) wipe(value);
     }
     Buffer dispatch(Bytes payload, bool trace) {
         using namespace ioswine::trust::detail;
@@ -237,6 +355,8 @@ public:
         if (trace) std::fprintf(stderr, " secitem op=%u", op);
         if (text(cls->body) == "idnt") return identity(op, query, trace);
         if (text(cls->body) == "genp") return password(op, query, changes);
+        if (op == add && text(cls->body) == "cert") return addIdentityPart(query, true);
+        if (op == add && text(cls->body) == "keys") return addIdentityPart(query, false);
         return response(unimplemented);
     }
 };
