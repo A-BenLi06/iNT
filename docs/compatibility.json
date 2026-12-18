@@ -75,7 +75,7 @@
         "local listener negotiates TLS 1.3 and the official client displays its host fingerprint confirmation"
       ],
       "known_issues": [
-        "server certificate evaluation reaches the trust bridge with an unsupported request field",
+        "the isolated trustd bridge rejects TLS networking analytics independently of certificate evaluation",
         "identity storage lasts only for the guest process and copied identities require a query without a policy filter",
         "UTM server protocol, peer approval, and configuration persistence remain unverified"
       ],
@@ -103,7 +103,10 @@
         ".cache/roadmap-app002/utm-native-connectx.log",
         ".cache/roadmap-app002/utm-native-tls.log",
         ".cache/roadmap-app002/utm-native-tls-listener.log",
-        ".cache/roadmap-app002/utm-native-tls.png"
+        ".cache/roadmap-app002/utm-native-tls.png",
+        ".cache/roadmap-app002/utm-native-trust-op.log",
+        ".cache/roadmap-app002/utm-native-trust-op-listener.log",
+        ".cache/roadmap-app002/utm-native-trust-op.png"
       ]
     },
     "yattee": {

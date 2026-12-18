@@ -164,6 +164,20 @@ int main() {
     auto basic = request(Sample::basic);
     CHECK(trust_decode_request(basic.data(), uint32_t(basic.size()), &decoded) == TRUST_APPLE_BASIC_X509_DECODED);
     CHECK(decoded.basic_x509 && !decoded.reference_name[0] && decoded.presented.count == 1);
+    using iuwp::trust::bootstrap::requestOperation;
+    CHECK(requestOperation(basic) == 8);
+    constexpr uint64_t networkingAnalytics = 113; // Observed in iOS 27.3 24C69.
+    auto analytics = dictionary([](Writer& root) {
+        root.container("eventAttributes", wire::dictionary, [](Writer&) {});
+        root.unsignedInteger("operation", networkingAnalytics);
+        root.text("eventName", "fixture");
+    });
+    CHECK(requestOperation(analytics) == networkingAnalytics && rejected(analytics, TRUST_UNKNOWN_FIELD));
+    CHECK(!requestOperation(dictionary([](Writer& root) { root.integer("operation", 8); })));
+    CHECK(!requestOperation(dictionary([](Writer& root) {
+        root.unsignedInteger("operation", 8);
+        root.unsignedInteger("operation", networkingAnalytics);
+    })));
     CHECK(rejected(request(Sample::basicOnline), TRUST_UNSUPPORTED_POLICY));
     CHECK(rejected(request(Sample::otherPolicy), TRUST_UNSUPPORTED_POLICY));
     CHECK(rejected(request(Sample::badUsage), TRUST_UNSUPPORTED_POLICY));

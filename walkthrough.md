@@ -1776,3 +1776,11 @@ Windows x64 Unicorn 通过现有本地 DNS、browse/TXT 与 Resolve 定向回归
 Windows x64 Unicorn 的现有非阻塞 TCP 和新增定向回归通过。验证了 IPv4 与 IPv6 lo0、拒绝其他接口和非回环目的地址，以及使用复制描述符完成数据传输。官方原始 IPA 继续通过此前的身份登记、Bonjour Resolve 和地址解析，真实监听端 127.0.0.1:62605 收到 TCP 和 ClientHello，并协商 TLS 1.3。
 
 同一次测试中，原版 UTM 显示主机尚未受信任，并要求核对指纹后手动确认。证书评估请求经现有桥接记录为 decode=4，表示存在未知字段；该改动未调整证书策略。夹具是普通 TLS 服务，未确认主机信任，未验收 UTM RPC、互认证或虚拟机控制。脚本在停留于确认界面时达到执行预算。证据位于主工作区 .cache/roadmap-app002/utm-native-connectx.log、utm-native-tls.log、utm-native-tls-listener.log 和 utm-native-tls.png。
+
+## 2026-12-19 01:28:26 +08:00 · 核正 trustd 操作号与 UTM 证书诊断
+
+复核上条记录中的 decode=4。原版 iOS 27.3 24C69 在建立 TLS 后发送操作 113，线上字典只含 operation、eventName 和 eventAttributes，与 Apple Security-61901.120.67 的 Networking Analytics 操作号和结构一致。此前日志固定标成 op8。使用现有 ioswine XPC 解码器读取唯一的无符号操作号，诊断只记录操作号和解析状态。真正的证书评估仍执行原有解析、路由和回复验证，遥测仍返回不支持。[操作号](https://github.com/apple-oss-distributions/Security/blob/Security-61901.120.67/OSX/sec/ipc/securityd_client.h#L294) [Apple Security 客户端](https://github.com/apple-oss-distributions/Security/blob/Security-61901.120.67/OSX/sec/Security/SecTrust.c#L2909) [原版 trustd 接收逻辑](https://github.com/apple-oss-distributions/Security/blob/Security-61901.120.67/trust/trustd/trustd.c#L420)
+
+Windows x64 宿主重建通过。官方 UTM Remote 5.0.9-2 回放的日志分别记录了 PKCS#12 导入期间的 op8、单张证书和 TLS 期间不受支持的 op113。真实回环监听端再次协商 TLS 1.3。原版 UTM 显示主机未受信任，要求从可信渠道核对对端叶证书的 SHA-256 指纹。保留确认界面，跟踪脚本达到执行预算后退出。RPC、互认证、配置持久化及虚拟机控制仍待验收。主工作区证据见 .cache/roadmap-app002/utm-native-trust-op.log、utm-native-trust-op-listener.log 和 utm-native-trust-op.png。[UTM 连接逻辑](https://github.com/utmapp/UTM/blob/v5.0.9-2/Remote/UTMRemoteClient.swift#L111) [UTM 指纹计算](https://github.com/utmapp/UTM/blob/v5.0.9-2/Remote/UTMRemoteKeyManager.swift#L130)
+
+trust_wire 核对实际的 op8、op113、错误类型和重复操作字段。使用同版 24C69 固件和主工作区现有 trust 探针，通过 TLS.test_security_framework 的显式 CA、错误主机名、过期及默认信任用例，以及 TLS.test_broken_daemon_does_not_fall_back。
