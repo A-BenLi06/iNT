@@ -1596,3 +1596,11 @@ Roadmap 2.0 APP-002。核对 UTM v5.0.9-2 锁定的 SwiftConnect c193f74b804e50d
 Windows x64 默认宿主重新构建通过。Network.test_local_dns_browse_and_cancel 覆盖对未知实例拒绝、真实 TXT 回读（含 NUL 和 0xff）、取消、重新订阅和 PTR 撤回。Network.test_local_dns_service 通过。原始 UTM Remote 5.0.9（132）在 iOS 27.3 24C69 显示 iNT Loopback Probe 行，提供器收到实际 PTR 和 TXT 查询。抓帧位于 .cache/roadmap-app002/utm-final-txt-browse.png，临时提供器只发布真实本机监听的信息。
 
 点击该行后打开真实连接表单并自动尝试连接，日志多次查询 com.apple.securityd，界面返回 NSOSStatusErrorDomain -25291，未到 SRV 解析或 TCP 连接。上游 UTMRemoteKeyManager.swift 在建立连接前先查询 kSecClassIdentity，必要时从 PKCS#12 导入并保存身份。ioswine 6abc931e 的 secitem.c 和 KeychainProbe 可作为下一步兼容参考。未访问实际 UTM 服务，未验证身份凭据、SRV 解析、TLS、配置持久化或远程桌面。
+
+## 2026-12-18 23:56:18 UTC+08:00
+
+Roadmap 2.0 OS-6 / APP-002。复用 ioswine 6abc931e 的 secitem.c DER 读写、操作编号和 CFError 回复协议（MIT），通过现有本地 Mach/XPC 连接把原版 Security.framework 接到每个应用宿主自己的临时 Keychain。支持按 account 和 service 精确匹配的通用密码写入、查询、更新和删除。修改前检查回复队列容量，禁用跨组、持久化、密钥及身份导入，读取空身份按正常协议返回未找到。数据在删除、替换和应用退出时从服务存储中清理。此路径不读写 Windows Credential Manager，不授予系统密钥链能力。
+
+Windows x64 默认宿主重建通过。tests/secitem.py 复用原版 ioswine KeychainProbe，在同进程验证二进制值、重复检测、增查改删及显式其他访问组拒绝，重启并沿用同一数据目录验证之前的值已不可见。额外用同一进程的真实 SecPolicyCreateSSL + SecItemCopyMatching 验证空身份返回 -25300。trust_ports.exe 通过已有 OOL、权限转移、异步评估和异常关闭检查。
+
+原始 UTM Remote 5.0.9（132）点击真实回环发现项后，实际发出包含 idnt、r_Ref、m_Limit 和 m_Policy 的 op 1，收到 -25300 并进入上游密钥生成。旧分支截图显示 Failed to generate a key pair，日志中 /dev/urandom 和 /dev/random 返回 ENOENT。另用临时宿主移植主线 d353d08 的随机设备改动，实测 /dev/urandom 成功打开，然后抓帧用尽 50 亿条指令预算。多个时序不同的抓帧在到达身份查询前遇到来宾未映射读取，提高指令预算的组合重试也复现，尚未定位。真实身份导入、TLS 认证、连接和 ARM64 尚未验证。

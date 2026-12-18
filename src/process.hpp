@@ -1453,6 +1453,7 @@ public:
         if (image.viaDyld && cache) {
             ports.kernel.memorySize = 1ull << 30;
             ports.enableTrust(paths.systemTrust, paths.trustServer);
+            if (!paths.home.empty() && !paths.trustServer) ports.enableKeychain();
         }
         ports.setDisplay(paths.display, paths.bundleIdentifier, paths.present, paths.pollPointer, paths.pollInput,
                          paths.pickDocument, paths.visibility, paths.inputWaiting);
