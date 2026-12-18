@@ -107,8 +107,35 @@ static int suspended_child(char *const *args) {
     return 0;
 }
 
+static int critical_child(char *mode) {
+    unsigned attrs[64] = {0}, child = 0, status = ~0u;
+    attrs[37] = 2; // POSIX_SPAWN_PANIC_ON_NON_ZERO_EXIT.
+    word desc[18] = {sizeof attrs, (word)attrs};
+    const char *path = "/sbin/spawn-child";
+    char *args[] = {"spawn-child", mode, 0};
+    long result = spawn(&child, path, desc, args, 0);
+    if (result == -45 && !child) return 0; // Verified separately by the host test.
+    if (result || child != 2) return 32;
+    if (same(mode, "critical-nonzero")) {
+        call(111, 0, 0, 0, 0, 0, 0); // Wait without reaping in the parent.
+        return 33;
+    }
+    if (call(7, child, (word)&status, 0, 0, 0, 0) != child || status) return 34;
+    output(1, "reaped child\n", 13);
+    return 0;
+}
+
 int main(int argc, char **argv, char **envp, char **apple) {
     const long pid = call(20, 0, 0, 0, 0, 0, 0);
+    if (pid == 1) {
+        for (char **entry = envp; *entry; ++entry) {
+            if (same(*entry, "SPAWN_CRITICAL=zero")) return critical_child("critical-zero");
+            if (same(*entry, "SPAWN_CRITICAL=nonzero")) return critical_child("critical-nonzero");
+        }
+    } else if (argc == 2) {
+        if (same(argv[1], "critical-zero")) return 0;
+        if (same(argv[1], "critical-nonzero")) return 37;
+    }
     unsigned flags = ~0u;
     if (call(169, 0, 0, (word)&flags, sizeof flags, 0, 0) || flags) return 24;
     int mib[] = {1, 6}, maxproc = 0;

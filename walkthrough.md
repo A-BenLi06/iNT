@@ -1846,3 +1846,9 @@ Windows x64 重建、13 项 SystemRoot 回归和签名专用夹具通过。受�
 Windows x64 Unicorn 下本地 DNS、browse、TXT 与新增 Resolve 回归通过。覆盖了正确端口和二进制 TXT、取消、缺少 PTR、缺少 SRV、非回环目标、未设置提供者及 client 模式隔离。
 
 官方 UTM Remote 5.0.9-2 在禁用外部网络的独立回环夹具收到原版 op 67 Resolve 回复，对应本地 TLS 监听端口 61531。PTR、SRV、TXT 的 UDP 请求和客服端读回均见跟踪。此后应用提示连接超时，本地监听端未收到 TCP 或 TLS 流量，采集脚本最终达到执行预算。主工作区证据为 .cache/roadmap-app002/utm-native-resolve.log 和 utm-native-resolve.png。远程连接未验收。
+
+## 2026-12-19 01:10:53 UTC+08:00
+
+把系统子进程非零退出策略纳入 tests/cache.py 的 SystemRoot 定向回归。沿用 spawn.c、现有 LLD 工具和临时系统根，针对同一个测试 Mach-O 加入一个 DER 权限槽和一条本地生成的临时静态缓存记录。这些签名材料只供测试使用。现有签名损坏回归复用同一段 Mach-O 加载命令读取逻辑。
+
+Windows x64 上重建 spawn 夹具。具备签名权限的父进程正常回收退出码为 0 的子进程，客体返回 37 时中断正在等待的本次启动。带有签名保护的 false 权限会在创建 Windows 子进程前返回 ENOTSUP。已有非授权 PID 1、损坏签名和普通子进程退出回归仍通过。运行 python -B tests/cache.py SystemRoot.test_boot_spawns_critical_child 可单独重放。主工作区已整合的 Windows 宿主通过全部 14 项 SystemRoot。本次只改测试和记录，未运行 Apple 固件、维护程序或 ARM64 真机。
