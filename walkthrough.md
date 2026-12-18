@@ -1938,3 +1938,13 @@ Windows 10 x64、原版 iOS 27.3 24C69 和现有便携宿主通过短程验证�
 ## 2026-12-19 01:41:15 UTC+08:00
 
 对 7816d72 已打包 x64 宿主复用既有 Aidoku 客体 PC 采样，使用与三轮复测相同的 IPA、24C69、UIKit 桥和隔离窗口。画面摘要一致。依据原版共享缓存的指令窗口，释放至合成的 6,364 个样本中有 1,416 个含至少一种指针认证相关指令，启动首帧前为 1,264/6,398。Swift 核心库在释放至合成中占 26.9%，263 个去除 PAC 样本中 162 个来自该库。结果用于缩小宿主归因范围，保留原有认证及错误语义。客体 PC 全部保存在本地 build/aidoku-packaged-guest-pc.log，统计见 docs/PERFORMANCE.md。
+
+## 2026-12-19 01:50:29 +08:00 · 核对原版 System Mode 启动约束
+
+对照完整用户态分支 87d310d。该分支跑到原版 fsck、mount 及 fork，spawn 路径只读取基础 flags、signal defaults 和 signal mask。主线复用现有 BootTrust、签名专用槽、已验证的 kernel-parent PID 1 及 Windows 子进程模型，在读取启动类型 1 时再核对固件策略和目标签名类别。现有非零退出处理、应用子进程政策和拒绝未知扩展的行为继续由同一实现负责。[XNU launch type](https://github.com/apple-oss-distributions/xnu/blob/ac9718fb/osfmk/kern/cs_blobs.h) · [XNU spawn](https://github.com/apple-oss-distributions/xnu/blob/ac9718fb/bsd/sys/spawn.h)
+
+策略来自官方 iPhone14,7 d27ap 24C69 Erase Install IPSW。KernelCache 原始 IM4P 及 StaticTrustCache 均通过 BuildManifest SHA-384 对照。沿用 iNT 提取器读取原版目标。AMFI 的类别分派中，类别 3 要求静态信任验证、允许 launch type 0/1，类别 12 允许 0/1/2，两者均要求系统卷或已授权验证卷。iNT 将受信任的只读虚拟固件根映射为系统卷，仅在匹配该固件的官方信任缓存摘要、真实 PID 1 的签名类别 2 和已验证 kernel-parent 时开放类型 1。目标须从同一虚拟根的固定只读句柄读取，通过代码签名校验及零 flags 的类别 3 或 12 静态信任校验。带额外嵌入约束的目标继续拒绝。代码中没有 fsck 或 mount 的路径特例。
+
+Windows 10 x64 宿主编译及现有 14 项 SystemRoot 回归通过。在可丢弃的只读虚拟根禁网运行原版 launchd，未配置任何客体磁盘设备。首个 /sbin/fsck 请求通过 PID 1 身份、256 字节属性、三个合成描述符动作和目标类别 3，随后返回 ENOTSUP。单独用原版 mount 镜像检查同一目标认证入口，确认类别 12 同样通过。替换无可信签名的测试目标、改动静态缓存 UUID 各有一次拒绝对照，分别记录 system-service-image 和 launch-type-firmware。四次均未启动 Windows 子进程，本地日志为 build/launchd-system-policy-24C69.log、build/launchd-system-policy-category12.log、build/launchd-system-policy-untrusted.log 及 build/launchd-system-policy-different-policy-cache.log。
+
+原版 fsck 请求的 0x3 崩溃策略和 DAEMON_INTERACTIVE 进程类型 0x400 尚未实现，拒绝发生在崩溃策略检查。待落实真实客体崩溃状态和 Mach importance 后，才能验证实际执行 fsck、mount、后续 fork 及服务通信。该固件验证限定于系统模式 x64。
