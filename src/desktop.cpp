@@ -801,6 +801,7 @@ struct Desktop {
                     if (uint64_t(next.width) * image.height != uint64_t(next.height) * image.width)
                         cancelContact();
                     bool held = continueDrag(next, drag);
+                    if (held || (wheelMotion && wheels != shownWheels)) next.recoverListRows(image);
                     if (!held && !keepWheelPreview(next, wheels)) endPreview();
                     shownWheels = wheels;
                     compositor.replace(image, next);

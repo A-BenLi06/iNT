@@ -4,6 +4,7 @@
 #include <atomic>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 #include <functional>
 #include <optional>
 #include <string>
@@ -18,15 +19,52 @@ struct Frame {
     IuwpList list{};
     std::vector<uint8_t> edges{};
 
+    // Host-only partial edge texture. Positive rows are above the list,
+    // negative rows below. Zero preserves UIKit's two-band wire format.
+    int recoveredRows = 0;
+
+    int listShiftFrom(const Frame& previous) const {
+        int dy = int(previous.list.down) - int(list.down);
+        return dy ? dy : int(list.up) - int(previous.list.up);
+    }
+
+    // A wheel or live pan can reverse before UIKit captures offscreen rows.
+    // Reuse only displayable pixels from the last confirmed frame, never
+    // another preview. A changed overlay disables list geometry at submit.
+    void recoverListRows(const Frame& previous) {
+        if (!edges.empty() || width != previous.width || height != previous.height ||
+            !(list.up || list.down) || !(previous.list.up || previous.list.down)) return;
+        int dy = listShiftFrom(previous);
+        if (!dy) return;
+        int first = std::max(int(list.top), int(previous.list.top) + dy);
+        int last = std::min(int(list.bottom), int(previous.list.bottom) + dy);
+        if (last - first < std::max(2, int(list.bottom - list.top) / 2)) return;
+        int seam = dy < 0 ? int(list.top) : int(list.bottom);
+        int available = dy < 0 ? seam - dy - int(previous.list.top)
+                               : int(previous.list.bottom) + dy - seam;
+        int rows = std::min(available, int(iuwp_edge_rows(list, height, dy < 0)));
+        if (rows <= 0) return;
+        size_t pitch = size_t(width) * 4;
+        auto current = bgra.data() + first * pitch;
+        auto old = previous.bgra.data() + (first - dy) * pitch;
+        // Reject stale offsets, mismatched cells and featureless overlap.
+        if (std::memcmp(current, old, (last - first) * pitch) ||
+            !std::memcmp(current, current + pitch, (last - first - 1) * pitch)) return;
+        auto source = previous.bgra.data() + (seam - dy - (dy < 0 ? rows : 0)) * pitch;
+        edges.assign(source, source + rows * pitch);
+        recoveredRows = dy < 0 ? rows : -rows;
+    }
+
     struct EdgeBand { int source, destination, rows; };
     EdgeBand edgeBand(int shift) const {
         if (edges.empty() || !shift) return {};
-        int above = int(iuwp_edge_rows(list, height, 1));
+        int above = recoveredRows ? std::max(0, recoveredRows) : int(iuwp_edge_rows(list, height, 1));
         if (shift > 0) {
             int rows = std::min(above, shift);
             return {above - rows, int(list.top) + shift - rows, rows};
         }
-        return {above, int(list.bottom) + shift, std::min(int(iuwp_edge_rows(list, height, 0)), -shift)};
+        int below = recoveredRows ? std::max(0, -recoveredRows) : int(iuwp_edge_rows(list, height, 0));
+        return {above, int(list.bottom) + shift, std::min(below, -shift)};
     }
 
     // ioswine layer_scene.h texture draws with unit opacity and full UVs.

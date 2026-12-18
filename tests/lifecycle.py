@@ -327,6 +327,19 @@ class Lifecycle(unittest.TestCase):
                 # offset must instead fall back to the entire changed area.
                 self.assertEqual(output.count(b"layers=1 backend=d2d upload=26000\n"), 2)
                 self.assertIn(b"layers=1 backend=d2d upload=460800\n", output)
+            app.post(0x201, 1, app.point(.5, .7))
+            app.post(0x200, 1, app.point(.5, .5))
+            green, white = (0, 255, 0), (255, 255, 255)
+            app.wait(lambda: image().getpixel((40, 70)) == green, "acknowledged pan", 5)
+            app.post(0x200, 1, app.point(.5, .6))
+            app.wait(lambda: image().getpixel((40, 95)) == green, "reverse preview", 5)
+            # Of the 30 exposed rows only the nearest 20 were visible
+            # before the pan. The other ten should retain the green gutter.
+            current = image()
+            self.assertEqual(current.getpixel((40, 65)), green)
+            self.assertEqual(current.getpixel((40, 75)), white)
+            app.post(0x1F)
+            app.wait(lambda: image().getpixel((40, 75)) == green, "cancel reverse", 5)
             app.close()
 
     def test_live_drag(self):

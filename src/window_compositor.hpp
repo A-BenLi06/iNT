@@ -73,8 +73,7 @@ class WindowCompositor {
         if (!(a.up || a.down) || !(b.up || b.down)) return;
         // A collapsing navigation bar changes the remaining travel. Use
         // distance from the top first, then the bottom if the top is capped.
-        int dy = int(a.down) - int(b.down);
-        if (!dy) dy = int(b.up) - int(a.up);
+        int dy = next.listShiftFrom(previous);
         if (!dy) return;
         int first = std::max(int(b.top), int(a.top) + dy);
         int last = std::min(int(b.bottom), int(a.bottom) + dy);
@@ -246,7 +245,7 @@ public:
         }
         // Upload the extra texture only when a drag actually exposes it.
         if (shift && !edges && !frame.edges.empty()) {
-            auto rows = iuwp_edge_rows(frame.list, frame.height, 1) + iuwp_edge_rows(frame.list, frame.height, 0);
+            auto rows = uint32_t(frame.edges.size() / (size_t(frame.width) * 4));
             if (FAILED(target->CreateBitmap(D2D1::SizeU(frame.width, rows), frame.edges.data(),
                                             frame.width * 4, props, &edges))) {
                 discard();

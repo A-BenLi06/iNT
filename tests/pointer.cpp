@@ -17,6 +17,31 @@ static bool matches(const std::optional<IuwpInput>& event, uint32_t key, std::u1
 
 int main() {
     using namespace iuwp;
+    // Reversing a downward translation uncovers rows below the list.
+    // Only four of the eight possible rows were visible in the old frame.
+    {
+        Frame old{1, 120, std::vector<uint8_t>(120 * 4), 1, {12, 108, 20, 16}};
+        for (unsigned y = 12; y < 108; ++y) old.bgra[y * 4] = uint8_t(y);
+        Frame next = old;
+        next.list.down -= 4;
+        std::copy_n(old.bgra.begin() + 12 * 4, 92 * 4, next.bgra.begin() + 16 * 4);
+        auto changed = next;
+        ++changed.bgra[48 * 4];
+        changed.recoverListRows(old);
+        CHECK(changed.edges.empty());
+        next.recoverListRows(old);
+        CHECK(next.edges.size() == 16 && next.edges.front() == 104 && next.edges[12] == 107);
+        auto band = next.edgeBand(-7);
+        CHECK(band.destination == 101 && band.source == 0 && band.rows == 4);
+        CHECK(next.edgeBand(-2).rows == 2 && !next.edgeBand(3).rows);
+        auto flat = old;
+        std::fill(flat.bgra.begin(), flat.bgra.end(), 255);
+        auto blank = flat;
+        blank.list.down += 4;
+        blank.recoverListRows(flat);
+        CHECK(blank.edges.empty());
+    }
+
     // A portrait frame in a wide client has 150 logical units on each side.
     auto point = mapPointer(400, 200, 300, 600, 175, 100, false);
     CHECK(point && point->x == .25f && point->y == .5f);

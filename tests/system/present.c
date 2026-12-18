@@ -17,8 +17,8 @@ int main(int argc, char **argv) {
         if (argc > 2 && argv[2][0] == 's') {
             // Scroll 20 rows in each direction, then send a stale offset.
             // A small patch inside the translated area also changes.
-            for (unsigned n = 0; n < 4; ++n) {
-                unsigned offset = n == 3 ? 10 : (n & 1) * 20;
+            for (unsigned n = 0; n < 5; ++n) {
+                unsigned offset = n >= 3 ? 10 + (n - 3) * 20 : (n & 1) * 20;
                 for (unsigned y = 0; y < 480; ++y)
                     for (unsigned x = 0; x < 320; ++x)
                         rows[0][y][x] = y < 60 || y >= 420 ? 0xff0000ff :
@@ -27,13 +27,17 @@ int main(int argc, char **argv) {
                 // Like a collapsing title, the remaining room below changes
                 // by less than the content moves.
                 if (iuwp_submit_list(rows, 320, 480, 1, (IuwpList){60,420,60-offset/2,offset})) return 43;
-                if (n == 3) return 0;
+                // Finish with an exact 20-row move during a held pan. No
+                // offscreen pixels are supplied with the new visible frame.
+                unsigned phase = n == 3 ? IUWP_POINTER_MOVE :
+                                 n == 4 ? IUWP_POINTER_CANCEL : IUWP_POINTER_UP;
                 IuwpPointer p;
                 int status;
                 do {
                     status = iuwp_poll_pointer(&p);
                     if (status < 0) return 44;
-                } while (!status || p.phase != IUWP_POINTER_UP);
+                } while (!status || p.phase != phase);
+                if (n == 4) return 0;
             }
         }
         for (unsigned y = 0; y < 480; ++y)
