@@ -8,6 +8,7 @@
 #include "kernel/commpage.h"
 #include <list>
 #include <optional>
+#include <set>
 #include <utility>
 
 namespace iuwp {
@@ -70,6 +71,47 @@ private:
     std::multimap<uint32_t, uint32_t, std::greater<>> requests;
     bool opened = false, returning = false;
     uint32_t managerPriority = 0;
+
+    // An explicit workloop has a user reference even before the first note.
+    std::set<uint64_t> explicitLoops;
+    bool loopExists(uint64_t loop) const {
+        return explicitLoops.contains(loop) ||
+            std::any_of(notes.begin(), notes.end(), [&](auto& n) { return n.loop == loop; }) ||
+            std::any_of(running.begin(), running.end(), [&](auto& w) { return w.second.loop == loop; });
+    }
+
+    template<class P>
+    Result controlLoop(P& p, const Args& a) {
+        using namespace idroid::darwin;
+        // XNU bsd/pthread/workqueue_syscalls.h, packed kqueue_workloop_params.
+        struct Params {
+            uint32_t version, flags;
+            uint64_t id;
+            uint32_t priority, policy, percent, refill, intervalPort;
+        } v{};
+        constexpr size_t wireSize = offsetof(Params, intervalPort) + sizeof(uint32_t);
+        static_assert(wireSize == 36);
+        if (a[3] < sizeof(v.version)) return {EINVAL_, true};
+        if (!p.copyIn(a[2], &v, std::min<uint64_t>(wireSize, a[3]))) return {EFAULT_, true};
+        if (v.version != a[3] || !v.id || v.id == UINT64_MAX) return {EINVAL_, true};
+        if (p.ports.trace) std::fprintf(stderr, " workloop(id=%llx flags=%x pri=%u policy=%u)",
+            (unsigned long long)v.id, v.flags, v.priority, v.policy);
+        if (a[0] == 2) {
+            if (explicitLoops.erase(v.id)) return {0};
+            return {uint64_t(loopExists(v.id) ? EINVAL_ : ENOENT_), true};
+        }
+        if (a[0] != 1 || !v.flags) return {EINVAL_, true};
+        if ((v.flags & 1) && (!v.priority || v.priority > 63)) return {EINVAL_, true};
+        if ((v.flags & 2) && v.policy != 1 && v.policy != 2 && v.policy != 4) return {EINVAL_, true};
+        if ((v.flags & 4) && (!v.percent || v.percent > 100 || !v.refill || v.refill > 0xffffff))
+            return {EINVAL_, true};
+        // The cooperative scheduler accepts priority/policy hints only.
+        if (v.flags & ~3u) return {ENOTSUP_, true};
+        if (loopExists(v.id)) return {EEXIST_, true};
+        if (explicitLoops.size() >= 4096) return {EAGAIN_, true};
+        explicitLoops.insert(v.id);
+        return {0};
+    }
 
     // Match XNU _pthread_priority_thread_qos. Each class has one bit,
     // the least significant set class wins. No QoS means the event manager.
@@ -557,6 +599,7 @@ public:
     Result syscall(P& p, int number, const Args& a, size_t worker = 0) {
         using namespace idroid::darwin;
         using namespace idroid::gen;
+        if (number == B_kqueue_workloop_ctl) return controlLoop(p, a);
         if (number == B_workq_open) {
             opened = true;
             return {0};
@@ -577,8 +620,7 @@ public:
                 if (!(flags & workloop) || (flags & workq) || !a[0] || a[0] == UINT64_MAX)
                     return {EINVAL_, true};
                 loop = a[0];
-                bool exists = std::any_of(notes.begin(), notes.end(), [&](auto& n) { return n.loop == loop; }) ||
-                    std::any_of(running.begin(), running.end(), [&](auto& w) { return w.second.loop == loop; });
+                bool exists = loopExists(loop);
                 if ((flags & 0x20000) && !exists) return {ENOENT_, true};
                 if ((flags & 0x40000) && exists) return {EEXIST_, true};
             } else if (!(flags & workq) || (flags & workloop)) return {EBADF_, true};

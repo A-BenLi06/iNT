@@ -1366,3 +1366,9 @@ Windows x64 重建桥后，两项 groups 测试通过。临时跟踪确认后台
 沿用 tools/ipa.py 单个 ARM64 切片的加载命令扫描，按 tests/ish.py 已核实的签名容器读取 XML 权利声明。仅将最多 32 个符合现有 UIKit 桥语法的名称作为候选，不据此信任 IPA 或授予权限。WPF 详情在有候选组的 UIKit 应用旁提供中英文设置框，默认关闭。单个选择原子保存到安装目录下的 private-group.txt，位于版本与客体数据目录之外。应用库、开始菜单和快捷方式通过同一启动器在冷启动时复核当前版本，未声明时不传入，显式单次环境配置优先。应用更新保留设置，清除选择不删除数据。不改变网络、剪贴板或其他安装的权限。
 
 Windows x64 中英文 WPF 测试验证选项可见性、默认值、选择回读、保存和清除命令及原临时权限逻辑。6 项目录与启动测试覆盖重复/非法名称、签名截断、未声明拒绝、更新前后参数、显式覆盖、清除和链接保护。启动参数测试拦截实际宿主调用。离线 iSH 494 检查提取 group.app.ish.iSH 与原核验结果一致，未执行 IPA。两架构应用库已发布并检查 PE，未测 ARM64 实机或真实开始菜单点击。不支持仅 DER 的组声明，也不提供跨应用共享。
+
+## 2026-12-18 16:17:36 UTC+08:00
+
+推进 P4 可信应用包内网页。复用 ioswine 的 ControlProbe 场景和系统 WebKitLegacy。根据 XNU 的 kqueue_workloop_params 接入显式工作循环创建、销毁和 kevent_id 存在性检查，限制每进程最多 4096 个显式引用。libdispatch 实际请求优先级 47 和策略 2，协作调度器只校验提示，未实现实时调度、CPU 配额、绑定线程或工作区间。补齐 getrlimit 的 RLIMIT_STACK，按主栈实际映射报告软硬上限，解决 JavaScriptCore 主栈检查失败。
+
+从 iOS 27.3 同版 Cryptex 提取 WebCore.framework/Info.plist 后解决后台线程空指针，固件文件只留在本地。README 记录可复现命令。Windows x64 通过工作队列、资源上限、dispatch、dispatch_after、WKWebView 脚本桥和新增 WebCore DOM 测试。Foundation 读取包内 index.html 后用 UIWebView 的 loadHTMLString:baseURL: 加载相对路径 term.js，主线程完成回调读取到 ready 42。直接 loadRequest: 打开文件仍失败，未验证页面可见性、WKWebView 文件导航或 iSH。Windows ARM64 仅交叉编译通过。

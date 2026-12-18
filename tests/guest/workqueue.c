@@ -119,6 +119,23 @@ int main(void) {
     if (work(0x30, 0, 1, 0x8ff) || jobs != 2) return 8;
     if (work(0x80, 0, 0x8ff, 0)) return 9;
 
+    // Explicit workloops exist independently of their first kevent.
+    unsigned params[9] = {36, 3, 123, 1, 64, 1};
+    word id = ((word)1 << 32) | 123;
+    if (call(530, 1, 0, 0, 36, 0, 0) != -14 ||
+        call(530, 1, 0, (word)params, 32, 0, 0) != -22 ||
+        call(530, 1, 0, (word)params, 36, 0, 0) != -22) return 22;
+    params[4] = 31;
+    if (call(530, 1, 0, (word)params, 36, 0, 0) ||
+        call(530, 1, 0, (word)params, 36, 0, 0) != -17 ||
+        call8(375, id, 0, 0, 0, 0, 0, 0, 0x20402) ||
+        call8(375, id, 0, 0, 0, 0, 0, 0, 0x40402) != -17) return 23;
+    if (call(530, 2, 0, (word)params, 36, 0, 0) ||
+        call8(375, id, 0, 0, 0, 0, 0, 0, 0x20402) != -2 ||
+        call(530, 2, 0, (word)params, 36, 0, 0) != -2 ||
+        call(530, 1, 0, (word)params, 36, 0, 0) ||
+        call(530, 2, 0, (word)params, 36, 0, 0)) return 24;
+
     static Event e = {1, -10, add | disable | clear | dispatch | specific | receipt, 0x8ff, 123, 3};
     Event result;
     if (update(&e, &result) != 1 || !(result.flags & 0x4000) || result.data) return 10;

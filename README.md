@@ -137,6 +137,15 @@ Windows 10 x64、iOS 27.3、Aidoku v0.9-4 在 390×844 窗口的单次测量如�
 - **外部书源**使用 [Aidoku 官方 Rust 开发包](tests/aidoku_plugin/README.md) 构建测试书源。启动参数指定索引和语言，应用在添加书源页自行下载和解包 `.aix`。测试核对已安装的 `main.wasm`，再重启应用，通过该模块请求书目、详情、章节和两页图片。
 - 两项测试都检查 SQLite、HTTP 请求和每页图片的缓存文件，并将阅读器显示的第一页与原图缩放后的像素比对。截图保存在 `build/aidoku-check-suwayomi.png` 和 `build/aidoku-check-plugin-reader.png`。另一次实测中，应用重启后能从缓存加载图片，并滑动到第二页。
 
+系统 `UIWebView` 可用 WebKitLegacy 和 WebCore 处理可信应用包内的 HTML。已验证用 Foundation 读取 HTML，调用 `loadHTMLString:baseURL:` 后按相对路径加载独立脚本，在主线程收到加载完成回调并读回脚本修改后的 DOM。此路径无需开启下面的 WKWebView 脚本桥。直接用 `loadRequest:` 打开文件仍会失败，页面显示、交互和现代 `WKWebView` 文件导航尚未验证。
+
+在 iOS 27.3 测试镜像上，需要从同版 OS Cryptex 补充 WebCore 框架信息。缺少它时 WebCore 后台线程可能崩溃。按下文准备好系统目录并设置 `$ipsw` 后执行以下命令。
+
+```powershell
+./build/iuwp-firmware.exe -volume 'Cryptex1,SystemOS' -paths -out .cache/sysroot $ipsw System/Library/PrivateFrameworks/WebCore.framework/Info.plist
+.venv/Scripts/python.exe -B tests/firmware.py .cache/sysroot Firmware.test_webcore_dom
+```
+
 部分应用会在发起图片请求前，用空白 `WKWebView` 查询 `navigator.userAgent`。显示桥默认只处理这条查询，优先采用应用指定的值，必要时调用系统 WebCore 的默认生成器。回调在主队列异步执行。尚未实现 WebContent 服务、通用网页渲染和网页登录流程。
 
 可信本地应用可显式传入 `--guest-env IUWP_WEBKIT_LOCAL_JS=1`。未导航且没有加载中的页面时，客体桥可在主队列用系统 JavaScriptCore 执行脚本。每个视图有独立的 JSContext，支持字符串、数字、布尔值、null、undefined、普通对象与连续数组。结构化结果限 16 层、1024 个节点，键和字符串合计最多 65536 个 UTF-16 单元。循环引用、稀疏数组、访问器等不支持的结果返回 WKErrorDomain 5。限制只适用于回传值，代理对象仍可能执行脚本。没有 DOM、独立脚本超时或 WebContent 进程隔离，长脚本会阻塞客体主线程。

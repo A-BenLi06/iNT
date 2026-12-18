@@ -31,7 +31,7 @@ def build_scene_probe(folder, sample):
     obj, exe = folder / f"{sample}.o", bundle / name
     guest = ROOT / "tests/guest"
     shared = SOURCE / "TapLamp"
-    frameworks = [ROOT / "tests/system/Foundation.tbd"] if sample == "page" else []
+    frameworks = [ROOT / "tests/system/Foundation.tbd"] if sample in ("page", "webdom") else []
     if sample == "webkit":
         frameworks.append(ROOT / "tests/system/WebKit.tbd")
     ui_stub = guest / ("board.tbd" if sample == "board" else "scroll.tbd")
@@ -433,15 +433,27 @@ class Firmware(unittest.TestCase):
                 self.assertAlmostEqual((actual - times[0]) * 1000, offset, delta=.002)
 
     def test_webkit_agent(self):
+        self.run_web_probe("webkit", ["--guest-env", "IUWP_WEBKIT_LOCAL_JS=1"])
+
+    def test_webcore_dom(self):
+        if not (SYSROOT / "System/Library/PrivateFrameworks/WebCore.framework/Info.plist").is_file():
+            self.skipTest("extract WebCore.framework/Info.plist from the matching OS Cryptex")
+        self.run_web_probe("webdom", [])
+
+    def run_web_probe(self, sample, options):
         with tempfile.TemporaryDirectory() as tmp:
             folder = Path(tmp)
-            exe, identifier = build_scene_probe(folder, "webkit")
+            exe, identifier = build_scene_probe(folder, sample)
+            if sample == "webdom":
+                (exe.parent / "index.html").write_text(
+                    '<!doctype html><div id="terminal">ready</div><script src="term.js"></script>', encoding="utf8")
+                (exe.parent / "term.js").write_text("document.getElementById('terminal').append(' 42')", encoding="utf8")
             runtime = folder / "Runtime"
             runtime.mkdir()
             launcher.stage_uikit(exe.parent, runtime)
             p = subprocess.run([HOST, "--sysroot", SYSROOT, "--home", launcher.prepare_data(folder),
                                 "--uikit-runtime", runtime, "--bundle-id", identifier,
-                                "--guest-env", "IUWP_WEBKIT_LOCAL_JS=1",
+                                *options,
                                 "--display", "360x480", "--frame", folder / "page.bmp", "--wait-frames", "3",
                                 "--instruction-limit", "5000000000", "--timeout-ms", "150000", exe],
                                capture_output=True, timeout=170)

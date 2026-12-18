@@ -1,7 +1,7 @@
 #include "calls.h"
 
 #define CHECK(condition) do { if (!(condition)) return __LINE__; } while (0)
-enum { nofile = 8, posix = 0x1000, efault = 14, einval = 22, emfile = 24 };
+enum { stack = 3, nofile = 8, posix = 0x1000, efault = 14, einval = 22, emfile = 24 };
 struct limits { word current, maximum; };
 _Static_assert(sizeof(struct limits) == 16, "Darwin LP64 rlimit");
 
@@ -17,6 +17,12 @@ static long close_fd(word fd) {
 
 int main(void) {
     struct limits native = {0}, strict = {0};
+    CHECK(get_limit(stack, &native) == 0);
+    CHECK(get_limit(stack | posix, &strict) == 0);
+    // Zig links this fixture with a 16 MiB LC_MAIN stack.
+    CHECK(native.current == (16u << 20) && native.maximum == native.current);
+    CHECK(strict.current == native.current && strict.maximum == native.maximum);
+    CHECK(get_limit(stack, 0) == -efault);
     CHECK(get_limit(nofile, &native) == 0);
     CHECK(get_limit(nofile | posix, &strict) == 0);
     CHECK(native.current == strict.current && native.maximum == strict.maximum);

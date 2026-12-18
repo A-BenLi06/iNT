@@ -1742,11 +1742,13 @@ public:
         case B_getrlimit: {
             // Darwin libc asks for the POSIX variant before opening a FILE.
             // As in iDroid, use the guest descriptor table's own ceiling.
-            constexpr unsigned posix = 0x1000, nofile = 8;
+            constexpr unsigned posix = 0x1000, stack = 3, nofile = 8;
             auto resource = uint32_t(a[0]) & ~posix;
             if (resource > nofile) return {EINVAL_, true};
-            if (resource != nofile) return {ENOSYS_, true};
-            uint64_t bounds[] = {Files::descriptorLimit, Files::descriptorLimit};
+            if (resource != nofile && resource != stack) return {ENOSYS_, true};
+            // libpthread and JavaScriptCore need the main stack's actual mapped range.
+            uint64_t limit = resource == stack ? guest_hi() - stackBottom : Files::descriptorLimit;
+            uint64_t bounds[] = {limit, limit};
             return copyOut(a[1], bounds, sizeof bounds) ? Result{0} : Result{EFAULT_, true};
         }
         case B_gettid: return {ESRCH_, true}; // no identity assumed with settid
@@ -1780,6 +1782,7 @@ public:
         case B_ulock_wait: case B_ulock_wait2: case B_ulock_wake:
             if (!memory.hasThreadPointer()) return {ENOSYS_, true};
             return locks.syscall(*this, number, a);
+        case B_kqueue_workloop_ctl:
         case B_workq_open: case B_workq_kernreturn: case B_kevent_qos: case B_kevent_id:
             if (!memory.hasThreadPointer()) return {ENOSYS_, true};
             if (!thread.size) return {EINVAL_, true};
