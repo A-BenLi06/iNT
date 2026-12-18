@@ -7,6 +7,7 @@
 extern "C" void iuwp_clrex(uc_engine*);
 extern "C" uint32_t* iuwp_attach_budget(uc_engine*, uint32_t, uint64_t, uint64_t);
 extern "C" void iuwp_translation_stats(uc_engine*, uint64_t[3]);
+extern "C" void iuwp_dispatch_stats(uc_engine*, uint64_t[15]);
 
 namespace iuwp {
 namespace {
@@ -20,6 +21,8 @@ class Engine final : public Memory {
         uint64_t start = 0, emuStart = 0, emu = 0;
         uint64_t interruptStart = 0, interrupts = 0;
         uint64_t scheduler = 0, waits = 0;
+        uint64_t dispatch[15]{};
+        bool profileDispatch = false;
     } cpuTiming;
 
     static uint64_t ns() {
@@ -56,12 +59,17 @@ class Engine final : public Memory {
         const auto& t = cpuTiming;
         const auto emu = t.emu + (t.emuStart ? now - t.emuStart : 0);
         const auto intr = t.interrupts + (t.interruptStart ? now - t.interruptStart : 0);
-        std::fprintf(stderr, "iNTCpuPhase %.*s %llu %llu %llu %llu %llu %llu %llu %llu\n",
+        std::string counts;
+        if (t.profileDispatch) {
+            for (const auto count : t.dispatch)
+                counts += " " + std::to_string(count);
+        }
+        std::fprintf(stderr, "iNTCpuPhase %.*s %llu %llu %llu %llu %llu %llu %llu %llu%s\n",
                      int(phase.size()), phase.data(),
                      (unsigned long long)(now - t.start), (unsigned long long)emu,
                      (unsigned long long)t.translation[0], (unsigned long long)intr,
                      (unsigned long long)t.scheduler, (unsigned long long)t.waits,
-                     (unsigned long long)t.translation[1], (unsigned long long)t.translation[2]);
+                     (unsigned long long)t.translation[1], (unsigned long long)t.translation[2], counts.c_str());
     }
     // The cache's physical pages live in a dense pool inside its reserved
     // address range. Guest accesses go through Unicorn's virtual TLB. The
@@ -475,7 +483,9 @@ public:
     int execute(const Image& image, Bytes file, std::span<const std::string> args, const Mounts& paths) {
         trace = image.trace;
         const auto timeSetting = std::getenv("IUWP_PROFILE_TRANSLATION");
-        const bool timed = timeSetting && std::string_view(timeSetting) == "1";
+        const auto dispatchSetting = std::getenv("IUWP_PROFILE_DISPATCH");
+        cpuTiming.profileDispatch = dispatchSetting && std::string_view(dispatchSetting) == "1";
+        const bool timed = cpuTiming.profileDispatch || (timeSetting && std::string_view(timeSetting) == "1");
         if (timed) cpuTiming.start = ns();
         // Set the translation granule before Unicorn initializes its CPU.
         // Each mapping, cache slot and protection boundary is a Darwin page.
@@ -498,6 +508,7 @@ public:
         bool system = image.viaDyld && cache;
         counter = iuwp_attach_budget(uc, seed, cache ? cache->base() : 0, cache ? cache->end() : 0);
         if (timed) iuwp_translation_stats(uc, cpuTiming.translation);
+        if (cpuTiming.profileDispatch) iuwp_dispatch_stats(uc, cpuTiming.dispatch);
         uc_hook budget;
         auto setting = std::getenv("IUWP_PROFILE_GUEST");
         bool profile = setting && std::string_view(setting) == "1";

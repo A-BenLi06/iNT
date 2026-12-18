@@ -64,12 +64,13 @@ def report_profile(host, log):
                   f"peak-pc={pc:#x} peak-hits={peak}", flush=True)
 
 
-def report_translation(host, log):
+def report_translation(host, log, *, profile_dispatch=False):
+    width = 23 if profile_dispatch else 8
     rows = {}
     with log.open("rb") as stream:
         for line in stream:
             fields = line.split()
-            if len(fields) != 10 or fields[0] != b"iNTCpuPhase":
+            if len(fields) != width + 2 or fields[0] != b"iNTCpuPhase":
                 continue
             phase = fields[1]
             sample = tuple(map(int, fields[2:]))
@@ -88,13 +89,14 @@ def report_translation(host, log):
     if not all(key in rows for key in anchors):
         raise AssertionError(f"missing Unicorn translation timings: {set(anchors) - rows.keys()}")
     sections = [
-        ("launch", (0,) * 8, rows["first"]),
+        ("launch", (0,) * width, rows["first"]),
         ("tap-to-release", rows["tap"], rows["released"]),
         ("release-to-compose", rows["released"], rows["compose"]),
         ("compose-to-submit", rows["compose"], rows["settings"]),
     ]
     for stage, a, b in sections:
-        total, emu, translate, intr, sched, waits, blocks, unwound = [y - x for x, y in zip(a, b)]
+        delta = [y - x for x, y in zip(a, b)]
+        total, emu, translate, intr, sched, waits, blocks, unwound = delta[:8]
         other = total - emu - sched
         dispatch = emu - translate - intr
         schedule = sched - waits
@@ -106,6 +108,16 @@ def report_translation(host, log):
               f"translate-share={translate / total:.1%} blocks={blocks} unwound={unwound} "
               f"dispatch-execution={ms(dispatch)} traps={ms(intr)} wait={ms(waits)} "
               f"scheduler={ms(schedule)} other-host={ms(other)}", flush=True)
+        if profile_dispatch:
+            if any(count < 0 for count in delta[8:]):
+                raise AssertionError(f"dispatch counters reversed in {stage}: {a} {b}")
+            for offset, branch in enumerate(("generic", "br", "blr", "ret")):
+                fast, slow, exit_tb = delta[8 + 3 * offset:11 + 3 * offset]
+                print(f"{host.name} dispatch stage={stage} branch={branch} fast={fast} "
+                      f"fallback={slow} exit={exit_tb}", flush=True)
+            lookups, misses, links = delta[-3:]
+            print(f"{host.name} dispatch stage={stage} loop-lookups={lookups} "
+                  f"loop-misses={misses} link-attempts={links}", flush=True)
 
 
 def peak_commit_mib(handle):
@@ -389,8 +401,8 @@ class Benchmark(InstalledAidoku):
             app.close()
             if args.profile_guest:
                 report_profile(host, self.work / "stderr.log")
-            if args.profile_translation:
-                report_translation(host, self.work / "stderr.log")
+            if args.profile_translation or args.profile_dispatch:
+                report_translation(host, self.work / "stderr.log", profile_dispatch=args.profile_dispatch)
         delay = (submit - release) / 1e6
         digest = hashlib.sha256(image.tobytes()).hexdigest()
         print(f"{host.name} first={first:.3f}s tap-to-release={(release-tap)/1e6:.3f}s "
@@ -473,6 +485,8 @@ if __name__ == "__main__":
     profile.add_argument("--profile-guest", action="store_true", help="Sample Unicorn guest PCs by dyld image")
     profile.add_argument("--profile-translation", action="store_true",
                          help="Record Unicorn translation, execution, traps and waits by launch/tap phase")
+    profile.add_argument("--profile-dispatch", action="store_true",
+                         help="Count Unicorn branch lookups, dispatcher entries and links by launch/tap phase")
     parser.add_argument("--shortcut", type=Path, help="Also reopen through the published iUWP.Library.exe")
     parser.add_argument("--reactivate", action="store_true", help="Measure reopening minimized Settings")
     parser.add_argument("--wheel-inflight", action="store_true",
@@ -491,6 +505,10 @@ if __name__ == "__main__":
         if not args.window_settings:
             parser.error("--profile-translation requires --window-settings")
         os.environ["IUWP_PROFILE_TRANSLATION"] = "1"
+    if args.profile_dispatch:
+        if not args.window_settings:
+            parser.error("--profile-dispatch requires --window-settings")
+        os.environ["IUWP_PROFILE_DISPATCH"] = "1"
     if args.profile_guest:
         if not args.window_settings:
             parser.error("--profile-guest requires --window-settings")

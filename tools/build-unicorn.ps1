@@ -19,6 +19,8 @@ $hotpaths = "$PSScriptRoot/unicorn/arm64-hotpaths.patch"
 $key += " $((Get-FileHash -LiteralPath $hotpaths).Hash)"
 $translationCost = "$PSScriptRoot/unicorn/translation-cost.patch"
 $key += " $((Get-FileHash -LiteralPath $translationCost).Hash)"
+$dispatchCost = "$PSScriptRoot/unicorn/dispatch-cost.patch"
+$key += " $((Get-FileHash -LiteralPath $dispatchCost).Hash)"
 if ($Architecture -eq 'x64') {
     $simd = "$PSScriptRoot/unicorn/pauth-ssse3.h"
     $key += " $((Get-FileHash -LiteralPath $simd).Hash)"
@@ -79,6 +81,9 @@ try {
     (Get-Content -LiteralPath $translationCost -Raw).Replace("`r`n", "`n") |
         git -C $repo apply --cached --whitespace=error -
     if ($LASTEXITCODE) { throw 'Cannot instrument Unicorn translation cost' }
+    (Get-Content -LiteralPath $dispatchCost -Raw).Replace("`r`n", "`n") |
+        git -C $repo apply --cached --whitespace=error -
+    if ($LASTEXITCODE) { throw 'Cannot instrument Unicorn block dispatch' }
     if ($Architecture -eq 'arm64') {
         # Only modify the temporary index. Upstream emits x86 instructions
         # for both Windows hosts, including _WIN64 on ARM64.

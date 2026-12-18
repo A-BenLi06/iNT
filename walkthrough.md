@@ -1748,3 +1748,9 @@ Windows x64 重建通过，13 项 SystemRoot 全部通过，现有 spawn 夹具�
 复用现有 iDroid 派生的 sysctl 表和 XNU 的只读 CTL_HW/HW_MACHINE 选择器（6,1）。查询返回虚拟 ARM64 的架构名 arm64，未引入具体 Apple 设备型号。沿用现有命名查找、大小查询、数值选择器与只读权限路径。XNU 参考：https://github.com/apple-oss-distributions/xnu/blob/main/bsd/kern/kern_mib.c
 
 Windows 10 x64、Unicorn、禁网和干净的临时应用库验证通过扩展的 tests/guest/sysctl.c。原版 SpeedyNote 1.6.3 IPA（SHA-256 6902b1bbb55ffe455bdb8fe588b67e65103e5beaaf5e93a39d67ebf67528498d）继续使用同一份原版 iOS 27.3 24C69 固件，未改动应用或 PAC。基线日志中两次 hw.machine 名称转 OID 查询均返回 ENOENT，随后的异常展开触发 libunwind 的 BRK 0xc471。修复后两次查询均成功，应用越过该崩溃点并运行 Qt 线程初始化。新阻塞为 pipe(2) 返回 ENOSYS，Qt 报告无法创建线程管道并中止。无首帧，编辑和持久化未验证。日志保存在主工作区的 .cache/roadmap-app004/base-next.log 和 machine-next.log。
+
+## 2026-12-19 00:24:43 UTC+08:00
+
+沿用 Unicorn 2.1.4 和 UIKit 阶段耗时，在 Aidoku 基准增加可选的查找计数。按通用、BR、BLR 和 RET 记录叶子助手快路径、回退命中和退回循环，另计外层循环查找、未命中与建链尝试。生成器只在诊断模式使用带额外参数的助手，沿用原查找键、预算和页权限。已连接的直接跳转绕过这些计数。
+
+Windows 10 x64 的执行边界、可执行重映射和异常测试通过。原版 Aidoku 设置页 RGB 哈希前缀 e8644945aac7fcf9。释放到合成阶段共 46,095,700 次生成代码查找，RET 快速命中率 96.0%，BR/BLR 共 19,360,318 次回退命中，227,247 次外层查找。记录在 build/aidoku-dispatch-6f91554.log。同期有其他构建，未据墙钟比较性能。下一项验证将沿用 QEMU 动态 BTYPE 构造完整翻译块键。
