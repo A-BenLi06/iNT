@@ -1966,3 +1966,9 @@ Windows x64 构建通过。现有缓存探针在已编译客体库中触发真�
 Windows 10 x64 宿主编译及现有 14 项 SystemRoot 回归通过。在可丢弃的只读虚拟根禁网运行原版 launchd，未配置任何客体磁盘设备。首个 /sbin/fsck 请求通过 PID 1 身份、256 字节属性、三个合成描述符动作和目标类别 3，随后返回 ENOTSUP。单独用原版 mount 镜像检查同一目标认证入口，确认类别 12 同样通过。替换无可信签名的测试目标、改动静态缓存 UUID 各有一次拒绝对照，分别记录 system-service-image 和 launch-type-firmware。四次均未启动 Windows 子进程，本地日志为 build/launchd-system-policy-24C69.log、build/launchd-system-policy-category12.log、build/launchd-system-policy-untrusted.log 及 build/launchd-system-policy-different-policy-cache.log。
 
 原版 fsck 请求的 0x3 崩溃策略和 DAEMON_INTERACTIVE 进程类型 0x400 尚未实现，拒绝发生在崩溃策略检查。待落实真实客体崩溃状态和 Mach importance 后，才能验证实际执行 fsck、mount、后续 fork 及服务通信。该固件验证限定于系统模式 x64。
+
+## 2026-12-19 01:58:52 UTC+08:00 · 定位系统剪贴板隔离测试的跳过原因
+
+在私有窗口站测试中，失败时立即记录对应的 Win32 API 和错误号，身份或可见性校验失败时单独报告原因。具名和系统分配名称的创建仍使用 CWF_CREATE_ONLY。只有进程窗口站和线程桌面均确认属于本次创建的非交互对象后，测试才执行真实剪贴板往返。
+
+Windows 10 x64 上独立构建并运行 tests/clipboard.cpp。文本转换和内存适配器通过。真实往返在创建阶段跳过，准确原因为 `CreateWindowStationW(system-assigned name) failed (183)`。具名创建先返回访问拒绝，随后 Windows 用登录会话派生的名称发现窗口站已经存在。测试在打开任何剪贴板前即退出，真实 Win32 往返仍待验收。[Microsoft CreateWindowStationW](https://learn.microsoft.com/windows/win32/api/winuser/nf-winuser-createwindowstationw) · [Win32 错误码](https://learn.microsoft.com/windows/win32/debug/system-error-codes--0-499-)
