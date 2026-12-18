@@ -1760,3 +1760,9 @@ Windows 10 x64 的执行边界、可执行重映射和异常测试通过。原�
 - iNT Manager 的目录设置新增本地 IPSW 准备入口。复用现有 iuwp-firmware 和共享资源清单，在目标位置同级创建临时目录。顺序提取原版系统资源、Objective-C trampoline、dyld 缓存及子缓存。宿主检查通过后才移动到新系统目录，用户保存后采用。取消或失败会清理暂存，已有目标不会被覆盖。
 - 首次新目录的 PhotoPickerProbe 能出首帧，但原版 UIKit 报 Artwork 缺失。根据客体异常把原版 UIKit/Core Info.plist、Artwork Info.plist 和 Assets.car 补进清单，一并准备已经用于真实应用的 SystemVersion 和 UTF-8 locale。
 - Windows 10 x64 通过双架构 Manager 发布构建、已有目标保护、损坏 IPSW、取消和暂存清理验证。用现有 Apple 原版 27.3/24C69 下载缓存范围还原本地稀疏 IPSW 驱动 Manager 的实际准备流程，宿主验证通过；新建运行环境上的 PhotoPickerProbe 后台选择与取消回归通过。本地记录在 build/firmware-preparation-7frnr50j/extracted-final 和测试日志。未操作实际图形选择对话框，尚无完整 IPSW 和 Windows ARM64 实机结果。便携包内置提取器另行验收。
+
+## 2026-12-19 00:35:33 UTC+08:00
+
+对照完整用户态分支 87d310d。其进程内路径读取 spawn 属性的 flags、信号缺省值和屏蔽值，未应用后续启动及崩溃策略。主线从原版 iPhone14,7 24C69 已验证的父签名槽解析 LWCR v1。该约束类别为 0，仅要求 is-kernel-proc=true。宿主启动初始系统进程时核对该约束、签名页及本地静态信任条目，再记录内核父身份。拒绝缺失信任条目、无效签名、损坏或超出已实现范围的显式约束。子进程的隐式类别和其他约束继续使用拒绝路径。启动类型诊断区分已核验的 init 与普通客体 PID 1，暂不放行 launch-type=1。[XNU 启动类型](https://github.com/apple-oss-distributions/xnu/blob/ac9718fb/osfmk/kern/cs_blobs.h) · [XNU 启动约束入口](https://github.com/apple-oss-distributions/xnu/blob/ac9718fb/security/mac_process.c#L867)
+
+Windows x64 通过 13 项 SystemRoot 和现有签名校验。无信任缓存、损坏父约束和损坏签名这三种离线副本在客体执行前分别被拒绝。原版 launchd 在维护程序缺席的只读实验根内打印 system-init=verified kernel-parent，三次签名状态为 0x24000003，并进入系统域。首个请求仍为 launch-type=1、psa_apptype=0x400 交互式守护进程、crash=3，返回 ENOTSUP，未创建 Windows 子进程。本轮未执行 fsck 或 mount。Windows ARM64 真机及目标约束类别、进程调度和崩溃动作仍待验证。[XNU 进程类型](https://github.com/apple-oss-distributions/xnu/blob/ac9718fb/bsd/sys/spawn_internal.h#L322)

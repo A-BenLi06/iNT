@@ -40,7 +40,24 @@ static int runSystemProcess(Mounts& paths, bool trace, std::span<const std::stri
     auto image = parse(file, LoadMode::dynamic);
     image.trace = trace;
     if (paths.init) paths.bootTrust = codesign::BootTrust::open(paths.sysroot);
-    if (paths.init || paths.systemPid) paths.signing = codesign::bootSigning(image, file, paths.bootTrust.get());
+    if (paths.init || paths.systemPid) {
+        auto checked = codesign::bootSigning(image, file, paths.bootTrust.get());
+        paths.signing = std::move(checked.identity);
+        if (paths.init) {
+            if (image.hasCodeSignature && !(paths.signing.flags & codesign::bootStatusSigned))
+                throw std::runtime_error("invalid system init signature");
+            if (checked.embedded == codesign::EmbeddedLaunchPolicy::unsupported)
+                throw std::runtime_error("unsupported system init launch constraint");
+            if (checked.embedded == codesign::EmbeddedLaunchPolicy::kernelParent) {
+                if (!(paths.signing.flags & codesign::bootStatusPlatform))
+                    throw std::runtime_error("system init parent constraint requires a trusted image");
+                // Only the host's initial execution of this fixed image models
+                // a kernel parent. A guest-provided PID never establishes it.
+                paths.signing.verifiedInitParent = true;
+                if (trace) std::fprintf(stderr, "system-init=verified kernel-parent\n");
+            }
+        }
+    }
     prepareSystem(image, file, paths);
     return run(image, file, args, paths);
 }

@@ -570,6 +570,8 @@ class Process {
         constexpr uint16_t supported = abi::resetIds | abi::setGroup | abi::setSignalDefault |
             abi::setSignalMask | abi::startSuspended | abi::setSession | abi::closeUnlisted;
         auto unsupported = policy.unsupported();
+        if (policy.launchType == abi::systemServiceLaunch && (!processSigning || !processSigning->verifiedInitParent))
+            unsupported = "launch-type-caller";
         if (!policy.launchType && !policy.taskSecurity && policy.crashBehavior &&
             (!processSigning || !processSigning->panicCrashEntitled)) unsupported = "crash-entitlement";
         if (!unsupported && (attr.flags & ~supported)) unsupported = "flags";

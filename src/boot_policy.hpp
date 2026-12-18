@@ -46,15 +46,25 @@ inline std::optional<Bytes> verifiedSpecialSlot(const VerifiedCodeDirectory& cod
     return child.subspan(8);
 }
 
+inline std::optional<Bytes> coreEntitlementsDictionary(Bytes input) {
+    auto wrapper = derField(input, 0x70);
+    if (!wrapper || !input.empty()) return {};
+    auto version = derField(*wrapper, 0x02);
+    if (!version || version->size() != 1 || (*version)[0] != 1) return {};
+    auto dictionary = derField(*wrapper, 0xb0);
+    if (!dictionary || !wrapper->empty()) return {};
+    return dictionary;
+}
+
+inline bool derKeyIs(Bytes key, std::string_view name) {
+    return key.size() == name.size() && std::memcmp(key.data(), name.data(), name.size()) == 0;
+}
+
 inline bool verifiedBooleanEntitlement(const VerifiedCodeDirectory& code, std::string_view name) {
     auto slot = verifiedSpecialSlot(code, SpecialSlot::derEntitlements);
     if (!slot || slot->empty()) return false;
-    auto wrapper = derField(*slot, 0x70);
-    if (!wrapper || !slot->empty()) return false;
-    auto version = derField(*wrapper, 0x02);
-    if (!version || version->size() != 1 || (*version)[0] != 1) return false;
-    auto dictionary = derField(*wrapper, 0xb0);
-    if (!dictionary || !wrapper->empty()) return false;
+    auto dictionary = coreEntitlementsDictionary(*slot);
+    if (!dictionary) return false;
     std::optional<bool> value;
     while (!dictionary->empty()) {
         auto pair = derField(*dictionary, 0x30);
@@ -62,12 +72,37 @@ inline bool verifiedBooleanEntitlement(const VerifiedCodeDirectory& code, std::s
         auto key = derField(*pair, 0x0c);
         auto entry = derValue(*pair);
         if (!key || !entry || !pair->empty()) return false;
-        if (key->size() != name.size() || std::memcmp(key->data(), name.data(), name.size())) continue;
+        if (!derKeyIs(*key, name)) continue;
         if (value || entry->tag != 1 || entry->bytes.size() != 1 ||
             (entry->bytes[0] != 0 && entry->bytes[0] != 0xff)) return false;
         value = entry->bytes[0] != 0;
     }
     return value.value_or(false);
+}
+
+// The 24C69 launchd parent slot uses this LWCR v1 conjunction with
+// constraint category zero. Keep additional facts or formats unsupported.
+inline bool requiresKernelParent(Bytes input) {
+    auto dictionary = coreEntitlementsDictionary(input);
+    if (!dictionary) return false;
+    auto take = [](Bytes& entries, std::string_view name, uint8_t tag) -> std::optional<Bytes> {
+        auto pair = derField(entries, 0x30);
+        if (!pair) return {};
+        auto key = derField(*pair, 0x0c);
+        if (!key || !derKeyIs(*key, name)) return {};
+        auto value = derField(*pair, tag);
+        if (!value || !pair->empty()) return {};
+        return value;
+    };
+    auto singleByte = [](const std::optional<Bytes>& field, uint8_t expected) {
+        return field && field->size() == 1 && field->front() == expected;
+    };
+    if (!singleByte(take(*dictionary, "ccat", 0x02), 0) ||
+        !singleByte(take(*dictionary, "comp", 0x02), 1)) return false;
+    auto requirements = take(*dictionary, "reqs", 0xb0);
+    return requirements &&
+        singleByte(take(*requirements, "is-kernel-proc", 0x01), 0xff) && requirements->empty() &&
+        singleByte(take(*dictionary, "vers", 0x02), 1) && dictionary->empty();
 }
 
 inline constexpr std::string_view panicCrashEntitlement = "com.apple.private.spawn-panic-crash-behavior";

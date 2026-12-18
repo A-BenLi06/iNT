@@ -55,7 +55,7 @@ struct Mounts {
         uint32_t flags = 0;
         std::string identifier;
         bool panicCrashEntitled = false;
-        bool hasLaunchConstraint = false;
+        bool verifiedInitParent = false;
     };
     Signing signing;
     std::shared_ptr<const codesign::BootTrust> bootTrust;
