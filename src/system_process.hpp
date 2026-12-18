@@ -67,27 +67,42 @@ inline Handle duplicate(HANDLE original) {
 
 // The private child status distinguishes a normal guest exit, a known
 // guest signal, and a Windows or wrapper failure.
-inline constexpr DWORD guestExitTag = 0x200, guestSignalTag = 0x300;
-inline constexpr bool isGuestExit(DWORD code) { return (code & ~DWORD(255)) == guestExitTag; }
+inline constexpr DWORD guestExitTag = 0x200, guestSignalTag = 0x300, guestCrashTag = 0x400;
+inline constexpr DWORD exitKind(DWORD code) { return code & ~DWORD(255); }
 
 enum class GuestSignal : uint8_t { trap = 5, abort = 6 }; // Darwin signal.h.
 struct SignaledExit : std::runtime_error {
     GuestSignal signal;
-    SignaledExit(GuestSignal signal, const std::string& message) : std::runtime_error(message), signal(signal) {}
+    bool crash;
+    SignaledExit(GuestSignal signal, bool crash, const std::string& message)
+        : std::runtime_error(message), signal(signal), crash(crash) {}
+    int status() const { return int(crash ? guestCrashTag : guestSignalTag) | int(signal); }
 };
+
+inline bool isCrashingSignal(uint32_t signal) {
+    // XNU kern_exit.c _proc_is_crashing_signal, using Darwin signal values.
+    switch (signal) {
+    case 4: case 5: case 6: case 8: case 10: case 11: case 12:
+        return true;
+    default:
+        return false;
+    }
+}
 
 struct CriticalExit {
     uint32_t pid, code;
+    bool signaled;
     std::runtime_error failure() const {
         return std::runtime_error("guest boot stopped: required child " + std::to_string(pid) +
-                                  " exited with status " + std::to_string(code));
+            (signaled ? " terminated by guest signal " : " exited with status ") + std::to_string(code));
     }
 };
 
 struct Child {
     uint32_t pid, group, session;
     Handle process, suspendedThread;
-    bool needsBootstrap, panicOnNonzero;
+    bool needsBootstrap;
+    uint32_t crashBehavior;
     Mounts::Signing signing;
     std::optional<DWORD> exitCode() const noexcept {
         DWORD code;
@@ -96,16 +111,20 @@ struct Child {
         return code;
     }
     std::optional<CriticalExit> criticalExit(DWORD code) const noexcept {
-        if (panicOnNonzero && isGuestExit(code) && (code & 255))
-            return CriticalExit{pid, uint32_t(code & 255)};
+        const auto value = uint32_t(code & 255);
+        if ((crashBehavior & spawn_abi::panicOnNonzeroExit) && exitKind(code) == guestExitTag && value)
+            return CriticalExit{pid, value, false};
+        if ((crashBehavior & spawn_abi::panicOnCrash) && exitKind(code) == guestCrashTag)
+            return CriticalExit{pid, value, true};
         return {};
     }
     std::optional<int> status() const {
         auto code = exitCode();
         if (!code) return {};
         if (auto fatal = criticalExit(*code)) throw fatal->failure();
-        if (isGuestExit(*code)) return int((*code & 255) << 8);
-        if ((*code & ~DWORD(255)) == guestSignalTag) return int(*code & 255);
+        const auto kind = exitKind(*code);
+        if (kind == guestExitTag) return int((*code & 255) << 8);
+        if (kind == guestSignalTag || kind == guestCrashTag) return int(*code & 255);
         return 9; // Report unexpected host termination to the guest as SIGKILL.
     }
 };
@@ -158,7 +177,7 @@ public:
     }
     std::optional<CriticalExit> criticalExit() const noexcept {
         for (const auto& child : children) {
-            if (!child.panicOnNonzero) continue;
+            if (!child.crashBehavior) continue;
             if (auto code = child.exitCode())
                 if (auto fatal = child.criticalExit(*code)) return fatal;
         }
@@ -166,7 +185,7 @@ public:
     }
     bool awaitingCriticalExit() const noexcept {
         return std::ranges::any_of(children, [](const Child& child) {
-            return child.panicOnNonzero && WaitForSingleObject(child.process.get(), 0) == WAIT_TIMEOUT;
+            return child.crashBehavior && WaitForSingleObject(child.process.get(), 0) == WAIT_TIMEOUT;
         });
     }
     bool liveGroup(uint32_t group, uint32_t session) const {
@@ -261,7 +280,6 @@ public:
             if (trace) std::fprintf(stderr, " unsupported-spawn-policy=%s", unsupported);
             return {ENOTSUP_, true};
         }
-        const bool panicOnNonzero = policy.crashBehavior == spawn_abi::panicOnNonzeroExit;
         std::string strings(guest);
         strings.push_back(0);
         if (application) {
@@ -367,7 +385,8 @@ public:
                             environment.data(), system, &startup.StartupInfo, &process)) return {EAGAIN_, true};
         Handle thread(process.hThread);
         children.push_back({state.pid, state.group, state.session, Handle(process.hProcess),
-                            suspended ? std::move(thread) : Handle{}, needsBootstrap, panicOnNonzero, std::move(signing)});
+                            suspended ? std::move(thread) : Handle{}, needsBootstrap, policy.crashBehavior,
+                            std::move(signing)});
         ++nextPid;
         if (trace) {
             std::fprintf(stderr, " pid=%u host-pid=%lu suspended=%d%s", state.pid, process.dwProcessId,

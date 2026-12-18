@@ -40,7 +40,8 @@ inline bool supportedAttributeLayout(uint64_t bytes) {
 // XNU osfmk/kern/cs_blobs.h.
 constexpr uint8_t systemServiceLaunch = 1;
 // XNU bsd/sys/spawn.h and bsd/kern/kern_exit.c.
-constexpr uint32_t panicOnNonzeroExit = 0x2;
+constexpr uint32_t panicOnCrash = 0x1, panicOnNonzeroExit = 0x2;
+constexpr uint32_t daemonInteractive = 0x400;
 
 struct Policy {
     uint32_t processType = 0, crashBehavior = 0, taskSecurity = 0;
@@ -49,7 +50,8 @@ struct Policy {
     bool systemService() const { return launchType == systemServiceLaunch; }
 
     const char* unsupportedBehavior() const {
-        if (crashBehavior && crashBehavior != panicOnNonzeroExit) return "crash-policy";
+        if (crashBehavior & ~(panicOnCrash | panicOnNonzeroExit)) return "crash-policy";
+        if (processType == daemonInteractive) return "daemon-interactive-importance";
         if (processType) return "process-type";
         return nullptr;
     }

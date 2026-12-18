@@ -365,20 +365,26 @@ class SystemRoot(unittest.TestCase):
                        check=True, capture_output=True, timeout=15)
         raw = linked.read_bytes()
         cases = (
-            ("zero", True, 0, True, b""),
-            ("trap", True, 0, True, b"unexpected ARM64 exception 7"),
-            ("abort", True, 0, True, b"guest abort (namespace 1, code 42) spawn probe"),
-            ("error", True, 0, True, b"expected Darwin svc #0x80"),
-            ("nonzero", True, 125, True, b"guest boot stopped: required child 2 exited with status 37"),
-            ("nonzero", False, 0, False, b"unsupported-spawn-policy=crash-entitlement"),
+            (2, "zero", True, 0, True, b""),
+            (2, "trap", True, 0, True, b"unexpected ARM64 exception 7"),
+            (2, "abort", True, 0, True, b"guest abort (namespace 1, code 42) spawn probe"),
+            (1, "nonzero", True, 0, True, b""),
+            (1, "trap", True, 125, True, b"required child 2 terminated by guest signal 5"),
+            (1, "signal-term", True, 0, True, b"guest abort (namespace 2, code 15)"),
+            (3, "error", True, 0, True, b"expected Darwin svc #0x80"),
+            (3, "abort", True, 125, True, b"required child 2 terminated by guest signal 6"),
+            (3, "nonzero", True, 125, True, b"required child 2 exited with status 37"),
+            (3, "trap", False, 0, False, b"unsupported-spawn-policy=crash-entitlement"),
+            (4, "zero", True, 0, False, b"unsupported-spawn-policy=crash-policy"),
         )
-        for mode, entitled, status, spawned, marker in cases:
-            with self.subTest(mode=mode, entitled=entitled):
+        for policy, mode, entitled, status, spawned, marker in cases:
+            with self.subTest(policy=policy, mode=mode, entitled=entitled):
                 init, trust = critical_spawn_fixture(raw, entitled)
                 image.write_bytes(init)
                 (self.root / "StaticTrustCache").write_bytes(trust)
                 p = subprocess.run([HOST, "--boot", "--sysroot", self.root, "--network", "off",
-                                    "--trace", "--timeout-ms", "6000", "--guest-env", f"SPAWN_CRITICAL={mode}"],
+                                    "--trace", "--timeout-ms", "6000", "--guest-env", f"SPAWN_CRITICAL={mode}",
+                                    "--guest-env", f"SPAWN_POLICY={policy}"],
                                    capture_output=True, timeout=10)
                 self.assertEqual(p.returncode, status, p.stderr)
                 self.assertEqual(b"host-pid=" in p.stderr, spawned, p.stderr)

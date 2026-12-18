@@ -1974,3 +1974,9 @@ Windows 10 x64 宿主编译及现有 14 项 SystemRoot 回归通过。在可丢�
 Windows 10 x64 重建通过，SystemRoot 14 项通过。扩展既有签名 spawn 夹具，确证 BRK 为 5，abort_with_payload 为 6，非 Darwin SVC 的包装器错误仍为 9。wait4 与禁用后重新启用的 NOTE_EXIT 返回相同状态。保留正常退出 0、关键子进程非零退出 37 和无签名权限的拒绝回归。复用已有工作队列登记代码后再次运行两个定向用例通过。
 
 本次未开放 0x1 崩溃策略。其他客体异常、完整信号投递和 DAEMON_INTERACTIVE 的 Mach importance 仍需落实。未启动原版维护程序。
+
+## 2026-12-19 02:02:23 +08:00 · 签名授权的关键客体崩溃策略
+
+接通受签名权限保护的 spawn 0x1，与现有正常非零退出 0x2 正交组合。沿用 Windows Job 和客体退出标签。当前识别明确的客体 BRK 和未屏蔽 abort_with_payload，OS_REASON_SIGNAL 按原始原因码决定是否属于致命信号。真实信号仍按 Darwin 编码返回。系统子进程包装器错误和未分类宿主状态不会被换算成客体崩溃。未知崩溃位、额外策略及未实现调度仍明确拒绝。[XNU 关键进程退出](https://github.com/apple-oss-distributions/xnu/blob/main/bsd/kern/kern_exit.c#L1514-L1639)
+
+Windows x64 重建与 14 项 SystemRoot 通过。复用签名夹具的 11 个子用例覆盖只启用 0x1 时普通退出 37、BRK、非致命信号原因，组合 0x3 的 abort 和非零退出、包装器错误、无授权及未知位。原版 24C69 launchd 在无客体磁盘设备且禁网的隔离只读根中走过目标签名和 0x3 判断，随后因 DAEMON_INTERACTIVE 的 static Mach importance donor 尚未实现返回 ENOTSUP，无子进程创建。日志在 build/launchd-critical-policy-24C69.log。WSM 和本地的端口接收属性还不足以支持按消息持有和撤销的 importance，未映射到 Windows 优先级。[XNU 守护进程初始策略](https://github.com/apple-oss-distributions/xnu/blob/main/osfmk/kern/task_policy.c#L1947-L1959) [XNU Mach importance](https://github.com/apple-oss-distributions/xnu/blob/main/osfmk/ipc/ipc_importance.c#L2321-L2460)

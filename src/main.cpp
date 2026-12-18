@@ -167,7 +167,7 @@ static int runSystemChild(int argc, wchar_t** argv) {
         return status >= 0 && status <= 255 ? int(guestExitTag) | status : 0x100;
     } catch (const SignaledExit& error) {
         std::fprintf(stderr, "system child: %s\n", error.what());
-        return int(guestSignalTag) | int(error.signal);
+        return error.status();
     } catch (const std::exception& error) {
         std::fprintf(stderr, "system child: %s\n", error.what());
         return 0x100;

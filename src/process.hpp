@@ -1958,11 +1958,17 @@ public:
                 if (!copyIn(a[4] + i, &ch, 1) || !ch) break;
                 reason.push_back(static_cast<unsigned char>(ch) < 32 ? ' ' : ch);
             }
-            auto message = "guest abort (namespace " + std::to_string(uint32_t(a[0])) +
+            const auto reasonNamespace = uint32_t(a[0]);
+            auto message = "guest abort (namespace " + std::to_string(reasonNamespace) +
                 ", code " + std::to_string(a[1]) + ") " + reason;
             constexpr auto signal = system_process::GuestSignal::abort;
-            if (!(threads[current].signalMask & (1u << (uint32_t(signal) - 1))))
-                throw system_process::SignaledExit(signal, message);
+            if (!(threads[current].signalMask & (1u << (uint32_t(signal) - 1)))) {
+                // An abort reason is fatal even with NO_CRASH_REPORT.
+                // OS_REASON_SIGNAL uses the reason code for crash policy.
+                constexpr uint32_t osReasonSignal = 2; // XNU bsd/sys/reason.h.
+                const auto crash = reasonNamespace != osReasonSignal || system_process::isCrashingSignal(uint32_t(a[1]));
+                throw system_process::SignaledExit(signal, crash, message);
+            }
             throw std::runtime_error(message);
         }
         case B_csops: {

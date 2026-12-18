@@ -111,27 +111,27 @@ static int suspended_child(char *const *args) {
     return 0;
 }
 
-static int critical_child(char *mode, unsigned signal) {
+static int critical_child(char *mode, unsigned expected, unsigned policy) {
     unsigned attrs[64] = {0}, child = 0, status = ~0u;
-    attrs[37] = 2; // POSIX_SPAWN_PANIC_ON_NON_ZERO_EXIT.
+    attrs[37] = policy;
     word desc[18] = {sizeof attrs, (word)attrs};
     const char *path = "/sbin/spawn-child";
     char *args[] = {"spawn-child", mode, 0};
     long result = spawn(&child, path, desc, args, 0);
     if (result == -45 && !child) return 0; // Verified separately by the host test.
     if (result || child != 2) return 32;
-    if (same(mode, "critical-nonzero")) {
+    if ((policy & 2 && same(mode, "critical-nonzero")) || (policy & 1 && same(mode, "critical-trap"))) {
         call(111, 0, 0, 0, 0, 0, 0); // Wait without reaping in the parent.
         return 33;
     }
-    if (signal && register_worker() < 0) return 35;
+    if (expected && register_worker() < 0) return 35;
     enum { add = 1, enable = 4, disable = 8 };
     struct proc_event watch = {child, -5, add | disable, 0, 0, 0x84000000, 0, 0, {0}};
     struct proc_event event;
-    if (signal && poll_exit(&watch, &event)) return 35;
-    if (call(7, child, (word)&status, 0, 0, 0, 0) != child || status != signal) return 34;
+    if (expected && poll_exit(&watch, &event)) return 35;
+    if (call(7, child, (word)&status, 0, 0, 0, 0) != child || status != expected) return 34;
     watch.flags = enable;
-    if (signal && (poll_exit(&watch, &event) != 1 || event.ident != child || event.data != signal)) return 36;
+    if (expected && (poll_exit(&watch, &event) != 1 || event.ident != child || event.data != expected)) return 36;
     output(1, "reaped child\n", 13);
     return 0;
 }
@@ -177,18 +177,26 @@ int main(int argc, char **argv, char **envp, char **apple) {
     if (argc == 3 && same(argv[1], "--app-tamper")) return app_parent(1, argv[2]);
     const long pid = call(20, 0, 0, 0, 0, 0, 0);
     if (pid == 1) {
+        unsigned policy = 2;
         for (char **entry = envp; *entry; ++entry) {
-            if (same(*entry, "SPAWN_CRITICAL=zero")) return critical_child("critical-zero", 0);
-            if (same(*entry, "SPAWN_CRITICAL=nonzero")) return critical_child("critical-nonzero", 0);
-            if (same(*entry, "SPAWN_CRITICAL=trap")) return critical_child("critical-trap", 5);
-            if (same(*entry, "SPAWN_CRITICAL=abort")) return critical_child("critical-abort", 6);
-            if (same(*entry, "SPAWN_CRITICAL=error")) return critical_child("critical-error", 9);
+            if (same(*entry, "SPAWN_POLICY=1")) policy = 1;
+            if (same(*entry, "SPAWN_POLICY=3")) policy = 3;
+            if (same(*entry, "SPAWN_POLICY=4")) policy = 4;
+        }
+        for (char **entry = envp; *entry; ++entry) {
+            if (same(*entry, "SPAWN_CRITICAL=zero")) return critical_child("critical-zero", 0, policy);
+            if (same(*entry, "SPAWN_CRITICAL=nonzero")) return critical_child("critical-nonzero", 37 << 8, policy);
+            if (same(*entry, "SPAWN_CRITICAL=trap")) return critical_child("critical-trap", 5, policy);
+            if (same(*entry, "SPAWN_CRITICAL=abort")) return critical_child("critical-abort", 6, policy);
+            if (same(*entry, "SPAWN_CRITICAL=signal-term")) return critical_child("critical-signal-term", 6, policy);
+            if (same(*entry, "SPAWN_CRITICAL=error")) return critical_child("critical-error", 9, policy);
         }
     } else if (argc == 2) {
         if (same(argv[1], "critical-zero")) return 0;
         if (same(argv[1], "critical-nonzero")) return 37;
         if (same(argv[1], "critical-trap")) __builtin_trap();
         if (same(argv[1], "critical-abort")) return call(521, 1, 42, 0, 0, (word)"spawn probe", 0);
+        if (same(argv[1], "critical-signal-term")) return call(521, 2, 15, 0, 0, (word)"signal reason", 1);
         if (same(argv[1], "critical-error")) {
             __asm__ volatile("svc #0");
             return 0;
