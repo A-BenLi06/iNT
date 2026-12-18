@@ -2,6 +2,7 @@
 // Shared by the WPF library and tools/desktop-shortcut.ps1.
 using System;
 using System.Globalization;
+using System.IO;
 using System.Runtime.InteropServices;
 using System.Runtime.InteropServices.ComTypes;
 using Microsoft.Win32.SafeHandles;
@@ -47,6 +48,13 @@ namespace Iuwp.Library
             void GetValue(ref PropertyKey key, out PropVariant value);
             void SetValue(ref PropertyKey key, ref PropVariant value);
             void Commit();
+        }
+
+        public static string IconPath(string data)
+        {
+            var icon = new FileInfo(Path.Combine(Path.GetDirectoryName(data)!, "shell.ico"));
+            return icon.Exists && !icon.Attributes.HasFlag(FileAttributes.ReparsePoint) &&
+                   icon.Length > 0 && icon.Length <= 1048576 ? icon.FullName : string.Empty;
         }
 
         public static void Stamp(string temporaryLink, string data)

@@ -90,6 +90,10 @@ class Catalog(unittest.TestCase):
                      CFBundleShortVersionString="2.1")
         self.assertEqual(self.cli("install", "--new-only", self.archive), identifier)
         home = ipa.location(self.library, identifier)
+        shell = home / "shell.ico"
+        with Image.open(shell, formats=["ICO"]) as ico:
+            self.assertTrue({(16, 16), (32, 32), (48, 48), (256, 256)} <= ico.ico.sizes())
+            self.assertEqual(ico.ico.getimage((32, 32)).getpixel((16, 16)), (255, 0, 0, 255))
         before = {path: path.stat().st_mtime_ns for path in home.rglob("*")}
         self.package(identifier, CFBundleName="更新")
         self.assertEqual(self.cli("install", "--new-only", self.archive, code=ipa.ALREADY_INSTALLED), identifier)
@@ -106,7 +110,30 @@ class Catalog(unittest.TestCase):
         updated, = self.listing()["apps"]
         self.assertEqual(updated["name"], "更新")
         self.assertIsNone(updated["icon"])
+        self.assertFalse(shell.exists())
         self.assertEqual(updated["data"], app["data"])
+
+    def test_shell_icon_update(self):
+        identifier = "org.example.icon"
+        home = ipa.location(self.library, identifier)
+        shell = home / "shell.ico"
+        for color in ("red", "blue"):
+            icon = io.BytesIO()
+            Image.new("RGBA", (64, 32), color).save(icon, format="PNG")
+            self.package(identifier, {"Main.png": icon.getvalue()}, CFBundleIconFile="Main.png")
+            self.cli("install", self.archive)
+            with Image.open(shell, formats=["ICO"]) as ico:
+                self.assertEqual(ico.getpixel((128, 128)), Image.new("RGBA", (1, 1), color).getpixel((0, 0)))
+                self.assertEqual(ico.getpixel((0, 0))[3], 0)
+        other = self.library / "other"
+        other.hardlink_to(shell)
+        self.package(identifier)
+        self.cli("install", self.archive)
+        self.assertTrue(shell.samefile(other))
+        other.unlink()
+        shell.write_bytes(b"unmanaged")
+        self.cli("install", self.archive)
+        self.assertEqual(shell.read_bytes(), b"unmanaged")
 
     def test_invalid_executable_is_not_an_update(self):
         self.package("org.example.empty", {"程序": b""})

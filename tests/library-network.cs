@@ -75,12 +75,17 @@ static class LibraryNetwork
             foreach (var id in new[] { "org.first", "org.second", "org.embedded" })
                 list.Items.Add(new InstalledApp(id, id, "1", "1", null, id == "org.embedded", Path.Combine(root, id)));
             var item = (InstalledApp)list.Items[0];
+            item = item with { Data = Path.Combine(item.Data, "data") };
             Directory.CreateDirectory(item.Data);
+            var icon = Path.Combine(Path.GetDirectoryName(item.Data)!, "shell.ico");
+            File.WriteAllBytes(icon, [0, 0, 1, 0]); // The link only stores a path.
+
             var programs = Directory.CreateDirectory(Path.Combine(root, locale)).FullName;
             var shortcut = client.AddToStartMenu(programs, item with { Name = "小/阅读器" }, "360x480");
             Check(shortcut == Path.Combine(programs, "iUWP", "小阅读器.lnk"), "Start menu path");
             dynamic shell = Activator.CreateInstance(Type.GetTypeFromProgID("WScript.Shell", true)!)!;
             dynamic link = shell.CreateShortcut(shortcut);
+            Check(((string)link.IconLocation).Split(',')[0] == icon, "Start menu icon path");
             dynamic explorer = Activator.CreateInstance(Type.GetTypeFromProgID("Shell.Application", true)!)!;
             string Identity(string path) => explorer.NameSpace(Path.GetDirectoryName(path))
                 .ParseName(Path.GetFileName(path)).ExtendedProperty("System.AppUserModel.ID");

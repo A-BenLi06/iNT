@@ -158,7 +158,7 @@ ARM64 机器使用 `build/Library-arm64/iUWP.Library.exe`。只构建 x64 时可
 
 要复用下文的样例库，可执行 `./build/Library/iUWP.Library.exe --library .cache/desktop-apps --sysroot .cache/sysroot`。这两个参数只覆盖本次启动。加上 `--open` 和应用标识可直接启动应用。
 
-图标支持独立 PNG 和 Apple CgBI 文件。仅有 Assets.car 或找不到图标时会显示名称首字符。界面使用命令行的 `run --auto-uikit`，根据当前可执行文件是否定义 `_iuwp_submit_frame` 选择显示方式。移除了该符号的自带显示程序可以用下文的命令行显式选择模式。导入成功只表示安装完成，应用依赖的系统服务仍可能缺失。
+图标支持独立 PNG 和 Apple CgBI 文件。安装时将主图标重新编码为 16 到 256 像素的多尺寸 `shell.ico`，保存在应用数据目录旁。窗口标题栏、Alt+Tab、开始菜单和自选位置的快捷方式使用同一份图标。更新包时沿用文件路径，资源管理器的图标缓存可能需要一段时间才刷新。旧安装可重新导入 IPA 并重新创建快捷方式。仅有 Assets.car 或找不到图标时会显示名称首字符。界面使用命令行的 `run --auto-uikit`，根据当前可执行文件是否定义 `_iuwp_submit_frame` 选择显示方式。移除了该符号的自带显示程序可以用下文的命令行显式选择模式。导入成功只表示安装完成，应用依赖的系统服务仍可能缺失。
 
 ## 启动未链接显示代码的 IPA
 

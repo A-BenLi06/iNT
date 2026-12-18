@@ -129,6 +129,30 @@ def installation(home, identifier=None):
     return record, home / record["version"]
 
 
+def stage_shell_icon(home, folder, info, staged, record):
+    # Preserve an unrelated or manually replaced file, including on update
+    # to a package with no icon. Only the installer owns this cache.
+    icon = home / "shell.ico"
+    try:
+        existing = os.path.lexists(icon)
+        if existing:
+            entry = checked(icon)
+            if not stat.S_ISREG(entry.st_mode) or entry.st_size > 1 << 20:
+                return None
+            previous = installation(home)[0].get("icon_sha256")
+            if not previous or hashlib.sha256(icon.read_bytes()).hexdigest() != previous:
+                return None
+        if __package__:
+            from .ipa_icons import write_ico
+        else:
+            from ipa_icons import write_ico
+        if write_ico(folder, info, staged):
+            record["icon_sha256"] = hashlib.sha256(staged.read_bytes()).hexdigest()
+        return existing
+    except (ImportError, OSError, ValueError, SyntaxError, struct.error, zlib.error):
+        return None
+
+
 def install(library, path, *, new_only=False, expected_id=None):
     with zipfile.ZipFile(path) as archive:
         if sum(i.file_size for i in archive.infolist()) > MAX_INSTALL:
@@ -177,6 +201,8 @@ def install(library, path, *, new_only=False, expected_id=None):
                         shutil.copyfileobj(source, dest)
             version = uuid.uuid4().hex
             record = dict(identifier=bundle, executable=name, version=version)
+            staged_icon = Path(tmp) / "shell.ico"
+            had_icon = stage_shell_icon(home, stage, info, staged_icon, record)
             manifest = Path(tmp) / "current.json"
             manifest.write_text(json.dumps(record), encoding="utf-8")
             prepare_data(home)
@@ -191,6 +217,20 @@ def install(library, path, *, new_only=False, expected_id=None):
                     return ALREADY_INSTALLED
             else:
                 manifest.replace(current)
+            # Publish the optional decoration only for the winning install.
+            if had_icon is not None:
+                try:
+                    if installation(home)[1] == home / version:
+                        icon = home / "shell.ico"
+                        if "icon_sha256" in record:
+                            if had_icon:
+                                staged_icon.replace(icon)
+                            else:
+                                staged_icon.rename(icon)
+                        elif had_icon:
+                            icon.unlink()
+                except (OSError, ValueError):
+                    pass
         print(bundle)
         return 0
 

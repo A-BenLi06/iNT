@@ -67,6 +67,8 @@ struct Desktop {
     HINSTANCE instance = GetModuleHandleW(nullptr);
     HWND window = nullptr;
     std::wstring key;
+    std::filesystem::path iconPath;
+    HICON largeIcon = nullptr, smallIcon = nullptr;
     HANDLE owner = nullptr;
     ATOM registration = 0;
     DPI_AWARENESS_CONTEXT previousDpi = nullptr;
@@ -107,6 +109,8 @@ struct Desktop {
     ~Desktop() {
         stopWorker();
         if (window) DestroyWindow(window);
+        if (largeIcon) DestroyIcon(largeIcon);
+        if (smallIcon) DestroyIcon(smallIcon);
         if (registration) UnregisterClassW(className, instance);
         if (changed) CloseHandle(changed);
         if (previousDpi) SetThreadDpiAwarenessContext(previousDpi);
@@ -487,6 +491,7 @@ struct Desktop {
                 InvalidateRect(hwnd, nullptr, FALSE);
                 return 0;
             case WM_DPICHANGED: {
+                self->updateIcons(LOWORD(w));
                 auto r = reinterpret_cast<RECT*>(l);
                 SetWindowPos(hwnd, nullptr, r->left, r->top, r->right - r->left, r->bottom - r->top,
                              SWP_NOZORDER | SWP_NOACTIVATE);
@@ -509,6 +514,25 @@ struct Desktop {
             return 0;
         }
         return DefWindowProcW(hwnd, message, w, l);
+    }
+
+    void updateIcons(UINT dpi) {
+        if (iconPath.empty()) return;
+        WIN32_FILE_ATTRIBUTE_DATA file{};
+        if (!GetFileAttributesExW(iconPath.c_str(), GetFileExInfoStandard, &file) ||
+            (file.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) ||
+            file.nFileSizeHigh || !file.nFileSizeLow || file.nFileSizeLow > (1u << 20)) return;
+        auto apply = [&](HICON& current, WPARAM kind, int metric) {
+            int size = GetSystemMetricsForDpi(metric, dpi);
+            auto icon = static_cast<HICON>(LoadImageW(nullptr, iconPath.c_str(), IMAGE_ICON,
+                                                      size, size, LR_LOADFROMFILE));
+            if (!icon) return;
+            SendMessageW(window, WM_SETICON, kind, reinterpret_cast<LPARAM>(icon));
+            if (current) DestroyIcon(current);
+            current = icon;
+        };
+        apply(largeIcon, ICON_BIG, SM_CXICON);
+        apply(smallIcon, ICON_SMALL, SM_CXSMICON);
     }
 
     void create(std::wstring_view title, Display& display) {
@@ -541,6 +565,7 @@ struct Desktop {
                 nullptr, nullptr, instance, this)) winError("create desktop window");
         if (!key.empty() && !SetPropW(window, key.c_str(), reinterpret_cast<HANDLE>(1)))
             winError("register application window");
+        updateIcons(GetDpiForWindow(window));
         SetTimer(window, 1, 50, nullptr);
         ShowWindow(window, SW_SHOW);
         UpdateWindow(window);
@@ -750,6 +775,10 @@ int runDesktop(std::wstring_view title, Mounts paths, std::function<int(const Mo
         try { setTaskbarIdentity(windowKey(paths.home.c_str()), trace); }
         catch (const std::system_error&) { /* Optional on filesystems without file IDs. */ }
     }
+    // Only use the installer's re-encoded icon beside the versioned bundle.
+    if (!paths.bundleIdentifier.empty() && paths.home.filename() == L"data" &&
+        paths.bundle.parent_path() == paths.home.parent_path())
+        desktop.iconPath = paths.home.parent_path() / L"shell.ico";
     desktop.trace = trace;
     desktop.create(title, paths.display);
     return desktop.run(std::move(paths), std::move(runGuest));

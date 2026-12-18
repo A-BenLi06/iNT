@@ -251,6 +251,8 @@ public sealed class LibraryClient(Folders paths)
             link.Arguments = string.Join(" ", args.Select(Quote));
             link.WorkingDirectory = Root;
             link.Description = app.Name;
+            var icon = ShortcutIdentity.IconPath(app.Data);
+            if (icon.Length != 0) link.IconLocation = icon + ",0";
             link.Save();
             ShortcutIdentity.Stamp(tmp, app.Data);
             File.Move(tmp, filename, false);

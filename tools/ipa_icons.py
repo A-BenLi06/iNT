@@ -113,7 +113,7 @@ def _decode(data):
         return image.convert("RGBA")
 
 
-def read_icon(folder: Path, info: dict) -> str | None:
+def _primary(folder: Path, info: dict) -> Image.Image | None:
     """Only consider plain files in the installed bundle's top level."""
     if not isinstance(info, dict) or not (names := _declared(info)):
         return None
@@ -146,6 +146,27 @@ def read_icon(folder: Path, info: dict) -> str | None:
                 best, score = image, (rank, min(image.size))
         except (OSError, ValueError, SyntaxError, struct.error, zlib.error):
             continue
+    return best
+
+
+def write_ico(folder: Path, info: dict, destination: Path) -> bool:
+    """Only pass re-encoded pixels to the Windows shell, never IPA bytes."""
+    image = _primary(folder, info)
+    if image is None:
+        return False
+    side = max(image.size)
+    if image.width != image.height:
+        square = Image.new("RGBA", (side, side))
+        square.paste(image, ((side - image.width) // 2, (side - image.height) // 2))
+        image = square
+    image = image.resize((256, 256), Image.Resampling.LANCZOS)
+    sizes = [(n, n) for n in (16, 20, 24, 32, 40, 48, 64, 96, 128, 256)]
+    image.save(destination, format="ICO", sizes=sizes)
+    return True
+
+
+def read_icon(folder: Path, info: dict) -> str | None:
+    best = _primary(folder, info)
     if best is None:
         return None
     best.thumbnail((192, 192), Image.Resampling.LANCZOS)

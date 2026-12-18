@@ -48,14 +48,19 @@ try {
     $link.TargetPath = $python
     $link.WorkingDirectory = $root
     $link.Arguments = $arguments
-    $link.Save()
     $hash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData(
         [Text.Encoding]::UTF8.GetBytes($Identifier))).ToLowerInvariant()
     $data = Join-Path $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Library) "$hash\data"
-    if ([IO.Directory]::Exists($data)) {
+    $installed = [IO.Directory]::Exists($data)
+    if ($installed) {
         if (!('Iuwp.Library.ShortcutIdentity' -as [type])) {
             Add-Type -Path (Join-Path $root 'src\library\ShortcutIdentity.cs')
         }
+        $icon = [Iuwp.Library.ShortcutIdentity]::IconPath($data)
+        if ($icon) { $link.IconLocation = "$icon,0" }
+    }
+    $link.Save()
+    if ($installed) {
         [Iuwp.Library.ShortcutIdentity]::Stamp($temporary, $data)
     }
     [IO.File]::Move($temporary, $destination)
