@@ -1230,3 +1230,9 @@ P1、P3、P4 并行提交已整合，重建 internet 和 netcheck。主线通过
 P4 扩展未导航 WKWebView 的可选客体 JavaScriptCore 桥。在应用脚本运行前保留私有转换函数，先复制普通对象和连续数组的可枚举自有数据，再转成 Foundation 返回值。限制深度 16、节点和枚举键各 1024、键与字符串共 65536 个 UTF-16 单元。重复引用按展开后的节点计数。循环、稀疏数组、访问器和超限结果通过 WKErrorDomain 5 拒绝，不会将原始 JSValue 交给应用。未改变默认关闭、视图独立、主队列异步与无 DOM 的边界，不限制脚本本身的运行时间和内存，代理对象仍可能运行自定义逻辑。
 
 在 .cache/p4 构建独立 UIKit 桥，Windows x64 宿主和 iOS 27.3 的 Firmware.test_webkit_agent 通过。覆盖嵌套字典与数组、共享子对象、循环、深度、长度、稀疏和共享展开超限、拒绝 getter 且未触发其副作用、重写全局内建函数后的正常回传。原有时钟、标识、异常恢复及双视图隔离通过。未在 ARM64 实机验证。
+
+## 2026-12-18 14:45:27 UTC+08:00
+
+P1 第二个真实应用的离线核验。仅从 https://github.com/ish-app/ish/releases/tag/builds/494 获取官方资产 109072757 到 .cache/p1，未安装、运行或提交 IPA。此旧发布没有独立 digest，tests/ish.py 固定本次观测的 SHA-256 74b22a209340c5dc6e94975d8c07e4814ae2299dfe0b62cfa22640090d80f36c。另用本机 OpenSSL 和 Apple 官网根证书核对主程序 CMS，按发布时间、通用用途并忽略 OpenSSL 不认识的关键扩展时通过。签名证书 Theodore Dubois (CK5SXRTBR7) 已于 2023-12-28 到期，这不代表当前 Apple 信任或可安全运行。
+
+执行 .venv/Scripts/python.exe -B tests/ish.py .cache/sysroot .cache/p1/iSH-494.ipa。复用 iDroid 预检确认 app.ish.iSH 1.3.2 arm64 minOS 11.0 cryptid=0。核对主程序 CodeDirectory 的 254 个代码页、特殊槽和 85 份资源的 SHA-256，17 个直接依赖都匹配本机 iOS 27.3 dyld 镜像索引。模拟替换代码页、term.js 和错误 IPA 均被拒绝。未核验所有传递依赖、插件独立签名或运行时功能。真实终端仍需 WKWebView 本地 HTML、JavaScript 消息处理、group.app.ish.iSH 存储与 shell I/O，未计为主操作验收通过。
