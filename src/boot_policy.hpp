@@ -7,7 +7,7 @@ namespace iuwp::codesign {
 // Type and magic are defined in XNU osfmk/kern/cs_blobs.h. A special slot
 // hash covers the complete child blob, including magic and length.
 enum class SpecialSlot : uint32_t {
-    derEntitlements = 7, launchSelf = 8, launchParent = 9,
+    requirements = 2, derEntitlements = 7, launchSelf = 8, launchParent = 9,
     launchResponsible = 10, libraryConstraint = 11
 };
 
@@ -19,7 +19,8 @@ inline std::optional<Bytes> verifiedSpecialSlot(const VerifiedCodeDirectory& cod
     auto count = be32(blob.data() + 8);
     const auto hashes = be32(directory.data() + 16);
     const auto special = be32(directory.data() + 24);
-    auto magic = slot == SpecialSlot::derEntitlements ? 0xfade7172u : 0xfade8181u;
+    auto magic = slot == SpecialSlot::requirements ? 0xfade0c01u :
+        slot == SpecialSlot::derEntitlements ? 0xfade7172u : 0xfade8181u;
 
     // These directory/table bounds were already established by signedRange.
     // A duplicate requested slot is ambiguous even if one digest matches.

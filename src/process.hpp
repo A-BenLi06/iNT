@@ -9,6 +9,7 @@
 #include "network.hpp"
 #include "codesign.hpp"
 #include "system_process.hpp"
+#include "detached_signing.hpp"
 #include "spawn_abi.hpp"
 #include "kernel/commpage.h"
 #include <bcrypt.h>
@@ -1493,6 +1494,25 @@ class Process {
         uint64_t fields[3];
         if (!copyIn(arg, fields, sizeof fields)) return {EFAULT_, true};
         auto [start, offset, size] = fields;
+        if (command == 59) { // F_ADDSIGS uses a guest pointer to a detached SuperBlob.
+            if (!processTrust || application) return {EACCES_, true};
+            if (start || !size || size > (64u << 20)) return {EINVAL_, true};
+            stat64_ info{};
+            auto status = files.stat(fd, info);
+            if (status.error) return status;
+            if (info.size <= 0 || uint64_t(info.size) > maxMapped) return {EINVAL_, true};
+            std::vector<uint8_t> blob(size), data(size_t(info.size));
+            if (!copyIn(offset, blob.data(), blob.size())) return {EFAULT_, true};
+            if (ports.trace && size >= 8) std::fprintf(stderr, " detached=%zu/%x size=%zu",
+                blob.size(), codesign::be32(blob.data()), data.size());
+            auto read = files.readAt(fd, 0, data.data(), DWORD(data.size()));
+            if (read.error) return read;
+            if (read.value != data.size()) return {EIO_, true};
+            if (!codesign::verifiedDetachedSignature(data, blob, processTrust.get())) return {EACCES_, true};
+            files.registerCode(fd, 0, data.size());
+            if (ports.trace) std::fprintf(stderr, " verified-detached=%zu", data.size());
+            return {0};
+        }
         if (command == 98)
             return files.registeredCode(fd, start) ? Result{0} : Result{EACCES_, true};
         if (!accessible(arg, sizeof start, 2)) return {EFAULT_, true};
@@ -1851,6 +1871,15 @@ public:
         sessionId = paths.init ? 0 : paths.systemParent ? paths.systemSession : 1;
         groupId = paths.init ? 0 : paths.systemParent ? paths.systemGroup : 1;
         ports.kernel = {image.allImages, bool(image.auth), ports.selfPid};
+        if (paths.bootTrust && (paths.signing.flags & codesign::bootStatusPlatform)) {
+            ports.enableIOKit();
+            ports.kernel.trustedCodeHash = [trust = paths.bootTrust](Bytes bytes) {
+                codesign::CdHash hash{};
+                if (bytes.size() != hash.size()) return false;
+                std::copy(bytes.begin(), bytes.end(), hash.begin());
+                return trust->member(hash).has_value();
+            };
+        }
         if (paths.init || paths.systemParent) {
             if (!paths.applicationChild) ports.kernel.uid = ports.kernel.gid = 0;
             processSigning = paths.signing;
@@ -2196,7 +2225,7 @@ public:
             return result;
         }
         case B_fcntl: case B_fcntl_nocancel: {
-            if (a[1] == 97 || a[1] == 98) return validateLibrary(a[0], uint32_t(a[1]), a[2]);
+            if (a[1] == 59 || a[1] == 97 || a[1] == 98) return validateLibrary(a[0], uint32_t(a[1]), a[2]);
             auto command = uint32_t(a[1]);
             if (auto length = FileLocks::size(command)) {
                 if (!files.contains(a[0])) return {EBADF_, true};

@@ -2,6 +2,7 @@
 // System Mode identity policy based on the checked firmware path in 87d310d.
 #pragma once
 
+#include "files.hpp"
 #include "link.hpp"
 #include "boot_policy.hpp"
 

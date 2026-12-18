@@ -2053,3 +2053,9 @@ Windows x64 passed 39 runtime, 42 IPA and 44 cache tests including alias lifetim
 Added a validated single registered port action for system workers. The Windows handle list carries a section with restricted mapping rights. Child lookup returns a local send right and the registered slot retains its own reference. Nonmatching action pointers and unsupported ports fail before launch. Already aliased source pages and additional port actions cannot be exported yet.
 
 Windows x64 passed 39 runtime, 42 IPA and 45 cache tests. The ARM64 probe verifies a child write is visible in the parent and checks rejected actions. On iOS 27.3 24C69 launchd started the original launchd_cache_loader with a 0x2a8000 shared entry. It read the matching detached configuration signature, then reported Unable to find AMFI and raised SIGABRT. The host correctly stopped with 125. Service startup and SpringBoard remain pending.
+
+## 2026-12-19 05:31:37 UTC+08:00
+
+Implemented the observed IOKit AMFI static trust query for platform workers. F_ADDSIGS checks a detached raw CodeDirectory or supported ad hoc SuperBlob against the mounted cache and all file pages. System aliases resolve to the firmware account database. This does not provide general CMS validation. Added milestones for the loader, early boot completion, user domain and SpringBoard scheduling.
+
+Windows x64 passed 39 runtime, 42 IPA and 45 cache tests. Detached validation accepted the original data and rejected damaged pages, truncated signatures and missing trust. On the partial iOS 27.3 24C69 sysroot, launchd_cache_loader verified 2775895 bytes and exited zero. PID 1 reported Early boot complete, created user/501 and reported SpringBoard spawning. Executable access still returns EACCES for the extracted binary. PID 1 aborts before the SpringBoard spawn syscall. Host exit 125, no graphical session.

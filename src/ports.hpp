@@ -1120,6 +1120,7 @@ class Ports {
             constexpr uint32_t makeSendOnce = 21;
             uint32_t expected = copySend | (makeSendOnce << 8);
             if (m.id == idroid::gen::MIG_mach_ports_register ||
+                m.id == idroid::gen::MIG_io_service_open_extended ||
                 m.id == idroid::gen::MIG_task_set_special_port_from_user ||
                 m.id == idroid::gen::MIG_host_set_special_port_from_user ||
                 m.id == idroid::gen::MIG_semaphore_destroy || m.id == idroid::gen::MIG_mach_vm_map ||
@@ -1606,6 +1607,11 @@ public:
     uint32_t selfPid;
     bool trace = false;
     bool localPasteboard = false;
+    void enableIOKit() {
+        kernel.ioMain = newName();
+        kernel.amfiService = newName();
+        kernel.amfiClient = newName();
+    }
     std::shared_ptr<SharedEntry> registeredEntry(uint32_t name) const {
         auto it = memoryEntries.find(name);
         if (it == memoryEntries.end() || !kernelSends.contains(name)) return {};

@@ -365,11 +365,10 @@ private:
         for (auto ch : name)
             if (ch != '/' || !used || name[used - 1] != '/') name[used++] = ch;
         name.resize(used);
-        // /var is the guest's alias of /private/var. Keep one canonical
-        // name for directory descriptors, cwd and rename bookkeeping.
-        constexpr std::string_view alias = "/var";
-        if (hasSystemData() && within(name, alias)) {
-            name.replace(0, alias.size(), Mounts::systemDataRoot);
+        // Preserve Darwin's root aliases without following host symlinks.
+        if ((mounts.init || (mounts.systemPid && !mounts.applicationChild)) &&
+            (within(name, "/etc") || within(name, "/var") || within(name, "/tmp"))) {
+            name.insert(0, "/private");
             if (name.size() >= idroid::path::kMax) return {ENAMETOOLONG_, true};
         }
         return {0};

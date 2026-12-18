@@ -148,6 +148,8 @@ public:
     static constexpr uint32_t systemClock = 0x403, calendarClock = 0x303;
     static constexpr uint32_t bootstrap = 0x503;
     static constexpr uint32_t taskVoucher = 0x603;
+    uint32_t ioMain = 0, amfiService = 0, amfiClient = 0;
+    std::function<bool(Bytes)> trustedCodeHash;
     uint32_t displayPort = 0, renderPort = 0, frontBoardPort = 0, hidPort = 0, presentPort = 0;
     uint32_t trustPort = 0, keychainPort = 0;
     bool serviceEndpoint(uint32_t name) const {
@@ -357,6 +359,56 @@ public:
                                Attributes attributes, Context context, Connection connection, Replace replace) {
         using namespace idroid::ipc;
         using namespace idroid::gen;
+        if (ioMain && m.remote == kHostName && m.id == MIG_host_get_io_main && request.size() == 24)
+            return portReply(m, ioMain);
+        if (ioMain && m.remote == ioMain && m.id == MIG_io_server_version && request.size() == 24) {
+            // IOKit compatibility version from iDroid kernel/iokit.cpp.
+            uint32_t version[] = {0x13480000, 0};
+            return response(m, 0, version);
+        }
+        if (ioMain && m.remote == ioMain && m.id == MIG_io_service_get_matching_service_bin) {
+            // OSSerializeBinary dictionary with one symbol key and a string value.
+            if (request.size() < 68 || request[28] != 1 ||
+                field<uint32_t>(request.data() + 32) != request.size() - 36 ||
+                field<uint32_t>(request.data() + 36) != 0xd3 ||
+                field<uint32_t>(request.data() + 40) != 0x81000001 ||
+                field<uint32_t>(request.data() + 44) != 0x08000010 ||
+                std::memcmp(request.data() + 48, "IOProviderClass", 16))
+                return response(m, badArguments);
+            auto value = field<uint32_t>(request.data() + 64);
+            size_t count = value & 0xffffff;
+            if ((value >> 24) != 0x89 || ((count + 3) & ~size_t(3)) != request.size() - 68)
+                return response(m, badArguments);
+            auto type = std::string_view(reinterpret_cast<const char*>(request.data() + 68), count);
+            return portReply(m, type == "AppleMobileFileIntegrity" ? amfiService : 0);
+        }
+        if (amfiClient && m.remote == amfiClient && m.id == MIG_io_connect_method) {
+            // AMFI selector 6, static trust lookup. One scalar, one SHA-256
+            // CDHash and no output buffers or out-of-line arguments.
+            const uint32_t lookup[] = {0, 1, 6, 1, 1, 0, 20};
+            if (request.size() != 112 || std::memcmp(request.data() + 24, lookup, sizeof lookup) ||
+                !std::ranges::all_of(request.subspan(72), [](uint8_t b) { return !b; }))
+                return response(m, badArguments);
+            if (!trustedCodeHash || !trustedCodeHash(request.subspan(52, 20)))
+                return response(m, int32_t(0xe00002f0)); // kIOReturnNotFound
+            const uint32_t counts[] = {0, 0, 0, 0};
+            return response(m, 0, counts);
+        }
+        if (amfiClient && m.remote == amfiClient && m.id == MIG_io_service_close && request.size() == 24) {
+            amfiClient = 0;
+            return response(m, 0);
+        }
+        if (amfiService && m.remote == amfiService && amfiClient && m.id == MIG_io_service_open_extended) {
+            // Own task, empty OOL properties and a type-zero connection.
+            const uint32_t open[] = {2, kTaskName, 0, 19u << 16, 0, 0, 1u << 24, 0, 0, 1, 0, 0, 1, 0};
+            if (request.size() != 24 + sizeof open || std::memcmp(request.data() + 24, open, sizeof open))
+                return response(m, badArguments);
+            auto bytes = portReply(m, amfiClient);
+            bytes.resize(52);
+            bytes[4] = 52;
+            bytes[44] = 1;
+            return bytes;
+        }
         if (m.remote == kTaskName && m.id == MIG_mach_port_is_connection_for_service) {
             if (request.size() != 40 || request[28] != 1) return response(m, badArguments);
             if (!connection(field<uint32_t>(request.data() + 32), field<uint32_t>(request.data() + 36)))

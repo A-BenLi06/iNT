@@ -1,4 +1,4 @@
-"""Check iOS userspace startup through launchd_cache_loader signature access."""
+"""Check iOS userspace startup through launchd scheduling SpringBoard."""
 import argparse
 from pathlib import Path
 import re
@@ -60,6 +60,13 @@ def check_startup(trace, identifiers):
         ("registered entry spawn", r"posix_spawn\[244\].* path=/usr/libexec/launchd_cache_loader .*spawn-registered-memory=[0-9a-f]+ .*host-pid=\d+ suspended=1 -> 0\b"),
         ("child memory entry", r"registered-memory=[0-9a-f]+ length=[0-9a-f]+"),
         ("configuration signature", r"open\[5\].* path=/System/Library/xpc/launchd\.plist\.sig -> [0-9a-f]+$"),
+        ("AMFI trust cache query", r"mig=2865 .* arg0=6 arg1=1 kr=0 -> 0\b"),
+        ("detached signature verification", r"fcntl\[92\].* verified-detached=[1-9]\d* -> 0\b"),
+        ("configuration loader exit", r"exit\[1\] 0 -> 0\b"),
+        ("guest accounts", r"open_nocancel\[398\].* path=/etc/master\.passwd -> [0-9a-f]+$"),
+        ("early boot completion", r"\(boot\) <Notice>: Early boot complete\. Continuing system boot\."),
+        ("user domain", r"\(user/\d+\) <Notice>: created"),
+        ("SpringBoard scheduling", r"\(user/\d+/com\.apple\.SpringBoard\) <Notice>: service state: spawning"),
     ]
     lines = iter(trace.splitlines())
     for label, pattern in milestones:

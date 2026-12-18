@@ -76,16 +76,11 @@ inline Bytes directory(Bytes blob) {
     }
     return seen[0] ? selected : Bytes{};
 }
-} // namespace codesign
 
-// Checks integrity of the covered file bytes only. A CodeDirectory does not
-// establish who signed an image or grant any entitlement to the process.
-inline std::optional<uint64_t> signedRange(Bytes image, uint64_t blobOffset, uint64_t blobSize) {
-    using codesign::be32;
-    auto sig = codesign::signature(image);
-    if (!sig || sig->dataoff != blobOffset || sig->datasize != blobSize) return {};
-    auto cd = codesign::directory(image.subspan(sig->dataoff, sig->datasize));
-    if (cd.empty()) return {};
+// Embedded and detached signatures share the same page table. The caller
+// supplies exactly the bytes that must be covered, including the last page.
+inline std::optional<uint64_t> verifiedPages(Bytes image, Bytes cd) {
+    if (cd.size() < 44 || be32(cd.data()) != 0xfade0c02 || be32(cd.data() + 4) != cd.size()) return {};
     const auto* p = cd.data();
     auto version = be32(p + 8), hashes = be32(p + 16), special = be32(p + 24);
     auto slots = be32(p + 28), limit = be32(p + 32);
@@ -96,7 +91,7 @@ inline std::optional<uint64_t> signedRange(Bytes image, uint64_t blobOffset, uin
     if (cd.size() < header || (version >= 0x20100 && be32(p + 44)) ||
         (version >= 0x20300 && (be32(p + 56) || be32(p + 60)))) return {};
     constexpr uint32_t digestSize = 32;
-    if (p[36] != digestSize || (p[39] != 12 && p[39] != 14) || limit != blobOffset ||
+    if (p[36] != digestSize || p[37] != 2 || (p[39] != 12 && p[39] != 14) || limit != image.size() ||
         hashes < header || hashes > cd.size() || special > (hashes - header) / digestSize ||
         slots > (cd.size() - hashes) / digestSize) return {};
     auto firstHash = hashes - special * digestSize;
@@ -115,5 +110,15 @@ inline std::optional<uint64_t> signedRange(Bytes image, uint64_t blobOffset, uin
             std::memcmp(digest, p + hashes + i * digestSize, digestSize)) return {};
     }
     return limit;
+}
+} // namespace codesign
+
+// Checks integrity of the covered file bytes only. A CodeDirectory does not
+// establish who signed an image or grant any entitlement to the process.
+inline std::optional<uint64_t> signedRange(Bytes image, uint64_t blobOffset, uint64_t blobSize) {
+    auto sig = codesign::signature(image);
+    if (!sig || sig->dataoff != blobOffset || sig->datasize != blobSize) return {};
+    auto cd = codesign::directory(image.subspan(sig->dataoff, sig->datasize));
+    return codesign::verifiedPages(image.first(sig->dataoff), cd);
 }
 } // namespace iuwp
