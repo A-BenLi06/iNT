@@ -1883,3 +1883,11 @@ Windows x64 两版链接成功。通过既有运行边界、故障、可执行�
 为 tools/build-firmware.ps1 增加 -Architecture arm64。沿用 Go 1.26.12、Zig 0.14.1、AEA 及原有模块和许可核对。Windows x64 可用 aarch64-windows-gnu 交叉构建。可执行文件、对应源码和分发清单放入 build/arm64。清单沿用 schema 1，平台为 win-arm64。默认 x64 继续使用原有 build 路径和 win-x64 清单。发布构建产物前核对 PE 架构和 Go 构建标记。[Go 1.26 链接器](https://go.dev/doc/go1.26#linker) · [Zig 0.14 平台支持](https://ziglang.org/download/0.14.0/release-notes.html)
 
 Windows 10 x64 上复用缓存完成两架构构建。ARM64 提取器和两组测试程序均识别为 PE 0xAA64。提取器记录 windows/arm64、CGO_ENABLED=1，与 x64 的 19 个实际链接模块及 Windows Kernel32/UCRT 导入一致。可执行文件 SHA-256 为 fa050cbd5e80129ac9e5b953c823a248b83fdca753f8705938a1db73ec417e27，对应源码归档 SHA-256 为 660c51e5820097d030d77aee8243acd6259fb52cd94e9c07c7e86db28db782b7。默认 x64 的两组 Go 测试、PE 0x8664、分发归档校验和提取器帮助命令均通过。ARM64 测试程序已链接，原生执行及固件提取尚待 Windows ARM64 真机验证。本轮未修改便携包入口。
+
+## 2026-12-19 01:20:41 +08:00 · 原版 UTM 经 lo0 建立回环 TCP 与 TLS
+
+官方 UTM Remote 5.0.9-2 的两次 connectx 调用均指定客体 lo0（接口 1），无源地址及附加数据，目的分别为 IPv4 与 IPv6 回环。仅在回环网络模式下，为这种普通 TCP 连接复用现有 Winsock 连接、目标校验和非阻塞等待。其他源接口、源地址、附加发送参数及外部网络许可继续由现有路径处理。XNU ABI 参考 https://github.com/apple-oss-distributions/xnu/blob/main/bsd/sys/socket.h
+
+Windows x64 Unicorn 的现有非阻塞 TCP 和新增定向回归通过。验证了 IPv4 与 IPv6 lo0、拒绝其他接口和非回环目的地址，以及使用复制描述符完成数据传输。官方原始 IPA 继续通过此前的身份登记、Bonjour Resolve 和地址解析，真实监听端 127.0.0.1:62605 收到 TCP 和 ClientHello，并协商 TLS 1.3。
+
+同一次测试中，原版 UTM 显示主机尚未受信任，并要求核对指纹后手动确认。证书评估请求经现有桥接记录为 decode=4，表示存在未知字段；该改动未调整证书策略。夹具是普通 TLS 服务，未确认主机信任，未验收 UTM RPC、互认证或虚拟机控制。脚本在停留于确认界面时达到执行预算。证据位于主工作区 .cache/roadmap-app002/utm-native-connectx.log、utm-native-tls.log、utm-native-tls-listener.log 和 utm-native-tls.png。

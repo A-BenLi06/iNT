@@ -61,7 +61,7 @@
       ],
       "permissions": [
         "network off for first frame and parallel test",
-        "explicit loopback provider for discovery"
+        "explicit loopback provider for discovery and local TLS fixture"
       ],
       "verified": [
         "first frame",
@@ -71,12 +71,13 @@
         "official client generates an RSA-4096 key and imports its PKCS#12 identity with Security and original trustd",
         "official client registers both the certificate and private key",
         "official client receives Bonjour resolution with the live loopback listener's SRV port and original TXT",
-        "official client resolves localhost on virtual lo0 and creates a TCP socket"
+        "official client resolves localhost on virtual lo0 and opens a real loopback TCP connection",
+        "local listener negotiates TLS 1.3 and the official client displays its host fingerprint confirmation"
       ],
       "known_issues": [
-        "scoped connectx endpoint shape returns EOPNOTSUPP before the loopback listener observes TCP or TLS",
+        "server certificate evaluation reaches the trust bridge with an unsupported request field",
         "identity storage lasts only for the guest process and copied identities require a query without a policy filter",
-        "no verified remote connection or configuration persistence"
+        "UTM server protocol, peer approval, and configuration persistence remain unverified"
       ],
       "performance": {
         "startup_seconds": [
@@ -98,7 +99,11 @@
         ".cache/roadmap-app002/utm-native-resolve.log",
         ".cache/roadmap-app002/utm-native-resolve.png",
         ".cache/roadmap-app002/utm-native-addrinfo.log",
-        ".cache/roadmap-app002/utm-native-loopaddr.log"
+        ".cache/roadmap-app002/utm-native-loopaddr.log",
+        ".cache/roadmap-app002/utm-native-connectx.log",
+        ".cache/roadmap-app002/utm-native-tls.log",
+        ".cache/roadmap-app002/utm-native-tls-listener.log",
+        ".cache/roadmap-app002/utm-native-tls.png"
       ]
     },
     "yattee": {
