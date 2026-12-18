@@ -1646,3 +1646,9 @@ Windows x64 两轮手工和正式脚本均通过。正式用例 Aidoku PID 7712�
 集成 codex/int-spawn-notify 的 c8236e1。复用完整用户态分支 368c6cf 的客体 PID、exit watcher 和 XNU f6217f8 spawn ABI，并将子进程托管在当前主线的 Windows Job。受控启动支持挂起、SIGCONT、进程组/会话、信号掩码和合成控制台描述符，已有 Unix 退出状态由 wait4 和 EVFILT_PROC NOTE_EXIT 共用。需要继承父 bootstrap 权利的挂起任务在跨任务送权验收前会拒绝恢复。未验证通用描述符打开或实际守护程序。
 
 Windows x64 集成重建宿主和 ARM64 客体探针，十项 SystemRoot、主工作区 SystemBoot 及 trustd 并发回放通过。完整用户态远端已推进到 3a330dd，提供从 IPSW 验证并提取对应设备静态信任缓存的工具。原版 launchd 本次未在本地复跑，当前沿用远端 368c6cf 的挂起 fsck 证据。
+
+## 2026-12-18 23:26:56 UTC+08:00
+
+从完整用户态分支的 3a330dd 复用 StaticTrustCache 提取，按 IPSW BuildManifest 的设备类别选择组件，检查长度、ZIP 重复项和 SHA-384，再通过原有安全输出路径写原版 IM4P。这项检查只比较组件和清单。提取不修改固件、不写宿主信任库、当前也未把缓存接入运行时信任接口。构建脚本在任一原生命令失败时停止。
+
+Windows 10 x64 上 tools/build-firmware.ps1 的 Go 固件和 aea 两个测试套件通过，构建产物显示新命令选项。原版 24C69 实物提取有远端记录，本工作区只运行单元与构建验证。当前主线 Services 套件的自动 XPC 重连、双客户端剪贴板及离线 trustd 三项也通过。

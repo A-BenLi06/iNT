@@ -4,12 +4,62 @@ package main
 import (
 	"archive/zip"
 	"bytes"
+	"crypto/sha512"
+	"encoding/base64"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
 	"testing"
 )
+
+func TestStaticTrustCache(t *testing.T) {
+	const data = "raw IM4P"
+	hash := sha512.Sum384([]byte(data))
+	digest := base64.StdEncoding.EncodeToString(hash[:])
+	oversize := strings.Repeat("x", (16<<20)+1)
+	largeHash := sha512.Sum384([]byte(oversize))
+	for _, tc := range []struct {
+		name, contents, digest string
+		copies                 int
+		valid                  bool
+	}{
+		{"intact", data, digest, 1, true},
+		{"altered", "different", digest, 1, false},
+		{"missing digest", data, "", 1, false},
+		{"duplicate", data, digest, 2, false},
+		{"missing", data, digest, 0, false},
+		{"oversized", oversize, base64.StdEncoding.EncodeToString(largeHash[:]), 1, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var buf bytes.Buffer
+			z := zip.NewWriter(&buf)
+			m, _ := z.Create("BuildManifest.plist")
+			fmt.Fprintf(m, `<plist version="1.0"><dict><key>BuildIdentities</key><array>
+			<dict><key>Info</key><dict><key>DeviceClass</key><string>x</string></dict>
+			<key>Manifest</key><dict><key>StaticTrustCache</key><dict><key>Digest</key><data>%s</data>
+			<key>Info</key><dict><key>Path</key><string>Firmware/cache</string></dict></dict></dict></dict>
+			</array></dict></plist>`, tc.digest)
+			for range tc.copies {
+				entry, _ := z.Create("Firmware/cache")
+				io.WriteString(entry, tc.contents)
+			}
+			if err := z.Close(); err != nil {
+				t.Fatal(err)
+			}
+			a := archive{ReaderAt: bytes.NewReader(buf.Bytes()), size: int64(buf.Len())}
+			got, err := a.staticTrustCache("X")
+			if (err == nil) != tc.valid || tc.valid && string(got) != data {
+				t.Fatal(got, err)
+			}
+			if _, err := a.staticTrustCache("y"); err == nil {
+				t.Fatal("accepted mismatched device")
+			}
+		})
+	}
+}
 
 func TestRange(t *testing.T) {
 	for _, test := range []struct {

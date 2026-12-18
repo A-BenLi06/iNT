@@ -3,6 +3,7 @@
 package main
 
 import (
+	"bytes"
 	"crypto/rand"
 	"crypto/sha256"
 	"flag"
@@ -104,6 +105,10 @@ func writeFile(file *apfs.File, path string, out *outputDir, dest string) error 
 	if !file.Mode.IsRegular() || file.Size < 0 {
 		return fmt.Errorf("expected a regular file")
 	}
+	return writeOutput(io.NewSectionReader(file, 0, file.Size), file.Size, path, out, dest)
+}
+
+func writeOutput(src io.Reader, size int64, path string, out *outputDir, dest string) error {
 	if !validFilename(dest) {
 		return fmt.Errorf("unsafe output name %q", dest)
 	}
@@ -113,7 +118,7 @@ func writeFile(file *apfs.File, path string, out *outputDir, dest string) error 
 		return err
 	}
 	defer out.Remove(tempName)
-	_, err = io.CopyN(tmp, io.NewSectionReader(file, 0, file.Size), file.Size)
+	_, err = io.CopyN(tmp, src, size)
 	closeErr := tmp.Close()
 	if err != nil {
 		return err
@@ -122,7 +127,7 @@ func writeFile(file *apfs.File, path string, out *outputDir, dest string) error 
 		return closeErr
 	}
 	if info, err := out.Lstat(dest); !os.IsNotExist(err) {
-		if err == nil && out.existing[dest] && info.Mode().IsRegular() && info.Size() == file.Size {
+		if err == nil && out.existing[dest] && info.Mode().IsRegular() && info.Size() == size {
 			a, aErr := digest(out, tempName)
 			b, bErr := digest(out, dest)
 			if aErr == nil && bErr == nil && a == b {
@@ -135,7 +140,7 @@ func writeFile(file *apfs.File, path string, out *outputDir, dest string) error 
 	if err = out.Link(tempName, dest); err != nil {
 		return err
 	}
-	fmt.Fprintf(os.Stderr, "Extracted %s (%d bytes)\n", path, file.Size)
+	fmt.Fprintf(os.Stderr, "Extracted %s (%d bytes)\n", path, size)
 	return nil
 }
 
@@ -257,6 +262,7 @@ func extractPaths(r volumeReader, paths []string, dest string) error {
 }
 
 func run() error {
+	trust := flag.Bool("static-trust-cache", false, "copy the manifest-verified StaticTrustCache IM4P to -out")
 	caches := flag.Bool("cache-set", false, "copy the original ARM64 dyld cache and subcaches to -out")
 	files := flag.Bool("files", false, "copy regular files directly in the specified directory to -out")
 	paths := flag.Bool("paths", false, "copy files or directory contents under -out, preserving relative paths")
@@ -265,7 +271,11 @@ func run() error {
 	component := flag.String("volume", "OS", "BuildManifest component, e.g. Cryptex1,SystemOS")
 	output := flag.String("out", "", "output file, or directory with -files, -paths or -cache-set")
 	flag.Parse()
-	if flag.NArg() < 2 || (!*paths && flag.NArg() != 2) {
+	if *trust {
+		if flag.NArg() != 1 || *output == "" || *files || *caches || *paths || *component != "OS" {
+			return fmt.Errorf("usage: iuwp-firmware -static-trust-cache [-device class] -out file <local IPSW or Apple URL>")
+		}
+	} else if flag.NArg() < 2 || (!*paths && flag.NArg() != 2) {
 		return fmt.Errorf("usage: iuwp-firmware [options] <local IPSW or Apple URL> <path in volume> [more paths with -paths]")
 	}
 	if (*files && *caches) || (*paths && (*caches || *files)) {
@@ -279,6 +289,18 @@ func run() error {
 		return err
 	}
 	defer a.close()
+	if *trust {
+		data, err := a.staticTrustCache(*device)
+		if err != nil {
+			return err
+		}
+		out, err := openOutput(filepath.Dir(*output))
+		if err != nil {
+			return err
+		}
+		defer out.Close()
+		return writeOutput(bytes.NewReader(data), int64(len(data)), "StaticTrustCache", out, filepath.Base(*output))
+	}
 	volume, err := a.volume(*component, *device)
 	if err != nil {
 		return err
