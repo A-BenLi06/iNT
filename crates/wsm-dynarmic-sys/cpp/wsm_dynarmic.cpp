@@ -164,7 +164,9 @@ WsmDynarmicJit* wsm_dynarmic_create(const WsmDynarmicConfig* config) {
     uc.ctr_el0 = 0x8444C004;
     uc.cntfrq_el0 = config->cntfrq_el0 ? config->cntfrq_el0 : 24'000'000ULL;
     uc.wall_clock_cntpct = true;
-    uc.enable_cycle_counting = false;
+    // GetTicksRemaining bounds a guest scheduling quantum, including code
+    // that never executes a syscall (for instance a spin lock).
+    uc.enable_cycle_counting = true;
     uc.check_halt_on_memory_access = config->check_halt_on_memory_access != 0;
     uc.define_unpredictable_behaviour = true;
     uc.hook_hint_instructions = false;

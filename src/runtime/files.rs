@@ -1,0 +1,730 @@
+//! Darwin open files, descriptor inheritance and writable Data operations.
+use super::*;
+use crate::vfs::{GUEST_DEV_DATA, GUEST_DEV_DEVFS, GUEST_DEV_ROOTFS, S_IFLNK};
+use serde::{Deserialize, Serialize};
+use std::fs;
+
+mod attrs;
+
+const O_ACCMODE: u32 = 3;
+const O_NOFOLLOW: u32 = 0x100;
+const O_CREAT: u32 = 0x200;
+const O_TRUNC: u32 = 0x400;
+const O_EXCL: u32 = 0x800;
+const O_DIRECTORY: u32 = 0x0010_0000;
+const O_CLOEXEC: u32 = 0x0100_0000;
+const EROFS: i32 = 30;
+const ELOOP: i32 = 62;
+
+fn create_guest_link(
+    vfs: &mut GuestVfs,
+    path: &str,
+    host: &std::path::Path,
+    target: &str,
+) -> Result<(), i32> {
+    if target.is_empty() {
+        return Err(ENOENT);
+    }
+    if target.len() >= 1024 {
+        return Err(63); // ENAMETOOLONG
+    }
+    if vfs.stat_canonical(path).is_ok() {
+        return Err(EEXIST);
+    }
+    let _file = File::create_new(host).map_err(errno)?;
+    if let Err(err) = fs::write(GuestVfs::link_stream(host), target) {
+        let _ = fs::remove_file(host);
+        return Err(errno(err));
+    }
+    Ok(())
+}
+
+/// Resolve a transferred open file after a rename in another worker.
+/// Keep the host name private and only accept guest-visible Data paths.
+fn current_data_path(vfs: &GuestVfs, file: &File) -> Option<String> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::GetFinalPathNameByHandleW;
+
+    let mut name = vec![0u16; 512];
+    loop {
+        // SAFETY: file stays open and the buffer covers all advertised WCHARs.
+        let len = unsafe {
+            GetFinalPathNameByHandleW(
+                file.as_raw_handle(),
+                name.as_mut_ptr(),
+                name.len() as u32,
+                0,
+            )
+        } as usize;
+        if len == 0 || len > 32768 {
+            return None;
+        }
+        if len >= name.len() {
+            name.resize(len + 1, 0);
+            continue;
+        }
+        let host = std::path::PathBuf::from(String::from_utf16(&name[..len]).ok()?);
+        let root = fs::canonicalize(&vfs.data_dir).ok()?;
+        let rel = host.strip_prefix(root).ok()?.to_str()?;
+        let guest = format!("/{}", rel.replace('\\', "/"));
+        vfs.data_overlay_host_path(&guest)?;
+        return Some(guest);
+    }
+}
+
+pub(super) fn errno(e: io::Error) -> i32 {
+    match e.kind() {
+        io::ErrorKind::NotFound => ENOENT,
+        io::ErrorKind::PermissionDenied => EACCES,
+        io::ErrorKind::AlreadyExists => EEXIST,
+        io::ErrorKind::NotADirectory => ENOTDIR,
+        io::ErrorKind::IsADirectory => EISDIR,
+        io::ErrorKind::DirectoryNotEmpty => 66,
+        io::ErrorKind::InvalidInput => EINVAL,
+        _ => 5, // EIO
+    }
+}
+
+/// A worker may only import guest paths. Never serialize a host path or
+/// replay open-time side effects such as O_TRUNC during descriptor transfer.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub(crate) struct FdSnapshot {
+    path: String,
+    flags: u32,
+    offset: u64,
+}
+
+impl FdEntry {
+    pub(super) fn current_path(&self, vfs: &GuestVfs) -> Option<String> {
+        match &self.kind {
+            FdKind::Console(st) => Some(st.canonical_path.clone()),
+            FdKind::File {
+                guest_path,
+                file,
+                stat,
+            } if stat.dev == GUEST_DEV_DATA => {
+                current_data_path(vfs, file).or_else(|| Some(guest_path.clone()))
+            }
+            FdKind::File { guest_path, .. } | FdKind::Dir { guest_path, .. } => {
+                Some(guest_path.clone())
+            }
+            _ => None,
+        }
+    }
+
+    pub(super) fn duplicate(&self) -> Result<Self, i32> {
+        let kind = match &self.kind {
+            FdKind::Stdin => FdKind::Stdin,
+            FdKind::Stdout => FdKind::Stdout,
+            FdKind::Stderr => FdKind::Stderr,
+            FdKind::Console(st) => FdKind::Console(st.clone()),
+            FdKind::DevNull => FdKind::DevNull,
+            FdKind::DevZero => FdKind::DevZero,
+            FdKind::DevRandom => FdKind::DevRandom,
+            FdKind::Kqueue(q) => FdKind::Kqueue(q.clone()),
+            FdKind::Shm { file, stat } => FdKind::Shm {
+                file: file.try_clone().map_err(errno)?,
+                stat: stat.clone(),
+            },
+            FdKind::File {
+                file,
+                guest_path,
+                stat,
+            } => FdKind::File {
+                file: file.try_clone().map_err(errno)?,
+                guest_path: guest_path.clone(),
+                stat: stat.clone(),
+            },
+            FdKind::Dir {
+                guest_path,
+                stat,
+                entries,
+                offset,
+            } => FdKind::Dir {
+                guest_path: guest_path.clone(),
+                stat: stat.clone(),
+                entries: entries.clone(),
+                offset: *offset,
+            },
+        };
+        Ok(Self {
+            kind,
+            flags: self.flags,
+            cloexec: false,
+        })
+    }
+
+    pub(super) fn snapshot(&self) -> Result<FdSnapshot, i32> {
+        let (path, offset) = match &self.kind {
+            FdKind::Stdin => ("stdin", 0),
+            FdKind::Stdout => ("stdout", 0),
+            FdKind::Stderr => ("stderr", 0),
+            FdKind::Console(st) => (st.canonical_path.as_str(), 0),
+            FdKind::DevNull => ("/dev/null", 0),
+            FdKind::DevZero => ("/dev/zero", 0),
+            FdKind::DevRandom => ("/dev/random", 0),
+            FdKind::File {
+                guest_path, file, ..
+            } => (
+                guest_path.as_str(),
+                (&*file).stream_position().map_err(errno)?,
+            ),
+            FdKind::Dir {
+                guest_path, offset, ..
+            } => (guest_path.as_str(), *offset as u64),
+            FdKind::Kqueue(_) | FdKind::Shm { .. } => return Err(ENOTSUP),
+        };
+        Ok(FdSnapshot {
+            path: path.into(),
+            flags: self.flags,
+            offset,
+        })
+    }
+
+    pub(super) fn stat(&self) -> Result<GuestStat, i32> {
+        match &self.kind {
+            FdKind::File { file, stat, .. } | FdKind::Shm { file, stat } => {
+                let mut st = stat.clone();
+                st.size = file.metadata().map_err(errno)?.len();
+                Ok(st)
+            }
+            FdKind::Dir { stat, .. } | FdKind::Console(stat) => Ok(stat.clone()),
+            _ => Err(EBADF),
+        }
+    }
+}
+
+impl DarwinProcess {
+    pub(super) fn sys_accessat(&mut self, fd: i32, ptr: u64, mode: u32, flags: u32) {
+        if mode & !7 != 0 || flags & !0x30 != 0 {
+            return self.set_bsd_err(EINVAL);
+        }
+        let stat = self
+            .at_path(fd, ptr)
+            .and_then(|(base, path)| self.vfs.stat(&base, &path, flags & 0x20 == 0));
+        match stat {
+            Err(e) => self.set_bsd_err(e),
+            Ok(st) if mode & 2 != 0 && st.dev == GUEST_DEV_ROOTFS => self.set_bsd_err(EROFS),
+            Ok(st) if mode & 1 != 0 && st.mode & 0o111 == 0 => self.set_bsd_err(EACCES),
+            Ok(_) => self.set_bsd_ok(0),
+        }
+    }
+
+    // sandbox_check returns its decision through a separate result pointer.
+    // File write checks on read-only System must agree with open and access.
+    pub(super) fn sandbox_check(&mut self, args: u64) {
+        if args.checked_add(40).is_none() {
+            return self.set_bsd_err(EFAULT);
+        }
+        let op = self
+            .vm
+            .read_u64(args + 16)
+            .and_then(|ptr| self.vm.read_cstring(ptr, 128));
+        if op.as_deref() == Some("file-write-data") && self.vm.read_u64(args + 24) == Some(0xf0) {
+            let fd = self.vm.read_u32(args + 32).unwrap_or(u32::MAX) as i32;
+            let denied = match self.fds.get(&fd).map(|e| &e.kind) {
+                Some(FdKind::File { stat, .. } | FdKind::Dir { stat, .. }) => {
+                    stat.dev == GUEST_DEV_ROOTFS
+                }
+                None => return self.set_bsd_err(EBADF),
+                _ => false,
+            };
+            let out = self.vm.read_u64(args).unwrap_or(0);
+            if !self.vm.write_u64(out, denied as u64) {
+                return self.set_bsd_err(EFAULT);
+            }
+        }
+        self.set_bsd_ok(0);
+    }
+
+    pub(super) fn sys_statfs64(&mut self, by_fd: bool, arg: u64, out: u64) {
+        let dev = if by_fd {
+            match self.fds.get(&(arg as i32)).map(|entry| &entry.kind) {
+                Some(FdKind::File { stat, .. } | FdKind::Dir { stat, .. }) => stat.dev,
+                Some(
+                    FdKind::DevNull | FdKind::DevZero | FdKind::DevRandom | FdKind::Console(_),
+                ) => GUEST_DEV_DEVFS,
+                _ => return self.set_bsd_err(EBADF),
+            }
+        } else {
+            let Some(path) = self.vm.read_cstring(arg, 4096) else {
+                return self.set_bsd_err(EFAULT);
+            };
+            match self.vfs.stat(&self.cwd, &path, true) {
+                Ok(st) => st.dev,
+                Err(e) => return self.set_bsd_err(e),
+            }
+        };
+        let (fs, mount, source) = volume_names(dev);
+        // Darwin struct statfs64. Capacity is synthetic, f_fsid matches stat
+        // and ATTR_CMN_FSID so fsgetpath works with any of these identifiers.
+        let mut buf = [0u8; 2168];
+        buf[0..4].copy_from_slice(&(GUEST_PAGE_SIZE as u32).to_le_bytes());
+        buf[4..8].copy_from_slice(&(GUEST_PAGE_SIZE as u32).to_le_bytes());
+        buf[8..16].copy_from_slice(&1_000_000u64.to_le_bytes());
+        buf[16..24].copy_from_slice(&500_000u64.to_le_bytes());
+        buf[24..32].copy_from_slice(&500_000u64.to_le_bytes());
+        buf[48..52].copy_from_slice(&dev.to_le_bytes());
+        // MNT_LOCAL on all volumes, MNT_ROOTFS | MNT_RDONLY only on System.
+        let flags = volume_flags(dev);
+        buf[64..68].copy_from_slice(&flags.to_le_bytes());
+        for (start, text) in [(72, fs), (88, mount), (1112, source)] {
+            buf[start..start + text.len()].copy_from_slice(text.as_bytes());
+        }
+        if self.vm.guest_write_bytes(out, &buf) {
+            self.set_bsd_ok(0);
+        } else {
+            self.set_bsd_err(EFAULT);
+        }
+    }
+
+    fn data_path(&self, fd: i32, ptr: u64) -> Result<(String, std::path::PathBuf), i32> {
+        let (base, raw) = self.at_path(fd, ptr)?;
+        let path = self.vfs.resolve_path(&base, &raw, false)?;
+        if matches!(path.as_str(), "/private/tmp" | "/private/var" | "/Users") {
+            return Err(16); // EBUSY, cannot remove a mount point
+        }
+        let host = self.vfs.data_overlay_host_path(&path).ok_or(EROFS)?;
+        Ok((path, host))
+    }
+
+    fn mutate_data(&mut self, num: u32, a: [u64; 4]) -> Result<u64, i32> {
+        let [a0, a1, a2, a3] = a;
+        let (dir, ptr) = match num {
+            57 => (DARWIN_AT_FDCWD, a1),
+            474 => (a1 as i32, a2),
+            465 | 472 | 475 => (a0 as i32, a1),
+            _ => (DARWIN_AT_FDCWD, a0),
+        };
+        let (from, host) = self.data_path(dir, ptr)?;
+        match num {
+            57 | 474 => {
+                let target = self.vm.read_cstring(a0, 1024).ok_or(EFAULT)?;
+                create_guest_link(&mut self.vfs, &from, &host, &target)?;
+            }
+            136 | 292 | 475 => fs::create_dir(host).map_err(errno)?,
+            10 | 137 | 472 => {
+                if num == 137 || num == 472 && a2 & 0x80 != 0 {
+                    fs::remove_dir(host).map_err(errno)?;
+                } else {
+                    if host.is_dir() {
+                        return Err(EISDIR);
+                    }
+                    fs::remove_file(host).map_err(errno)?;
+                }
+                self.vfs.move_data_node(&from, None);
+            }
+            128 | 465 => {
+                let (to, dst) = if num == 128 {
+                    self.data_path(DARWIN_AT_FDCWD, a1)?
+                } else {
+                    self.data_path(a2 as i32, a3)?
+                };
+                fs::rename(&host, &dst).map_err(errno)?;
+                if from == to {
+                    return Ok(0);
+                }
+                self.vfs.move_data_node(&from, Some(&to));
+                for entry in self.fds.values_mut() {
+                    if let FdKind::File {
+                        guest_path, stat, ..
+                    }
+                    | FdKind::Dir {
+                        guest_path, stat, ..
+                    } = &mut entry.kind
+                        && let Some(suffix) = guest_path.strip_prefix(&from)
+                        && (suffix.is_empty() || suffix.starts_with('/'))
+                    {
+                        *guest_path = format!("{to}{suffix}");
+                        stat.canonical_path.clone_from(guest_path);
+                        stat.host_path = self.vfs.data_overlay_host_path(guest_path);
+                    }
+                }
+                if let Some(suffix) = self.cwd.strip_prefix(&from)
+                    && (suffix.is_empty() || suffix.starts_with('/'))
+                {
+                    self.cwd = format!("{to}{suffix}");
+                }
+            }
+            _ => return Err(EINVAL),
+        }
+        Ok(0)
+    }
+
+    fn file_io(&mut self, num: u32, a: [u64; 4]) -> Result<u64, i32> {
+        let [a0, a1, a2, a3] = a;
+        if num == 200 {
+            let (cwd, raw) = self.at_path(DARWIN_AT_FDCWD, a0)?;
+            let entry = self.open_fd(&cwd, &raw, 1)?;
+            let FdKind::File { file, .. } = entry.kind else {
+                return Err(EINVAL);
+            };
+            file.set_len(a1).map_err(errno)?;
+            return Ok(0);
+        }
+        if !matches!(num, 95 | 154 | 201 | 408 | 415) {
+            return self.mutate_data(num, a);
+        }
+        let entry = self.fds.get_mut(&(a0 as i32)).ok_or(EBADF)?;
+        if num == 201
+            && let FdKind::Shm { file, .. } = &entry.kind
+        {
+            if entry.flags & O_ACCMODE != 2 || a1 > crate::vm::GUEST_VA_MAX {
+                return Err(EINVAL);
+            }
+            if file.metadata().map_err(errno)?.len() != 0 {
+                return Err(EINVAL);
+            }
+            file.set_len(crate::vm::align_up_16k(a1)).map_err(errno)?;
+            return Ok(0);
+        }
+        let FdKind::File { file, .. } = &mut entry.kind else {
+            return Err(EINVAL);
+        };
+        if matches!(num, 95 | 408) {
+            file.sync_all().map_err(errno)?;
+            return Ok(0);
+        }
+        if entry.flags & O_ACCMODE == 0 {
+            return Err(EBADF);
+        }
+        if num == 201 {
+            file.set_len(a1).map_err(errno)?;
+            return Ok(0);
+        }
+        if a3 > i64::MAX as u64 {
+            return Err(EINVAL);
+        }
+        let mut data = vec![0; a2.min(16 * 1024 * 1024) as usize];
+        if !self.vm.guest_read_bytes(a1, &mut data) {
+            return Err(EFAULT);
+        }
+        let saved = file.stream_position().map_err(errno)?;
+        file.seek(SeekFrom::Start(a3)).map_err(errno)?;
+        let result = file.write(&data);
+        file.seek(SeekFrom::Start(saved)).map_err(errno)?;
+        result.map(|n| n as u64).map_err(errno)
+    }
+
+    pub(super) fn sys_file_io(&mut self, num: u32, args: [u64; 4]) {
+        match self.file_io(num, args) {
+            Ok(n) => self.set_bsd_ok(n),
+            Err(e) => self.set_bsd_err(e),
+        }
+    }
+
+    pub(super) fn fileport_fd(&mut self, port: u32) -> Result<FdEntry, i32> {
+        let (snap, file) = self.ipc.open_fileport(port).map_err(|_| EINVAL)?;
+        self.import_handle(snap, file)
+    }
+
+    pub(super) fn import_handle(
+        &mut self,
+        snap: FdSnapshot,
+        file: Option<File>,
+    ) -> Result<FdEntry, i32> {
+        let Some(file) = file else {
+            return self.import_fd(&snap);
+        };
+        // A fileport still names the same open file after unlink or rename.
+        let guest_path = current_data_path(&self.vfs, &file).unwrap_or(snap.path);
+        let mut stat = self.vfs.stat_canonical(&guest_path).unwrap_or_else(|_| {
+            let (dev, ino) = self.vfs.intern_ino(GUEST_DEV_DATA, &guest_path);
+            GuestStat {
+                canonical_path: guest_path.clone(),
+                host_path: None,
+                dev,
+                ino,
+                mode: crate::vfs::S_IFREG | 0o644,
+                uid: 0,
+                gid: 0,
+                size: 0,
+                bsd_flags: 0,
+                symlink_target: None,
+            }
+        });
+        stat.size = file.metadata().map_err(errno)?.len();
+        Ok(FdEntry {
+            kind: FdKind::File {
+                file,
+                guest_path,
+                stat,
+            },
+            flags: snap.flags,
+            cloexec: false,
+        })
+    }
+
+    pub(super) fn sys_fileport(&mut self, num: u32, arg: u32, out: u64) {
+        if num == 431 {
+            match self.fileport_fd(arg) {
+                Ok(mut entry) => {
+                    entry.cloexec = true;
+                    let fd = self.alloc_fd(entry);
+                    self.set_bsd_ok(fd as u64);
+                }
+                Err(e) => self.set_bsd_err(e),
+            }
+            return;
+        }
+        let Some(entry) = self.fds.get(&(arg as i32)) else {
+            return self.set_bsd_err(EBADF);
+        };
+        let Ok(info) = entry.snapshot() else {
+            return self.set_bsd_err(EINVAL);
+        };
+        let file = match &entry.kind {
+            FdKind::File { file, .. } => Some(file),
+            _ => None,
+        };
+        match self.ipc.make_fileport(info, file) {
+            Ok(name) if self.vm.write_u32(out, name) => self.set_bsd_ok(0),
+            Ok(name) => {
+                self.ipc.deallocate(name);
+                self.set_bsd_err(EFAULT);
+            }
+            Err(_) => self.set_bsd_err(EINVAL),
+        }
+    }
+
+    pub(super) fn import_fd(&mut self, snap: &FdSnapshot) -> Result<FdEntry, i32> {
+        let flags = snap.flags & !(O_TRUNC | O_CREAT | O_EXCL | O_CLOEXEC);
+        let kind = match snap.path.as_str() {
+            "stdin" => FdKind::Stdin,
+            "stdout" => FdKind::Stdout,
+            "stderr" => FdKind::Stderr,
+            path if path.starts_with('/') => {
+                let mut entry = self.open_fd("/", path, flags)?;
+                match &mut entry.kind {
+                    FdKind::File { file, .. } => {
+                        file.seek(SeekFrom::Start(snap.offset)).map_err(errno)?;
+                    }
+                    FdKind::Dir { offset, .. } => *offset = snap.offset as usize,
+                    _ => {}
+                }
+                return Ok(entry);
+            }
+            _ => return Err(EINVAL),
+        };
+        Ok(FdEntry {
+            kind,
+            flags,
+            cloexec: false,
+        })
+    }
+
+    pub(super) fn open_fd(&mut self, cwd: &str, path: &str, flags: u32) -> Result<FdEntry, i32> {
+        if flags & O_ACCMODE == O_ACCMODE {
+            return Err(EINVAL);
+        }
+        let create = flags & O_CREAT != 0;
+        let exclusive = create && flags & O_EXCL != 0;
+        let writable = flags & O_ACCMODE != 0;
+        let truncate = flags & O_TRUNC != 0;
+        let directory = flags & O_DIRECTORY != 0 || path.ends_with('/');
+        let guest_path = self
+            .vfs
+            .resolve_path(cwd, path, !exclusive && flags & O_NOFOLLOW == 0)?;
+        let stat = match self.vfs.stat_canonical(&guest_path) {
+            Ok(_) if exclusive => return Err(EEXIST),
+            Ok(st) if st.mode & S_IFMT == S_IFLNK => return Err(ELOOP),
+            Ok(st) if st.mode & S_IFMT != S_IFDIR && directory => return Err(ENOTDIR),
+            Ok(st) => Some(st),
+            Err(ENOENT) if create && !directory => None,
+            Err(e) => return Err(e),
+        };
+        let profile = boot::Profile::for_process(self.ipc.pid(), &self.loaded.canonical_exe_path);
+        let kind = match guest_path.as_str() {
+            "/dev/null" => FdKind::DevNull,
+            "/dev/console" | "/dev/tty" => FdKind::Console(stat.ok_or(ENOENT)?),
+            "/dev/zero" => FdKind::DevZero,
+            "/dev/urandom" | "/dev/random" => FdKind::DevRandom,
+            _ if stat.as_ref().is_some_and(|st| st.mode & S_IFMT == S_IFDIR) => {
+                if writable || truncate {
+                    return Err(EISDIR);
+                }
+                let mut entries = self.vfs.read_dir(&guest_path)?;
+                profile.filter_directory(&guest_path, &mut entries);
+                FdKind::Dir {
+                    guest_path,
+                    stat: stat.unwrap(),
+                    entries,
+                    offset: 0,
+                }
+            }
+            _ => {
+                // Never open the read-only lower layer for modification,
+                // including a firmware entry under a writable mount.
+                let host = if writable || truncate || stat.is_none() {
+                    if stat.as_ref().is_some_and(|st| st.dev != GUEST_DEV_DATA) {
+                        return Err(EROFS);
+                    }
+                    self.vfs.data_overlay_host_path(&guest_path).ok_or(EROFS)?
+                } else {
+                    stat.as_ref()
+                        .and_then(|st| st.host_path.clone())
+                        .ok_or(ENOENT)?
+                };
+                let creating = stat.is_none();
+                let file = OpenOptions::new()
+                    .read(flags & O_ACCMODE != 1)
+                    .write(writable || creating || truncate)
+                    .create(creating)
+                    .create_new(exclusive)
+                    .truncate(truncate)
+                    .open(&host)
+                    .map_err(errno)?;
+                let mut stat = self.vfs.stat_canonical(&guest_path)?;
+                let file = profile.open(&guest_path, file, &mut stat.size)?;
+                FdKind::File {
+                    file,
+                    guest_path,
+                    stat,
+                }
+            }
+        };
+        Ok(FdEntry {
+            kind,
+            flags: flags & !(O_TRUNC | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW | O_DIRECTORY),
+            cloexec: flags & O_CLOEXEC != 0,
+        })
+    }
+
+    pub(super) fn at_path(&self, dirfd: i32, path_va: u64) -> Result<(String, String), i32> {
+        let path = self.vm.read_cstring(path_va, 4096).ok_or(EFAULT)?;
+        let cwd = if path.starts_with('/') || dirfd == DARWIN_AT_FDCWD {
+            &self.cwd
+        } else {
+            match &self.fds.get(&dirfd).ok_or(EBADF)?.kind {
+                FdKind::Dir { guest_path, .. } => guest_path,
+                _ => return Err(ENOTDIR),
+            }
+        };
+        Ok((cwd.clone(), path))
+    }
+
+    pub(super) fn sys_shm(&mut self, num: u32, ptr: u64, flags: u32, mode: u16) {
+        let Some(name) = self.vm.read_cstring(ptr, 32) else {
+            return self.set_bsd_err(EFAULT);
+        };
+        if name.is_empty() || name.len() > 31 {
+            return self.set_bsd_err(EINVAL);
+        }
+        if num == 267 {
+            return match self.ipc.shm_unlink(name) {
+                Ok(()) => self.set_bsd_ok(0),
+                Err(e) => self.set_bsd_err(e),
+            };
+        }
+        if !matches!(flags & O_ACCMODE, 0 | 2) {
+            return self.set_bsd_err(EINVAL);
+        }
+        let file = match self
+            .ipc
+            .shm_open(name.clone(), flags & O_CREAT != 0, flags & O_EXCL != 0)
+        {
+            Ok(file) => file,
+            Err(e) => return self.set_bsd_err(e),
+        };
+        let (dev, ino) = self.vfs.intern_ino(GUEST_DEV_DEVFS, &name);
+        let stat = GuestStat {
+            canonical_path: name,
+            host_path: None,
+            dev,
+            ino,
+            mode: crate::vfs::S_IFREG | (mode & 0o777),
+            uid: 0,
+            gid: 0,
+            size: 0,
+            bsd_flags: 0,
+            symlink_target: None,
+        };
+        let fd = self.alloc_fd(FdEntry {
+            kind: FdKind::Shm { file, stat },
+            flags: flags & O_ACCMODE,
+            cloexec: true,
+        });
+        self.set_bsd_ok(fd as u64);
+    }
+
+    pub(super) fn sys_openat(&mut self, dirfd: i32, path_va: u64, flags: u32, _mode: u32) {
+        match self
+            .at_path(dirfd, path_va)
+            .and_then(|(cwd, path)| self.open_fd(&cwd, &path, flags))
+        {
+            Ok(entry) => {
+                let fd = self.alloc_fd(entry);
+                self.set_bsd_ok(fd as u64);
+            }
+            Err(e) => self.set_bsd_err(e),
+        }
+    }
+
+    pub(super) fn sys_dup(&mut self, fd: i32, newfd: Option<i32>) {
+        let Some(entry) = self.fds.get(&fd) else {
+            return self.set_bsd_err(EBADF);
+        };
+        if newfd == Some(fd) {
+            return self.set_bsd_ok(fd as u64);
+        }
+        if newfd.is_some_and(|n| !(0..10240).contains(&n)) {
+            return self.set_bsd_err(EBADF);
+        }
+        let cloned = match entry.duplicate() {
+            Ok(e) => e,
+            Err(e) => return self.set_bsd_err(e),
+        };
+        let target = if let Some(n) = newfd {
+            if self.fds.insert(n, cloned).is_some() {
+                self.forget_fd(n);
+            }
+            n
+        } else {
+            self.alloc_fd(cloned)
+        };
+        self.set_bsd_ok(target as u64);
+    }
+}
+
+fn volume_flags(dev: u32) -> u32 {
+    0x1000u32 | if dev == GUEST_DEV_ROOTFS { 0x4001 } else { 0 }
+}
+
+fn volume_names(dev: u32) -> (&'static str, &'static str, &'static str) {
+    match dev {
+        GUEST_DEV_DEVFS => ("devfs", "/dev", "devfs"),
+        GUEST_DEV_DATA => ("apfs", "/System/Volumes/Data", "/dev/disk1"),
+        _ => ("apfs", "/", "/dev/disk0"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn data_links_survive_rename_and_resolve_in_the_guest() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut vfs = GuestVfs::empty_at(tmp.path());
+        let path = "/private/tmp/link";
+        let host = vfs.data_overlay_host_path(path).unwrap();
+        fs::create_dir_all(host.parent().unwrap()).unwrap();
+        fs::write(host.with_file_name("target"), b"hello").unwrap();
+        create_guest_link(&mut vfs, path, &host, "target").unwrap();
+        assert_eq!(
+            create_guest_link(&mut vfs, path, &host, "other"),
+            Err(EEXIST)
+        );
+        assert_eq!(fs::metadata(&host).unwrap().len(), 0);
+        assert!(!fs::symlink_metadata(&host).unwrap().is_symlink());
+        fs::rename(&host, host.with_file_name("moved")).unwrap();
+        let mut reopened = GuestVfs::open(tmp.path()).unwrap();
+        let link = reopened.stat("/", "/tmp/moved", false).unwrap();
+        assert_eq!(link.mode & S_IFMT, S_IFLNK);
+        assert_eq!(link.symlink_target.as_deref(), Some("target"));
+        assert_eq!(link.size, 6);
+        let target = reopened.stat("/", "/tmp/moved", true).unwrap();
+        assert_eq!(target.canonical_path, "/private/tmp/target");
+        assert_eq!(target.size, 5);
+    }
+}

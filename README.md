@@ -2,7 +2,7 @@
 
 WSM 研究如何在 Windows x64 上执行 Apple Silicon 版 macOS 用户程序。项目借鉴 iDroid 的用户态架构，独立实现 AArch64 执行器和 Darwin 内核接口。运行无需虚拟机、WSL 或 reims-vGPU；**当前自带测试指令片段无需固件，但 WSM 正式运行 macOS 用户空间必须由用户在本地提供官方 Apple Silicon macOS IPSW 固件**（用于提取 `/usr/lib/dyld`、`dyld_shared_cache`、`launchd`、`WindowServer` 与系统框架），仓库本身不分发任何 Apple 专有文件。
 
-**Phase 0 至 Phase 3 已通过阶段验收。** WSM 内置解释器、基线 JIT 和 **`x86sim/dynarmic`**（`0BSD`），支持 16 KiB 客体虚拟内存、ARM64 Commpage v3、24 MHz QPC 时钟、`GuestVfs` 与 Mach-O / `dyld_shared_cache` 装载。每个 Darwin 工作进程可通过会话服务传递 Mach 端口权和共享内存。真实 `/usr/lib/dyld` 与 `libSystem.B.dylib` 已能运行官方 macOS arm64e 的 `/bin/echo`、`/bin/pwd` 和 `/bin/ls`。
+**Phase 0 至 Phase 4 已通过阶段验收。** WSM 内置解释器、基线 JIT 和 **`x86sim/dynarmic`**（`0BSD`），支持 16 KiB 客体虚拟内存、ARM64 Commpage v3、24 MHz QPC 时钟、`GuestVfs` 与 Mach-O / `dyld_shared_cache` 装载。每个 Darwin 工作进程可通过会话服务传递 Mach 端口权和共享内存。真实 `/usr/lib/dyld` 与 `libSystem.B.dylib` 已能运行官方 macOS arm64e 的 `/bin/echo`、`/bin/pwd` 和 `/bin/ls`。
 
 ## 在 Windows x64 运行
 
@@ -14,7 +14,32 @@ cargo test --workspace --release --all-targets
 cargo run --release --example loop
 ```
 
-第一条运行[三后端对照示例](src/main.rs)（`Interpreter` / `Baseline Jit` / `x86sim/dynarmic`），第二条覆盖 Phase 0 解码、端口、消息、Phase 1 `wsm-fwprep` 以及 Phase 2 统一虚拟内存、`x86sim/dynarmic`（LSE/LDAPR/PAuth/`FJCVTZS`/精确缺页）与 Mach-O/MIG 集成测试，第三条测量倒计时循环。
+第一条运行[三后端对照示例](src/main.rs)（`Interpreter` / `Baseline Jit` / `x86sim/dynarmic`），第二条运行工作区常规测试，覆盖固件预处理、转译、装载、Mach IPC 和 Darwin 运行时，第三条测量倒计时循环。依赖本地 Apple 固件的测试需单独启用。
+
+## Phase 4 核心服务启动与 XPC 验收
+
+在 Windows x64 上可先运行无需固件的测试，检查事件、线程、文件、进程派生和会话回收。
+
+```powershell
+cargo test --locked --release --test phase4_events --test phase4_threads --test phase4_files --test phase4_spawn --test phase4_session --test phase4_notifications --test phase4_mktimer
+```
+
+按下方 Phase 1 步骤准备 `runtime-out/`，再运行[固件集成测试](tests/phase4_firmware.rs)。如果预处理结果位于其他目录，先将 `WSM_RUNTIME_DIR` 设为该目录。启动会写入 `Data/`，请避免多个会话同时使用同一目录。
+
+```powershell
+cargo test --locked --release --test phase4_firmware -- --ignored --nocapture
+```
+
+测试让真实的 `/sbin/launchd` 以客体 PID 1 运行，并按 PID 核对 `xpcproxy` 到 `notifyd`、`configd` 和 `opendirectoryd` 的映像切换。随后独立的 `/usr/bin/notifyutil` 通过 XPC 引导端口查找通知服务，向 `notifyd` 写入并读回 `org.wsm.phase4` 的状态值 `4198461`，发布并接收一次通知。测试在往返后再等待 25 秒，检查 PID 1 与三个原始服务进程仍存活，最后回收整个会话。
+
+要单独观察启动过程，可运行以下命令，用 Ctrl+C 结束。另开一次 `wsm run` 会创建新会话，无法查询已有会话的服务。
+
+```powershell
+cargo run --locked --release -- run --runtime .\runtime-out --trace-exec /sbin/launchd
+Get-Content .\runtime-out\Data\private\var\log\com.apple.xpc.launchd\launchd.log -Tail 30
+```
+
+每个客体进程占用一个 Windows 工作进程。为限制内存占用，WSM 只向 PID 1 展示上述三个系统作业，并让通常按需启动的 `notifyd` 在加载时运行。预处理目录中的原始 plist 保持不变。Phase 4 验收覆盖[核心服务启动与查询](docs/04-darwin.md#8-核心服务启动与查询)。完整系统服务集、网络配置、目录认证、`launchctl print` 和图形登录已列入 [Phase 5 集成测试范围](docs/07-roadmap.md#phase-5-集成测试范围)。
 
 ## Phase 3 跨任务 Mach IPC 验收
 

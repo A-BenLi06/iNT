@@ -13,6 +13,8 @@ use serde::{Serialize, de::DeserializeOwned};
 
 use crate::ipc::{Kernel, Reply, Request};
 
+mod job;
+
 const SESSION_ENV: &str = "WSM_SESSION";
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
 // Only control data and inline messages go over the socket. Large OOL
@@ -42,7 +44,7 @@ fn read_frame<T: DeserializeOwned>(stream: &mut TcpStream) -> io::Result<T> {
     Ok(serde_json::from_slice(&bytes)?)
 }
 
-pub struct Connection(TcpStream);
+pub struct Connection(TcpStream, pub(crate) String);
 
 impl Connection {
     pub fn from_env() -> Result<Option<Self>, String> {
@@ -68,7 +70,7 @@ impl Connection {
                 return Err(io::Error::other("session rejected worker"));
             }
             stream.set_read_timeout(None)?;
-            Ok(Self(stream))
+            Ok(Self(stream, endpoint.into()))
         };
         handshake().map_err(|err| format!("connect to wsm-sessiond: {err}"))
     }
@@ -95,7 +97,7 @@ fn serve_worker(mut reader: TcpStream, token: [u8; 16], kernel: Arc<Kernel>) -> 
     reader.set_nodelay(true)?;
     let mut writer = reader.try_clone()?;
     let (tx, rx) = mpsc::sync_channel::<Request>(1);
-    let task = kernel.attach();
+    let task = kernel.attach_worker(&reader);
     // Always keep a read in progress, even during an unbounded semaphore wait
     // or Mach receive. Killing a worker then closes the socket, detaches the
     // task and wakes the blocked dispatch. Each worker issues one RPC at a time.
@@ -122,18 +124,33 @@ fn serve_worker(mut reader: TcpStream, token: [u8; 16], kernel: Arc<Kernel>) -> 
     Ok(())
 }
 
-// The listener lives for the lifetime of the coordinator process, either the
-// standalone wsm-sessiond binary or a single-command wsm run invocation.
-fn listen() -> io::Result<String> {
+/// Keep the listener available to descendants after their parent exits.
+/// The accept loop itself must not keep a local session alive.
+pub(crate) fn listen_with(kernel: &Arc<Kernel>) -> io::Result<String> {
+    let kernel = Arc::downgrade(kernel);
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
     let port = listener.local_addr()?.port();
     let mut token = [0u8; 16];
     getrandom::fill(&mut token).map_err(|err| io::Error::other(err.to_string()))?;
-    let kernel = Arc::new(Kernel::default());
+    listener.set_nonblocking(true)?;
     thread::Builder::new().spawn(move || {
-        for stream in listener.incoming().flatten() {
-            let kernel = Arc::clone(&kernel);
-            let _ = thread::Builder::new().spawn(move || serve_worker(stream, token, kernel));
+        while kernel.strong_count() != 0 {
+            match listener.accept() {
+                Ok((stream, _)) => {
+                    let Some(kernel) = kernel.upgrade() else {
+                        break;
+                    };
+                    if stream.set_nonblocking(false).is_ok() {
+                        let _ = thread::Builder::new()
+                            .spawn(move || serve_worker(stream, token, kernel));
+                    }
+                }
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                    thread::sleep(Duration::from_millis(10))
+                }
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Err(_) => break,
+            }
         }
     })?;
     Ok(format!("{port}:{:032x}", u128::from_be_bytes(token)))
@@ -142,7 +159,8 @@ fn listen() -> io::Result<String> {
 /// Standalone daemon. The private startup pipe supplies the endpoint and its
 /// token. The parent keeps stdin open until all workers have finished.
 pub fn serve() -> io::Result<()> {
-    writeln!(io::stdout(), "{}", listen()?)?;
+    let kernel = Arc::new(Kernel::default());
+    writeln!(io::stdout(), "{}", listen_with(&kernel)?)?;
     io::stdout().flush()?;
     let _ = io::stdin().read(&mut [0])?;
     Ok(())
@@ -152,11 +170,16 @@ pub fn serve() -> io::Result<()> {
 /// A worker already launched by a Session simply executes its own guest.
 pub fn launch_worker() -> io::Result<Option<i32>> {
     if env::var_os(SESSION_ENV).is_some() {
+        job::join_from_env()?;
         return Ok(None);
     }
-    let status = Command::new(env::current_exe()?)
+    let job = job::WorkerJob::new()?;
+    let kernel = Arc::new(Kernel::default());
+    let mut worker = Command::new(env::current_exe()?);
+    job.configure(&mut worker);
+    let status = worker
         .args(env::args_os().skip(1))
-        .env(SESSION_ENV, listen()?)
+        .env(SESSION_ENV, listen_with(&kernel)?)
         .status()?;
     Ok(Some(status.code().unwrap_or(1)))
 }
@@ -165,10 +188,12 @@ pub fn launch_worker() -> io::Result<Option<i32>> {
 pub struct Session {
     daemon: Child,
     endpoint: String,
+    job: job::WorkerJob,
 }
 
 impl Session {
     pub fn start(program: impl AsRef<OsStr>) -> io::Result<Self> {
+        let job = job::WorkerJob::new()?;
         let mut daemon = Command::new(program)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -177,6 +202,7 @@ impl Session {
         let mut session = Self {
             daemon,
             endpoint: String::new(),
+            job,
         };
         if startup.read_line(&mut session.endpoint)? == 0 {
             return Err(io::Error::other("wsm-sessiond exited during startup"));
@@ -186,6 +212,7 @@ impl Session {
     }
 
     pub fn configure<'a>(&self, cmd: &'a mut Command) -> &'a mut Command {
+        self.job.configure(cmd);
         cmd.env(SESSION_ENV, &self.endpoint)
     }
 

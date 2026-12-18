@@ -103,14 +103,19 @@ unsafe impl Sync for MappedFile {}
 impl MappedFile {
     #[cfg(windows)]
     pub fn open_readonly(path: impl AsRef<Path>) -> Result<Arc<Self>, String> {
+        let file = File::open(path.as_ref())
+            .map_err(|e| format!("open '{}': {e}", path.as_ref().display()))?;
+        Self::from_file(file, path)
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn from_file(file: File, path: impl AsRef<Path>) -> Result<Arc<Self>, String> {
         use std::os::windows::io::AsRawHandle;
         use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
         use windows_sys::Win32::System::Memory::{
             CreateFileMappingW, FILE_MAP_READ, MapViewOfFile, PAGE_READONLY,
         };
 
-        let file = File::open(path.as_ref())
-            .map_err(|e| format!("open '{}': {e}", path.as_ref().display()))?;
         let len = file
             .metadata()
             .map_err(|e| format!("metadata '{}': {e}", path.as_ref().display()))?
@@ -1259,15 +1264,36 @@ impl VmSpace {
         let base = self
             .find_free_range(size, 0, false)
             .ok_or("no space for OOL mapping")?;
+        self.map_shared_fixed(mapping, base, size, 0, PROT_READ | PROT_WRITE, PROT_READ | PROT_WRITE)
+    }
+
+    pub(crate) fn map_shared_fixed(
+        &mut self,
+        mapping: Arc<SharedMapping>,
+        base: u64,
+        size: u64,
+        offset: u64,
+        prot: u32,
+        max_prot: u32,
+    ) -> Result<u64, String> {
+        check_protection(prot, max_prot)?;
+        let size = mapping_size(size).ok_or("invalid shared mapping size")?;
+        if (base | offset) & GUEST_PAGE_MASK != 0
+            || base < GUEST_VA_MIN
+            || base.checked_add(size).is_none_or(|end| end > GUEST_VA_MAX)
+            || offset.checked_add(size).is_none_or(|end| end > align_up_16k(mapping.len() as u64))
+        {
+            return Err("invalid shared mapping range".into());
+        }
         let start = base >> GUEST_PAGE_SHIFT;
         for index in 0..(size >> GUEST_PAGE_SHIFT) {
             let entry = PageEntry {
-                prot: PROT_READ | PROT_WRITE,
-                max_prot: PROT_READ | PROT_WRITE,
+                prot,
+                max_prot,
                 cow: false,
                 backing: PageBacking::Shared {
                     mapping: mapping.clone(),
-                    offset: (index << GUEST_PAGE_SHIFT) as usize,
+                    offset: (offset + (index << GUEST_PAGE_SHIFT)) as usize,
                 },
             };
             let ptr = entry.fast_rw_ptr();

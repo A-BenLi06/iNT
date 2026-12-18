@@ -33,6 +33,18 @@ fn padded_len(size: usize) -> Result<usize, String> {
 
 impl SharedMapping {
     pub fn create(size: usize) -> Result<Self, String> {
+        Self::create_backed(INVALID_HANDLE_VALUE, size)
+    }
+
+    pub(crate) fn from_file(file: &std::fs::File) -> Result<Self, String> {
+        let size = file.metadata().map_err(|e| e.to_string())?.len() as usize;
+        Self::create_backed(file.as_raw_handle(), size)
+    }
+
+    fn create_backed(
+        file: windows_sys::Win32::Foundation::HANDLE,
+        size: usize,
+    ) -> Result<Self, String> {
         let padded = padded_len(size)?;
         let mut nonce = [0u8; 16];
         getrandom::fill(&mut nonce).map_err(|e| format!("section name RNG: {e}"))?;
@@ -40,7 +52,7 @@ impl SharedMapping {
         let wide: Vec<_> = name.encode_utf16().chain([0]).collect();
         let handle = unsafe {
             CreateFileMappingW(
-                INVALID_HANDLE_VALUE,
+                file,
                 std::ptr::null(),
                 PAGE_READWRITE,
                 (padded >> 32) as u32,

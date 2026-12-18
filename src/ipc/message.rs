@@ -55,7 +55,12 @@ pub(super) fn open(packet: &Packet) -> Kr<Vec<SharedMapping>> {
     Ok(views)
 }
 
-pub(super) fn copy_out(vm: &mut VmSpace, addr: u64, mut packet: Packet) -> Kr<()> {
+pub(super) fn copy_out(
+    vm: &mut VmSpace,
+    addr: u64,
+    mut packet: Packet,
+    trailer: Vec<u8>,
+) -> Kr<()> {
     let mut views = open(&packet)?.into_iter();
     let mut mapped = vec![];
     let result = (|| {
@@ -74,7 +79,7 @@ pub(super) fn copy_out(vm: &mut VmSpace, addr: u64, mut packet: Packet) -> Kr<()
                 packet.bytes[off + 8] = 1;
             }
         }
-        packet.bytes.extend([0, 0, 0, 0, 8, 0, 0, 0]);
+        packet.bytes.extend(trailer);
         vm.guest_write_bytes(addr, &packet.bytes)
             .then_some(())
             .ok_or(RCV_INVALID_DATA)

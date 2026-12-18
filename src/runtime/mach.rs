@@ -2,6 +2,8 @@
 //! corresponding MIG routines always operate on the same session objects.
 use super::*;
 
+const MACH_NOTIFY_SEND_POSSIBLE: u32 = 66;
+const MACH_NOTIFY_PORT_DESTROYED: u32 = 69;
 const MACH_NOTIFY_DEAD_NAME: u32 = 72;
 const MACH_SEND_INVALID_DEST: u32 = 0x1000_0003;
 const MACH_SEND_INVALID_RIGHT: u32 = 0x1000_000a;
@@ -26,7 +28,14 @@ impl DarwinProcess {
         }
     }
 
-    fn new_port(&mut self, right: u32, flags: u32, limit: u32, ptr: u64) -> Result<u32, u32> {
+    fn new_port(
+        &mut self,
+        right: u32,
+        flags: u32,
+        limit: u32,
+        context: u64,
+        ptr: u64,
+    ) -> Result<u32, u32> {
         let port = self.ipc.allocate(right)?;
         let mut kr = 0;
         if flags & 2 != 0 {
@@ -36,6 +45,11 @@ impl DarwinProcess {
         if kr == 0 && flags & 0x10 != 0 {
             // MPO_INSERT_SEND_RIGHT
             kr = self.ipc.insert(port, port, 20);
+        }
+        // MPO_CONTEXT_AS_GUARD | MPO_STRICT
+        let strict = flags & 0x21 == 0x21;
+        if kr == 0 && (context != 0 || strict) {
+            kr = self.ipc.set_context(port, context, strict);
         }
         if kr == 0 && !self.vm.write_u32(ptr, port) {
             kr = KERN_INVALID_ADDRESS as u32;
@@ -53,13 +67,13 @@ impl DarwinProcess {
         let invalid_addr = KERN_INVALID_ADDRESS as u32;
         if trap == -70 {
             // host_create_mach_voucher still has no voucher payload.
-            return self.new_port(1, 0x10, 0, x[3]);
+            return self.new_port(1, 0x10, 0, 0, x[3]);
         }
         if x[0] as u32 != MACH_PORT_TASK_SELF || self.ipc.refs(MACH_PORT_TASK_SELF, 0)? == 0 {
             return Err(KERN_INVALID_ARGUMENT as u32);
         }
         match trap {
-            -16 => self.new_port(name, 0, 0, x[2]),
+            -16 => self.new_port(name, 0, 0, 0, x[2]),
             -18 => Ok(self.ipc.deallocate(name)),
             -19 => Ok(self.ipc.modify(name, arg, x[3] as i32)),
             -20 | -22 | -23 => Ok(self.ipc.member(name, arg, trap)),
@@ -69,7 +83,7 @@ impl DarwinProcess {
                 if !self.vm.guest_read_bytes(x[1], &mut opts) {
                     return Err(invalid_addr);
                 }
-                self.new_port(1, word(&opts, 0), word(&opts, 4), x[3])
+                self.new_port(1, word(&opts, 0), word(&opts, 4), x[2], x[3])
             }
             -25 => {
                 let delta = arg as i32;
@@ -105,14 +119,38 @@ impl DarwinProcess {
                     .then_some(0)
                     .ok_or(invalid_addr)
             }
-            -77 if arg == MACH_NOTIFY_DEAD_NAME => {
+            -77 => {
                 let previous =
-                    self.ipc
-                        .notify_dead_name(name, x[4] as u32, x[5] as u32, x[3] != 0)?;
+                    self.request_notification(name, arg, x[3] as u32, x[4] as u32, x[5] as u32)?;
                 self.vm
                     .write_u32(x[6], previous)
                     .then_some(0)
                     .ok_or(invalid_addr)
+            }
+            _ => Err(KERN_INVALID_ARGUMENT as u32),
+        }
+    }
+
+    fn request_notification(
+        &mut self,
+        name: u32,
+        id: u32,
+        sync: u32,
+        notify: u32,
+        disposition: u32,
+    ) -> Result<u32, u32> {
+        match id {
+            MACH_NOTIFY_SEND_POSSIBLE => {
+                self.ipc
+                    .notify_send_possible(name, notify, disposition, sync != 0)
+            }
+            MACH_NOTIFY_PORT_DESTROYED => {
+                self.ipc
+                    .notify_port_destroyed(name, notify, disposition, sync)
+            }
+            MACH_NOTIFY_DEAD_NAME => {
+                self.ipc
+                    .notify_dead_name(name, notify, disposition, sync != 0)
             }
             _ => Err(KERN_INVALID_ARGUMENT as u32),
         }
@@ -177,7 +215,8 @@ impl DarwinProcess {
                     | MACH_PORT_HOST_SELF
                     | MACH_PORT_CLOCK_REALTIME
                     | MACH_PORT_CLOCK_CALENDAR
-            ) || (matches!(id, 617200..=617206) && self.ipc.is_semaphore(port))
+            ) || (id == 3405 && self.ipc.task_pid(port).is_ok())
+                || (matches!(id, 617200..=617206) && self.ipc.is_semaphore(port))
             {
                 if self.ipc.refs(port, 0).unwrap_or(0) == 0 {
                     return MACH_SEND_INVALID_DEST;
@@ -188,16 +227,45 @@ impl DarwinProcess {
                 return self.dispatch_mig_rpc(send, send_size, recv, recv_size, options) as u32;
             }
         }
-        self.ipc.mach_msg(
+        // Bound blocking calls while a sibling can still generate the message
+        // or make room on the destination port. A completed send must never
+        // be replayed after a receive timeout.
+        let poll = self.has_pending_threads() || self.mach_wait_pending();
+        let result = self.ipc.mach_msg(
             &mut self.vm,
             send,
             send_size,
             recv,
             recv_size,
             recv_name,
-            options,
-            timeout,
-        )
+            if poll { options | 0x110 } else { options },
+            if poll { 0 } else { timeout },
+        );
+        if self.trace_syscalls {
+            eprintln!(
+                "[wsm] msg pid={} opts={options:x} id={:x} dest={:x} recv={recv_name:x} size={send_size}/{recv_size} -> {result:x}",
+                self.ipc.pid(),
+                x[4] >> 32,
+                x[3] as u32
+            );
+        }
+        if poll {
+            let timeout_flag = match result {
+                0x10000004 => 0x10,
+                0x10004003 => 0x100,
+                _ => 0,
+            };
+            let deadline = (options & timeout_flag != 0)
+                .then(|| std::time::Duration::from_millis(timeout as u64));
+            if timeout_flag != 0 && self.poll_mach_wait(deadline) {
+                if timeout_flag == 0x100 {
+                    self.ctx.x[1] &= !1;
+                }
+                self.yield_wait();
+                return 0;
+            }
+        }
+        result
     }
 }
 
@@ -205,13 +273,14 @@ impl DarwinProcess {
 // Every accepted request must include all fields used by its handler.
 fn request_size(id: u32) -> usize {
     match id {
-        206 | 3201 | 3204..=3206 | 3409 => 36,
+        206 | 415 | 3201 | 3204..=3206 | 3409 => 36,
         200 | 3207 | 3212 | 3226 | 3227 | 3405 | 3418 | 3419 | 617203..=617205 => 40,
         3208 | 3217 => 44,
         3218 | 3802 | 4801 => 48,
-        3214 | 3801 | 4800 => 52,
+        3410 | 3214 | 3242 | 3801 | 4800 => 52,
         3803 | 4802 | 617206 => 56,
         3213 => 60,
+        3403 => 64,
         3812 | 3826 | 4811 => 100,
         3814 | 4813 => 92,
         _ => 24,
@@ -226,19 +295,39 @@ enum Reply {
     Address(u64),
     Remap(u64, u32, u32),
     Port(u32, u8),
+    Ports([u32; 3]),
+    NoExceptionHandlers,
 }
 
 impl Reply {
     fn encode(self, id: u32, local: u32) -> Vec<u8> {
         let mut data = Vec::with_capacity(88);
         let mut bits = 18 << 8; // received send-once reply, local disposition
-        if matches!(self, Reply::Port(..)) {
+        if matches!(
+            self,
+            Reply::Port(..) | Reply::Ports(_) | Reply::NoExceptionHandlers
+        ) {
             bits |= MACH_MSGH_BITS_COMPLEX;
         }
         for w in [bits, 0, 0, local, 0, id.wrapping_add(100)] {
             data.extend_from_slice(&w.to_le_bytes());
         }
-        if let Self::Port(name, disposition) = self {
+        if let Self::NoExceptionHandlers = self {
+            // MIG uses a fixed array of 32 exception-handler descriptors even
+            // when no mask is installed. The three inline arrays share a count.
+            data.extend_from_slice(&32u32.to_le_bytes());
+            for _ in 0..32 {
+                data.extend_from_slice(&[0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 17, 0]);
+            }
+            data.extend_from_slice(&[0, 0, 0, 0, 1, 0, 0, 0]);
+            data.extend_from_slice(&0u32.to_le_bytes());
+        } else if let Self::Ports(ports) = self {
+            data.extend_from_slice(&3u32.to_le_bytes());
+            for name in ports {
+                data.extend_from_slice(&name.to_le_bytes());
+                data.extend_from_slice(&[0, 0, 0, 0, 0, 0, 17, 0]);
+            }
+        } else if let Self::Port(name, disposition) = self {
             data.extend_from_slice(&1u32.to_le_bytes());
             data.extend_from_slice(&name.to_le_bytes());
             data.extend_from_slice(&[0, 0, 0, 0, 0, 0, disposition, MACH_MSG_PORT_DESCRIPTOR]);
@@ -325,8 +414,9 @@ impl DarwinProcess {
             return MACH_RCV_TOO_LARGE;
         }
         // The trailer is not part of msgh_size.
-        if bytes.len() + 8 <= rcv_size as usize {
-            bytes.extend_from_slice(&[0, 0, 0, 0, 8, 0, 0, 0]);
+        let trailer = crate::ipc::trailer(option64 as u32, 0, 0, 0);
+        if bytes.len() + trailer.len() <= rcv_size as usize {
+            bytes.extend(trailer);
         }
         if !self.vm.guest_write_bytes(rcv_addr, &bytes) {
             return MACH_RCV_INVALID_DATA;
@@ -345,9 +435,10 @@ impl DarwinProcess {
         // only calls this routine after resolving a non-null send right.
         if port != 0 {
             let valid = match id {
-                200..=299 => port == MACH_PORT_HOST_SELF,
+                200..=299 | 400..=499 => port == MACH_PORT_HOST_SELF,
                 1000 => matches!(port, MACH_PORT_CLOCK_REALTIME | MACH_PORT_CLOCK_CALENDAR),
                 617200..=617206 => self.ipc.is_semaphore(port),
+                3405 if w(32) == 15 => self.ipc.task_pid(port).is_ok(),
                 _ => port == MACH_PORT_TASK_SELF,
             };
             if !valid {
@@ -359,6 +450,18 @@ impl DarwinProcess {
             ) && (w(0) & MACH_MSGH_BITS_COMPLEX == 0
                 || w(24) != 1
                 || request[39] != MACH_MSG_PORT_DESCRIPTOR)
+            {
+                return Err((-304i32) as u32); // MIG_BAD_ARGUMENTS
+            }
+        }
+        if matches!(id, 3403 | 3410) {
+            let count = if id == 3403 { 3 } else { 1 };
+            if w(0) & MACH_MSGH_BITS_COMPLEX == 0
+                || w(24) != count
+                || (0..count as usize).any(|i| {
+                    let at = 28 + i * 12;
+                    request[at + 10] != 19 || request[at + 11] != MACH_MSG_PORT_DESCRIPTOR
+                })
             {
                 return Err((-304i32) as u32); // MIG_BAD_ARGUMENTS
             }
@@ -387,6 +490,7 @@ impl DarwinProcess {
                 };
                 Ok(Port(self.ipc.self_port(clock)?, MACH_MSG_TYPE_MOVE_SEND))
             }
+            415 => Ok(NoExceptionHandlers),
             1000 if port == MACH_PORT_CLOCK_CALENDAR => {
                 let (sec, usec) = self.clock.wall_time_sec_usec();
                 Ok(Time(sec as u32, usec as u32 * 1000))
@@ -412,30 +516,41 @@ impl DarwinProcess {
                 };
                 Ok(Code(self.ipc.member(w(32), w(36), trap)))
             }
-            3213 => {
-                if w(52) != MACH_NOTIFY_DEAD_NAME {
-                    return Err(invalid);
-                }
-                self.ipc
-                    .notify_dead_name(w(48), w(28), request[38] as u32, w(56) != 0)
-                    .map(|p| Port(p, 18))
-            }
+            3213 => self
+                .request_notification(w(48), w(52), w(56), w(28), request[38] as u32)
+                .map(|p| Port(p, 18)),
             3214 => Ok(Code(self.ipc.insert(w(48), w(28), request[38] as u32))),
             3217 => self.port_attributes(w(32), w(36), w(40)).map(Info),
+            // mach_port_assert_attributes(MACH_PORT_GUARD_INFO)
+            3242 if w(36) == 8 && w(40) == 2 => Ok(Code(self.ipc.assert_guard(w(32), d(44)))),
+            3242 => Err(invalid),
             3218 if w(36) == MACH_PORT_LIMITS_INFO && w(40) == 1 => {
                 Ok(Code(self.ipc.set_qlimit(w(32), w(44))))
             }
             3218 => Err(invalid),
+            3403 => Ok(Code(self.ipc.register_ports([w(28), w(40), w(52)]))),
+            3404 => Ok(Ports([
+                self.ipc.registered_port(0)?,
+                self.ipc.registered_port(1)?,
+                self.ipc.registered_port(2)?,
+            ])),
             3405 => match w(32) {
                 17 => {
                     let addr = self.loaded.dyld_all_image_infos;
                     counted(vec![addr as u32, (addr >> 32) as u32, 0x100, 0, 1])
                 }
-                15 => counted(vec![501, 501, 20, 501, 20, self.ipc.pid(), 100001, 1]),
+                15 => {
+                    let pid = if port == 0 {
+                        self.ipc.pid()
+                    } else {
+                        self.ipc.task_pid(port)?
+                    };
+                    counted(crate::ipc::audit_token(pid).to_vec())
+                }
                 _ => Err(invalid),
             },
-            // Standalone bootstrap with no launchd name server.
-            3409 => Ok(Port(MACH_PORT_NULL, MACH_MSG_TYPE_MOVE_SEND)),
+            3409 => Ok(Port(self.ipc.special_port(w(32))?, MACH_MSG_TYPE_MOVE_SEND)),
+            3410 => Ok(Code(self.ipc.set_special_port(w(48), w(28))?)),
             3418 => self
                 .ipc
                 .semaphore_create(w(32) as i32, w(36) as i32)
@@ -451,7 +566,7 @@ impl DarwinProcess {
                 Ok(Code(self.ipc.semaphore(trap, &args.map(u64::from))))
             }
             // Phase 2 startup acknowledgements.
-            3404 | 3410 | 3413 | 3414 | 3420 | 3444 | 8000 | 8001 => Ok(Code(0)),
+            3413 | 3414 | 3420 | 3444 | 8000 | 8001 => Ok(Code(0)),
             // XNU vm_map.defs (3800 = vm_region) and mach_vm.defs.
             3801 | 4800 => self
                 .mach_vm_map(d(32), d(40), 0, w(48), PROT_READ | PROT_WRITE, VM_PROT_ALL)

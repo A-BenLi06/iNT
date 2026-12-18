@@ -1,0 +1,439 @@
+//! Darwin LP64 posix_spawn / execve. Stage file actions before replacing the image.
+use super::*;
+use crate::ipc::{PortActions, SpawnTicket};
+use files::FdSnapshot;
+use serde::{Deserialize, Serialize};
+use std::os::windows::io::{AsRawHandle, FromRawHandle};
+use std::process::{Command, Stdio};
+use std::time::Duration;
+
+const SETEXEC: u16 = 0x40;
+const CLOEXEC_DEFAULT: u16 = 0x4000;
+const ACTION_SIZE: u64 = 1040;
+const ECHILD: i32 = 10;
+const E2BIG: i32 = 7;
+const ENOEXEC: i32 = 8;
+
+#[derive(Serialize, Deserialize)]
+struct Start {
+    ticket: SpawnTicket,
+    cwd: String,
+    program: String,
+    argv: Vec<String>,
+    env: Vec<String>,
+    descriptors: BTreeMap<i32, (FdSnapshot, Option<usize>)>,
+    trace: bool,
+    trace_exec: bool,
+}
+
+/// argv/envp travel through a private pipe, never through the host environment.
+/// The first four bytes on stdout acknowledge loading before any guest code runs.
+pub fn run_child() -> Result<i32, String> {
+    let runtime = std::env::args_os().nth(2).ok_or("missing runtime")?;
+    let start: Start =
+        serde_json::from_reader(io::stdin().lock().take(8 << 20)).map_err(|e| e.to_string())?;
+    let mut child = DarwinProcess::from_argv(
+        runtime.as_ref(),
+        &start.cwd,
+        &start.program,
+        &start.argv,
+        &start.env,
+        false,
+        start.trace,
+    )?;
+    child.trace_exec = start.trace_exec;
+    child.ppid = child
+        .ipc
+        .inherit_ports(start.ticket)
+        .map_err(|_| "missing session spawn handoff".to_owned())?;
+    child
+        .ipc
+        .set_image(&child.loaded.canonical_exe_path, child.ppid, child.pgid);
+    child.fds.clear();
+    for (fd, (snapshot, raw)) in start.descriptors {
+        // Parent created a distinct, owned duplicate in this process per file.
+        let file = raw.map(|h| unsafe { File::from_raw_handle(h as _) });
+        let entry = child
+            .import_handle(snapshot, file)
+            .map_err(|e| format!("inherit fd {fd}: errno {e}"))?;
+        child.fds.insert(fd, entry);
+    }
+    let mut out = io::stdout().lock();
+    out.write_all(&child.ipc.pid().to_le_bytes())
+        .and_then(|_| out.flush())
+        .map_err(|e| e.to_string())?;
+    drop(out);
+    child.run()
+}
+
+impl DarwinProcess {
+    fn spawn_string(&self, ptr: u64, max: usize) -> Result<String, i32> {
+        ptr.checked_add(max as u64).ok_or(EFAULT)?;
+        let value = self.vm.read_cstring(ptr, max).ok_or(EFAULT)?;
+        if value.len() >= max {
+            return Err(E2BIG);
+        }
+        Ok(value)
+    }
+
+    fn spawn_vector(&self, mut ptr: u64, remaining: &mut usize) -> Result<Vec<String>, i32> {
+        let mut strings = vec![];
+        while ptr != 0 {
+            let addr = self.vm.read_u64(ptr).ok_or(EFAULT)?;
+            if addr == 0 {
+                break;
+            }
+            let value = self.spawn_string(addr, *remaining)?;
+            *remaining = remaining.checked_sub(value.len() + 9).ok_or(E2BIG)?;
+            strings.push(value);
+            ptr = ptr.checked_add(8).ok_or(EFAULT)?;
+        }
+        Ok(strings)
+    }
+
+    fn port_actions(&self, desc: u64) -> Result<PortActions, i32> {
+        let mut actions = PortActions::default();
+        if desc == 0 {
+            return Ok(actions);
+        }
+        desc.checked_add(48).ok_or(EFAULT)?;
+        let size = self.vm.read_u64(desc + 32).ok_or(EFAULT)?;
+        if size == 0 {
+            return Ok(actions);
+        }
+        if size < 8 {
+            return Err(EINVAL);
+        }
+        let base = self.vm.read_u64(desc + 40).ok_or(EFAULT)?;
+        base.checked_add(size).ok_or(EFAULT)?;
+        let count = self.vm.read_u32(base + 4).ok_or(EFAULT)? as u64;
+        if count > 10240 || 8 + count * 24 > size {
+            return Err(EINVAL);
+        }
+        let mut registered = 0;
+        for i in 0..count {
+            let at = base + 8 + i * 24;
+            let kind = self.vm.read_u32(at).ok_or(EFAULT)?;
+            let name = self.vm.read_u32(at + 8).ok_or(EFAULT)?;
+            let which = self.vm.read_u32(at + 20).ok_or(EFAULT)?;
+            if self.trace_syscalls {
+                eprintln!("[wsm] spawn port kind={kind} which={which} name={name:#x}");
+            }
+            match kind {
+                0 => actions.special.push((which, name)),
+                // XNU fills the three slots in occurrence order. Any
+                // remaining slots are cleared when the array is replaced.
+                4 if registered < 3 => {
+                    actions.registered.get_or_insert([0; 3])[registered] = name;
+                    registered += 1;
+                }
+                // Copyin only. Exceptions, audit sessions, importance donation
+                // and pointer-authentication policies aren't implemented yet.
+                1..=3 | 5 => actions.validate.push(name),
+                _ => return Err(EINVAL),
+            }
+        }
+        Ok(actions)
+    }
+
+    fn file_actions(
+        &mut self,
+        desc: u64,
+        cwd: &mut String,
+        fds: &mut BTreeMap<i32, FdEntry>,
+    ) -> Result<u16, i32> {
+        if desc == 0 {
+            return Ok(0);
+        }
+        desc.checked_add(32).ok_or(EFAULT)?;
+        let read = |offset| self.vm.read_u64(desc + offset).ok_or(EFAULT);
+        let attr_size = read(0)?;
+        let attr = read(8)?;
+        let size = read(16)?;
+        let actions = read(24)?;
+        let flags = if attr_size == 0 {
+            0
+        } else {
+            if attr_size < 2 {
+                return Err(EINVAL);
+            }
+            let mut b = [0; 2];
+            if !self.vm.read_bytes(attr, &mut b) {
+                return Err(EFAULT);
+            }
+            u16::from_le_bytes(b)
+        };
+        if flags & CLOEXEC_DEFAULT != 0 {
+            for entry in fds.values_mut() {
+                entry.cloexec = true;
+            }
+        }
+        if size == 0 {
+            return Ok(flags);
+        }
+        actions.checked_add(size).ok_or(EFAULT)?;
+        if size < 8 {
+            return Err(EINVAL);
+        }
+        let count = self.vm.read_u32(actions + 4).ok_or(EFAULT)? as u64;
+        if count > 10240 || count * ACTION_SIZE + 8 > size {
+            return Err(EINVAL);
+        }
+        for i in 0..count {
+            let a = actions + 8 + i * ACTION_SIZE;
+            let word = |offset| self.vm.read_u32(a + offset).ok_or(EFAULT);
+            let kind = word(0)?;
+            let fd = word(4)? as i32;
+            if !matches!(kind, 4 | 5) && !(0..10240).contains(&fd) {
+                return Err(EBADF);
+            }
+            match kind {
+                0 => {
+                    let path = self.spawn_string(a + 14, 1024)?;
+                    let file = self.open_fd(cwd, &path, word(8)?)?;
+                    fds.insert(fd, file);
+                }
+                1 => {
+                    fds.remove(&fd).ok_or(EBADF)?;
+                }
+                2 | 4 => {
+                    let new = word(8)? as i32;
+                    if !(0..10240).contains(&new) {
+                        return Err(EBADF);
+                    }
+                    let file = if kind == 2 {
+                        fds.get(&fd).ok_or(EBADF)?.duplicate()?
+                    } else {
+                        self.fileport_fd(fd as u32)?
+                    };
+                    fds.insert(new, file);
+                }
+                3 => fds.get_mut(&fd).ok_or(EBADF)?.cloexec = false,
+                5 => {
+                    let st = self.vfs.stat(cwd, &self.spawn_string(a + 8, 1024)?, true)?;
+                    if st.mode & S_IFMT != S_IFDIR {
+                        return Err(ENOTDIR);
+                    }
+                    *cwd = st.canonical_path;
+                }
+                6 => {
+                    let FdKind::Dir { guest_path, .. } = &fds.get(&fd).ok_or(EBADF)?.kind else {
+                        return Err(ENOTDIR);
+                    };
+                    *cwd = guest_path.clone();
+                }
+                _ => return Err(EINVAL),
+            }
+        }
+        Ok(flags)
+    }
+
+    pub(super) fn sys_spawn(&mut self, num: u32, args: [u64; 5]) {
+        match self.spawn_image(num, args) {
+            Ok(()) if !self.exec_pending => self.set_bsd_ok(0),
+            Ok(()) => (),
+            Err(errno) => {
+                if self.trace_syscalls {
+                    eprintln!("[wsm] spawn failed errno={errno}");
+                }
+                self.set_bsd_err(errno)
+            }
+        }
+    }
+
+    fn spawn_image(&mut self, num: u32, a: [u64; 5]) -> Result<(), i32> {
+        let [pidp, path, desc, args, env] = if num == 59 {
+            [0, a[0], 0, a[1], a[2]]
+        } else {
+            a
+        };
+        let program = self.spawn_string(path, 1024)?;
+
+        let mut budget = 262144;
+        let argv = self.spawn_vector(args, &mut budget)?;
+        let env = self.spawn_vector(env, &mut budget)?;
+        let mut cwd = self.cwd.clone();
+        let mut fds = BTreeMap::new();
+        for (&fd, entry) in &self.fds {
+            let mut copy = entry.duplicate()?;
+            copy.cloexec = entry.cloexec;
+            fds.insert(fd, copy);
+        }
+        let ports = self.port_actions(desc)?;
+        let flags = self.file_actions(desc, &mut cwd, &mut fds)?;
+        fds.retain(|_, entry| !entry.cloexec && !matches!(entry.kind, FdKind::Kqueue(_)));
+        let stat = self.vfs.stat(&cwd, &program, true)?;
+        if stat.mode & S_IFMT != crate::vfs::S_IFREG {
+            return Err(EACCES);
+        }
+        if self.trace_syscalls {
+            eprintln!("[wsm] spawn {program:?} flags={flags:#x}");
+        }
+        if num == 59 || flags & SETEXEC != 0 {
+            let mut vm = VmSpace::new();
+            let loaded = load_guest_process(
+                &mut vm,
+                &mut self.vfs,
+                &self.clock,
+                &cwd,
+                &program,
+                &argv,
+                &env,
+            )
+            .map_err(|_| ENOEXEC)?;
+            self.ipc.stage_ports(None, ports).map_err(|_| EINVAL)?;
+            self.reset_threads();
+            self.events = Default::default();
+            self.ctx = ThreadContext {
+                pc: loaded.entry_pc,
+                sp: loaded.initial_sp,
+                ..Default::default()
+            };
+            self.vm = vm;
+            self.loaded = loaded;
+            self.cwd = cwd;
+            self.fds = fds;
+            self.ipc
+                .set_image(&self.loaded.canonical_exe_path, self.ppid, self.pgid);
+            self.exec_pending = true;
+            if self.trace_exec {
+                let line = format!("[wsm] exec pid={} path={program}\n", self.ipc.pid());
+                let _ = io::stderr().write_all(line.as_bytes());
+            }
+            return Ok(());
+        }
+        let descriptors = fds
+            .iter()
+            .map(|(&fd, e)| Ok((fd, (e.snapshot()?, None))))
+            .collect::<Result<_, i32>>()?;
+        let mut ticket = [0; 16];
+        getrandom::fill(&mut ticket).map_err(|_| 35)?;
+        self.ipc
+            .stage_ports(Some(ticket), ports)
+            .map_err(|_| EINVAL)?;
+        let start = Start {
+            ticket,
+            cwd,
+            program,
+            argv,
+            env,
+            descriptors,
+            trace: self.trace_syscalls,
+            trace_exec: self.trace_exec,
+        };
+        let result = self.launch_child(start, pidp, &fds);
+        if result.is_err() {
+            self.ipc.cancel_ports();
+        }
+        result
+    }
+
+    fn launch_child(
+        &mut self,
+        mut start: Start,
+        pidp: u64,
+        fds: &BTreeMap<i32, FdEntry>,
+    ) -> Result<(), i32> {
+        if self.children.len() >= 2048 {
+            return Err(35);
+        }
+        let mut exe = std::env::current_exe().map_err(|_| ENOENT)?;
+        if exe
+            .parent()
+            .and_then(|p| p.file_name())
+            .is_some_and(|n| n == "deps")
+        {
+            exe = exe.parent().unwrap().parent().unwrap().join("wsm.exe");
+        }
+        let mut cmd = Command::new(exe);
+        self.ipc.configure_child(&mut cmd).map_err(|_| 35)?;
+        let mut child = cmd
+            .arg("--spawn-worker")
+            .arg(&self.vfs.runtime_dir)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .map_err(|_| 35)?;
+        let mut out = child.stdout.take().unwrap();
+        let mut bytes = [0; 4];
+        // Share the file position even across rename/unlink. A partial transfer
+        // is unwound by terminating the child before it starts guest code.
+        let inherited = start.descriptors.iter_mut().all(|(fd, (_, raw))| {
+            use windows_sys::Win32::Foundation::{DUPLICATE_SAME_ACCESS, DuplicateHandle};
+            use windows_sys::Win32::System::Threading::GetCurrentProcess;
+            let FdKind::File { file, .. } = &fds[fd].kind else {
+                return true;
+            };
+            let mut handle = std::ptr::null_mut();
+            let ok = unsafe {
+                DuplicateHandle(
+                    GetCurrentProcess(),
+                    file.as_raw_handle(),
+                    child.as_raw_handle(),
+                    &mut handle,
+                    0,
+                    0,
+                    DUPLICATE_SAME_ACCESS,
+                )
+            };
+            *raw = Some(handle as usize);
+            ok != 0
+        });
+        if !inherited
+            || serde_json::to_writer(child.stdin.take().unwrap(), &start).is_err()
+            || out.read_exact(&mut bytes).is_err()
+        {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(ENOEXEC);
+        }
+        let pid = u32::from_le_bytes(bytes);
+        if pidp != 0 && !self.vm.write_u32(pidp, pid) {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(EFAULT);
+        }
+        if self.trace_exec {
+            let line = format!("[wsm] spawn pid={pid} path={}\n", start.program);
+            let _ = io::stderr().write_all(line.as_bytes());
+        }
+        std::thread::spawn(move || {
+            let _ = io::copy(&mut out, &mut io::stdout());
+        });
+        self.children.insert(pid, child);
+        Ok(())
+    }
+
+    pub(super) fn sys_wait4(&mut self, requested: i32, status: u64, options: u32, usage: u64) {
+        loop {
+            let mut found = false;
+            for (&pid, child) in &mut self.children {
+                if requested > 0 && requested as u32 != pid {
+                    continue;
+                }
+                found = true;
+                match child.try_wait() {
+                    Ok(Some(result)) => {
+                        let code = (result.code().unwrap_or(1) as u32 & 255) << 8;
+                        if status != 0 && !self.vm.write_u32(status, code)
+                            || usage != 0 && !self.vm.guest_write_bytes(usage, &[0; 144])
+                        {
+                            return self.set_bsd_err(EFAULT);
+                        }
+                        self.children.remove(&pid);
+                        return self.set_bsd_ok(pid as u64);
+                    }
+                    Ok(None) => (),
+                    Err(_) => return self.set_bsd_err(ECHILD),
+                }
+            }
+            if !found {
+                return self.set_bsd_err(ECHILD);
+            }
+            if options & 1 != 0 {
+                return self.set_bsd_ok(0);
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+}

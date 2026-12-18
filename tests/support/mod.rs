@@ -6,7 +6,7 @@ use wsm::loader::{
 use wsm::runtime::DarwinProcess;
 use wsm::vm::{PROT_EXEC, PROT_READ};
 
-fn build_synthetic_macho64(
+pub fn build_synthetic_macho64(
     vmaddr: u64,
     code_words: &[u32],
     dylinker: Option<&str>,

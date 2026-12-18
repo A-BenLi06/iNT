@@ -1,6 +1,13 @@
 //! macOS Darwin worker. CPU and private mappings stay local, Mach objects live in the session.
 
+mod boot;
 mod mach;
+mod mktimer;
+mod spawn;
+pub use spawn::run_child;
+mod events;
+pub(crate) mod files;
+mod threads;
 use crate::ipc::Client;
 
 use std::collections::BTreeMap;
@@ -69,9 +76,14 @@ enum FdKind {
     Stdin,
     Stdout,
     Stderr,
+    Console(GuestStat),
     DevNull,
     DevZero,
     DevRandom,
+    Shm {
+        file: File,
+        stat: GuestStat,
+    },
     File {
         file: File,
         guest_path: String,
@@ -83,7 +95,7 @@ enum FdKind {
         entries: Vec<GuestDirEntry>,
         offset: usize,
     },
-    Kqueue,
+    Kqueue(events::Queue),
 }
 
 #[derive(Debug)]
@@ -105,8 +117,22 @@ pub struct DarwinProcess {
     pub stderr_buf: Vec<u8>,
     pub capture_stdio: bool,
     pub trace_syscalls: bool,
+    pub trace_exec: bool,
     fds: BTreeMap<i32, FdEntry>,
+    events: events::Queues,
+    threads: threads::Threads,
     pub ipc: Client,
+    coalitions: BTreeMap<u64, (u32, bool, i64)>,
+    next_coalition: u64,
+    rlimit_control: BTreeMap<u32, u32>,
+    audit: [u8; 48],
+    login: String,
+    umask: u32,
+    sid: u32,
+    pgid: u32,
+    ppid: u32,
+    children: BTreeMap<u32, std::process::Child>,
+    exec_pending: bool,
     rng_state: u64,
     exit_code: Option<i32>,
 }
@@ -121,22 +147,49 @@ impl DarwinProcess {
         capture_stdio: bool,
         trace_syscalls: bool,
     ) -> Result<Self, String> {
-        let mut vm = VmSpace::new();
-        let mut vfs = GuestVfs::open(runtime_dir)?;
-        let clock = HostClock::new();
-
         let mut argv = Vec::with_capacity(1 + args.len());
         argv.push(guest_prog.to_string());
         argv.extend_from_slice(args);
+        Self::from_argv(
+            runtime_dir,
+            cwd,
+            guest_prog,
+            &argv,
+            envp,
+            capture_stdio,
+            trace_syscalls,
+        )
+    }
 
-        let stat = vfs.stat("/", cwd, true)
+    fn from_argv(
+        runtime_dir: &std::path::Path,
+        cwd: &str,
+        guest_prog: &str,
+        argv: &[String],
+        envp: &[String],
+        capture_stdio: bool,
+        trace_syscalls: bool,
+    ) -> Result<Self, String> {
+        let mut vm = VmSpace::new();
+        let mut vfs = GuestVfs::open(runtime_dir)?;
+        let clock = HostClock::new();
+        let stat = vfs
+            .stat("/", cwd, true)
             .map_err(|errno| format!("invalid guest cwd {cwd:?} (errno {errno})"))?;
         if stat.mode & S_IFMT != S_IFDIR {
-            return Err(format!("guest cwd {cwd:?} is not a directory (errno {ENOTDIR})"));
+            return Err(format!(
+                "guest cwd {cwd:?} is not a directory (errno {ENOTDIR})"
+            ));
         }
         let canonical_cwd = stat.canonical_path;
         let loaded = load_guest_process(
-            &mut vm, &mut vfs, &clock, &canonical_cwd, guest_prog, &argv, envp,
+            &mut vm,
+            &mut vfs,
+            &clock,
+            &canonical_cwd,
+            guest_prog,
+            argv,
+            envp,
         )?;
         let mut ctx = ThreadContext::default();
         ctx.pc = loaded.entry_pc;
@@ -168,6 +221,16 @@ impl DarwinProcess {
             },
         );
 
+        let mut ipc = Client::from_env()?;
+        if loaded.canonical_exe_path == "/sbin/launchd" && ipc.pid() == 100 {
+            ipc.claim_init().map_err(|_| "session already started")?;
+            boot::prepare_data(&vfs).map_err(|e| format!("prepare Data: {e}"))?;
+        }
+        ipc.set_image(
+            &loaded.canonical_exe_path,
+            if ipc.pid() == 1 { 0 } else { GUEST_PPID },
+            ipc.pid(),
+        );
         Ok(Self {
             vm,
             vfs,
@@ -179,8 +242,22 @@ impl DarwinProcess {
             stderr_buf: Vec::new(),
             capture_stdio,
             trace_syscalls,
+            trace_exec: trace_syscalls,
             fds,
-            ipc: Client::from_env()?,
+            events: Default::default(),
+            threads: Default::default(),
+            ipc,
+            coalitions: Default::default(),
+            next_coalition: 2,
+            rlimit_control: Default::default(),
+            audit: [0; 48],
+            login: "root".into(),
+            umask: 0o022,
+            sid: 0,
+            pgid: 0,
+            ppid: GUEST_PPID,
+            children: Default::default(),
+            exec_pending: false,
             rng_state: 0x8812_3456_789A_BCDE,
             exit_code: None,
         })
@@ -190,14 +267,21 @@ impl DarwinProcess {
     pub fn run(&mut self) -> Result<i32, String> {
         let mut cpu = DynarmicCpu::new(&mut self.vm, &self.clock, 0)?;
         loop {
-            match cpu.run_until_event(&mut self.vm, &self.clock, &mut self.ctx) {
+            match cpu.run_slice(&mut self.vm, &self.clock, &mut self.ctx) {
                 StepExit::Svc(imm) => {
+                    self.begin_syscall();
                     self.update_commpage_on_svc();
                     if let Some(code) = self.handle_svc(&mut cpu, imm)? {
                         self.exit_code = Some(code);
                         return Ok(code);
                     }
+                    if std::mem::take(&mut self.exec_pending) {
+                        cpu = DynarmicCpu::new(&mut self.vm, &self.clock, 0)?;
+                        continue;
+                    }
+                    self.schedule_threads(&mut cpu);
                 }
+                StepExit::Halted { reason: 0 } => self.schedule_threads(&mut cpu),
                 StepExit::MemFault { pc, fault } => {
                     let word = self.vm.read_u32(pc).unwrap_or(0);
                     let mut regs = String::new();
@@ -209,7 +293,11 @@ impl DarwinProcess {
                         self.ctx.sp, self.ctx.tpidrro_el0
                     ));
                     let mut dump = String::new();
-                    for &(label, base) in &[("x0", self.ctx.x[0] & !7), ("x21", self.ctx.x[21] & !7), ("x19", self.ctx.x[19] & !7)] {
+                    for &(label, base) in &[
+                        ("x0", self.ctx.x[0] & !7),
+                        ("x21", self.ctx.x[21] & !7),
+                        ("x19", self.ctx.x[19] & !7),
+                    ] {
                         if base >= 0x1_0000_0000 {
                             dump.push_str(&format!("\n  mem[{label}={base:#x}]:"));
                             for off in (0..64u64).step_by(8) {
@@ -278,8 +366,10 @@ impl DarwinProcess {
 
     fn update_commpage_on_svc(&mut self) {
         let (now_ticks, quiescent) = self.clock.tick_quiescent();
-        self.vm
-            .write_bytes_force(COMMPAGE_RW_BASE + COMM_PAGE_APPROX_TIME_OFF as u64, &now_ticks.to_le_bytes());
+        self.vm.write_bytes_force(
+            COMMPAGE_RW_BASE + COMM_PAGE_APPROX_TIME_OFF as u64,
+            &now_ticks.to_le_bytes(),
+        );
         self.vm.write_bytes_force(
             COMMPAGE_RW_BASE + COMM_PAGE_CPU_QUIESCENT_COUNTER_OFF as u64,
             &quiescent.to_le_bytes(),
@@ -287,7 +377,7 @@ impl DarwinProcess {
     }
 
     fn alloc_fd(&mut self, entry: FdEntry) -> i32 {
-        let mut fd = 3;
+        let mut fd = 0;
         while self.fds.contains_key(&fd) {
             fd += 1;
         }
@@ -339,7 +429,10 @@ impl DarwinProcess {
         }
 
         if imm != 0x80 {
-            return Err(format!("unsupported SVC immediate {imm:#x} at pc={:#x}", self.ctx.pc));
+            return Err(format!(
+                "unsupported SVC immediate {imm:#x} at pc={:#x}",
+                self.ctx.pc
+            ));
         }
 
         let x16 = self.ctx.x[16];
@@ -418,14 +511,19 @@ impl DarwinProcess {
         }
         if flags & VM_FLAGS_ANYWHERE != 0 {
             let is_heap = flags >> 24 != 0;
-            return self.vm.map_anon_aligned(addr, size, mask, prot, max_prot, is_heap)
+            return self
+                .vm
+                .map_anon_aligned(addr, size, mask, prot, max_prot, is_heap)
                 .map_err(|_| KERN_NO_SPACE);
         }
         let base = align_down_16k(addr);
-        if base & mask != 0 || (flags & VM_FLAGS_OVERWRITE == 0 && !self.vm.is_range_free(base, size)) {
+        if base & mask != 0
+            || (flags & VM_FLAGS_OVERWRITE == 0 && !self.vm.is_range_free(base, size))
+        {
             return Err(KERN_NO_SPACE);
         }
-        self.vm.map_anon_fixed(base, size, prot, max_prot)
+        self.vm
+            .map_anon_fixed(base, size, prot, max_prot)
             .map_err(|_| KERN_NO_SPACE)
     }
 
@@ -436,7 +534,7 @@ impl DarwinProcess {
                 self.ctx.x[0], self.ctx.x[1], self.ctx.x[2], self.ctx.x[3]
             );
         }
-        if matches!(trap, -15..=-10 | -46)
+        if matches!(trap, -15..=-10 | -44)
             && (self.ctx.x[0] as u32 != MACH_PORT_TASK_SELF
                 || self.ipc.refs(MACH_PORT_TASK_SELF, 0).unwrap_or(0) == 0)
         {
@@ -487,24 +585,34 @@ impl DarwinProcess {
                 let size = self.ctx.x[2];
                 let set_maximum = self.ctx.x[3] as u32 != 0;
                 let new_prot = self.ctx.x[4] as u32;
-                self.ctx.x[0] = self.vm.protect_with_maximum(addr, size, new_prot, set_maximum)
-                    .err().unwrap_or(0) as u64;
+                self.ctx.x[0] = self
+                    .vm
+                    .protect_with_maximum(addr, size, new_prot, set_maximum)
+                    .err()
+                    .unwrap_or(0) as u64;
             }
             -25..=-18 | -16 | -40 | -77 | -76 | -70 => {
                 self.ctx.x[0] = self.port_trap(trap).unwrap_or_else(|kr| kr) as u64;
             }
             // mach_reply_port / thread_get_special_reply_port
             -26 | -50 => self.ctx.x[0] = self.ipc.allocate(1).unwrap_or(0) as u64,
-            -29..=-27 => {
+            -27 => self.ctx.x[0] = self.thread_self_port() as u64,
+            -29..=-28 => {
                 let name = match trap {
-                    -27 => MACH_PORT_THREAD_SELF,
                     -28 => MACH_PORT_TASK_SELF,
                     _ => MACH_PORT_HOST_SELF,
                 };
                 self.ctx.x[0] = self.ipc.self_port(name).unwrap_or(0) as u64;
             }
-            -31 | -32 | -47 => self.ctx.x[0] = self.message_trap(trap) as u64,
-            -39..=-33 => self.ctx.x[0] = self.ipc.semaphore(trap, &self.ctx.x[..4]) as u64,
+            -31 | -32 | -47 => {
+                let pc = self.ctx.pc;
+                let result = self.message_trap(trap);
+                if self.ctx.pc == pc {
+                    self.finish_mach_wait();
+                    self.ctx.x[0] = result as u64;
+                }
+            }
+            -39..=-33 => self.thread_semaphore(trap),
             // mach_generate_activity_id(target, count, activity_id_out_ptr)
             -43 => {
                 let out_ptr = self.ctx.x[2];
@@ -512,13 +620,22 @@ impl DarwinProcess {
                 self.vm.write_u64(out_ptr, id);
                 self.ctx.x[0] = 0;
             }
-            // pid_for_task(target_tport, pid_out_ptr)
-            -46 => {
-                let out_ptr = self.ctx.x[1];
-                self.ctx.x[0] = if self.vm.write_u32(out_ptr, self.ipc.pid()) {
-                    0
+            // task_name_for_pid / pid_for_task
+            -44 | -46 => {
+                let (out, value) = if trap == -44 {
+                    (self.ctx.x[2], self.ipc.task_name(self.ctx.x[1] as u32))
                 } else {
-                    KERN_INVALID_ADDRESS as u64
+                    (self.ctx.x[1], self.ipc.task_pid(self.ctx.x[0] as u32))
+                };
+                self.ctx.x[0] = match value {
+                    Ok(v) if self.vm.write_u32(out, v) => 0,
+                    Ok(v) => {
+                        if trap == -44 {
+                            self.ipc.deallocate(v);
+                        }
+                        KERN_INVALID_ADDRESS as u64
+                    }
+                    Err(_) => KERN_INVALID_ARGUMENT as u64,
                 };
             }
             // mach_timebase_info_trap(info_ptr)
@@ -528,6 +645,7 @@ impl DarwinProcess {
                 self.vm.write_u32(info_ptr + 4, MACH_TIMEBASE_DENOM);
                 self.ctx.x[0] = 0;
             }
+            -95..=-91 => self.ctx.x[0] = self.mk_timer(trap) as u64,
             // mach_wait_until_trap
             -90 => {
                 self.ctx.x[0] = 0;
@@ -570,6 +688,8 @@ impl DarwinProcess {
         }
 
         match num {
+            59 | 244 => self.sys_spawn(num, [a0, a1, a2, a3, a4]),
+            7 | 400 => self.sys_wait4(a0 as i32, a1, a2 as u32, a3),
             // exit(status)
             1 => return Ok(Some(a0 as i32)),
             // read(fd, buf, count) / read_nocancel
@@ -579,8 +699,9 @@ impl DarwinProcess {
             // open(path, flags, mode) / open_nocancel
             5 | 398 => self.sys_openat(DARWIN_AT_FDCWD, a0, a1 as u32, a2 as u32),
             // close(fd) / close_nocancel
-            6 | 399 => {
+            6 | 399 | 442 => {
                 if self.fds.remove(&(a0 as i32)).is_some() {
+                    self.forget_fd(a0 as i32);
                     self.set_bsd_ok(0);
                 } else {
                     self.set_bsd_err(EBADF);
@@ -624,30 +745,78 @@ impl DarwinProcess {
             // getuid / geteuid / getgid / getegid
             24 | 25 | 43 | 47 => self.set_bsd_ok(0),
             // access(path, amode)
-            33 => {
-                if let Some(p) = self.vm.read_cstring(a0, 4096) {
-                    match self.vfs.stat(&self.cwd, &p, true) {
-                        Ok(_) => self.set_bsd_ok(0),
-                        Err(e) => self.set_bsd_err(e),
-                    }
+            33 => self.sys_accessat(DARWIN_AT_FDCWD, a0, a1 as u32, 0),
+            147 if self.pgid == self.ipc.pid() => self.set_bsd_err(EPERM),
+            147 => {
+                self.sid = self.ipc.pid();
+                self.pgid = self.sid;
+                self.set_bsd_ok(self.sid as u64);
+            }
+            81 => self.set_bsd_ok(self.pgid as u64),
+            151 if a0 == 0 || a0 as u32 == self.ipc.pid() => self.set_bsd_ok(self.pgid as u64),
+            310 if a0 == 0 || a0 as u32 == self.ipc.pid() => self.set_bsd_ok(self.sid as u64),
+            49 => {
+                let mut buf = self.login.as_bytes().to_vec();
+                buf.push(0);
+                buf.truncate(a1 as usize);
+                if self.vm.guest_write_bytes(a0, &buf) {
+                    self.set_bsd_ok(0)
                 } else {
-                    self.set_bsd_err(EFAULT);
+                    self.set_bsd_err(EFAULT)
+                }
+            }
+            50 => match self.vm.read_cstring(a0, 32) {
+                Some(s) if s.len() < 32 => {
+                    self.login = s;
+                    self.set_bsd_ok(0)
+                }
+                Some(_) => self.set_bsd_err(EINVAL),
+                None => self.set_bsd_err(EFAULT),
+            },
+            60 => {
+                let old = std::mem::replace(&mut self.umask, a0 as u32 & 0o777);
+                self.set_bsd_ok(old as u64);
+            }
+            89 => self.set_bsd_ok(10240),
+            353 | 354 | 357 | 358 => {
+                let len = if num < 357 { 4 } else { 48 };
+                if num >= 357 && a1 < len as u64 {
+                    self.set_bsd_err(EINVAL);
+                } else {
+                    let ok = if num & 1 != 0 {
+                        self.vm.guest_write_bytes(a0, &self.audit[..len])
+                    } else {
+                        self.vm.guest_read_bytes(a0, &mut self.audit[..len])
+                    };
+                    if ok {
+                        self.set_bsd_ok(0)
+                    } else {
+                        self.set_bsd_err(EFAULT)
+                    }
                 }
             }
             // getppid
-            39 => self.set_bsd_ok(GUEST_PPID as u64),
+            39 => self.set_bsd_ok(if self.ipc.pid() == 1 {
+                0
+            } else {
+                self.ppid as u64
+            }),
             // dup / dup2
             41 => self.sys_dup(a0 as i32, None),
             90 => self.sys_dup(a0 as i32, Some(a1 as i32)),
-            // sigaction / sigprocmask / __pthread_sigmask / sigaltstack
-            46 | 48 | 53 | 329 => self.set_bsd_ok(0),
+            // sigaction / sigprocmask / sigaltstack / __disable_threadsignal
+            46 | 48 | 53 | 331 => self.set_bsd_ok(0),
             // ioctl(fd, req, arg) -> ENOTTY for non-TTY
             54 => self.set_bsd_err(ENOTTY),
             // readlink(path, buf, bufsize)
-            58 => self.sys_readlink(a0, a1, a2 as usize),
+            58 => self.sys_readlinkat(DARWIN_AT_FDCWD, a0, a1, a2 as usize),
             // munmap(addr, len)
             73 => {
-                if a1 == 0 || a0.checked_add(a1).is_none_or(|end| end > crate::vm::GUEST_VA_MAX) {
+                if a1 == 0
+                    || a0
+                        .checked_add(a1)
+                        .is_none_or(|end| end > crate::vm::GUEST_VA_MAX)
+                {
                     self.set_bsd_err(EINVAL);
                 } else {
                     // VmSpace queues the exact page-aligned invalidation on unmap.
@@ -666,7 +835,7 @@ impl DarwinProcess {
             75 => self.set_bsd_ok(0),
             // fcntl / fcntl_nocancel
             92 | 406 => self.sys_fcntl(a0 as i32, a1 as u32, a2),
-            // gettimeofday(tp, tzp)
+            // gettimeofday(tp, tzp, mach_absolute_time)
             116 => {
                 let (sec, usec) = self.clock.wall_time_sec_usec();
                 if a0 != 0 {
@@ -679,11 +848,15 @@ impl DarwinProcess {
                     let tz = [0u8; 8];
                     self.vm.guest_write_bytes(a1, &tz);
                 }
+                if a2 != 0 && !self.vm.write_u64(a2, self.clock.now_ticks_24mhz()) {
+                    self.set_bsd_err(EFAULT);
+                    return Ok(None);
+                }
                 self.set_bsd_ok(0);
             }
-            // readv / writev
-            120 => self.sys_readv(a0 as i32, a1, a2 as usize),
-            121 => self.sys_writev(a0 as i32, a1, a2 as usize),
+            // readv / writev and their nocancel variants
+            120 | 411 => self.sys_readv(a0 as i32, a1, a2 as usize),
+            121 | 412 => self.sys_writev(a0 as i32, a1, a2 as usize),
             // pread / pread_nocancel
             153 | 414 => self.sys_pread(a0 as i32, a1, a2 as usize, a3 as i64),
             // csops / csops_audittoken
@@ -696,6 +869,14 @@ impl DarwinProcess {
                     self.vm.write_u32(useraddr, 0x0000_0001);
                 }
                 self.set_bsd_ok(0);
+            }
+            446 if a0 as u32 == self.ipc.pid() => {
+                if let Some(value) = self.vm.read_u32(a2) {
+                    self.rlimit_control.insert(a1 as u32, value);
+                    self.set_bsd_ok(0);
+                } else {
+                    self.set_bsd_err(EFAULT)
+                }
             }
             // getrlimit / setrlimit
             194 => {
@@ -722,12 +903,80 @@ impl DarwinProcess {
             274 => self.sys_sysctlbyname(a0, a1 as usize, a2, a3, a4, a5 as usize),
             // fsgetpath / fsgetpath_ext
             217 | 427 => self.sys_fsgetpath(a0, a1 as usize, a2, a3),
-            // getattrlist / fgetattrlist
-            220 | 228 => self.set_bsd_err(ENOTSUP),
-            // getattrlistbulk(dirfd, attrlist, attrbuf, bufsize, options)
-            461 => self.sys_getattrlistbulk(a0 as i32, a1, a2, a3 as usize, a4),
+            // getattrlist / fgetattrlist / getattrlistbulk / getattrlistat
+            220 => self.sys_attributes(num, [DARWIN_AT_FDCWD as u64, a0, a1, a2, a3, a4]),
+            228 | 461 => self.sys_attributes(num, [a0, 0, a1, a2, a3, a4]),
+            476 => self.sys_attributes(num, [a0, a1, a2, a3, a4, a5]),
+            // unlink, fsync, rename, mkdir, rmdir, pwrite, truncate and their variants
+            10 | 57 | 474 | 95 | 128 | 136 | 137 | 154 | 200 | 201 | 292 | 408 | 415 | 465
+            | 472 | 475 => self.sys_file_io(num, [a0, a1, a2, a3]),
             // getxattr / listxattr
-            234 | 240 => self.set_bsd_err(ENOATTR),
+            // fsctl: APFS root device status (read-only system volume).
+            242 if a1 as u32 == 0x40084a6a => {
+                if self.trace_syscalls {
+                    eprintln!("[wsm] fsctl {:?}", self.vm.read_cstring(a0, 1024));
+                }
+                if self.vm.write_u64(a2, 0) {
+                    self.set_bsd_ok(0)
+                } else {
+                    self.set_bsd_err(EFAULT)
+                }
+            }
+            // coalition_create / request_terminate / reap
+            458 if self.ipc.pid() != 1 => self.set_bsd_err(EPERM),
+            458 if a0 == 1 => {
+                let id = self.next_coalition;
+                if self.vm.guest_write_bytes(a1, &id.to_le_bytes()) {
+                    self.coalitions.insert(id, (a2 as u32, false, -1));
+                    self.next_coalition += 1;
+                    self.set_bsd_ok(0)
+                } else {
+                    self.set_bsd_err(EFAULT)
+                }
+            }
+            458 => match self.vm.read_u64(a1) {
+                None => self.set_bsd_err(EFAULT),
+                Some(id) if !self.coalitions.contains_key(&id) => self.set_bsd_err(3),
+                Some(id) if a0 == 2 => {
+                    self.coalitions.get_mut(&id).unwrap().1 = true;
+                    self.set_bsd_ok(0)
+                }
+                Some(id) if a0 == 3 && self.coalitions[&id].1 => {
+                    self.coalitions.remove(&id);
+                    self.set_bsd_ok(0)
+                }
+                _ => self.set_bsd_err(EINVAL),
+            },
+            532 if a0 == 1 => {
+                match (
+                    self.vm.read_u64(a1),
+                    self.vm.read_u64(a2),
+                    self.vm.read_u64(a3),
+                ) {
+                    (Some(id), Some(limit), Some(size)) if size == 8 => {
+                        if let Some(group) = self.coalitions.get_mut(&id) {
+                            group.2 = limit as i64;
+                            self.set_bsd_ok(0)
+                        } else {
+                            self.set_bsd_err(3)
+                        }
+                    }
+                    (Some(_), Some(_), Some(_)) => self.set_bsd_err(EINVAL),
+                    _ => self.set_bsd_err(EFAULT),
+                }
+            }
+            552 => {
+                if let Some(event) = self.vm.read_cstring(a2, 1024) {
+                    if self.trace_syscalls {
+                        eprintln!("[wsm] system event {event:?}");
+                    }
+                    self.set_bsd_ok(0)
+                } else {
+                    self.set_bsd_err(EFAULT)
+                }
+            }
+            234 | 235 | 240 => self.set_bsd_err(ENOATTR),
+            266 | 267 => self.sys_shm(num, a0, a1 as u32, a2 as u16),
             // shared_region_check_np(start_address_ptr)
             294 => {
                 if let Some(base) = self.loaded.shared_cache_base {
@@ -751,30 +1000,42 @@ impl DarwinProcess {
             // getdirentries64(fd, buf, bufsize, basep)
             344 => self.sys_getdirentries64(a0 as i32, a1, a2 as usize, a3),
             // statfs64 / fstatfs64
-            345 | 346 => {
-                if a1 != 0 {
-                    self.write_statfs64(a1, "/");
-                }
-                self.set_bsd_ok(0);
-            }
+            345 | 346 => self.sys_statfs64(num == 346, a0, a1),
             // kqueue / guarded_kqueue_np
             362 | 443 => {
                 let fd = self.alloc_fd(FdEntry {
-                    kind: FdKind::Kqueue,
+                    kind: FdKind::Kqueue(Default::default()),
                     flags: 0,
                     cloexec: true,
                 });
                 self.set_bsd_ok(fd as u64);
             }
-            // bsdthread_register / workq_open / workq_kernreturn / bsdthread_ctl / kqueue_workloop_ctl
-            366 | 367 | 368 | 478 | 530 => self.set_bsd_ok(0),
-            // thread_selfid
-            372 => self.set_bsd_ok(1),
+            363 | 369 | 374 | 375 => self.sys_kevent(num, raw_num == 0),
+            // Thread lifecycle, workqueue, thread_selfid, bsdthread_ctl and ulocks
+            111
+            | 328
+            | 329
+            | 334
+            | 360
+            | 361
+            | 366..=368
+            | 372
+            | 410
+            | 423
+            | 478
+            | 515
+            | 516
+            | 544 => {
+                return Ok(self.thread_syscall(num, [a0, a1, a2, a3, a4, a5]));
+            }
+            530 => self.sys_workloop_ctl(a0, a2, a3),
             // __mac_syscall(policy, call, arg)
             381 => {
                 let policy = self.vm.read_cstring(a0, 128).unwrap_or_default();
                 let call = a1 as i32;
-                if policy == "AMFI" && call == 90 {
+                if policy == "Sandbox" && call == 2 {
+                    self.sandbox_check(a2);
+                } else if policy == "AMFI" && call == 90 {
                     // AMFI_SYSCALL_GET_PROCESS_FLAGS -> permissive flags
                     if a2 != 0 {
                         self.vm.write_u64(a2, 0x3FF);
@@ -784,62 +1045,31 @@ impl DarwinProcess {
                     self.set_bsd_ok(0);
                 }
             }
+            430 | 431 => self.sys_fileport(num, a0 as u32, a1),
             // audit_session_self
             428 => self.set_bsd_ok(0x503),
             // memorystatus_available_memory
             440 => self.set_bsd_ok(4u64 * 1024 * 1024 * 1024),
             // guarded_open_np(path, guard, guardflags, flags, mode)
             441 => self.sys_openat(DARWIN_AT_FDCWD, a0, a3 as u32, a4 as u32),
-            // guarded_close_np(fd, guard)
-            442 => {
-                self.fds.remove(&(a0 as i32));
-                self.set_bsd_ok(0);
-            }
+            // guarded_write_np / guarded_pwrite_np / guarded_writev_np.
+            // As with guarded_open_np, guard IDs aren't enforced yet.
+            485 => self.sys_write(a0 as i32, a2, a3 as usize),
+            486 => self.sys_file_io(154, [a0, a2, a3, a4]),
+            487 => self.sys_writev(a0 as i32, a2, a3 as usize),
             // change_fdguard_np
             444 => self.set_bsd_ok(0),
             // openat(fd, path, flags, mode) / openat_nocancel (464)
             463 | 464 => self.sys_openat(a0 as i32, a1, a2 as u32, a3 as u32),
             // faccessat(fd, path, amode, flag)
-            466 => {
-                let base_dir = self.dir_for_atfd(a0 as i32);
-                if let Some(p) = self.vm.read_cstring(a1, 4096) {
-                    match self.vfs.stat(&base_dir, &p, true) {
-                        Ok(_) => self.set_bsd_ok(0),
-                        Err(e) => self.set_bsd_err(e),
-                    }
-                } else {
-                    self.set_bsd_err(EFAULT);
-                }
-            }
+            466 => self.sys_accessat(a0 as i32, a1, a2 as u32, a3 as u32),
             // fstatat (469) / fstatat64 (470)
             469 | 470 => {
                 let follow = (a3 & 0x20) == 0; // AT_SYMLINK_NOFOLLOW = 0x20
                 self.sys_stat_path(a0 as i32, a1, a2, follow);
             }
             // readlinkat(fd, path, buf, bufsize)
-            473 => {
-                let base_dir = self.dir_for_atfd(a0 as i32);
-                if let Some(p) = self.vm.read_cstring(a1, 4096) {
-                    match self.vfs.stat(&base_dir, &p, false) {
-                        Ok(st) => {
-                            if let Some(target) = st.symlink_target {
-                                let bytes = target.as_bytes();
-                                let n = bytes.len().min(a3 as usize);
-                                if self.vm.guest_write_bytes(a2, &bytes[..n]) {
-                                    self.set_bsd_ok(n as u64);
-                                } else {
-                                    self.set_bsd_err(EFAULT);
-                                }
-                            } else {
-                                self.set_bsd_err(EINVAL);
-                            }
-                        }
-                        Err(e) => self.set_bsd_err(e),
-                    }
-                } else {
-                    self.set_bsd_err(EFAULT);
-                }
-            }
+            473 => self.sys_readlinkat(a0 as i32, a1, a2, a3 as usize),
             // csrctl
             483 => self.set_bsd_err(EPERM),
             // getentropy(buf, buflen)
@@ -857,15 +1087,26 @@ impl DarwinProcess {
                     self.set_bsd_ok(0);
                 }
             }
-            // ulock_wait / ulock_wake / ulock_wait2
-            515 | 516 | 544 => self.set_bsd_ok(0),
             // terminate_with_payload (520) / abort_with_payload (521)
             520 | 521 => {
-                let ns = a1;
-                let code = a2;
+                let (ns, code, message) = if num == 521 {
+                    (a0, a1, a4)
+                } else {
+                    (a1, a2, a5)
+                };
+                if self.trace_syscalls {
+                    let mut fp = self.ctx.x[29];
+                    for _ in 0..20 {
+                        let Some(lr) = self.vm.read_u64(fp.wrapping_add(8)) else {
+                            break;
+                        };
+                        eprintln!("[wsm] frame {lr:#x}");
+                        fp = self.vm.read_u64(fp).unwrap_or(0);
+                    }
+                }
                 let reason = self
                     .vm
-                    .read_cstring(a5, 512)
+                    .read_cstring(message, 512)
                     .unwrap_or_else(|| "<no reason>".into());
                 eprintln!("[wsm] guest abort_with_payload(ns={ns:#x}, code={code:#x}): {reason}");
                 return Ok(Some(134));
@@ -879,7 +1120,7 @@ impl DarwinProcess {
                 self.set_bsd_ok(0);
             }
             // objc_bp_assist_cfg_np
-            551 => self.set_bsd_ok(0),
+            535 | 551 => self.set_bsd_ok(0),
             _ => {
                 if self.trace_syscalls {
                     eprintln!("[wsm] unhandled BSD syscall #{num}, returning ENOTSUP");
@@ -890,158 +1131,13 @@ impl DarwinProcess {
         Ok(None)
     }
 
-    fn dir_for_atfd(&self, dirfd: i32) -> String {
-        if dirfd == DARWIN_AT_FDCWD {
-            return self.cwd.clone();
-        }
-        if let Some(FdEntry {
-            kind: FdKind::Dir { guest_path, .. },
-            ..
-        }) = self.fds.get(&dirfd)
-        {
-            return guest_path.clone();
-        }
-        self.cwd.clone()
-    }
-
-    fn sys_openat(&mut self, dirfd: i32, path_ptr: u64, flags: u32, _mode: u32) {
-        let Some(raw_path) = self.vm.read_cstring(path_ptr, 4096) else {
-            self.set_bsd_err(EFAULT);
-            return;
-        };
-        let base_dir = self.dir_for_atfd(dirfd);
-        let follow = (flags & 0x0100) == 0; // O_NOFOLLOW = 0x100
-        let canonical = match self.vfs.resolve_path(&base_dir, &raw_path, follow) {
-            Ok(p) => p,
-            Err(e) => {
-                self.set_bsd_err(e);
-                return;
-            }
-        };
-
-        // Virtual /dev/*
-        match canonical.as_str() {
-            "/dev/null" => {
-                let fd = self.alloc_fd(FdEntry {
-                    kind: FdKind::DevNull,
-                    flags,
-                    cloexec: (flags & 0x0100_0000) != 0,
-                });
-                self.set_bsd_ok(fd as u64);
-                return;
-            }
-            "/dev/zero" => {
-                let fd = self.alloc_fd(FdEntry {
-                    kind: FdKind::DevZero,
-                    flags,
-                    cloexec: (flags & 0x0100_0000) != 0,
-                });
-                self.set_bsd_ok(fd as u64);
-                return;
-            }
-            "/dev/urandom" | "/dev/random" => {
-                let fd = self.alloc_fd(FdEntry {
-                    kind: FdKind::DevRandom,
-                    flags,
-                    cloexec: (flags & 0x0100_0000) != 0,
-                });
-                self.set_bsd_ok(fd as u64);
-                return;
-            }
-            _ => {}
-        }
-
-        let stat = match self.vfs.stat_canonical(&canonical) {
-            Ok(st) => st,
-            Err(_) if (flags & 0x0200) != 0 => {
-                // O_CREAT in writable Data/ overlay
-                let Some(host_p) = self.vfs.data_overlay_host_path(&canonical) else {
-                    self.set_bsd_err(EPERM);
-                    return;
-                };
-                if let Some(parent) = host_p.parent() {
-                    let _ = std::fs::create_dir_all(parent);
-                }
-                let Ok(file) = OpenOptions::new()
-                    .read(true)
-                    .write(true)
-                    .create(true)
-                    .truncate((flags & 0x0400) != 0)
-                    .open(&host_p)
-                else {
-                    self.set_bsd_err(EPERM);
-                    return;
-                };
-                let Ok(st) = self.vfs.stat_canonical(&canonical) else {
-                    self.set_bsd_err(ENOENT);
-                    return;
-                };
-                let fd = self.alloc_fd(FdEntry {
-                    kind: FdKind::File {
-                        file,
-                        guest_path: canonical,
-                        stat: st,
-                    },
-                    flags,
-                    cloexec: (flags & 0x0100_0000) != 0,
-                });
-                self.set_bsd_ok(fd as u64);
-                return;
-            }
-            Err(e) => {
-                self.set_bsd_err(e);
-                return;
-            }
-        };
-
-        if (stat.mode & S_IFMT) == S_IFDIR {
-            let entries = self.vfs.read_dir(&canonical).unwrap_or_default();
-            let fd = self.alloc_fd(FdEntry {
-                kind: FdKind::Dir {
-                    guest_path: canonical,
-                    stat,
-                    entries,
-                    offset: 0,
-                },
-                flags,
-                cloexec: (flags & 0x0100_0000) != 0,
-            });
-            self.set_bsd_ok(fd as u64);
-            return;
-        }
-
-        let Some(host_path) = stat.host_path.clone() else {
-            self.set_bsd_err(ENOENT);
-            return;
-        };
-        let writable = (flags & 3) != 0 && self.vfs.data_overlay_host_path(&canonical).is_some();
-        let file = OpenOptions::new()
-            .read(true)
-            .write(writable)
-            .open(&host_path);
-        match file {
-            Ok(f) => {
-                let fd = self.alloc_fd(FdEntry {
-                    kind: FdKind::File {
-                        file: f,
-                        guest_path: canonical,
-                        stat,
-                    },
-                    flags,
-                    cloexec: (flags & 0x0100_0000) != 0,
-                });
-                self.set_bsd_ok(fd as u64);
-            }
-            Err(_) => self.set_bsd_err(ENOENT),
-        }
-    }
-
     fn sys_read(&mut self, fd: i32, buf_va: u64, count: usize) {
         let mut tmp = vec![0u8; count.min(16 * 1024 * 1024)];
         let res = match self.fds.get_mut(&fd) {
             None => Err(EBADF),
+            Some(entry) if entry.flags & 3 == 1 => Err(EBADF),
             Some(entry) => match &mut entry.kind {
-                FdKind::DevNull | FdKind::Stdin => Ok(0),
+                FdKind::DevNull | FdKind::Stdin | FdKind::Console(_) => Ok(0),
                 FdKind::DevZero => Ok(tmp.len()),
                 FdKind::DevRandom => {
                     for chunk in tmp.chunks_mut(8) {
@@ -1075,6 +1171,7 @@ impl DarwinProcess {
         let mut tmp = vec![0u8; count.min(16 * 1024 * 1024)];
         let res = match self.fds.get_mut(&fd) {
             None => Err(EBADF),
+            Some(entry) if entry.flags & 3 == 1 => Err(EBADF),
             Some(FdEntry {
                 kind: FdKind::File { file, .. },
                 ..
@@ -1110,6 +1207,7 @@ impl DarwinProcess {
         let capture = self.capture_stdio;
         match self.fds.get_mut(&fd) {
             None => self.set_bsd_err(EBADF),
+            Some(entry) if entry.flags & 3 == 0 => self.set_bsd_err(EBADF),
             Some(entry) => match &mut entry.kind {
                 FdKind::Stdout => {
                     self.stdout_buf.extend_from_slice(&data);
@@ -1119,7 +1217,7 @@ impl DarwinProcess {
                     }
                     self.set_bsd_ok(data.len() as u64);
                 }
-                FdKind::Stderr => {
+                FdKind::Stderr | FdKind::Console(_) => {
                     self.stderr_buf.extend_from_slice(&data);
                     if !capture {
                         let _ = io::stderr().write_all(&data);
@@ -1128,7 +1226,11 @@ impl DarwinProcess {
                     self.set_bsd_ok(data.len() as u64);
                 }
                 FdKind::DevNull => self.set_bsd_ok(data.len() as u64),
-                FdKind::File { file, .. } => match file.write(&data) {
+                FdKind::File { file, .. } => match if entry.flags & 8 != 0 {
+                    file.seek(SeekFrom::End(0)).and_then(|_| file.write(&data))
+                } else {
+                    file.write(&data)
+                } {
                     Ok(n) => self.set_bsd_ok(n as u64),
                     Err(_) => self.set_bsd_err(EPERM),
                 },
@@ -1186,7 +1288,7 @@ impl DarwinProcess {
         let pos = match &mut entry.kind {
             FdKind::File { file, .. } => {
                 let sf = match whence {
-                    0 => SeekFrom::Start(offset.max(0) as u64),
+                    0 if offset >= 0 => SeekFrom::Start(offset as u64),
                     1 => SeekFrom::Current(offset),
                     2 => SeekFrom::End(offset),
                     _ => {
@@ -1196,7 +1298,9 @@ impl DarwinProcess {
                 };
                 file.seek(sf).map_err(|_| EINVAL)
             }
-            FdKind::Dir { offset: dir_off, .. } => {
+            FdKind::Dir {
+                offset: dir_off, ..
+            } => {
                 if whence == 0 {
                     *dir_off = offset.max(0) as usize;
                     Ok(*dir_off as u64)
@@ -1212,69 +1316,20 @@ impl DarwinProcess {
         }
     }
 
-    fn sys_dup(&mut self, oldfd: i32, newfd: Option<i32>) {
-        let Some(orig) = self.fds.get(&oldfd) else {
-            self.set_bsd_err(EBADF);
-            return;
-        };
-        let cloned_kind = match &orig.kind {
-            FdKind::Stdin => FdKind::Stdin,
-            FdKind::Stdout => FdKind::Stdout,
-            FdKind::Stderr => FdKind::Stderr,
-            FdKind::DevNull => FdKind::DevNull,
-            FdKind::DevZero => FdKind::DevZero,
-            FdKind::DevRandom => FdKind::DevRandom,
-            FdKind::Kqueue => FdKind::Kqueue,
-            FdKind::File {
-                file,
-                guest_path,
-                stat,
-            } => match file.try_clone() {
-                Ok(f) => FdKind::File {
-                    file: f,
-                    guest_path: guest_path.clone(),
-                    stat: stat.clone(),
-                },
-                Err(_) => {
-                    self.set_bsd_err(EBADF);
-                    return;
-                }
-            },
-            FdKind::Dir {
-                guest_path,
-                stat,
-                entries,
-                offset,
-            } => FdKind::Dir {
-                guest_path: guest_path.clone(),
-                stat: stat.clone(),
-                entries: entries.clone(),
-                offset: *offset,
-            },
-        };
-        let entry = FdEntry {
-            kind: cloned_kind,
-            flags: orig.flags,
-            cloexec: false,
-        };
-        let target = match newfd {
-            Some(n) => {
-                self.fds.insert(n, entry);
-                n
-            }
-            None => self.alloc_fd(entry),
-        };
-        self.set_bsd_ok(target as u64);
-    }
-
     fn sys_fcntl(&mut self, fd: i32, cmd: u32, arg: u64) {
         match cmd {
             // F_DUPFD / F_DUPFD_CLOEXEC
             0 | 67 => {
                 let min_fd = arg as i32;
-                let mut target = min_fd.max(0);
+                if !(0..10240).contains(&min_fd) {
+                    return self.set_bsd_err(EINVAL);
+                }
+                let mut target = min_fd;
                 while self.fds.contains_key(&target) {
                     target += 1;
+                }
+                if target >= 10240 {
+                    return self.set_bsd_err(24); // EMFILE
                 }
                 self.sys_dup(fd, Some(target));
                 if cmd == 67
@@ -1311,21 +1366,15 @@ impl DarwinProcess {
             // F_SETFL
             4 => {
                 if let Some(e) = self.fds.get_mut(&fd) {
-                    e.flags = arg as u32;
+                    e.flags = (e.flags & !0x4c) | (arg as u32 & 0x4c);
                     self.set_bsd_ok(0);
                 } else {
                     self.set_bsd_err(EBADF);
                 }
             }
             // F_GETPATH (50) / F_GETPATH_NOFIRMLINK (102)
-            50 | 102 => {
-                let path = match self.fds.get(&fd) {
-                    Some(FdEntry {
-                        kind: FdKind::File { guest_path, .. } | FdKind::Dir { guest_path, .. },
-                        ..
-                    }) => Some(guest_path.clone()),
-                    _ => None,
-                };
+            50 | 71 | 102 => {
+                let path = self.fds.get(&fd).and_then(|e| e.current_path(&self.vfs));
                 if let Some(p) = path {
                     let mut bytes = p.into_bytes();
                     bytes.push(0);
@@ -1359,12 +1408,12 @@ impl DarwinProcess {
         }
     }
 
-    fn sys_readlink(&mut self, path_va: u64, buf_va: u64, bufsize: usize) {
-        let Some(raw_path) = self.vm.read_cstring(path_va, 4096) else {
-            self.set_bsd_err(EFAULT);
-            return;
+    fn sys_readlinkat(&mut self, dirfd: i32, path_va: u64, buf_va: u64, bufsize: usize) {
+        let (base_dir, raw_path) = match self.at_path(dirfd, path_va) {
+            Ok(args) => args,
+            Err(e) => return self.set_bsd_err(e),
         };
-        match self.vfs.stat(&self.cwd, &raw_path, false) {
+        match self.vfs.stat(&base_dir, &raw_path, false) {
             Ok(st) => {
                 if let Some(target) = st.symlink_target {
                     let bytes = target.as_bytes();
@@ -1383,11 +1432,10 @@ impl DarwinProcess {
     }
 
     fn sys_stat_path(&mut self, dirfd: i32, path_va: u64, stat_va: u64, follow: bool) {
-        let Some(raw_path) = self.vm.read_cstring(path_va, 4096) else {
-            self.set_bsd_err(EFAULT);
-            return;
+        let (base_dir, raw_path) = match self.at_path(dirfd, path_va) {
+            Ok(args) => args,
+            Err(e) => return self.set_bsd_err(e),
         };
-        let base_dir = self.dir_for_atfd(dirfd);
         match self.vfs.stat(&base_dir, &raw_path, follow) {
             Ok(st) => {
                 let buf = encode_darwin_stat64(&st);
@@ -1408,7 +1456,13 @@ impl DarwinProcess {
                 return;
             }
             Some(entry) => match &entry.kind {
-                FdKind::File { stat, .. } | FdKind::Dir { stat, .. } => stat.clone(),
+                FdKind::File { .. }
+                | FdKind::Shm { .. }
+                | FdKind::Dir { .. }
+                | FdKind::Console(_) => match entry.stat() {
+                    Ok(st) => st,
+                    Err(e) => return self.set_bsd_err(e),
+                },
                 _ => GuestStat {
                     canonical_path: "/dev/null".into(),
                     host_path: None,
@@ -1431,324 +1485,11 @@ impl DarwinProcess {
         }
     }
 
-    fn sys_getattrlistbulk(
-        &mut self,
-        fd: i32,
-        attrlist_va: u64,
-        buf_va: u64,
-        bufsize: usize,
-        options: u64,
-    ) {
-        // struct attrlist (24 bytes):
-        //   0: bitmapcount (u16) = 5
-        //   2: reserved (u16)
-        //   4: commonattr (u32)
-        //   8: volattr (u32)
-        //   12: dirattr (u32)
-        //   16: fileattr (u32)
-        //   20: forkattr (u32)
-        let commonattr = self.vm.read_u32(attrlist_va + 4).unwrap_or(0);
-        let dirattr = self.vm.read_u32(attrlist_va + 12).unwrap_or(0);
-        let fileattr = self.vm.read_u32(attrlist_va + 16).unwrap_or(0);
-        if self.trace_syscalls {
-            eprintln!(
-                "[wsm] getattrlistbulk(fd={fd}, common={commonattr:#x}, dir={dirattr:#x}, file={fileattr:#x}, opts={options:#x})"
-            );
-        }
-        // Only ATTR_CMN_RETURNED_ATTRS (0x80000000) is required when FSOPT_PACK_INVAL_ATTRS is not
-        // needed, OR we can encode all standard fts_build attributes directly!
-        let Some(FdEntry {
-            kind: FdKind::Dir { guest_path, entries, offset, .. },
-            ..
-        }) = self.fds.get_mut(&fd)
-        else {
-            self.set_bsd_err(EBADF);
-            return;
-        };
-        let dir_path = guest_path.clone();
-        // Skip "." and ".." as Darwin getattrlistbulk never returns "." or "..".
-        while *offset < entries.len()
-            && (entries[*offset].name == "." || entries[*offset].name == "..")
-        {
-            *offset += 1;
-        }
-        if *offset >= entries.len() {
-            self.set_bsd_ok(0);
-            return;
-        }
-
-        // Snapshot remaining entries so we can call self.vfs.stat() cleanly.
-        let start_idx = *offset;
-        let snapshot: Vec<(String, u64, u8)> = entries[start_idx..]
-            .iter()
-            .filter(|e| e.name != "." && e.name != "..")
-            .map(|e| (e.name.clone(), e.ino, e.d_type))
-            .collect();
-
-        // Standard Darwin attribute bits (sys/attr.h):
-        const ATTR_CMN_NAME: u32 = 0x0000_0001;
-        const ATTR_CMN_DEVID: u32 = 0x0000_0002;
-        const ATTR_CMN_OBJTYPE: u32 = 0x0000_0008;
-        const ATTR_CMN_OBJTAG: u32 = 0x0000_0010;
-        const ATTR_CMN_OBJID: u32 = 0x0000_0020;
-        const ATTR_CMN_CRTIME: u32 = 0x0000_0200;
-        const ATTR_CMN_MODTIME: u32 = 0x0000_0400;
-        const ATTR_CMN_CHGTIME: u32 = 0x0000_0800;
-        const ATTR_CMN_ACCTIME: u32 = 0x0000_1000;
-        const ATTR_CMN_OWNERID: u32 = 0x0000_4000;
-        const ATTR_CMN_GRPID: u32 = 0x0000_8000;
-        const ATTR_CMN_ACCESSMASK: u32 = 0x0001_0000;
-        const ATTR_CMN_FLAGS: u32 = 0x0004_0000;
-        const ATTR_CMN_USERACCESS: u32 = 0x0020_0000;
-        const ATTR_CMN_FILEID: u32 = 0x0200_0000;
-        const ATTR_CMN_PARENTID: u32 = 0x0400_0000;
-        const ATTR_CMN_RETURNED_ATTRS: u32 = 0x8000_0000;
-
-        const ATTR_DIR_LINKCOUNT: u32 = 0x0000_0001;
-        const ATTR_DIR_ENTRYCOUNT: u32 = 0x0000_0002;
-        const ATTR_DIR_IOBLOCKSIZE: u32 = 0x0000_0008;
-        const ATTR_DIR_DATALENGTH: u32 = 0x0000_0010;
-        const ATTR_DIR_ALLOCSIZE: u32 = 0x0000_0020;
-
-        const ATTR_FILE_LINKCOUNT: u32 = 0x0000_0001;
-        const ATTR_FILE_TOTALSIZE: u32 = 0x0000_0002;
-        const ATTR_FILE_ALLOCSIZE: u32 = 0x0000_0004;
-        const ATTR_FILE_IOBLOCKSIZE: u32 = 0x0000_0008;
-        const ATTR_FILE_DEVTYPE: u32 = 0x0000_0020;
-        const ATTR_FILE_DATALENGTH: u32 = 0x0000_0200;
-        const ATTR_FILE_DATAALLOCSIZE: u32 = 0x0000_0400;
-
-        let mut out = Vec::new();
-        let mut count = 0u64;
-        let mut consumed = 0usize;
-
-        for (name, ino, d_type) in &snapshot {
-            let child_path = if dir_path == "/" {
-                format!("/{name}")
-            } else {
-                format!("{dir_path}/{name}")
-            };
-            let st = self.vfs.stat(&dir_path, name, false).ok();
-            let is_dir = st
-                .as_ref()
-                .map(|s| (s.mode & S_IFMT) == S_IFDIR)
-                .unwrap_or(*d_type == 4);
-            let is_lnk = st
-                .as_ref()
-                .map(|s| (s.mode & S_IFMT) == 0o120000)
-                .unwrap_or(*d_type == 10);
-            let fsobj_type: u32 = if is_dir {
-                2 // VDIR
-            } else if is_lnk {
-                5 // VLNK
-            } else {
-                1 // VREG
-            };
-            let mode = st.as_ref().map(|s| s.mode as u32).unwrap_or(if is_dir { 0o040755 } else { 0o100755 });
-            let size = st.as_ref().map(|s| s.size).unwrap_or(0);
-            let dev = st.as_ref().map(|s| s.dev).unwrap_or(1);
-            let uid = st.as_ref().map(|s| s.uid).unwrap_or(0);
-            let gid = st.as_ref().map(|s| s.gid).unwrap_or(0);
-            let mtime: i64 = 1_700_000_000;
-            let _ = &child_path;
-
-            let mut rec = Vec::with_capacity(128);
-            rec.extend_from_slice(&0u32.to_le_bytes()); // length placeholder
-
-            // Compute returned attribute bitmask (only emit what we support)
-            let supported_cmn = commonattr
-                & (ATTR_CMN_RETURNED_ATTRS
-                    | ATTR_CMN_NAME
-                    | ATTR_CMN_DEVID
-                    | ATTR_CMN_OBJTYPE
-                    | ATTR_CMN_OBJTAG
-                    | ATTR_CMN_OBJID
-                    | ATTR_CMN_CRTIME
-                    | ATTR_CMN_MODTIME
-                    | ATTR_CMN_CHGTIME
-                    | ATTR_CMN_ACCTIME
-                    | ATTR_CMN_OWNERID
-                    | ATTR_CMN_GRPID
-                    | ATTR_CMN_ACCESSMASK
-                    | ATTR_CMN_FLAGS
-                    | ATTR_CMN_USERACCESS
-                    | ATTR_CMN_FILEID
-                    | ATTR_CMN_PARENTID);
-            let supported_dir = if is_dir {
-                dirattr
-                    & (ATTR_DIR_LINKCOUNT
-                        | ATTR_DIR_ENTRYCOUNT
-                        | ATTR_DIR_IOBLOCKSIZE
-                        | ATTR_DIR_DATALENGTH
-                        | ATTR_DIR_ALLOCSIZE)
-            } else {
-                0
-            };
-            let supported_file = if !is_dir {
-                fileattr
-                    & (ATTR_FILE_LINKCOUNT
-                        | ATTR_FILE_TOTALSIZE
-                        | ATTR_FILE_ALLOCSIZE
-                        | ATTR_FILE_IOBLOCKSIZE
-                        | ATTR_FILE_DEVTYPE
-                        | ATTR_FILE_DATALENGTH
-                        | ATTR_FILE_DATAALLOCSIZE)
-            } else {
-                0
-            };
-
-            // 1. ATTR_CMN_RETURNED_ATTRS (20 bytes: 5 x u32) is ALWAYS first if requested!
-            if (supported_cmn & ATTR_CMN_RETURNED_ATTRS) != 0 {
-                rec.extend_from_slice(&supported_cmn.to_le_bytes());
-                rec.extend_from_slice(&0u32.to_le_bytes()); // volattr
-                rec.extend_from_slice(&supported_dir.to_le_bytes());
-                rec.extend_from_slice(&supported_file.to_le_bytes());
-                rec.extend_from_slice(&0u32.to_le_bytes()); // forkattr
-            }
-
-            // Placeholder offset for ATTR_CMN_NAME attrreference_t (8 bytes: i32 offset, u32 len)
-            let mut name_ref_pos = None;
-            if (supported_cmn & ATTR_CMN_NAME) != 0 {
-                name_ref_pos = Some(rec.len());
-                rec.extend_from_slice(&0u64.to_le_bytes());
-            }
-            if (supported_cmn & ATTR_CMN_DEVID) != 0 {
-                rec.extend_from_slice(&dev.to_le_bytes());
-            }
-            if (supported_cmn & ATTR_CMN_OBJTYPE) != 0 {
-                rec.extend_from_slice(&fsobj_type.to_le_bytes());
-            }
-            if (supported_cmn & ATTR_CMN_OBJTAG) != 0 {
-                rec.extend_from_slice(&26u32.to_le_bytes()); // VT_APFS
-            }
-            if (supported_cmn & ATTR_CMN_OBJID) != 0 {
-                rec.extend_from_slice(&(*ino as u32).to_le_bytes());
-                rec.extend_from_slice(&((*ino >> 32) as u32).to_le_bytes());
-            }
-            for flag in [ATTR_CMN_CRTIME, ATTR_CMN_MODTIME, ATTR_CMN_CHGTIME, ATTR_CMN_ACCTIME] {
-                if (supported_cmn & flag) != 0 {
-                    // struct timespec (16 bytes on 64-bit)
-                    rec.extend_from_slice(&mtime.to_le_bytes());
-                    rec.extend_from_slice(&0i64.to_le_bytes());
-                }
-            }
-            if (supported_cmn & ATTR_CMN_OWNERID) != 0 {
-                rec.extend_from_slice(&uid.to_le_bytes());
-            }
-            if (supported_cmn & ATTR_CMN_GRPID) != 0 {
-                rec.extend_from_slice(&gid.to_le_bytes());
-            }
-            if (supported_cmn & ATTR_CMN_ACCESSMASK) != 0 {
-                rec.extend_from_slice(&mode.to_le_bytes());
-            }
-            if (supported_cmn & ATTR_CMN_FLAGS) != 0 {
-                rec.extend_from_slice(&0u32.to_le_bytes());
-            }
-            if (supported_cmn & ATTR_CMN_USERACCESS) != 0 {
-                rec.extend_from_slice(&5u32.to_le_bytes()); // R_OK | X_OK
-            }
-            if (supported_cmn & ATTR_CMN_FILEID) != 0 {
-                rec.extend_from_slice(&ino.to_le_bytes());
-            }
-            if (supported_cmn & ATTR_CMN_PARENTID) != 0 {
-                rec.extend_from_slice(&2u64.to_le_bytes());
-            }
-
-            // Dir attributes
-            if (supported_dir & ATTR_DIR_LINKCOUNT) != 0 {
-                rec.extend_from_slice(&2u32.to_le_bytes());
-            }
-            if (supported_dir & ATTR_DIR_ENTRYCOUNT) != 0 {
-                rec.extend_from_slice(&0u32.to_le_bytes());
-            }
-            if (supported_dir & ATTR_DIR_IOBLOCKSIZE) != 0 {
-                rec.extend_from_slice(&(GUEST_PAGE_SIZE as u32).to_le_bytes());
-            }
-            if (supported_dir & ATTR_DIR_DATALENGTH) != 0 {
-                rec.extend_from_slice(&size.to_le_bytes());
-            }
-            if (supported_dir & ATTR_DIR_ALLOCSIZE) != 0 {
-                rec.extend_from_slice(&((size + 4095) & !4095).to_le_bytes());
-            }
-
-            // File attributes
-            if (supported_file & ATTR_FILE_LINKCOUNT) != 0 {
-                rec.extend_from_slice(&1u32.to_le_bytes());
-            }
-            if (supported_file & ATTR_FILE_TOTALSIZE) != 0 {
-                rec.extend_from_slice(&size.to_le_bytes());
-            }
-            if (supported_file & ATTR_FILE_ALLOCSIZE) != 0 {
-                rec.extend_from_slice(&((size + 4095) & !4095).to_le_bytes());
-            }
-            if (supported_file & ATTR_FILE_IOBLOCKSIZE) != 0 {
-                rec.extend_from_slice(&(GUEST_PAGE_SIZE as u32).to_le_bytes());
-            }
-            if (supported_file & ATTR_FILE_DEVTYPE) != 0 {
-                rec.extend_from_slice(&0u32.to_le_bytes());
-            }
-            if (supported_file & ATTR_FILE_DATALENGTH) != 0 {
-                rec.extend_from_slice(&size.to_le_bytes());
-            }
-            if (supported_file & ATTR_FILE_DATAALLOCSIZE) != 0 {
-                rec.extend_from_slice(&((size + 4095) & !4095).to_le_bytes());
-            }
-
-            // Variable-length name data
-            if let Some(pos) = name_ref_pos {
-                let name_off = (rec.len() - pos) as i32;
-                let nb = name.as_bytes();
-                let name_len = (nb.len() + 1) as u32;
-                rec[pos..pos + 4].copy_from_slice(&name_off.to_le_bytes());
-                rec[pos + 4..pos + 8].copy_from_slice(&name_len.to_le_bytes());
-                rec.extend_from_slice(nb);
-                rec.push(0);
-            }
-
-            // Pad record length to 4-byte (or 8-byte) alignment
-            while (rec.len() & 7) != 0 {
-                rec.push(0);
-            }
-            let rec_len = rec.len() as u32;
-            rec[0..4].copy_from_slice(&rec_len.to_le_bytes());
-
-            if out.len() + rec.len() > bufsize {
-                if count == 0 {
-                    self.set_bsd_err(ERANGE);
-                    return;
-                }
-                break;
-            }
-            out.extend_from_slice(&rec);
-            count += 1;
-            consumed += 1;
-        }
-
-        // Advance directory offset past consumed entries (and any skipped "." / "..")
-        if let Some(FdEntry {
-            kind: FdKind::Dir { entries, offset, .. },
-            ..
-        }) = self.fds.get_mut(&fd)
-        {
-            let mut rem = consumed;
-            while *offset < entries.len() && rem > 0 {
-                if entries[*offset].name != "." && entries[*offset].name != ".." {
-                    rem -= 1;
-                }
-                *offset += 1;
-            }
-        }
-
-        if !out.is_empty() && !self.vm.guest_write_bytes(buf_va, &out) {
-            self.set_bsd_err(EFAULT);
-            return;
-        }
-        self.set_bsd_ok(count);
-    }
-
     fn sys_getdirentries64(&mut self, fd: i32, buf_va: u64, bufsize: usize, basep_va: u64) {
         let Some(FdEntry {
-            kind: FdKind::Dir { entries, offset, .. },
+            kind: FdKind::Dir {
+                entries, offset, ..
+            },
             ..
         }) = self.fds.get_mut(&fd)
         else {
@@ -1798,7 +1539,11 @@ impl DarwinProcess {
     }
 
     fn sys_fsgetpath(&mut self, buf_va: u64, bufsize: usize, fsid_va: u64, objid: u64) {
-        let dev = self.vm.read_u32(fsid_va).unwrap_or(0);
+        let mut fsid = [0; 8];
+        if !self.vm.guest_read_bytes(fsid_va, &mut fsid) {
+            return self.set_bsd_err(EFAULT);
+        }
+        let dev = u32::from_le_bytes(fsid[..4].try_into().unwrap());
         let path = self
             .vfs
             .path_for_dev_ino(dev, objid)
@@ -1843,18 +1588,60 @@ impl DarwinProcess {
             return;
         }
 
-        let host_path = match self.fds.get(&fd) {
-            Some(FdEntry {
-                kind: FdKind::File { stat, .. },
-                ..
-            }) => stat.host_path.clone(),
-            _ => None,
-        };
-        let Some(host_path) = host_path else {
+        if let Some(FdEntry {
+            kind: FdKind::Shm { file, .. },
+            flags: access,
+            ..
+        }) = self.fds.get(&fd)
+        {
+            if flags & 3 != 1 {
+                return self.set_bsd_err(EINVAL);
+            }
+            let max_prot = if access & 3 == 2 {
+                PROT_READ | PROT_WRITE
+            } else {
+                PROT_READ
+            };
+            if prot & !max_prot != 0 {
+                return self.set_bsd_err(EACCES);
+            }
+            let Ok(mapping) = crate::shared::SharedMapping::from_file(file) else {
+                return self.set_bsd_err(EINVAL);
+            };
+            let address = if fixed {
+                Some(addr)
+            } else {
+                self.vm.find_free_range(len, addr, false)
+            };
+            let Some(base) = address else {
+                return self.set_bsd_err(ENOMEM);
+            };
+            return match self
+                .vm
+                .map_shared_fixed(mapping.into(), base, len, offset, prot, max_prot)
+            {
+                Ok(va) => self.set_bsd_ok(va),
+                Err(_) => self.set_bsd_err(EINVAL),
+            };
+        }
+        let Some(FdEntry {
+            kind: FdKind::File {
+                file, guest_path, ..
+            },
+            flags,
+            ..
+        }) = self.fds.get(&fd)
+        else {
             self.set_bsd_err(EBADF);
             return;
         };
-        let Ok(mf) = MappedFile::open_readonly(&host_path) else {
+        if flags & 3 == 1 {
+            return self.set_bsd_err(EACCES);
+        }
+        let Ok(file) = file.try_clone() else {
+            return self.set_bsd_err(EBADF);
+        };
+        let Ok(mf) = MappedFile::from_file(file, guest_path) else {
             self.set_bsd_err(EEXIST);
             return;
         };
@@ -1908,7 +1695,10 @@ impl DarwinProcess {
 
         // sysctl.name2oid = [0, 3]
         if mib.len() >= 2 && mib[0] == 0 && mib[1] == 3 {
-            let key = self.vm.read_cstring(newp, newlen.min(256)).unwrap_or_default();
+            let key = self
+                .vm
+                .read_cstring(newp, newlen.min(256))
+                .unwrap_or_default();
             if self.trace_syscalls {
                 eprintln!("[wsm] sysctl name2oid key='{key}'");
             }
@@ -1924,14 +1714,18 @@ impl DarwinProcess {
             eprintln!("[wsm] sysctl mib={mib:?}");
         }
 
-        let bytes = match mib.as_slice() {
+        self.query_sysctl(&mib, oldp, oldlenp);
+    }
+
+    fn query_sysctl(&mut self, mib: &[i32], oldp: u64, oldlenp: u64) {
+        let bytes = match mib {
             // CTL_KERN (1)
-            [1, 1] => Some(b"Darwin\0".to_vec()),                  // kern.ostype
-            [1, 2] => Some(b"26.3.0\0".to_vec()),                  // kern.osrelease
-            [1, 3] => Some(20260301u32.to_le_bytes().to_vec()),    // kern.osrev
+            [1, 1] => Some(b"Darwin\0".to_vec()), // kern.ostype
+            [1, 2] => Some(b"26.3.0\0".to_vec()), // kern.osrelease
+            [1, 3] => Some(20260301u32.to_le_bytes().to_vec()), // kern.osrev
             [1, 4] => Some(b"Darwin Kernel Version 26.3.0: WSM ARM64\0".to_vec()),
-            [1, 8] => Some(4096u32.to_le_bytes().to_vec()),        // kern.argmax (262144)
-            [1, 10] => Some(b"wsm-mac\0".to_vec()),                // kern.hostname
+            [1, 8] => Some(262144u32.to_le_bytes().to_vec()), // kern.argmax (262144)
+            [1, 10] => Some(b"wsm-mac\0".to_vec()),           // kern.hostname
             [1, 21] => {
                 // kern.boottime (struct timeval: 16 bytes)
                 let bt_sec = (self.clock.boot_time_usec() / 1_000_000) as i64;
@@ -1939,17 +1733,32 @@ impl DarwinProcess {
                 b[0..8].copy_from_slice(&bt_sec.to_le_bytes());
                 Some(b.to_vec())
             }
-            [1, 65] => Some(b"26C62\0".to_vec()),                  // kern.osversion
+            [1, 65] => Some(b"26C62\0".to_vec()), // kern.osversion
             // CTL_HW (6)
-            [6, 1] => Some(b"arm64\0".to_vec()),                   // hw.machine
-            [6, 2] => Some(b"MacBookAir10,1\0".to_vec()),          // hw.model
+            [6, 1] => Some(b"arm64\0".to_vec()), // hw.machine
+            [6, 2] => Some(b"MacBookAir10,1\0".to_vec()), // hw.model
             [6, 3] | [6, 25] => Some(1u32.to_le_bytes().to_vec()), // hw.ncpu / hw.activecpu
             [6, 7] => Some((GUEST_PAGE_SIZE as u32).to_le_bytes().to_vec()), // hw.pagesize
             [6, 24] => Some((8u64 * 1024 * 1024 * 1024).to_le_bytes().to_vec()), // hw.memsize
-            [6, 108] => Some(64u32.to_le_bytes().to_vec()),        // hw.cachelinesize
+            [6, 108] => Some(64u32.to_le_bytes().to_vec()), // hw.cachelinesize
             // Synthetic OIDs for named queries
-            [99, 1] => Some(0u32.to_le_bytes().to_vec()),          // vm.malloc_ranges -> 0 (disabled)
-            [99, 2] => Some(0u32.to_le_bytes().to_vec()),          // security.mac.amfi.developer_mode_status
+            [1, 38] => Some(b"\0".to_vec()), // kern.bootargs
+            [1, 6] => Some(2048u32.to_le_bytes().to_vec()),
+            [1, 7] => Some(10240u32.to_le_bytes().to_vec()),
+            [6, 4] => Some(1234u32.to_le_bytes().to_vec()),
+            [6, 123] => Some(0x0100000cu32.to_le_bytes().to_vec()),
+            [6, 124] => Some(2u32.to_le_bytes().to_vec()),
+            [6, 125] => Some(b"J313AP\0".to_vec()),
+            // The image and Data overlay are already mounted by the host.
+            // Use the diskless boot path: no raw block device is exposed.
+            [99, 6] => Some(1u32.to_le_bytes().to_vec()),
+            [99, 8] => Some(0u64.to_le_bytes().to_vec()),
+            [99, 7] => Some(0u32.to_le_bytes().to_vec()),
+            [99, 4] => Some(b"27.3\0".to_vec()),
+            [99, 5] => Some(b"macOS\0".to_vec()),
+            [99, 3] => Some(0u32.to_le_bytes().to_vec()),
+            [99, 1] => Some(0u32.to_le_bytes().to_vec()), // vm.malloc_ranges -> 0 (disabled)
+            [99, 2] => Some(0u32.to_le_bytes().to_vec()), // security.mac.amfi.developer_mode_status
             _ => None,
         };
 
@@ -1972,26 +1781,8 @@ impl DarwinProcess {
             .vm
             .read_cstring(name_va, name_len.max(1).min(256))
             .unwrap_or_default();
-        let val: Option<Vec<u8>> = match key.as_str() {
-            "kern.ostype" => Some(b"Darwin\0".to_vec()),
-            "kern.osrelease" => Some(b"26.3.0\0".to_vec()),
-            "kern.osversion" => Some(b"26C62\0".to_vec()),
-            "kern.osproductversion" => Some(b"27.3\0".to_vec()),
-            "hw.machine" => Some(b"arm64\0".to_vec()),
-            "hw.model" => Some(b"MacBookAir10,1\0".to_vec()),
-            "hw.ncpu" | "hw.activecpu" | "hw.physicalcpu" | "hw.logicalcpu" => {
-                Some(1u32.to_le_bytes().to_vec())
-            }
-            "hw.pagesize" | "vm.pagesize" => {
-                Some((GUEST_PAGE_SIZE as u32).to_le_bytes().to_vec())
-            }
-            "hw.memsize" => Some((8u64 * 1024 * 1024 * 1024).to_le_bytes().to_vec()),
-            "hw.cachelinesize" => Some(64u32.to_le_bytes().to_vec()),
-            "vm.malloc_ranges" => Some(0u32.to_le_bytes().to_vec()),
-            _ => None,
-        };
-        match val {
-            Some(b) => self.write_sysctl_out(oldp, oldlenp, &b),
+        match sysctl_name_to_oid(&key) {
+            Some(mib) => self.query_sysctl(&mib, oldp, oldlenp),
             None => self.set_bsd_err(ENOENT),
         }
     }
@@ -2026,20 +1817,83 @@ impl DarwinProcess {
     fn sys_proc_info(
         &mut self,
         callnum: u32,
-        _pid: i32,
+        pid: i32,
         flavor: u32,
         _arg: u64,
         buf_va: u64,
         bufsize: usize,
     ) {
-        // PROC_INFO_CALL_PIDINFO (2), PROC_PIDPATHINFO (11)
-        if callnum == 2 && flavor == 11 {
-            let mut bytes = self.loaded.canonical_exe_path.as_bytes().to_vec();
-            bytes.push(0);
-            let n = bytes.len().min(bufsize);
-            self.vm.guest_write_bytes(buf_va, &bytes[..n]);
-            self.set_bsd_ok(n as u64);
-        } else if callnum == 2 {
+        if callnum == 2 && flavor == 20 {
+            if bufsize < 40 {
+                return self.set_bsd_err(ENOMEM);
+            }
+            if !self.vm.guest_write_bytes(buf_va, &[0; 40]) {
+                return self.set_bsd_err(EFAULT);
+            }
+            return self.set_bsd_ok(40);
+        }
+        if callnum == 2 && matches!(flavor, 3 | 11 | 13 | 17 | 18) {
+            let (path, parent, group) = if pid as u32 == self.ipc.pid() {
+                (
+                    self.loaded.canonical_exe_path.clone(),
+                    if pid == 1 { 0 } else { self.ppid },
+                    self.pgid,
+                )
+            } else if let Some(image) = self.ipc.image(pid as u32) {
+                image
+            } else {
+                return self.set_bsd_err(3);
+            };
+            let mut info = [0u8; 192];
+            for (offset, value) in [
+                (0, 0x10),
+                (4, 2),
+                (12, pid as u32),
+                (16, parent),
+                (
+                    96,
+                    if pid as u32 == self.ipc.pid() {
+                        self.fds.len() as u32
+                    } else {
+                        0
+                    },
+                ),
+                (100, group),
+            ] {
+                info[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+            }
+            let name = path.rsplit('/').next().unwrap_or("").as_bytes();
+            for (offset, limit) in [(48, 15), (64, 31)] {
+                let n = name.len().min(limit);
+                info[offset..offset + n].copy_from_slice(&name[..n]);
+            }
+            info[152..160].copy_from_slice(&(pid as u64).to_le_bytes());
+            info[160..168].copy_from_slice(&(parent as u64).to_le_bytes());
+            info[168..172].copy_from_slice(&1u32.to_le_bytes());
+            let mut short = [0u8; 64];
+            short[..8].copy_from_slice(&info[12..20]);
+            short[8..12].copy_from_slice(&group.to_le_bytes());
+            short[12..16].copy_from_slice(&info[4..8]);
+            short[16..32].copy_from_slice(&info[48..64]);
+            short[32..36].copy_from_slice(&info[..4]);
+            let mut path_bytes = path.into_bytes();
+            path_bytes.push(0);
+            let result = match flavor {
+                3 => &info[..136],
+                11 => &path_bytes[..],
+                13 => &short[..],
+                17 => &info[136..],
+                _ => &info[..],
+            };
+            if bufsize < result.len() {
+                return self.set_bsd_err(ENOMEM);
+            }
+            if !self.vm.guest_write_bytes(buf_va, result) {
+                return self.set_bsd_err(EFAULT);
+            }
+            return self.set_bsd_ok(result.len() as u64);
+        }
+        if callnum == 2 {
             if buf_va != 0 && bufsize > 0 {
                 let zeros = vec![0u8; bufsize.min(4096)];
                 self.vm.guest_write_bytes(buf_va, &zeros);
@@ -2050,25 +1904,6 @@ impl DarwinProcess {
             // a pointer to `dyld_all_image_infos`).
             self.set_bsd_ok(0);
         }
-    }
-
-    fn write_statfs64(&mut self, buf_va: u64, mount_on: &str) {
-        // struct statfs (Darwin 64-bit): 2168 bytes
-        let mut buf = vec![0u8; 2168];
-        buf[0..4].copy_from_slice(&(GUEST_PAGE_SIZE as u32).to_le_bytes()); // f_bsize
-        buf[4..8].copy_from_slice(&(GUEST_PAGE_SIZE as u32).to_le_bytes()); // f_iosize
-        buf[8..16].copy_from_slice(&1_000_000u64.to_le_bytes()); // f_blocks
-        buf[16..24].copy_from_slice(&500_000u64.to_le_bytes()); // f_bfree
-        buf[24..32].copy_from_slice(&500_000u64.to_le_bytes()); // f_bavail
-        buf[56..60].copy_from_slice(&1u32.to_le_bytes()); // f_fsid[0]
-        // f_fstypename at +72 (16B): "apfs"
-        buf[72..76].copy_from_slice(b"apfs");
-        // f_mntonname at +88 (1024B)
-        let m = mount_on.as_bytes();
-        buf[88..88 + m.len().min(1023)].copy_from_slice(&m[..m.len().min(1023)]);
-        // f_mntfromname at +1112 (1024B)
-        buf[1112..1122].copy_from_slice(b"/dev/disk0");
-        self.vm.guest_write_bytes(buf_va, &buf);
     }
 }
 
@@ -2093,6 +1928,19 @@ pub fn encode_darwin_stat64(st: &GuestStat) -> [u8; 144] {
 
 fn sysctl_name_to_oid(name: &str) -> Option<Vec<i32>> {
     match name {
+        "kern.netboot" => Some(vec![99, 6]),
+        "security.mac.lockdown_mode_state_public" => Some(vec![99, 8]),
+        "hw.mempath" => Some(vec![99, 7]),
+        "kern.bootargs" => Some(vec![1, 38]),
+        "kern.maxproc" => Some(vec![1, 6]),
+        "kern.maxfiles" => Some(vec![1, 7]),
+        "kern.osproductversion" => Some(vec![99, 4]),
+        "hw.osenvironment" => Some(vec![99, 5]),
+        "hw.byteorder" => Some(vec![6, 4]),
+        "hw.cputype" => Some(vec![6, 123]),
+        "hw.cpusubtype" => Some(vec![6, 124]),
+        "hw.target" => Some(vec![6, 125]),
+        "kern.initproc_spawned" => Some(vec![99, 3]),
         "kern.ostype" => Some(vec![1, 1]),
         "kern.osrelease" => Some(vec![1, 2]),
         "kern.osrev" => Some(vec![1, 3]),
@@ -2103,8 +1951,9 @@ fn sysctl_name_to_oid(name: &str) -> Option<Vec<i32>> {
         "kern.osversion" => Some(vec![1, 65]),
         "hw.machine" => Some(vec![6, 1]),
         "hw.model" => Some(vec![6, 2]),
-        "hw.ncpu" => Some(vec![6, 3]),
-        "hw.pagesize" => Some(vec![6, 7]),
+        "hw.ncpu" | "hw.physicalcpu" | "hw.logicalcpu" | "hw.physicalcpu_max"
+        | "hw.logicalcpu_max" => Some(vec![6, 3]),
+        "hw.pagesize" | "vm.pagesize" => Some(vec![6, 7]),
         "hw.memsize" => Some(vec![6, 24]),
         "hw.activecpu" => Some(vec![6, 25]),
         "hw.cachelinesize" => Some(vec![6, 108]),

@@ -9,14 +9,37 @@ fn deadline(ms: Option<u32>) -> Option<Instant> {
 }
 
 impl Message {
+    pub(super) fn port_destroyed(sequence: Id, id: Id) -> Self {
+        // mach_port_destroyed_notification_t carries a single receive right.
+        let mut bytes = vec![0; 40];
+        put(&mut bytes, 0, 0x80000000 | (18 << 8));
+        put(&mut bytes, 4, 40);
+        put(&mut bytes, 20, 69);
+        put(&mut bytes, 24, 1);
+        bytes[38] = 16;
+        Self {
+            sender_pid: 0,
+            packet: Packet {
+                bytes,
+                ..Default::default()
+            },
+            transfers: vec![(28, Transfer { id, kind: 16 })],
+            mappings: vec![],
+            sequence,
+        }
+    }
     pub(super) fn dead_name(sequence: Id, name: u32) -> Self {
+        Self::name_notification(sequence, name, 72)
+    }
+    fn name_notification(sequence: Id, name: u32, kind: u32) -> Self {
         let mut bytes = vec![0; 36];
         put(&mut bytes, 0, 18 << 8);
         put(&mut bytes, 4, 36);
-        put(&mut bytes, 20, 72); // MACH_NOTIFY_DEAD_NAME
+        put(&mut bytes, 20, kind);
         bytes[28] = 1; // NDR.int_rep = little endian
         put(&mut bytes, 32, name);
         Self {
+            sender_pid: 0,
             packet: Packet {
                 bytes,
                 ..Default::default()
@@ -32,8 +55,43 @@ impl Message {
             .filter_map(|(_, t)| (t.kind == 16).then_some(t.id))
     }
 }
+impl Port {
+    pub(super) fn full(&self) -> bool {
+        self.queue.len() >= self.limit.unwrap_or(5) as usize
+    }
+}
 impl State {
-    fn ready(&self, t: Id, n: u32) -> Kr<Option<(u32, Id)>> {
+    pub(super) fn send_possible(&mut self, target: Id, name: u32) {
+        let seq = self.serial();
+        if let Some(dest) = self.ports.get_mut(&target) {
+            dest.queue
+                .push_back(Message::name_notification(seq, name, 66));
+        }
+    }
+
+    pub(super) fn wake_senders(&mut self, id: Id) {
+        if self.ports[&id].full() {
+            return;
+        }
+        let mut notices = Vec::new();
+        for task in self.tasks.values_mut() {
+            let s = &mut task.space;
+            s.notifications.retain(|&name, request| {
+                if matches!(request.kind, NotificationKind::SendPossible { armed: true })
+                    && s.names.get(&name).and_then(Right::object) == Some(id)
+                {
+                    notices.push((request.target, name));
+                    return false;
+                }
+                true
+            });
+        }
+        for (target, name) in notices {
+            self.send_possible(target, name);
+        }
+    }
+
+    pub(super) fn ready(&self, t: Id, n: u32) -> Kr<Option<(u32, Id)>> {
         let task = self.tasks.get(&t).ok_or(BAD_RECEIVER)?;
         let names = &task.space.names;
         match names.get(&n) {
@@ -73,6 +131,7 @@ impl Kernel {
         t: Id,
         mut packet: Packet,
         timeout: Option<u32>,
+        notify: bool,
     ) -> Kr<u32> {
         let until = deadline(timeout);
         let descriptors = message::descriptors(&packet.bytes)?;
@@ -83,9 +142,10 @@ impl Kernel {
         let reply = word(b, 12);
         let remote = bits & 255;
         let local = (bits >> 8) & 255;
+        let voucher = word(b, 16);
+        let voucher_disp = (bits >> 16) & 255;
         if !(17..=21).contains(&remote)
-            || word(b, 16) != 0
-            || bits & 0xff0000 != 0
+            || !matches!((voucher, voucher_disp), (0, 0) | (1.., 17 | 19))
             || (reply == 0 && local != 0)
             || (reply != 0 && !(17..=21).contains(&local))
         {
@@ -97,15 +157,33 @@ impl Kernel {
             let mut space = state.tasks.get(&t).ok_or(INVALID_DEST)?.space.clone();
             let dest = space.take(dst, remote).map_err(|_| INVALID_DEST)?;
             let port = state.ports.get(&dest.id).ok_or(INVALID_DEST)?;
-            if port.kernel_owner.is_some() {
+            if port.kernel_owner.is_some() || state.fileports.contains_key(&dest.id) {
                 return Err(INVALID_DEST);
             }
-            if dest.kind != 18 && port.queue.len() >= port.limit.unwrap_or(5) as usize {
+            if dest.kind != 18 && port.full() {
                 if until.is_some_and(|d| Instant::now() >= d) {
+                    // MACH_SEND_NOTIFY arms a delayed request on a full
+                    // queue, even though the message itself was not sent.
+                    if notify
+                        && let Some(Notification {
+                            kind: NotificationKind::SendPossible { armed },
+                            ..
+                        }) = state.space(t).notifications.get_mut(&dst)
+                    {
+                        *armed = true;
+                    }
                     return Err(0x10000004);
                 }
                 state = self.wait(state, until);
                 continue;
+            }
+            // Consume the voucher's send disposition transactionally. WSM
+            // currently carries no voucher attributes into the receiver.
+            if voucher != 0 {
+                space
+                    .take(voucher, voucher_disp)
+                    .map_err(|_| 0x10000005u32)?;
+                put(b, 16, 0);
             }
             let mut transfers = Vec::new();
             let mut new_bits = (bits & 0x80000000) | ((dest.kind as u32) << 8);
@@ -135,6 +213,9 @@ impl Kernel {
             put(b, 8, 0);
             put(b, 12, 0);
             let msg = Message {
+                // Capture the authenticated task at send time. The sender can
+                // exit while the message is queued.
+                sender_pid: if state.init == Some(t) { 1 } else { t as u32 },
                 packet,
                 transfers,
                 mappings,
@@ -165,7 +246,7 @@ impl Kernel {
         n: u32,
         capacity: u32,
         timeout: Option<u32>,
-        large: bool,
+        options: u32,
     ) -> Kr<Reply> {
         let until = deadline(timeout);
         let (member, id) = loop {
@@ -177,22 +258,34 @@ impl Kernel {
             }
             state = self.wait(state, until)
         };
-        let q = &mut state.ports.get_mut(&id).unwrap().queue;
+        let port = state.ports.get_mut(&id).unwrap();
+        let q = &mut port.queue;
         let size = q.front().unwrap().packet.bytes.len() as u32;
-        if size + 8 > capacity {
-            if large {
-                return Ok(Reply::TooLarge(size));
-            }
-            let msg = q.pop_front().unwrap();
+        let too_large = size + trailer_size(options) > capacity;
+        if too_large && options & 4 != 0 {
+            return Ok(Reply::TooLarge(size));
+        }
+        let seqno = port.seqno;
+        port.seqno = seqno.wrapping_add(1);
+        let context = port.context;
+        let was_full = q.len() >= port.limit.unwrap_or(5) as usize;
+        let msg = q.pop_front().unwrap();
+        if was_full {
+            state.wake_senders(id);
+        }
+        if too_large {
             state.kill(msg.receivers());
+            state.collect_fileports();
             return Err(0x10004004);
         }
         let Message {
+            sender_pid,
             mut packet,
             transfers,
             mappings,
             ..
-        } = q.pop_front().unwrap();
+        } = msg;
+        let trailer = trailer(options, seqno, sender_pid, context);
         put(&mut packet.bytes, 12, member);
         for (offset, right) in transfers {
             let name = if let Some(p) = state.ports.get_mut(&right.id) {
@@ -215,6 +308,6 @@ impl Kernel {
             put(&mut packet.bytes, offset, name);
         }
         state.tasks.get_mut(&t).unwrap().pending = mappings;
-        Ok(Reply::Message(packet))
+        Ok(Reply::Message(packet, trailer))
     }
 }

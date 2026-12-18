@@ -187,6 +187,53 @@ fn dynarmic_lse_atomics_ldapr_pauth_fjcvtzs_tls_and_cntvct() {
 }
 
 #[test]
+fn darwin_tagged_data_pointers_ignore_only_the_top_byte() {
+    let mut vm = VmSpace::new();
+    let clock = HostClock::new();
+    let code = 0x1_0000_0000;
+    let data = 0x5_004a_4000;
+    let ptr = data + 0x2d70;
+    vm.map_anon_fixed(
+        data,
+        GUEST_PAGE_SIZE,
+        PROT_READ | PROT_WRITE,
+        PROT_READ | PROT_WRITE,
+    )
+    .unwrap();
+    map_code(
+        &mut vm,
+        code,
+        &[
+            0x2900_4c08, // stp w8, w19, [x0]
+            0xf940_0022, // ldr x2, [x1]
+            0xf940_0064, // ldr x4, [x3]
+            SVC_80,
+        ],
+    );
+    let mut ctx = ThreadContext {
+        pc: code,
+        ..Default::default()
+    };
+    ctx.x[0] = 0x8000_0000_0000_0000 | ptr;
+    ctx.x[1] = 0xab00_0000_0000_0000 | ptr;
+    ctx.x[3] = 0xab01_0000_0000_0000 | ptr;
+    ctx.x[8] = 0x1122_3344;
+    ctx.x[19] = 0x5566_7788;
+    let mut cpu = DynarmicCpu::new(&mut vm, &clock, 0).unwrap();
+    match cpu.run_until_event(&mut vm, &clock, &mut ctx) {
+        StepExit::MemFault { pc, fault } => {
+            assert_eq!(pc, code + 8);
+            assert_eq!(fault.addr, 0x0001_0000_0000_0000 | ptr);
+            assert!(!fault.is_write);
+        }
+        other => panic!("expected address fault with bit 48 set, got {other:?}"),
+    }
+    assert_eq!(ctx.x[0], 0x8000_0000_0000_0000 | ptr);
+    assert_eq!(ctx.x[2], 0x5566_7788_1122_3344);
+    assert_eq!(vm.read_u64(ptr), Some(ctx.x[2]));
+}
+
+#[test]
 fn precise_pagezero_and_commpage_ro_write_faults_preserve_prior_stores() {
     let mut vm = VmSpace::new();
     let clock = HostClock::new();

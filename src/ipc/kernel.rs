@@ -4,6 +4,7 @@ use std::sync::{Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 type Id = u64;
+mod fileport;
 
 #[derive(Default)]
 pub(crate) struct Kernel {
@@ -12,7 +13,11 @@ pub(crate) struct Kernel {
 }
 #[derive(Default)]
 struct State {
+    timers: BTreeMap<Id, Option<(Instant, u64)>>,
+    fileports: BTreeMap<Id, fileport::Fileport>,
+    shm: BTreeMap<String, std::fs::File>,
     next_task: Id,
+    init: Option<Id>,
     next_id: Id,
     tasks: BTreeMap<Id, Task>,
     ports: BTreeMap<Id, Port>,
@@ -20,17 +25,54 @@ struct State {
 }
 #[derive(Default)]
 struct Task {
+    name_port: Id,
+    image: Option<(String, u32, u32)>,
+    exec_generation: u32,
+    worker: Option<std::os::windows::io::OwnedHandle>,
+    ports: TaskPorts,
+    staged: Option<(SpawnTicket, TaskPorts)>,
     space: Space,
+    threads: BTreeMap<u64, Id>,
     // Keep the section alive until the receiver has opened its own view.
     pending: Vec<SharedMapping>,
     // Rights copied out for the current message, in case guest copyout faults.
     grants: Vec<(u32, u32)>,
 }
+// Stashed send rights refer to kernel objects, never task-local names.
+#[derive(Copy, Clone, Default)]
+struct TaskPorts {
+    special: [Id; 12],
+    registered: [Id; 3],
+}
+
+impl TaskPorts {
+    fn set(&mut self, slot: u32, id: Id) -> Kr<()> {
+        match slot {
+            9 if self.special[9] != 0 => return Err(8),
+            2 | 4 | 9..=11 => self.special[slot as usize] = id,
+            _ => return Err(4),
+        }
+        Ok(())
+    }
+
+    fn objects(&self) -> impl Iterator<Item = &Id> {
+        self.special.iter().chain(&self.registered)
+    }
+}
+
+impl Task {
+    fn stashed(&self) -> impl Iterator<Item = &Id> {
+        self.ports
+            .objects()
+            .chain(self.staged.iter().flat_map(|(_, ports)| ports.objects()))
+    }
+}
+
 #[derive(Clone, Default)]
 struct Space {
     next: u32,
     names: BTreeMap<u32, Right>,
-    notifications: BTreeMap<u32, Id>,
+    notifications: BTreeMap<u32, Notification>,
     reserved: BTreeMap<u32, Id>,
 }
 #[derive(Clone)]
@@ -46,8 +88,26 @@ enum Right {
     Dead(u16),
 }
 
+// Send-possible and dead-name requests share a single send-once right
+// per task-local name. Either request turns into DEAD_NAME on port death.
+#[derive(Clone, Copy)]
+struct Notification {
+    target: Id,
+    kind: NotificationKind,
+}
+#[derive(Clone, Copy)]
+enum NotificationKind {
+    DeadName,
+    SendPossible { armed: bool },
+}
+
 #[derive(Default)]
 struct Port {
+    // The send-once notification follows the port when its receive right moves.
+    backup: Option<Id>,
+    seqno: u32,
+    context: u64,
+    strict_guard: bool,
     limit: Option<u32>,
     kernel_owner: Option<Id>,
     semaphore: Option<Semaphore>,
@@ -61,6 +121,7 @@ struct Semaphore {
     ready: BTreeSet<Id>,
 }
 struct Message {
+    sender_pid: u32,
     packet: Packet,
     transfers: Vec<(usize, Transfer)>,
     mappings: Vec<SharedMapping>,
@@ -107,6 +168,23 @@ fn updated(count: u16, delta: i32) -> Kr<u16> {
     Ok((count as i32 + delta).min(65535) as u16)
 }
 impl Space {
+    fn copy_send(&self, name: u32) -> Kr<Id> {
+        match name {
+            0 => Ok(0),
+            u32::MAX => Ok(Id::MAX),
+            _ => match self.get(name)? {
+                Right::Port {
+                    object, sends: 1.., ..
+                } => Ok(*object),
+                _ => Err(INVALID_RIGHT),
+            },
+        }
+    }
+
+    fn registered(&self, [a, b, c]: [u32; 3]) -> Kr<[Id; 3]> {
+        Ok([self.copy_send(a)?, self.copy_send(b)?, self.copy_send(c)?])
+    }
+
     fn get(&self, n: u32) -> Kr<&Right> {
         self.names.get(&n).ok_or(INVALID_NAME)
     }
@@ -270,7 +348,7 @@ impl Space {
         }
         Ok(0)
     }
-    fn notify(&mut self, n: u32, notify: u32, d: u32) -> Kr<u32> {
+    fn notify(&mut self, n: u32, notify: u32, d: u32, kind: NotificationKind) -> Kr<u32> {
         if !matches!(self.get(n)?, Right::Port { .. } | Right::Once(_)) {
             return Err(INVALID_RIGHT);
         }
@@ -281,9 +359,15 @@ impl Space {
                 return Err(INVALID_RIGHT);
             }
             let t = self.take(notify, d)?;
-            self.notifications.insert(n, t.id)
+            self.notifications
+                .insert(n, Notification { target: t.id, kind })
         };
-        Ok(old.map_or(0, |id| self.grant(Transfer { id, kind: 18 })))
+        Ok(old.map_or(0, |old| {
+            self.grant(Transfer {
+                id: old.target,
+                kind: 18,
+            })
+        }))
     }
 }
 
@@ -319,6 +403,29 @@ impl State {
     fn kill(&mut self, ids: impl IntoIterator<Item = Id>) {
         let mut todo: Vec<_> = ids.into_iter().collect();
         while let Some(id) = todo.pop() {
+            if let Some(target) = self.ports.get_mut(&id).and_then(|p| p.backup.take()) {
+                // A backup participates in the same cycle check as MOVE_RECEIVE.
+                // A dead target or a cycle leaves no reachable receiver.
+                let mut next = Some(target);
+                while let Some(ancestor) = next {
+                    if ancestor == id {
+                        break;
+                    }
+                    next = self.ports.get(&ancestor).and_then(|p| p.transit);
+                }
+                if next.is_none() && self.ports.contains_key(&target) {
+                    let seq = self.serial();
+                    self.ports.get_mut(&id).unwrap().transit = Some(target);
+                    self.ports
+                        .get_mut(&target)
+                        .unwrap()
+                        .queue
+                        .push_back(Message::port_destroyed(seq, id));
+                    continue;
+                }
+            }
+            self.fileports.remove(&id);
+            self.timers.remove(&id);
             let Some(p) = self.ports.remove(&id) else {
                 continue;
             };
@@ -329,7 +436,7 @@ impl State {
             let mut notices = Vec::new();
             for task in self.tasks.values_mut() {
                 let s = &mut task.space;
-                s.notifications.retain(|_, target| *target != id);
+                s.notifications.retain(|_, request| request.target != id);
                 s.names.retain(|&n, r| {
                     if r.object() != Some(id) {
                         return true;
@@ -338,8 +445,8 @@ impl State {
                         Right::Port { sends, .. } => *sends,
                         _ => 1,
                     };
-                    if let Some(target) = s.notifications.remove(&n) {
-                        notices.push((target, n));
+                    if let Some(request) = s.notifications.remove(&n) {
+                        notices.push((request.target, n));
                         refs = refs.saturating_add(1);
                     }
                     *r = Right::Dead(refs);
@@ -382,6 +489,8 @@ impl State {
             (_, _) if delta != -1 => return Err(INVALID_VALUE),
             (1, Right::Port { object, .. }) => {
                 let id = *object;
+                // Preserve local send rights if the port has a live backup.
+                s.take(n, 16)?;
                 self.kill([id])
             }
             (3, Right::Set) => {
@@ -397,21 +506,238 @@ impl State {
         }
         Ok(0)
     }
+    fn copyout_send(&mut self, t: Id, id: Id) -> Kr<u32> {
+        if id == 0 {
+            Ok(0)
+        } else if !self.ports.contains_key(&id) {
+            Ok(u32::MAX)
+        } else {
+            Ok(self.space(t).grant(Transfer { id, kind: 17 }))
+        }
+    }
+
+    fn stage_ports(&mut self, t: Id, ticket: Option<SpawnTicket>, actions: PortActions) -> Kr<u32> {
+        let task = self.tasks.get_mut(&t).unwrap();
+        let mut ports = task.ports;
+        if ticket.is_some() {
+            // Only the bootstrap, task-access and host slots are inherited.
+            ports.special[10..].fill(0);
+        }
+        if let Some(names) = actions.registered {
+            ports.registered = task.space.registered(names)?;
+        }
+        for (slot, name) in actions.special {
+            ports.set(slot, task.space.copy_send(name)?)?;
+        }
+        for name in actions.validate {
+            task.space.copy_send(name)?;
+        }
+        if let Some(ticket) = ticket {
+            task.staged = Some((ticket, ports));
+        } else {
+            // SETEXEC commits all overrides together after loading the new image.
+            task.ports = ports;
+            task.exec_generation = task.exec_generation.wrapping_add(1);
+        }
+        Ok(0)
+    }
+
+    // The kernel emits at most one outstanding mk_timer_expire_msg_t per
+    // timer. Delivery uses the ordinary receive queue, including port sets.
+    fn expire_timers(&mut self) {
+        let now = Instant::now();
+        for (&id, arm) in &mut self.timers {
+            if arm.is_some_and(|(when, _)| when <= now) {
+                *arm = None;
+                let queue = &mut self.ports.get_mut(&id).unwrap().queue;
+                if queue
+                    .iter()
+                    .any(|msg| msg.sender_pid == 0 && msg.packet.bytes.len() == 48)
+                {
+                    continue;
+                }
+                let mut bytes = vec![0; 48];
+                message::put(&mut bytes, 0, 17 << 8);
+                message::put(&mut bytes, 4, 48);
+                self.next_id += 1;
+                queue.push_back(Message {
+                    sender_pid: 0,
+                    packet: Packet {
+                        bytes,
+                        ..Default::default()
+                    },
+                    transfers: vec![],
+                    mappings: vec![],
+                    sequence: self.next_id,
+                });
+            }
+        }
+    }
+
     fn simple(&mut self, t: Id, req: Request) -> Kr<u32> {
         let s = self.space(t);
         match req {
-            Request::Pid => Ok(t as u32),
+            Request::Pid => Ok(if self.init == Some(t) { 1 } else { t as u32 }),
+            Request::Register(names) => {
+                let registered = s.registered(names)?;
+                self.tasks.get_mut(&t).unwrap().ports.registered = registered;
+                Ok(0)
+            }
+            Request::Registered(i) => {
+                let id = *self.tasks[&t]
+                    .ports
+                    .registered
+                    .get(i as usize)
+                    .ok_or(INVALID_VALUE)?;
+                self.copyout_send(t, id)
+            }
+            Request::StagePorts(ticket, actions) => self.stage_ports(t, ticket, actions),
+            Request::CancelPorts => {
+                self.tasks.get_mut(&t).unwrap().staged = None;
+                Ok(0)
+            }
+            Request::InheritPorts(ticket) => {
+                let (&parent, task) = self
+                    .tasks
+                    .iter_mut()
+                    .find(|(_, task)| task.staged.is_some_and(|(key, _)| key == ticket))
+                    .ok_or(INVALID_VALUE)?;
+                let (_, ports) = task.staged.take().unwrap();
+                self.tasks.get_mut(&t).unwrap().ports = ports;
+                Ok(if self.init == Some(parent) {
+                    1
+                } else {
+                    parent as u32
+                })
+            }
+            Request::Init => {
+                if self.init.is_some() || t != 100 {
+                    return Err(8);
+                }
+                self.init = Some(t);
+                Ok(1)
+            }
+            Request::TaskPid(name) => {
+                let id = s.copy_send(name)?;
+                let owner = self
+                    .ports
+                    .get(&id)
+                    .and_then(|p| p.kernel_owner)
+                    .ok_or(4u32)?;
+                let target = self.tasks.get(&owner).ok_or(16u32)?;
+                if target.name_port != id && target.space.reserved.get(&0x103) != Some(&id) {
+                    return Err(4);
+                }
+                Ok(if self.init == Some(owner) {
+                    1
+                } else {
+                    owner as u32
+                })
+            }
+            Request::ProcessGeneration(pid) | Request::TaskName(pid) => {
+                let id = if pid == 1 {
+                    self.init
+                } else {
+                    Some(pid as Id).filter(|id| Some(*id) != self.init)
+                };
+                let task = id.and_then(|id| self.tasks.get(&id)).ok_or(16u32)?;
+                if matches!(req, Request::TaskName(_)) {
+                    self.copyout_send(t, task.name_port)
+                } else {
+                    Ok(task.exec_generation)
+                }
+            }
+            Request::Ready(name) => Ok(self.ready(t, name)?.map_or(0, |(member, _)| member)),
+            Request::Special(slot) => {
+                let id = *self.tasks[&t]
+                    .ports
+                    .special
+                    .get(slot as usize)
+                    .ok_or(INVALID_VALUE)?;
+                self.copyout_send(t, id)
+            }
+            Request::SetSpecial(slot, name) => {
+                let id = s.copy_send(name)?;
+                self.tasks.get_mut(&t).unwrap().ports.set(slot, id)?;
+                Ok(0)
+            }
             Request::SelfPort(name) => {
                 let id = *s.reserved.get(&name).ok_or(INVALID_NAME)?;
                 Ok(s.grant(Transfer { id, kind: 17 }))
             }
+            Request::ThreadPort(tid) => {
+                let id = match self.tasks[&t].threads.get(&tid) {
+                    Some(&id) => id,
+                    None => {
+                        let id = self.port(Port {
+                            kernel_owner: Some(t),
+                            ..Default::default()
+                        });
+                        self.tasks.get_mut(&t).unwrap().threads.insert(tid, id);
+                        id
+                    }
+                };
+                Ok(self.space(t).grant(Transfer { id, kind: 17 }))
+            }
+            Request::RetireThread(tid) => {
+                let id = self
+                    .tasks
+                    .get_mut(&t)
+                    .unwrap()
+                    .threads
+                    .remove(&tid)
+                    .ok_or(INVALID_NAME)?;
+                self.kill([id]);
+                Ok(0)
+            }
             Request::IsSemaphore(n) => Ok(self.sem_id(t, n).is_ok() as u32),
+            Request::SetContext(n, context, strict) => {
+                let id = s.get(n)?.receiver()?;
+                let port = self.ports.get_mut(&id).unwrap();
+                port.context = context;
+                port.strict_guard = strict;
+                Ok(0)
+            }
+            Request::AssertGuard(n, guard) => {
+                let id = s.get(n)?.receiver()?;
+                let port = &self.ports[&id];
+                if !port.strict_guard || guard != port.context {
+                    return Err(4);
+                }
+                Ok(0)
+            }
             Request::Limit(n, limit) => {
                 if limit > 1024 {
                     return Err(4);
                 }
                 let id = s.get(n)?.receiver()?;
                 self.ports.get_mut(&id).unwrap().limit = Some(limit);
+                self.wake_senders(id);
+                Ok(0)
+            }
+            Request::TimerCreate => {
+                let id = self.port(Port::default());
+                self.timers.insert(id, None);
+                Ok(self.space(t).grant(Transfer { id, kind: 16 }))
+            }
+            Request::TimerDestroy(name) => {
+                let id = s.get(name)?.receiver()?;
+                if !self.timers.contains_key(&id) {
+                    return Err(4);
+                }
+                self.simple(t, Request::Destroy(name))
+            }
+            Request::TimerArm(name, deadline, now) => {
+                use crate::commpage::APPLE_TIMEBASE_HZ;
+                let id = s.get(name)?.receiver()?;
+                let timer = self.timers.get_mut(&id).ok_or(4u32)?;
+                let ticks = deadline.saturating_sub(now);
+                let delay = Duration::new(
+                    ticks / APPLE_TIMEBASE_HZ,
+                    ((ticks % APPLE_TIMEBASE_HZ) * 1_000_000_000).div_ceil(APPLE_TIMEBASE_HZ)
+                        as u32,
+                );
+                *timer = Some((Instant::now().checked_add(delay).ok_or(4u32)?, deadline));
                 Ok(0)
             }
             Request::Allocate(1) => {
@@ -455,9 +781,29 @@ impl State {
                 .get(r as usize)
                 .copied()
                 .ok_or(INVALID_RIGHT),
-            Request::Notify(n, target, d, immediate) => {
+            Request::Backup(n, target, d) => {
+                let id = s.get(n)?.receiver()?;
+                if self.ports[&id].backup.is_some() {
+                    return Err(5); // KERN_FAILURE on duplicate registration
+                }
+                if target != 0 {
+                    if !matches!(d, 18 | 21) {
+                        return Err(INVALID_RIGHT);
+                    }
+                    let backup = self.space(t).take(target, d)?;
+                    self.ports.get_mut(&id).unwrap().backup = Some(backup.id);
+                }
+                Ok(0)
+            }
+            Request::Notify(n, target, d, immediate)
+            | Request::NotifySendPossible(n, target, d, immediate) => {
+                let possible = matches!(req, Request::NotifySendPossible(..));
+                if target == 0 && !s.notifications.contains_key(&n) {
+                    s.get(n)?;
+                    return Ok(0);
+                }
                 if let Right::Dead(count) = *s.get(n)? {
-                    if !immediate || target == 0 || !matches!(d, 18 | 21) {
+                    if !(immediate || possible) || target == 0 || !matches!(d, 18 | 21) {
                         return Err(INVALID_RIGHT);
                     }
                     let id = s.take(target, d)?.id;
@@ -470,7 +816,23 @@ impl State {
                         .push_back(Message::dead_name(seq, n));
                     return Ok(0);
                 }
-                s.notify(n, target, d)
+                let kind = if possible {
+                    NotificationKind::SendPossible { armed: immediate }
+                } else {
+                    NotificationKind::DeadName
+                };
+                let prev = s.notify(n, target, d, kind)?;
+                if possible && immediate && target != 0 {
+                    let right = s.get(n)?;
+                    let id = right.object().ok_or(INVALID_RIGHT)?;
+                    let once = matches!(right, Right::Once(_));
+                    let port = &self.ports[&id];
+                    if once || port.kernel_owner.is_some() || !port.full() {
+                        let request = self.space(t).notifications.remove(&n).unwrap();
+                        self.send_possible(request.target, n);
+                    }
+                }
+                Ok(prev)
             }
             Request::Publish(key, n) => {
                 let id = s.get(n)?.receiver()?;
@@ -484,6 +846,8 @@ impl State {
                 let id = *self.services.get(&key).ok_or(INVALID_NAME)?;
                 Ok(self.space(t).grant(Transfer { id, kind: 17 }))
             }
+            Request::MakeFileport(info, raw) => self.make_fileport(t, info, raw),
+            Request::ShmUnlink(name) => self.shm.remove(&name).map(|_| 0).ok_or(2),
             Request::CreateSemaphore(policy, value) => {
                 if value < 0 || !matches!(policy, 0 | 2 | 4 | 6) {
                     return Err(4);
@@ -549,10 +913,21 @@ impl State {
 }
 impl Kernel {
     pub(crate) fn attach(&self) -> Id {
+        self.attach_process(fileport::process(std::process::id()))
+    }
+    fn attach_process(&self, worker: Option<std::os::windows::io::OwnedHandle>) -> Id {
         let mut state = self.state.lock().unwrap();
         let t = state.next_task + 100;
         state.next_task += 1;
-        let mut task = Task::default();
+        let mut task = Task {
+            // Name rights permit identification without granting task control.
+            name_port: state.port(Port {
+                kernel_owner: Some(t),
+                ..Default::default()
+            }),
+            worker,
+            ..Task::default()
+        };
         for name in [0x103, 0x203, 0x303, 0x403, 0x503] {
             let id = state.port(Port {
                 kernel_owner: Some(t),
@@ -561,6 +936,17 @@ impl Kernel {
             task.space.reserved.insert(name, id);
             task.space.grant(Transfer { id, kind: 17 });
         }
+        // A worker attached directly by the session host joins init's
+        // bootstrap namespace. spawn subsequently installs the parent's snapshot.
+        if let Some(init) = state.init {
+            let ports = &state.tasks[&init].ports;
+            task.ports.special[4] = ports.special[4];
+            if ports.special[4] == 0 {
+                // launchd publishes the system bootstrap server through the
+                // first registered port and clears its own bootstrap slot.
+                task.ports.special[4] = ports.registered[0];
+            }
+        }
         task.space.next = 0x1003;
         state.tasks.insert(t, task);
         t
@@ -568,6 +954,9 @@ impl Kernel {
     pub(crate) fn detach(&self, t: Id) {
         let mut state = self.state.lock().unwrap();
         if let Some(task) = state.tasks.remove(&t) {
+            if state.init == Some(t) {
+                state.init = None;
+            }
             let mut dead: Vec<_> = task
                 .space
                 .names
@@ -584,6 +973,7 @@ impl Kernel {
                 }
             }
             state.kill(dead);
+            state.collect_fileports();
             self.changed.notify_all();
         }
     }
@@ -592,8 +982,48 @@ impl Kernel {
         if !state.tasks.contains_key(&t) {
             return Reply::Value(Err(INVALID_NAME));
         }
+        state.expire_timers();
         let result = match req {
+            Request::TimerCancel(name) => {
+                let deadline = state
+                    .space(t)
+                    .get(name)
+                    .and_then(Right::receiver)
+                    .and_then(|id| state.timers.get_mut(&id).ok_or(4u32));
+                match deadline {
+                    Ok(timer) => Reply::TimerDeadline(timer.take().map_or(0, |(_, ticks)| ticks)),
+                    Err(kr) => Reply::Value(Err(kr)),
+                }
+            }
             Request::Stats => return Reply::Stats(state.stats()),
+            Request::SetImage(path, parent, group) => {
+                state.tasks.get_mut(&t).unwrap().image = Some((path, parent, group));
+                return Reply::Value(Ok(0));
+            }
+            Request::Image(pid) => {
+                let id = if pid == 1 {
+                    state.init
+                } else {
+                    Some(pid as Id).filter(|id| Some(*id) != state.init)
+                };
+                return match id
+                    .and_then(|id| state.tasks.get(&id))
+                    .and_then(|task| task.image.clone())
+                {
+                    Some((path, parent, group)) => Reply::Image(path, parent, group),
+                    None => Reply::Value(Err(16)),
+                };
+            }
+            Request::ShmOpen(name, create, exclusive) => {
+                return state
+                    .shm_open(t, name, create, exclusive)
+                    .unwrap_or_else(|e| Reply::Value(Err(e)));
+            }
+            Request::OpenFileport(n) => {
+                return state
+                    .open_fileport(t, n)
+                    .unwrap_or_else(|e| Reply::Value(Err(e)));
+            }
             Request::Status(n) => {
                 let Ok(r) = state.tasks[&t].space.get(n) else {
                     return Reply::Value(Err(INVALID_NAME));
@@ -609,22 +1039,31 @@ impl Kernel {
                 };
                 let mut words = [0; 10];
                 words[0] = (!sets.is_empty()) as u32;
+                words[1] = state.ports[object].seqno;
                 words[3] = state.ports[object].limit.unwrap_or(5);
                 words[4] = state.ports[object].queue.len() as u32;
                 words[6] = state.tasks.values().any(|task| {
-                    task.space
-                        .names
-                        .values()
-                        .any(|r| r.object() == Some(*object) && r.counts()[0] > 0)
+                    task.stashed().any(|id| id == object)
+                        || task
+                            .space
+                            .names
+                            .values()
+                            .any(|r| r.object() == Some(*object) && r.counts()[0] > 0)
                 }) as u32;
                 return Reply::Status(words);
             }
             Request::Semaphore(trap, args) => Reply::Value(self.semaphore(state, t, trap, args)),
-            Request::Send(packet, timeout) => Reply::Value(self.send(state, t, packet, timeout)),
-            Request::Receive(n, size, timeout, large) => self
-                .receive(state, t, n, size, timeout, large)
+            Request::Send(packet, timeout, notify) => {
+                Reply::Value(self.send(state, t, packet, timeout, notify))
+            }
+            Request::Receive(n, size, timeout, options) => self
+                .receive(state, t, n, size, timeout, options)
                 .unwrap_or_else(|e| Reply::Value(Err(e))),
-            _ => Reply::Value(state.simple(t, req)),
+            _ => {
+                let reply = state.simple(t, req);
+                state.collect_fileports();
+                Reply::Value(reply)
+            }
         };
         self.changed.notify_all();
         result
@@ -634,7 +1073,14 @@ impl Kernel {
         state: MutexGuard<'a, State>,
         deadline: Option<Instant>,
     ) -> MutexGuard<'a, State> {
-        match deadline {
+        let deadline = state
+            .timers
+            .values()
+            .flatten()
+            .map(|&(at, _)| at)
+            .chain(deadline)
+            .min();
+        let mut state = match deadline {
             None => self.changed.wait(state).unwrap(),
             Some(d) => {
                 self.changed
@@ -642,7 +1088,9 @@ impl Kernel {
                     .unwrap()
                     .0
             }
-        }
+        };
+        state.expire_timers();
+        state
     }
     fn semaphore(&self, mut state: MutexGuard<State>, t: Id, trap: i32, a: [u32; 4]) -> Kr<u32> {
         let deadline = match trap {
@@ -687,7 +1135,9 @@ impl Kernel {
                     .tasks
                     .iter()
                     .find_map(|(&task, entry)| {
-                        (entry.space.reserved.get(&0x203) == Some(object)).then_some(task)
+                        (entry.space.reserved.get(&0x203) == Some(object)
+                            || entry.threads.values().any(|id| id == object))
+                        .then_some(task)
                     })
                     .ok_or(4u32)?,
             )

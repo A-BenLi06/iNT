@@ -199,6 +199,25 @@ impl DynarmicCpu {
         clock: &HostClock,
         ctx: &mut ThreadContext,
     ) -> StepExit {
+        loop {
+            match self.run_slice(vm, clock, ctx) {
+                StepExit::Halted { reason: 0 } => continue,
+                exit => return exit,
+            }
+        }
+    }
+
+    pub(crate) fn clear_exclusive_state(&mut self) {
+        unsafe { ffi::wsm_dynarmic_clear_exclusive_state(self.jit) }
+    }
+
+    /// Return Halted(0) on quantum expiration so a task can rotate guest threads.
+    pub(crate) fn run_slice(
+        &mut self,
+        vm: &mut VmSpace,
+        clock: &HostClock,
+        ctx: &mut ThreadContext,
+    ) -> StepExit {
         // Re-bind live pointers in case caller moved VmSpace/HostClock on the stack.
         self.bridge.vm = vm as *mut VmSpace;
         self.bridge.clock = clock as *const HostClock;
@@ -320,7 +339,16 @@ unsafe extern "C" fn cb_memory_read_code(
     }
 }
 
+// Darwin EL0 enables Top Byte Ignore for data pointers. Tagged addresses
+// fall through Dynarmic's bounded page table to these callbacks. Preserve
+// bits 55:0 so malformed addresses still fault, and leave fetches unchanged.
+#[inline]
+fn data_addr(vaddr: u64) -> u64 {
+    vaddr & 0x00ff_ffff_ffff_ffff
+}
+
 unsafe extern "C" fn cb_memory_read_8(user_data: *mut c_void, vaddr: u64) -> u8 {
+    let vaddr = data_addr(vaddr);
     let b = unsafe { bridge_mut(user_data) };
     let vm = unsafe { &mut *b.vm };
     let mut buf = [0u8; 1];
@@ -333,6 +361,7 @@ unsafe extern "C" fn cb_memory_read_8(user_data: *mut c_void, vaddr: u64) -> u8 
 }
 
 unsafe extern "C" fn cb_memory_read_16(user_data: *mut c_void, vaddr: u64) -> u16 {
+    let vaddr = data_addr(vaddr);
     let b = unsafe { bridge_mut(user_data) };
     let vm = unsafe { &mut *b.vm };
     let mut buf = [0u8; 2];
@@ -345,6 +374,7 @@ unsafe extern "C" fn cb_memory_read_16(user_data: *mut c_void, vaddr: u64) -> u1
 }
 
 unsafe extern "C" fn cb_memory_read_32(user_data: *mut c_void, vaddr: u64) -> u32 {
+    let vaddr = data_addr(vaddr);
     let b = unsafe { bridge_mut(user_data) };
     let vm = unsafe { &mut *b.vm };
     let mut buf = [0u8; 4];
@@ -357,6 +387,7 @@ unsafe extern "C" fn cb_memory_read_32(user_data: *mut c_void, vaddr: u64) -> u3
 }
 
 unsafe extern "C" fn cb_memory_read_64(user_data: *mut c_void, vaddr: u64) -> u64 {
+    let vaddr = data_addr(vaddr);
     let b = unsafe { bridge_mut(user_data) };
     let vm = unsafe { &mut *b.vm };
     let mut buf = [0u8; 8];
@@ -380,6 +411,7 @@ unsafe extern "C" fn cb_memory_read_128(
     out_lo: *mut u64,
     out_hi: *mut u64,
 ) {
+    let vaddr = data_addr(vaddr);
     let b = unsafe { bridge_mut(user_data) };
     let vm = unsafe { &mut *b.vm };
     let mut buf = [0u8; 16];
@@ -398,6 +430,7 @@ unsafe extern "C" fn cb_memory_read_128(
 }
 
 unsafe extern "C" fn cb_memory_write_8(user_data: *mut c_void, vaddr: u64, value: u8) {
+    let vaddr = data_addr(vaddr);
     let b = unsafe { bridge_mut(user_data) };
     let vm = unsafe { &mut *b.vm };
     if !vm.guest_write_bytes(vaddr, &[value]) {
@@ -406,6 +439,7 @@ unsafe extern "C" fn cb_memory_write_8(user_data: *mut c_void, vaddr: u64, value
 }
 
 unsafe extern "C" fn cb_memory_write_16(user_data: *mut c_void, vaddr: u64, value: u16) {
+    let vaddr = data_addr(vaddr);
     let b = unsafe { bridge_mut(user_data) };
     let vm = unsafe { &mut *b.vm };
     if !vm.guest_write_bytes(vaddr, &value.to_le_bytes()) {
@@ -414,6 +448,7 @@ unsafe extern "C" fn cb_memory_write_16(user_data: *mut c_void, vaddr: u64, valu
 }
 
 unsafe extern "C" fn cb_memory_write_32(user_data: *mut c_void, vaddr: u64, value: u32) {
+    let vaddr = data_addr(vaddr);
     let b = unsafe { bridge_mut(user_data) };
     let vm = unsafe { &mut *b.vm };
     if !vm.guest_write_bytes(vaddr, &value.to_le_bytes()) {
@@ -422,6 +457,7 @@ unsafe extern "C" fn cb_memory_write_32(user_data: *mut c_void, vaddr: u64, valu
 }
 
 unsafe extern "C" fn cb_memory_write_64(user_data: *mut c_void, vaddr: u64, value: u64) {
+    let vaddr = data_addr(vaddr);
     let b = unsafe { bridge_mut(user_data) };
     let vm = unsafe { &mut *b.vm };
     if !vm.guest_write_bytes(vaddr, &value.to_le_bytes()) {
@@ -430,6 +466,7 @@ unsafe extern "C" fn cb_memory_write_64(user_data: *mut c_void, vaddr: u64, valu
 }
 
 unsafe extern "C" fn cb_memory_write_128(user_data: *mut c_void, vaddr: u64, lo: u64, hi: u64) {
+    let vaddr = data_addr(vaddr);
     let b = unsafe { bridge_mut(user_data) };
     let vm = unsafe { &mut *b.vm };
     let mut buf = [0u8; 16];

@@ -31,7 +31,7 @@
 | **Phase 2** | 统一虚拟内存与真实 Mach-O / `dyld` 装载 | 合并取指/数据空间，实现 16 KiB 页与 `commpage`，运行真实 `/usr/lib/dyld` | 静态及动态链接的官方 macOS CLI 工具（如 `/bin/echo`、`/bin/ls`）在 Windows 上退出码为 0 |
 | **Phase 3** | 多进程架构与跨任务 Mach IPC | 拆分 WSM 会话服务与任务工作进程，实现完整 Mach 端口权与跨进程消息 | 双进程 Mach 客户端/服务端通过端口传递消息与共享内存，通过 iDroid 端口集 ABI 测试集 |
 | **Phase 4** | POSIX/BSD 完备化与 `launchd` 系统启动 | 补齐 `kqueue`、pthread 工作队列、`posix_spawn`、文件描述符与 XPC 引导 | 客体 PID 1（真实 `launchd`）启动核心系统服务，完成一次端到端 XPC Bootstrap 查询 |
-| **Phase 5** | 显示输出、HID 输入与 `WindowServer` 首帧 | 实现 `IOMobileFramebuffer` / `IOSurface` 共享帧缓冲与 Windows 窗口呈现 | `WindowServer` 存活并向 Windows 窗口提交首帧画面，键鼠事件可驱动界面响应 |
+| **Phase 5** | 系统服务、显示输出、HID 输入与图形登录 | 验证完整系统服务集、网络配置、目录认证和 `launchctl print`，实现共享帧缓冲与 Windows 窗口呈现 | `WindowServer` 提交首帧，键鼠可操作登录界面，完成图形登录并通过系统服务测试 |
 | **Phase 6** | 完整桌面交互与性能优化 | 跑通 Finder、Dock、Terminal 闭环，引入热点 JIT 优化与可选 GPU 加速后端 | 在 Terminal 写入持久化文件并重启验证；完成与 QEMU TCG 的同负载基准对比 |
 
 ---
@@ -109,11 +109,13 @@
    - 映射 `launchd` 为客体 PID 1，提供特权引导端口（Bootstrap Port）与 `sysctl` 硬件/内核查询表。
 - **Phase 4 验收标准**：
   - 真实 `launchd` 启动并保持存活，成功拉起 `xpcproxy`、`notifyd`、`configd`、`opendirectoryd` 等基础后台服务，完成一次跨进程 XPC 服务查找与消息往返。
+  - **2026-12-18 验证记录**　Windows x64 上使用本地 27.3（26C62，j313ap）固件通过[启动与 XPC 集成测试](../tests/phase4_firmware.rs)。`xpcproxy` 在原 PID 上切换到上述三个服务。独立的 `notifyutil` 查找通知服务、写入并读回状态值 `4198461`，收到一次通知。为控制宿主内存，PID 1 仅加载三个核心作业，`notifyd` 设为加载时启动。范围及复测方法见 [README](../README.md#phase-4-核心服务启动与-xpc-验收)。
 
 ---
 
-### Phase 5：显示输出、HID 输入与 `WindowServer` 首帧
-打通图形显示与人机交互通路，验证 macOS 桌面合成器运行状态：
+### Phase 5：系统服务、显示输出、HID 输入与图形登录
+在 Phase 4 核心服务启动的基础上，验证系统服务、`WindowServer` 首帧和用户登录流程。
+
 1. **IOSurface 与虚拟显示服务（`IOMobileFramebuffer`）**：
    - 在 `wsm-sessiond` 中实现 `IOSurfaceRoot` IOKit 用户客户端，基于 Win32 共享内存分配多平面/单平面像素表面（支持 `BGRA8` 及记录 `b3a8` 等 10 位格式），维护表面 ID（`IOSurfaceID`）的跨进程查找与引用计数。
    - 实现帧缓冲交换（Swap）通知与同步原语，确保呈现端读取完成前生产者不覆盖缓冲区。
@@ -123,8 +125,20 @@
 3. **`WindowServer` 合成验证与图形分支决策**：
    - 启动真实 `WindowServer` 与 `loginwindow`，记录其 IOKit 加速器查询与帧提交日志。
    - **分支策略**：若软件渲染路径可正常输出桌面帧，优先完成桌面功能闭环；若确认 `WindowServer` 强依赖 Metal 加速器才能出帧，则启动独立图形后端开发（实现 WSM IOKit 加速器用户客户端与 D3D12 命令回放）。
-- **Phase 5 验收标准**：
-  - Windows 窗口内稳定显示 macOS 登录界面或基础桌面背景（首帧达标），移动鼠标时客体光标位置实时同步。
+#### Phase 5 集成测试范围
+
+| 测试项 | 通过条件 |
+|---|---|
+| 完整系统服务集 | 使用固件原始作业清单及启动策略，解除 Phase 4 的三个作业限制和 `notifyd` 强制启动设置。逐项核对注册与运行状态，按需服务在触发后能响应，禁用或条件不满足的作业记录原因。 |
+| 网络配置 | 通过 `configd` 和 SystemConfiguration 读取客体接口、地址与 DNS 配置。更改测试配置后，订阅者收到通知，重新查询的值与变更一致。应用联网和 Winsock2 桥接仍在 Phase 6 验证。 |
+| 目录认证 | 通过 `opendirectoryd` 查询本地测试用户及所属组，确认正确密码能通过认证、错误密码被拒绝。 |
+| `launchctl print` | 在同一客体会话内运行 `launchctl print system` 和 `launchctl print system/com.apple.notifyd`，两条命令均正常退出。核对服务标签、运行状态及运行中服务的 PID。 |
+| 图形登录 | 在 Windows 窗口中用键鼠操作真实 `loginwindow`，以测试用户登录，确认进入该用户的图形会话，注销后返回登录界面。 |
+
+**Phase 5 验收标准**
+
+- `WindowServer` 在 Windows 窗口内稳定显示 macOS 登录界面或基础桌面背景，移动鼠标时客体光标位置实时同步。
+- 上述五项集成测试逐项通过并记录结果。首帧显示与图形登录分别验收。
 
 ---
 

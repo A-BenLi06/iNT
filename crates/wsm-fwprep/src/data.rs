@@ -34,6 +34,9 @@ pub fn init_data_volume(data_dir: impl AsRef<Path>, board: &str) -> Result<DataI
     let subdirs = [
         "private/var/db/launchd.db/com.apple.launchd",
         "private/var/run",
+        "private/var/db/timezone",
+        "private/var/db/dslocal/nodes/Default/users",
+        "private/var/db/dslocal/nodes/Default/groups",
         "private/var/tmp",
         "private/var/log",
         "private/var/folders",

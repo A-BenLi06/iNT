@@ -15,15 +15,21 @@ wsm-fwprep = { path = "crates/wsm-fwprep" }
 
 [target.'cfg(all(windows, target_arch = "x86_64"))'.dependencies]
 getrandom = "0.4"
+plist = "1.7"
+tempfile = "3"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 wsm-dynarmic-sys = { path = "crates/wsm-dynarmic-sys" }
 iced-x86 = { version = "1.22", default-features = false, features = ["std", "code_asm"] }
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
+    "Win32_NetworkManagement_IpHelper",
+    "Win32_Storage_FileSystem",
     "Win32_Security",
     "Win32_System_Diagnostics_Debug",
+    "Win32_System_JobObjects",
     "Win32_System_Memory",
     "Win32_System_Performance",
+    "Win32_System_SystemServices",
     "Win32_System_Threading",
 ] }

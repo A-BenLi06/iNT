@@ -82,6 +82,7 @@ fn run_guest_cli(args: &[String]) -> Result<i32, String> {
     let mut runtime_dir: Option<PathBuf> = None;
     let mut cwd = "/".to_string();
     let mut trace_syscalls = false;
+    let mut trace_exec = false;
     let mut i = 0usize;
     while i < args.len() {
         match args[i].as_str() {
@@ -95,6 +96,7 @@ fn run_guest_cli(args: &[String]) -> Result<i32, String> {
                 i += 1;
                 cwd = args.get(i).ok_or("--cwd requires a guest path")?.clone();
             }
+            "--trace-exec" => trace_exec = true,
             "--trace-syscalls" => {
                 trace_syscalls = true;
             }
@@ -136,6 +138,7 @@ fn run_guest_cli(args: &[String]) -> Result<i32, String> {
         false,
         trace_syscalls,
     )?;
+    proc.trace_exec |= trace_exec;
     proc.run()
 }
 
@@ -151,6 +154,16 @@ fn main() -> ExitCode {
         };
     }
 
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    if args[0] == "--spawn-worker" {
+        return match wsm::runtime::run_child() {
+            Ok(code) => ExitCode::from(code as u8),
+            Err(err) => {
+                eprintln!("wsm child error: {err}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     if args[0] == "run" {
         #[cfg(all(windows, target_arch = "x86_64"))]
         {

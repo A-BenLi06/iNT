@@ -1,0 +1,873 @@
+//! One virtual CPU per task. Run queues hold ARM register files, including TLS.
+//! The current register file stays in DarwinProcess::ctx for syscall handlers.
+use super::*;
+use crate::vm::align_up_16k;
+use std::collections::VecDeque;
+use std::time::{Duration, Instant};
+
+const EAGAIN: i32 = 35;
+const ETIMEDOUT: i32 = 60;
+const MAX_THREADS: usize = 128;
+const WORKER_STACK: u64 = 512 * 1024;
+const CUSTOM: u64 = 0x0100_0000;
+const TSD_BASE_SET: u64 = 0x1000_0000;
+const SUSPENDED: u64 = 0x2000_0000;
+const WQ_REUSE: u64 = 0x20000;
+const WQ_NEWSPI: u64 = 0x40000;
+const WQ_TSD_BASE_SET: u64 = 0x200000;
+const WQ_PRIO_QOS: u64 = 0x4000;
+const WQ_OVERCOMMIT: u64 = 0x10000;
+const WQ_COOPERATIVE: u64 = 0x1000000;
+const WQ_KEVENT: u64 = 0x80000;
+const WQ_WORKLOOP: u64 = 0x400000;
+
+#[derive(Clone, Copy)]
+struct Registration {
+    start: u64,
+    workq: u64,
+    size: u64,
+    tsd: u64,
+    port_offset: Option<u64>,
+}
+
+#[derive(Default)]
+struct Thread {
+    // Zero denotes the main thread internally. Guest thread IDs start at one.
+    id: u64,
+    port: u32,
+    worker: Option<Worker>,
+    priority: u32,
+    mach_wait: Option<Instant>,
+    pending_signals: u32,
+    signal_mask: u32,
+    polling: bool,
+    event_queue: Option<u64>,
+    started: bool,
+}
+
+#[derive(Clone, Copy)]
+struct Worker {
+    pthread: u64,
+    stack_low: u64,
+}
+
+struct Waiter {
+    kind: WaitKind,
+    deadline: Option<Instant>,
+    no_errno: bool,
+    thread: Thread,
+    context: ThreadContext,
+}
+
+enum WaitKind {
+    Ulock(u64),
+    Signal(u32),
+    Workloop { id: u64, ident: u64 },
+}
+
+#[derive(Default)]
+pub(super) struct Threads {
+    registration: Option<Registration>,
+    workq_open: bool,
+    last_id: u64,
+    current: Thread,
+    ready: VecDeque<(Thread, ThreadContext)>,
+    parked: Vec<Thread>,
+    waiting: VecDeque<Waiter>,
+    // Park or retire the current context before choosing the next one.
+    discard: bool,
+}
+
+impl DarwinProcess {
+    pub(super) fn thread_id(&self) -> u64 {
+        self.threads.current.id + 1
+    }
+
+    pub(super) fn thread_self_port(&mut self) -> u32 {
+        let id = self.threads.current.id;
+        if id == 0 {
+            self.ipc.self_port(MACH_PORT_THREAD_SELF).unwrap_or(0)
+        } else {
+            self.ipc.thread_port(id).unwrap_or(0)
+        }
+    }
+
+    pub(super) fn reset_threads(&mut self) {
+        let old = std::mem::take(&mut self.threads);
+        for thread in std::iter::once(old.current)
+            .chain(old.ready.into_iter().map(|item| item.0))
+            .chain(old.parked)
+            .chain(old.waiting.into_iter().map(|item| item.thread))
+        {
+            if thread.id != 0 {
+                self.ipc.retire_thread(thread.id);
+            }
+        }
+    }
+
+    pub(super) fn schedule_threads(&mut self, cpu: &mut DynarmicCpu) {
+        self.dispatch_workq_event();
+        while self.threads.discard
+            && self.threads.ready.is_empty()
+            && self
+                .threads
+                .waiting
+                .iter()
+                .all(|w| w.deadline.is_none_or(|d| d > Instant::now()))
+            && self.watch_workq()
+        {
+            std::thread::sleep(Duration::from_millis(2));
+            self.dispatch_workq_event();
+        }
+        let t = &mut self.threads;
+        while !t.waiting.is_empty() {
+            let now = Instant::now();
+            let mut earliest = None;
+            for _ in 0..t.waiting.len() {
+                let mut w = t.waiting.pop_front().unwrap();
+                if let Some(until) = w.deadline {
+                    if until <= now {
+                        if w.no_errno {
+                            w.context.x[0] = -i64::from(ETIMEDOUT) as u64;
+                        } else {
+                            w.context.x[0] = ETIMEDOUT as u64;
+                            w.context.nzcv |= 1 << 29;
+                        }
+                        t.ready.push_back((w.thread, w.context));
+                        continue;
+                    }
+                    earliest = Some(until.min(earliest.unwrap_or(until)));
+                }
+                t.waiting.push_back(w);
+            }
+            if !t.discard || !t.ready.is_empty() {
+                break;
+            }
+            // A process-private ulock with no runnable threads is blocked.
+            // Sleep without burning a host core until its first deadline.
+            std::thread::sleep(earliest.map_or(Duration::from_secs(1), |d| d - now));
+        }
+        if let Some((thread, context)) = t.ready.pop_front() {
+            let old = std::mem::replace(&mut t.current, thread);
+            let regs = std::mem::replace(&mut self.ctx, context);
+            if !t.discard {
+                t.ready.push_back((old, regs));
+            }
+            t.discard = false;
+            cpu.clear_exclusive_state();
+        }
+    }
+
+    pub(super) fn defer_event_wait(&mut self) -> bool {
+        if !self.has_pending_threads() {
+            return false;
+        }
+        self.yield_wait();
+        true
+    }
+
+    pub(super) fn yield_wait(&mut self) {
+        // Multiple waiting threads should not spin a host CPU by repeatedly
+        // yielding to one another. Delay only when all siblings also poll.
+        if self.threads.ready.iter().all(|(t, _)| t.polling) {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        self.threads.current.polling = true;
+        self.ctx.pc -= 4;
+    }
+
+    pub(super) fn begin_syscall(&mut self) {
+        self.threads.current.polling = false;
+    }
+
+    pub(super) fn has_pending_threads(&self) -> bool {
+        !self.threads.ready.is_empty()
+            || self.threads.waiting.iter().any(|w| w.deadline.is_some())
+            || (self.threads.workq_open && self.has_workq_watch())
+    }
+
+    // Preserve a single deadline across syscall retries. A timed wait may
+    // become the only thread still running after the first poll.
+    pub(super) fn poll_mach_wait(&mut self, timeout: Option<Duration>) -> bool {
+        if !self.has_pending_threads() && self.threads.current.mach_wait.is_none() {
+            return false;
+        }
+        let start = self
+            .threads
+            .current
+            .mach_wait
+            .get_or_insert_with(Instant::now);
+        timeout.is_none_or(|d| start.elapsed() < d)
+    }
+
+    pub(super) fn finish_mach_wait(&mut self) {
+        self.threads.current.mach_wait = None;
+    }
+
+    pub(super) fn mach_wait_pending(&self) -> bool {
+        self.threads.current.mach_wait.is_some()
+    }
+
+    pub(super) fn thread_semaphore(&mut self, trap: i32) {
+        let x = self.ctx.x;
+        if trap >= -35 {
+            self.ctx.x[0] = self.ipc.semaphore(trap, &x[..4]) as u64;
+            return;
+        }
+        let signal = matches!(trap, -37 | -39);
+        let offset = if signal { 2 } else { 1 };
+        let timeout =
+            (trap <= -38).then(|| Duration::new(x[offset] as u32 as u64, x[offset + 1] as u32));
+        if timeout.is_some() && x[offset + 1] as u32 >= 1_000_000_000 {
+            self.ctx.x[0] = 18;
+            return;
+        }
+        if !self.has_pending_threads() && self.threads.current.mach_wait.is_none() {
+            self.ctx.x[0] = self.ipc.semaphore(trap, &x[..4]) as u64;
+            return;
+        }
+        let poll = self.poll_mach_wait(timeout);
+        let result = if signal {
+            self.ipc.semaphore(-39, &[x[0], x[1], 0, 0])
+        } else {
+            self.ipc.semaphore(-38, &[x[0], 0, 0])
+        };
+        if result == 49 && poll {
+            // Signal only on the first attempt of wait_signal.
+            if signal {
+                self.ctx.x[16] = if trap == -37 { -36i64 } else { -38i64 } as u64;
+                self.ctx.x[1] = x[2];
+                self.ctx.x[2] = x[3];
+            }
+            self.yield_wait();
+        } else {
+            self.finish_mach_wait();
+            self.ctx.x[0] = result as u64;
+        }
+    }
+
+    pub(super) fn thread_syscall(&mut self, num: u32, args: [u64; 6]) -> Option<i32> {
+        let [a, b, c, d, e, _] = args;
+        let result = match num {
+            111 | 410 => {
+                self.suspend_for_signal(a as u32);
+                return None;
+            }
+            328 => self.pthread_kill(a as u32, b as u32),
+            329 => self.pthread_sigmask(a as u32, b, c),
+            334 | 423 => {
+                self.bsd_semwait(args);
+                return None;
+            }
+            360 => self.create_thread(a, b, c, d, e as u32 as u64),
+            361 => {
+                if a != 0 && b != 0 {
+                    self.vm.unmap(a, b);
+                }
+                if d as u32 != 0 {
+                    self.ipc.semaphore(-33, &[d]);
+                }
+                let id = self.threads.current.id;
+                if id != 0 {
+                    self.ipc.retire_thread(id);
+                }
+                if c as u32 != 0 {
+                    self.ipc.deallocate(c as u32);
+                }
+                self.threads.discard = true;
+                return (self.threads.ready.is_empty() && self.threads.waiting.is_empty())
+                    .then_some(0);
+            }
+            366 => self.register_threads(a, b, c, d, e),
+            367 if self.threads.registration.is_some() => {
+                self.threads.workq_open = true;
+                Ok(0)
+            }
+            368 => self.workq_kernreturn(a as u32, b, c as u32, d as u32),
+            372 => Ok(self.thread_id()),
+            478 => self.bsdthread_ctl(a as u32, b, c, d),
+            515 | 516 | 544 => self.ulock(num, a as u32, b, c, d),
+            _ => Err(EINVAL),
+        };
+        match result {
+            Ok(value) => self.set_bsd_ok(value),
+            Err(errno) if matches!(num, 515 | 516 | 544) && a & 0x0100_0000 != 0 => {
+                self.set_bsd_ok(-i64::from(errno) as u64)
+            }
+            Err(errno) => self.set_bsd_err(errno),
+        }
+        None
+    }
+
+    fn bsd_semwait(&mut self, [wait, signal, timed, relative, secs, nanos]: [u64; 6]) {
+        let timeout = if timed as u32 == 0 {
+            None
+        } else {
+            if secs > i64::MAX as u64 || nanos as u32 >= 1_000_000_000 {
+                self.set_bsd_err(EINVAL);
+                return;
+            }
+            let mut d = Duration::new(secs, nanos as u32);
+            if relative as u32 == 0 {
+                let now = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap_or_default();
+                d = d.saturating_sub(now);
+            }
+            Some(d)
+        };
+        // Signal a companion semaphore only once, even if another thread
+        // gets several quanta before the condition semaphore is available.
+        let first = !self.mach_wait_pending();
+        let result = if first && signal as u32 != 0 {
+            self.ipc.semaphore(-39, &[wait, signal, 0, 0])
+        } else {
+            self.ipc.semaphore(-38, &[wait, 0, 0])
+        };
+        if result == 49 {
+            let start = self
+                .threads
+                .current
+                .mach_wait
+                .get_or_insert_with(Instant::now);
+            let elapsed = if relative as u32 != 0 {
+                start.elapsed()
+            } else {
+                Duration::ZERO
+            };
+            if timeout.is_none_or(|d| elapsed < d) {
+                self.yield_wait();
+                return;
+            }
+        }
+        self.finish_mach_wait();
+        match result {
+            0 => self.set_bsd_ok(0),
+            49 => self.set_bsd_err(ETIMEDOUT),
+            14 | 37 => self.set_bsd_err(4), // EINTR
+            _ => self.set_bsd_err(EINVAL),
+        }
+    }
+
+    fn pthread_sigmask(&mut self, how: u32, set: u64, old: u64) -> Result<u64, i32> {
+        let current = &mut self.threads.current;
+        let mask = if set == 0 {
+            current.signal_mask
+        } else {
+            let bits = self.vm.read_u32(set).ok_or(EFAULT)?;
+            match how {
+                1 => current.signal_mask | bits,
+                2 => current.signal_mask & !bits,
+                3 => bits,
+                _ => return Err(EINVAL),
+            }
+        };
+        if old != 0
+            && !self
+                .vm
+                .guest_write_bytes(old, &current.signal_mask.to_le_bytes())
+        {
+            return Err(EFAULT);
+        }
+        current.signal_mask = mask & !((1 << 8) | (1 << 16)); // SIGKILL, SIGSTOP
+        Ok(0)
+    }
+
+    fn suspend_for_signal(&mut self, mask: u32) {
+        self.set_bsd_err(4); // sigsuspend always resumes with EINTR
+        let t = &mut self.threads;
+        let mask = mask & !((1 << 8) | (1 << 16));
+        let pending = t.current.pending_signals & !mask;
+        if pending != 0 {
+            t.current.pending_signals &= !(1 << pending.trailing_zeros());
+            return;
+        }
+        t.waiting.push_back(Waiter {
+            kind: WaitKind::Signal(mask),
+            deadline: None,
+            no_errno: false,
+            thread: std::mem::take(&mut t.current),
+            context: std::mem::take(&mut self.ctx),
+        });
+        t.discard = true;
+    }
+
+    fn pthread_kill(&mut self, port: u32, signal: u32) -> Result<u64, i32> {
+        if signal > 31 {
+            return Err(EINVAL);
+        }
+        let bit = if signal == 0 { 0 } else { 1 << (signal - 1) };
+        let t = &mut self.threads;
+        let matches = |thread: &Thread| {
+            port == if thread.id == 0 {
+                MACH_PORT_THREAD_SELF
+            } else {
+                thread.port
+            }
+        };
+        if let Some(index) = t.waiting.iter().position(|w| matches(&w.thread)) {
+            if matches!(t.waiting[index].kind, WaitKind::Signal(mask) if bit & !mask != 0) {
+                let w = t.waiting.remove(index).unwrap();
+                t.ready.push_back((w.thread, w.context));
+            } else {
+                t.waiting[index].thread.pending_signals |= bit;
+            }
+            return Ok(0);
+        }
+        let thread = std::iter::once(&mut t.current)
+            .chain(t.ready.iter_mut().map(|(thread, _)| thread))
+            .chain(t.parked.iter_mut())
+            .find(|thread| matches(thread))
+            .ok_or(3)?; // ESRCH
+        thread.pending_signals |= bit;
+        Ok(0)
+    }
+
+    fn register_threads(
+        &mut self,
+        start: u64,
+        workq: u64,
+        size: u64,
+        data: u64,
+        len: u64,
+    ) -> Result<u64, i32> {
+        if self.threads.registration.is_some() || start == 0 || !(8..=65536).contains(&size) {
+            return Err(EINVAL);
+        }
+        let mut reg = Registration {
+            start,
+            workq,
+            size,
+            tsd: 0,
+            port_offset: None,
+        };
+        if len != 0 {
+            // _pthread_registration_data is packed. Its leading u64 is the
+            // byte count, allowing future clients to append fields.
+            if len < 8 || data.checked_add(len).is_none() {
+                return Err(EINVAL);
+            }
+            let mut bytes = [0u8; 56];
+            let n = len.min(56) as usize;
+            if !self.vm.guest_read_bytes(data, &mut bytes[..n]) {
+                return Err(EFAULT);
+            }
+            if u64::from_le_bytes(bytes[..8].try_into().unwrap()) != len {
+                return Err(EINVAL);
+            }
+            if n >= 28 {
+                reg.tsd = u32::from_le_bytes(bytes[24..28].try_into().unwrap()) as u64;
+                if reg.tsd + 8 > size || reg.tsd & 7 != 0 {
+                    return Err(EINVAL);
+                }
+            }
+            if n >= 36 {
+                let off = u32::from_le_bytes(bytes[32..36].try_into().unwrap()) as u64;
+                if reg.tsd + off + 8 > size {
+                    return Err(EINVAL);
+                }
+                reg.port_offset = (off != 0).then_some(off);
+            }
+            bytes[..8].copy_from_slice(&(n as u64).to_le_bytes());
+            if n >= 24 {
+                bytes[16..24].copy_from_slice(&0x800u64.to_le_bytes());
+            }
+            if !self.vm.guest_write_bytes(data, &bytes[..n]) {
+                return Err(EFAULT);
+            }
+        }
+        self.threads.registration = Some(reg);
+        // Dispatch, fine priority, ctl/set-self, maintenance/default QoS,
+        // cooperative pool, direct kevent and workloop delivery.
+        Ok(0x4000_01df)
+    }
+
+    fn allocate_stack(&mut self, size: u64, pthread_size: u64) -> Result<Worker, i32> {
+        if !(1..=64 * 1024 * 1024).contains(&size) {
+            return Err(EINVAL);
+        }
+        let size = align_up_16k(size);
+        let span = GUEST_PAGE_SIZE + size + align_up_16k(pthread_size);
+        let base = self
+            .vm
+            .map_anon(0, span, PROT_READ | PROT_WRITE, false)
+            .map_err(|_| ENOMEM)?;
+        if self.vm.protect(base, GUEST_PAGE_SIZE, 0).is_err() {
+            self.vm.unmap(base, span);
+            return Err(ENOMEM);
+        }
+        let stack_low = base + GUEST_PAGE_SIZE;
+        Ok(Worker {
+            pthread: stack_low + size,
+            stack_low,
+        })
+    }
+
+    fn new_thread(&mut self) -> Result<Thread, i32> {
+        let t = &mut self.threads;
+        if t.ready.len() + t.waiting.len() + t.parked.len() + 1 >= MAX_THREADS {
+            return Err(EAGAIN);
+        }
+        t.last_id += 1;
+        let port = self.ipc.thread_port(t.last_id).map_err(|_| EAGAIN)?;
+        Ok(Thread {
+            id: t.last_id,
+            port,
+            signal_mask: t.current.signal_mask,
+            ..Thread::default()
+        })
+    }
+
+    fn create_thread(
+        &mut self,
+        func: u64,
+        arg: u64,
+        stack: u64,
+        pthread: u64,
+        flags: u64,
+    ) -> Result<u64, i32> {
+        let reg = self.threads.registration.ok_or(EINVAL)?;
+        if flags & SUSPENDED != 0 {
+            return Err(ENOTSUP);
+        }
+        let mut thread = self.new_thread()?;
+        let result = (|| {
+            let (pthread, sp) = if flags & CUSTOM != 0 {
+                if pthread == 0 || pthread.checked_add(reg.size).is_none() || stack == 0 {
+                    return Err(EINVAL);
+                }
+                (pthread, stack)
+            } else {
+                let mem = self.allocate_stack(stack, reg.size)?;
+                (mem.pthread, mem.pthread)
+            };
+            let mut context = ThreadContext {
+                pc: reg.start,
+                sp: sp & !15,
+                tpidrro_el0: pthread + reg.tsd,
+                ..ThreadContext::default()
+            };
+            if let Some(offset) = reg.port_offset
+                && !self.vm.guest_write_bytes(
+                    context.tpidrro_el0 + offset,
+                    &(thread.port as u64).to_le_bytes(),
+                )
+            {
+                return Err(EFAULT);
+            }
+            context.x[..6].copy_from_slice(&[
+                pthread,
+                thread.port as u64,
+                func,
+                arg,
+                stack,
+                flags | TSD_BASE_SET,
+            ]);
+            Ok(context)
+        })();
+        match result {
+            Ok(context) => {
+                thread.priority = flags as u32 & 0x00ff_ffff;
+                let pthread = context.x[0];
+                self.threads.ready.push_back((thread, context));
+                Ok(pthread)
+            }
+            Err(e) => {
+                self.ipc.retire_thread(thread.id);
+                self.ipc.deallocate(thread.port);
+                Err(e)
+            }
+        }
+    }
+
+    pub(super) fn park_workloop(&mut self, id: u64, ident: u64, result: u64) {
+        self.set_bsd_ok(result);
+        let t = &mut self.threads;
+        t.waiting.push_back(Waiter {
+            kind: WaitKind::Workloop { id, ident },
+            deadline: None,
+            no_errno: false,
+            thread: std::mem::take(&mut t.current),
+            context: std::mem::take(&mut self.ctx),
+        });
+        t.discard = true;
+    }
+
+    pub(super) fn wake_workloop(&mut self, queue: u64, target: Option<u64>) {
+        let t = &mut self.threads;
+        for _ in 0..t.waiting.len() {
+            let mut w = t.waiting.pop_front().unwrap();
+            if matches!(w.kind, WaitKind::Workloop { id, ident } if id == queue && target.is_none_or(|v| v == ident))
+            {
+                if target.is_none() {
+                    w.context.x[0] = ENOENT as u64;
+                    w.context.nzcv |= 1 << 29;
+                }
+                t.ready.push_back((w.thread, w.context));
+            } else {
+                t.waiting.push_back(w);
+            }
+        }
+    }
+
+    fn watch_workq(&self) -> bool {
+        self.threads.workq_open
+            && self.threads.registration.is_some_and(|r| r.workq != 0)
+            && (self.threads.current.event_queue.is_none() || self.threads.current.polling)
+            && !self
+                .threads
+                .ready
+                .iter()
+                .any(|(t, _)| t.event_queue.is_some() && !t.polling)
+            && self.has_workq_watch()
+    }
+
+    pub(super) fn workq_busy(&self, id: u64) -> bool {
+        std::iter::once(&self.threads.current)
+            .chain(self.threads.ready.iter().map(|(t, _)| t))
+            .chain(self.threads.waiting.iter().map(|w| &w.thread))
+            .any(|t| t.event_queue == Some(id))
+    }
+
+    fn dispatch_workq_event(&mut self) {
+        if !self.watch_workq() {
+            return;
+        }
+        let reg = self.threads.registration.unwrap();
+        let Ok(mut t) = self.worker_thread(reg) else {
+            return;
+        };
+        let worker = t.worker.unwrap();
+        // libdispatch writes multiple changes into the same event list on
+        // WQOPS_THREAD_WORKLOOP_RETURN. Leave room for the whole array
+        // (including the workloop id below it), not only the initial event.
+        let event = worker.pthread - 32 * 72;
+        let sp = event - 16 - 32768;
+        let Some(id) = self.take_workq_event(event, sp, 32768) else {
+            self.threads.parked.push(t);
+            return;
+        };
+        let mut flags = WQ_NEWSPI | WQ_TSD_BASE_SET | WQ_PRIO_QOS | WQ_KEVENT | 4;
+        if id != 0 {
+            self.vm.write_u64(event - 8, id);
+            flags |= WQ_WORKLOOP;
+        }
+        let mut context = Self::worker_context(reg, &mut t, flags);
+        context.x[3] = event;
+        context.x[5] = 1;
+        context.sp = sp;
+        t.event_queue = Some(id);
+        self.threads.ready.push_back((t, context));
+    }
+
+    fn worker_thread(&mut self, reg: Registration) -> Result<Thread, i32> {
+        if let Some(t) = self.threads.parked.pop() {
+            return Ok(t);
+        }
+        let mut t = self.new_thread()?;
+        match self.allocate_stack(WORKER_STACK, reg.size) {
+            Ok(worker) => t.worker = Some(worker),
+            Err(e) => {
+                self.ipc.retire_thread(t.id);
+                self.ipc.deallocate(t.port);
+                return Err(e);
+            }
+        }
+        Ok(t)
+    }
+
+    fn worker_context(reg: Registration, t: &mut Thread, flags: u64) -> ThreadContext {
+        let worker = t.worker.unwrap();
+        let mut context = ThreadContext {
+            pc: reg.workq,
+            sp: worker.pthread,
+            tpidrro_el0: worker.pthread + reg.tsd,
+            ..ThreadContext::default()
+        };
+        let reuse = if t.started { WQ_REUSE } else { 0 };
+        context.x[..6].copy_from_slice(&[
+            worker.pthread,
+            t.port as u64,
+            worker.stack_low,
+            0,
+            flags | reuse,
+            0,
+        ]);
+        t.started = true;
+        t.event_queue = None;
+        context
+    }
+
+    fn workq_kernreturn(
+        &mut self,
+        op: u32,
+        item: u64,
+        count: u32,
+        priority: u32,
+    ) -> Result<u64, i32> {
+        let reg = self.threads.registration.ok_or(EINVAL)?;
+        match op {
+            0x10 => Ok(0),
+            0x400 => {
+                if count < 8 || item.checked_add(8).is_none() {
+                    return Err(EINVAL);
+                }
+                let version = self.vm.read_u32(item).ok_or(EFAULT)?;
+                let flags = self.vm.read_u32(item + 4).ok_or(EFAULT)?;
+                if version == 0 || flags != 0 {
+                    return Err(ENOTSUP);
+                }
+                Ok(0)
+            }
+            _ if !self.threads.workq_open => Err(EINVAL),
+            0x20 | 0x30 => {
+                if reg.workq == 0 || count == 0 {
+                    return Err(EINVAL);
+                }
+                if count as usize
+                    >= MAX_THREADS - self.threads.ready.len() - self.threads.waiting.len()
+                {
+                    return Err(EAGAIN);
+                }
+                let qos = (priority >> 8) & 63;
+                let mut flags = WQ_NEWSPI
+                    | WQ_TSD_BASE_SET
+                    | WQ_PRIO_QOS
+                    | u64::from(qos.checked_ilog2().map_or(4, |bit| bit + 1));
+                if priority & 0x8000_0000 != 0 {
+                    flags |= WQ_OVERCOMMIT;
+                }
+                if op == 0x30 {
+                    flags |= WQ_COOPERATIVE;
+                }
+                for _ in 0..count {
+                    let mut thread = self.worker_thread(reg)?;
+                    thread.priority = priority;
+                    let context = Self::worker_context(reg, &mut thread, flags);
+                    self.threads.ready.push_back((thread, context));
+                }
+                Ok(0)
+            }
+            4 | 0x40 | 0x100 if self.threads.current.worker.is_some() => {
+                if self.threads.ready.is_empty() && self.threads.waiting.is_empty() {
+                    return Err(EINVAL);
+                }
+                if op != 4 {
+                    let id = self.threads.current.event_queue.ok_or(EINVAL)?;
+                    if (id == 0) != (op == 0x40) {
+                        return Err(EINVAL);
+                    }
+                    self.return_workq_events(id, item, count)?;
+                }
+                self.threads
+                    .parked
+                    .push(std::mem::take(&mut self.threads.current));
+                self.threads.discard = true;
+                Ok(0)
+            }
+            0x80 => Ok(0),
+            0x200 if self.threads.current.worker.is_some() => {
+                Ok(u64::from(!self.threads.ready.is_empty()))
+            }
+            _ => Err(EINVAL),
+        }
+    }
+
+    fn bsdthread_ctl(
+        &mut self,
+        cmd: u32,
+        priority: u64,
+        _voucher: u64,
+        flags: u64,
+    ) -> Result<u64, i32> {
+        match cmd {
+            0x20 if priority as u32 == self.threads.current.port
+                || (self.threads.current.id == 0 && priority as u32 == MACH_PORT_THREAD_SELF) =>
+            {
+                Ok(self.threads.current.priority as u64)
+            }
+            0x100 => {
+                if flags & 1 != 0 {
+                    self.threads.current.priority = priority as u32;
+                }
+                Ok(0)
+            }
+            0x800 => Ok(1), // one virtual CPU per task
+            _ => Err(ENOTSUP),
+        }
+    }
+
+    fn ulock(
+        &mut self,
+        num: u32,
+        op: u32,
+        addr: u64,
+        value: u64,
+        timeout: u64,
+    ) -> Result<u64, i32> {
+        let width = match op & 0xff {
+            1..=3 => 4,
+            4..=6 => 8,
+            _ => return Err(EINVAL),
+        };
+        if addr == 0 || addr % width != 0 {
+            return Err(EINVAL);
+        }
+        if num == 516 {
+            let mut woke = false;
+            let t = &mut self.threads;
+            for _ in 0..t.waiting.len() {
+                let w = t.waiting.pop_front().unwrap();
+                if matches!(w.kind, WaitKind::Ulock(address) if address == addr)
+                    && (!woke || op & 0x100 != 0)
+                    && (op & 0x200 == 0 || w.thread.port == value as u32)
+                {
+                    t.ready.push_back((w.thread, w.context));
+                    woke = true;
+                } else {
+                    t.waiting.push_back(w);
+                }
+            }
+            return if woke { Ok(0) } else { Err(ENOENT) };
+        }
+        let mut bytes = [0; 8];
+        if !self.vm.guest_read_bytes(addr, &mut bytes[..width as usize]) {
+            return Err(EFAULT);
+        }
+        if u64::from_le_bytes(bytes)
+            != (if width == 4 {
+                value as u32 as u64
+            } else {
+                value
+            })
+        {
+            return Ok(0);
+        }
+        let deadline = if timeout == 0 {
+            None
+        } else {
+            let duration = if num == 515 {
+                Duration::from_micros(timeout as u32 as u64)
+            } else if op & 0x0200_0000 != 0 {
+                let ticks = timeout.saturating_sub(self.clock.now_ticks_24mhz());
+                let nanos = u128::from(ticks) * u128::from(MACH_TIMEBASE_NUMER)
+                    / u128::from(MACH_TIMEBASE_DENOM);
+                Duration::from_nanos(nanos.min(u64::MAX as u128) as u64)
+            } else {
+                Duration::from_nanos(timeout)
+            };
+            Instant::now().checked_add(duration)
+        };
+        self.set_bsd_ok(0);
+        let t = &mut self.threads;
+        t.waiting.push_back(Waiter {
+            kind: WaitKind::Ulock(addr),
+            deadline,
+            no_errno: op & 0x0100_0000 != 0,
+            thread: std::mem::take(&mut t.current),
+            context: std::mem::take(&mut self.ctx),
+        });
+        t.discard = true;
+        Ok(0)
+    }
+}

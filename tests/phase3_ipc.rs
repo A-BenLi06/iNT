@@ -206,8 +206,69 @@ fn cross_process_ool_and_forced_exit() {
 }
 
 #[test]
+fn voucher_send_dispositions_commit_only_on_successful_send() {
+    let fixture = Fixture::new();
+    let mut p = fixture.spawn("/").unwrap();
+    p.vm.map_anon_fixed(BUF, GUEST_PAGE_SIZE, 3, 3).unwrap();
+    let inbox = p.ipc.allocate(1).unwrap();
+    assert_eq!(trap(&mut p, -70, &[0x303, 0, 0, BUF]), 0);
+    let voucher = p.vm.read_u32(BUF).unwrap();
+    assert_eq!(p.ipc.refs(voucher, 0), Ok(1));
+
+    // A bad reply right fails after staging the voucher move.
+    header(&mut p.vm, 0x11_1314, inbox, inbox, 90);
+    assert!(p.vm.write_u32(BUF + 16, voucher));
+    assert_eq!(guest_send(&mut p, 24), 0x1000_0009);
+    assert_eq!(p.ipc.refs(voucher, 0), Ok(1));
+
+    for (disposition, refs) in [(19, 1), (17, 0)] {
+        header(&mut p.vm, disposition << 16 | 20, inbox, 0, 91);
+        assert!(p.vm.write_u32(BUF + 16, voucher));
+        assert_eq!(guest_send(&mut p, 24), 0);
+        assert_eq!(p.ipc.refs(voucher, 0), Ok(refs));
+        assert_eq!(guest_receive(&mut p, inbox), 91);
+        // Without MACH_RCV_VOUCHER the sender's name must not leak.
+        assert_eq!(p.vm.read_u32(BUF), Some(17 << 8));
+        assert_eq!(p.vm.read_u32(BUF + 16), Some(0));
+    }
+    header(&mut p.vm, 19 << 16 | 20, inbox, 0, 92);
+    assert!(p.vm.write_u32(BUF + 16, voucher));
+    assert_eq!(guest_send(&mut p, 24), 0x1000_0005);
+}
+
+#[test]
+fn direct_workers_use_inits_registered_server_when_bootstrap_is_cleared() {
+    let session = Session::start(env!("CARGO_BIN_EXE_wsm-sessiond")).unwrap();
+    let connect = || Client::connect(session.connect().unwrap()).unwrap();
+    let mut init = connect();
+    init.claim_init().unwrap();
+    let server = init.allocate(1).unwrap();
+    let explicit = init.allocate(1).unwrap();
+    assert_eq!(init.insert(server, server, 20), 0);
+    assert_eq!(init.insert(explicit, explicit, 20), 0);
+    assert_eq!(init.register_ports([server, 0, 0]), 0);
+    init.set_bootstrap(explicit).unwrap();
+    let first = connect();
+    init.set_bootstrap(0).unwrap();
+    assert_eq!(init.bootstrap(), Ok(0));
+    let second = connect();
+
+    // Confirm the destination in init's namespace, since port names are local.
+    let mut m = vm();
+    for (mut worker, expected) in [(first, explicit), (second, server)] {
+        assert_eq!(worker.registered_port(0), Ok(0));
+        let dest = worker.bootstrap().unwrap();
+        assert_eq!(worker.port_type(dest), Ok(1 << 16));
+        header(&mut m, 19, dest, 0, 93);
+        assert_eq!(send(&mut worker, &mut m, 24), 0);
+        assert_eq!(recv(&mut init, &mut m, expected), 93);
+    }
+}
+
+#[test]
 fn rights_rollback_receive_transfer_and_queue_limits() {
     let mut c = Client::default();
+    let baseline = c.stats().unwrap();
     let mut m = vm();
     let dest = c.allocate(1).unwrap();
     let p = c.allocate(1).unwrap();
@@ -236,7 +297,7 @@ fn rights_rollback_receive_transfer_and_queue_limits() {
     assert_eq!(c.port_type(n), Ok(3 << 16));
     assert_eq!(c.destroy(n), 0);
     assert_eq!(c.destroy(dest), 0);
-    assert_eq!(c.stats().unwrap().ports, 5);
+    assert_eq!(c.stats().unwrap(), baseline);
 }
 #[test]
 fn copyout_fault_drops_in_flight_receivers_and_releases_rights() {
