@@ -38,6 +38,7 @@ struct Native {
             auto result = self->process.syscall(int32_t(ctx.X16), args);
             if (!self->process.exited) {
                 ctx.X0 = result.value;
+                if (result.second) ctx.X1 = *result.second;
                 constexpr DWORD carry = 1u << 29;
                 ctx.Cpsr = (ctx.Cpsr & ~carry) | (result.error ? carry : 0);
                 ctx.Pc += 4;

@@ -107,6 +107,7 @@ class Engine final : public Memory {
 
     void setResult(Result result) {
         set(UC_ARM64_REG_X0, result.value);
+        if (result.second) set(UC_ARM64_REG_X1, *result.second);
         set(UC_ARM64_REG_NZCV, (reg(UC_ARM64_REG_NZCV) & ~carry) | (result.error ? carry : 0));
     }
 

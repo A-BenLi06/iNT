@@ -141,11 +141,13 @@
       "runtime": "iOS 27.3 24C69",
       "host": "Windows 10 x64",
       "cpu": "Unicorn",
-      "graphics": "Qt UIKit initialization before first frame",
+      "graphics": "UIKit bridge receives frames, but the Qt Metal-backed window is black",
       "services": [
         "Qt 6.9.3",
         "UIKit",
-        "UTF-8 locale"
+        "UTF-8 locale",
+        "Darwin anonymous pipes",
+        "Metal / IOSurface"
       ],
       "permissions": [
         "network off",
@@ -154,17 +156,22 @@
       "verified": [
         "official ARM64 release and digest",
         "original SystemVersion.plist recognized",
-          "original UTF-8 LC_CTYPE read and locale warning cleared",
-          "hw.machine identification succeeds and startup passes the previous libunwind trap"
+        "original UTF-8 LC_CTYPE read and locale warning cleared",
+        "hw.machine identification succeeds and startup passes the previous libunwind trap",
+        "Qt thread event dispatchers initialize after both pipe calls succeed",
+        "frame capture through eight further updates and clean foreground shutdown"
       ],
       "known_issues": [
-          "Darwin pipe syscall returns ENOSYS, causing Qt's thread dispatcher to abort before first frame",
+        "first and later captures are all black; Metal IOMainPort and IOSurface event registration fail",
         "document editing and persistence unverified"
       ],
       "evidence": [
-        "6eaa2f9",
-          ".cache/roadmap-app004/base-next.log",
-          ".cache/roadmap-app004/machine-next.log"
+        "6f91554",
+        "6293bc1",
+        ".cache/roadmap-app004/base-next.log",
+        ".cache/roadmap-app004/machine-next.log",
+        ".cache/roadmap-app004/pipe-wait.log",
+        ".cache/roadmap-app004/pipe-wait.bmp"
       ]
     }
   }

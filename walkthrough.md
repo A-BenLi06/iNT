@@ -1766,3 +1766,11 @@ Windows 10 x64 的执行边界、可执行重映射和异常测试通过。原�
 对照完整用户态分支 87d310d。其进程内路径读取 spawn 属性的 flags、信号缺省值和屏蔽值，未应用后续启动及崩溃策略。主线从原版 iPhone14,7 24C69 已验证的父签名槽解析 LWCR v1。该约束类别为 0，仅要求 is-kernel-proc=true。宿主启动初始系统进程时核对该约束、签名页及本地静态信任条目，再记录内核父身份。拒绝缺失信任条目、无效签名、损坏或超出已实现范围的显式约束。子进程的隐式类别和其他约束继续使用拒绝路径。启动类型诊断区分已核验的 init 与普通客体 PID 1，暂不放行 launch-type=1。[XNU 启动类型](https://github.com/apple-oss-distributions/xnu/blob/ac9718fb/osfmk/kern/cs_blobs.h) · [XNU 启动约束入口](https://github.com/apple-oss-distributions/xnu/blob/ac9718fb/security/mac_process.c#L867)
 
 Windows x64 通过 13 项 SystemRoot 和现有签名校验。无信任缓存、损坏父约束和损坏签名这三种离线副本在客体执行前分别被拒绝。原版 launchd 在维护程序缺席的只读实验根内打印 system-init=verified kernel-parent，三次签名状态为 0x24000003，并进入系统域。首个请求仍为 launch-type=1、psa_apptype=0x400 交互式守护进程、crash=3，返回 ENOTSUP，未创建 Windows 子进程。本轮未执行 fsck 或 mount。Windows ARM64 真机及目标约束类别、进程调度和崩溃动作仍待验证。[XNU 进程类型](https://github.com/apple-oss-distributions/xnu/blob/ac9718fb/bsd/sys/spawn_internal.h#L322)
+
+## 2026-12-19 00:33:23 +08:00 · SpeedyNote 的 Darwin 匿名管道
+
+按 iDroid a64df1c 的 kernel/bsd_fs.cpp 和 XNU sys_pipe.c 实现 pipe 与 pipe2 的双寄存器返回。复用原有客体流队列和描述符等待，在现有 FD 表中保留单向读写端点、独立访问模式、关闭时的 EOF/EPIPE、非阻塞状态、select/poll 和 512 字节原子写入语义。匿名管道可用于禁网进程，未打开宿主套接字，也未增加跨进程共享。XNU 参考：https://github.com/apple-oss-distributions/xnu/blob/main/bsd/kern/sys_pipe.c
+
+Windows x64 构建通过。定向验证覆盖禁网管道、双 FD 回传、读写权限、select/poll、复制关闭、EOF/EPIPE、短空间原子写入和描述符耗尽回滚，已有 AF_UNIX socketpair 回归通过。Windows ARM64 实验性原生宿主交叉编译通过，未在 ARM64 实机运行。管道跨进程继承、kqueue 和 SIGPIPE 投递尚未覆盖。
+
+官方 SpeedyNote 1.6.3 IPA、iOS 27.3 24C69、Windows x64 Unicorn 与临时应用库。两次 pipe 调用成功后 Qt 进入帧提交和退出流程，单帧与等待八次额外更新后均以 0 退出。两次 1024×768 捕获均为全黑，未验证可见界面、编辑或持久化。日志见主工作区 .cache/roadmap-app004/pipe-next.log 和 pipe-wait.log，后者请求八次额外更新并记录 Metal IOMainPort 和 IOSurface 事件注册失败。Qt 6.9.3 的 iOS 插件使用 QRhiBackingStore，启用 Metal 时将 RasterSurface 提升为 MetalSurface。源码参考：https://github.com/qt/qtbase/blob/v6.9.3/src/plugins/platforms/ios/qioswindow.mm

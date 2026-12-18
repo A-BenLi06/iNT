@@ -977,7 +977,7 @@ class Process {
                     const uint64_t* offset = nullptr, const uint64_t* guard = nullptr) {
         using namespace idroid::darwin;
         if (!files.allowed(fd, writing)) return {EBADF_, true};
-        if (files.socket(fd)) {
+        if (files.stream(fd)) {
             if (offset) return {ESPIPE_, true};
             return network.transfer(*this, fd, {{addr, length}}, writing, 0, 0, guard);
         }
@@ -1020,7 +1020,7 @@ class Process {
         if (count <= 0 || count > 1024) return {EINVAL_, true}; // UIO_MAXIOV
         std::vector<IoVec> vectors(count);
         if (!copyIn(address, vectors.data(), vectors.size() * sizeof(IoVec))) return {EFAULT_, true};
-        if (files.socket(fd)) return network.transfer(*this, fd, std::move(vectors), writing);
+        if (files.stream(fd)) return network.transfer(*this, fd, std::move(vectors), writing);
         uint64_t total = 0;
         for (auto& v : vectors) {
             if (v.length > INT64_MAX - total) return {EINVAL_, true};
@@ -1433,7 +1433,7 @@ class Process {
         if ((fixed && (a[0] % kPage || !range_in_guest(a[0], a[1]))) ||
             (file ? a[5] % kPage : a[5])) return {EINVAL_, true};
         if (file && !files.allowed(a[4], false)) return {EBADF_, true};
-        if (file && (files.device(a[4]) || files.socket(a[4]))) return {ENXIO_, true};
+        if (file && (files.device(a[4]) || files.stream(a[4]))) return {ENXIO_, true};
         // XNU kern_mman.c accepts VM tags and allocation flags in the
         // 32-bit fd for MAP_ANON. ImageIO requests tagged purgeable pages.
         uint32_t vmFlags = file || uint32_t(a[4]) == UINT32_MAX ? 0 : uint32_t(a[4]);
@@ -1961,7 +1961,7 @@ public:
             exited = true;
             status = int(a[0] & 255);
             return {0};
-        case B_kqueue: case B_kevent: case B_kevent64:
+        case B_pipe: case B_pipe2: case B_kqueue: case B_kevent: case B_kevent64:
         case B_necp_open: case B_necp_client_action:
         case B_socket: case B_connect: case B_connect_nocancel: case B_connectx:
         case B_socketpair: case B_select: case B_select_nocancel: case B_ioctl:
