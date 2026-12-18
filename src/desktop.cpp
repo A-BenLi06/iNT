@@ -576,6 +576,7 @@ struct Desktop {
     int run(Mounts paths, std::function<int(const Mounts&)> guest) {
         paths.present = [this](Frame frame) { submit(std::move(frame)); };
         paths.pollPointer = [this] { return pointers.poll(); };
+        paths.inputWaiting = [this] { return !pointers.empty(); };
         paths.pollInput = [this] {
             auto input = pointers.pollInput();
             if (input && input->key == IUWP_KEY_WHEEL) ++polledWheels;

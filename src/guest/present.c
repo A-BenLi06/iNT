@@ -156,6 +156,12 @@ int iuwp_poll_input(IuwpInput *event) {
     return 1;
 }
 
+int iuwp_input_waiting(void) {
+    Message message;
+    if (exchange(&message, IUWP_INPUT_WAITING, sizeof(Header), sizeof(WordReply))) return -1;
+    return message.word.value <= 1 ? (int)message.word.value : -1;
+}
+
 int iuwp_poll_background(void) {
     Message message;
     if (exchange(&message, IUWP_POLL_BACKGROUND, sizeof(Header), sizeof(WordReply))) return -1;

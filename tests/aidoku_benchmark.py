@@ -116,7 +116,15 @@ class Benchmark(InstalledAidoku):
                         preview = app.client_image().resize(image.size)
                         self.assertFalse(reached(b"submitted", 2), "reverse frame already submitted")
                         shift = wheel_shift(current, preview)
-                        print(f"{host.name} reverse shift across preceding refresh={shift}", flush=True)
+                        pickup = next(t for p, t in events if p == b"input")
+                        # Compare the same interval with hosts that always paint
+                        # edges. Include the queue check and the next timer turn.
+                        painted = max((t for p, t in events if p == b"painted" and t <= pickup), default=None)
+                        self.assertIsNotNone(painted, "reverse input arrived after visible layers finished")
+                        edge = next((p.decode() for p, t in events if painted <= t <= pickup
+                                     and p in (b"edges", b"skip-edges")), "no-edges")
+                        print(f"{host.name} reverse shift across preceding refresh={shift} "
+                              f"refresh={edge} painted-to-pickup={(pickup-painted)/1e6:.3f}s", flush=True)
                         self.assertGreater(shift, 0, "preceding refresh erased reverse wheel preview")
                     elif args.wheel_preview:
                         # Bound the observation window and verify that no

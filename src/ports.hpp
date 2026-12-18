@@ -1436,7 +1436,7 @@ public:
     }
     void setDisplay(Display display, std::string_view bundle = {}, Present present = {},
                     PollPointer poll = {}, PollInput input = {}, PickDocument pick = {},
-                    SceneVisibility* visibility = nullptr) {
+                    SceneVisibility* visibility = nullptr, std::function<bool()> waiting = {}) {
         kernel.display = display;
         if (display.available()) {
             kernel.displayPort = newName();
@@ -1445,6 +1445,7 @@ public:
                 kernel.present = std::move(present);
                 kernel.pollPointer = std::move(poll);
                 kernel.pollInput = std::move(input);
+                kernel.inputWaiting = std::move(waiting);
                 kernel.pickDocument = std::move(pick);
                 kernel.visibility = visibility;
                 kernel.presentPort = newName();

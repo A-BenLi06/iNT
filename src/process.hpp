@@ -1438,7 +1438,7 @@ public:
             ports.enableTrust(paths.systemTrust, paths.trustServer);
         }
         ports.setDisplay(paths.display, paths.bundleIdentifier, paths.present, paths.pollPointer, paths.pollInput,
-                         paths.pickDocument, paths.visibility);
+                         paths.pickDocument, paths.visibility, paths.inputWaiting);
         for (auto address : {kCommpage, kCommpageRo}) {
             if (cache && cache->overlaps(address, kPage))
                 throw std::runtime_error("shared cache overlaps commpage");

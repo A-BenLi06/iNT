@@ -59,11 +59,16 @@ int main() {
                 field<int32_t>(&result[36 + offsetof(IuwpInput, key)]) : -1;
         if (id == IUWP_PASTE_TEXT)
             return result.size() == 40 && field<uint32_t>(&result[36]) == destination.size() ? 0 : -1;
-        if (id == IUWP_POLL_BACKGROUND)
+        if (id == IUWP_POLL_BACKGROUND || id == IUWP_INPUT_WAITING)
             return result.size() == 40 ? field<int32_t>(&result[36]) : -1;
         return 0;
     };
     auto poll = [&] { return submit(IUWP_POLL_INPUT, 0, 0, 24); };
+    auto waiting = [&] { return submit(IUWP_INPUT_WAITING, 0, 0, 24); };
+    CHECK(waiting() == 0 && submit(IUWP_INPUT_WAITING) == -304);
+    kernel.inputWaiting = [&] { return !queue.empty(); };
+    CHECK(waiting() == 0 && queue.wheel({.5f, .5f}, .25f));
+    CHECK(waiting() == 1 && waiting() == 1 && poll() == IUWP_KEY_WHEEL && waiting() == 0);
     auto background = [&] { return submit(IUWP_POLL_BACKGROUND, 0, 0, 24); };
     CHECK(background() == 0 && submit(IUWP_POLL_BACKGROUND) == -304);
     SceneVisibility scene;
@@ -106,6 +111,7 @@ int main() {
 
     // Expiry, wrong direction, malformed requests and bad guest memory.
     auto grant = [&] { return queue.pushKey(IUWP_KEY_CUT, {}, copy) && poll() == IUWP_KEY_CUT; };
+    CHECK(grant() && !waiting() && submit(IUWP_COPY_TEXT, length) == 4);
     CHECK(grant() && !poll() && submit(IUWP_COPY_TEXT, length) == 4);
     CHECK(grant() && submit(IUWP_PASTE_TEXT, length) == 4 && submit(IUWP_COPY_TEXT, length) == 4);
     CHECK(grant() && submit(IUWP_COPY_TEXT, length, base, 40) == -304);

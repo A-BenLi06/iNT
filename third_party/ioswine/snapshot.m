@@ -279,12 +279,18 @@ retry:
         size_t extra = (size_t)(above + below) * stride;
         unsigned char *edges = 0;
         if (iuwp_capture_edges && layer && extra && extra <= maxFrameBytes - count * bytes) {
-            MARK("edges");
-            edges = calloc(1, extra);
-            if (edges && (!paintRows(layer, edges, width, above, list.top - above, scale, space) ||
-                          !paintRows(layer, edges + above * stride, width, below, list.bottom, scale, space))) {
-                free(edges);
-                edges = 0;
+            // The displayable pixels are ready. Don't make a queued input
+            // wait for two offscreen renders. Older hosts keep the old path.
+            if (iuwp_input_waiting() == 1) {
+                MARK("skip-edges");
+            } else {
+                MARK("edges");
+                edges = calloc(1, extra);
+                if (edges && (!paintRows(layer, edges, width, above, list.top - above, scale, space) ||
+                              !paintRows(layer, edges + above * stride, width, below, list.bottom, scale, space))) {
+                    free(edges);
+                    edges = 0;
+                }
             }
         }
         MARK("submit");
