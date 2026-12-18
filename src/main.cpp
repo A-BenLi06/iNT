@@ -30,7 +30,8 @@ namespace iuwp {
 int run(const Image&, Bytes, std::span<const std::string>, const Mounts&);
 
 static int runSystemProcess(Mounts& paths, bool trace, std::span<const std::string> args,
-                            const inbox::Entry* pinned = nullptr) {
+                            const inbox::Entry* pinned = nullptr,
+                            system_process::IdentityUpdates* identities = nullptr) {
     auto resolved = system_process::executable(paths.sysroot, paths.executableName, paths.executable);
     if (resolved.error) throw std::runtime_error("invalid system executable " + paths.executableName);
     inbox::Entry program;
@@ -128,6 +129,7 @@ static int runSystemProcess(Mounts& paths, bool trace, std::span<const std::stri
         replacementArgs = std::move(pending->request.args);
         args = replacementArgs;
         pending.reset();
+        if (identities) identities->publish(paths.signing);
     }
 }
 
@@ -185,8 +187,9 @@ static int runSystemChild(int argc, wchar_t** argv) {
             length != sizeof state + fileBytes + state.textBytes) return 125;
         if (state.applicationChild) {
             if (state.parent <= 1 || state.trustMapping || state.bootstrapName || state.pidMapping ||
-                state.networkMode > uint32_t(NetworkMode::client)) return 125;
-        } else if (!state.parent || state.parent >= state.pid || state.networkMode || !state.pidMapping) return 125;
+                state.identityMapping || state.networkMode > uint32_t(NetworkMode::client)) return 125;
+        } else if (!state.parent || state.parent >= state.pid || state.networkMode ||
+                   !state.pidMapping || !state.identityMapping) return 125;
         inbox::Entry program;
         program.handle = reinterpret_cast<HANDLE>(state.executable);
         if (GetFileType(program.handle) != FILE_TYPE_DISK ||
@@ -207,10 +210,14 @@ static int runSystemChild(int argc, wchar_t** argv) {
                                                       state.entryLength, state.entryProtection);
             if (!paths.registeredMemory) return 125;
         }
+        View identityView;
         if (!state.applicationChild) {
             BOOL inJob = FALSE;
             if (!IsProcessInJob(GetCurrentProcess(), nullptr, &inJob) || !inJob) return 125;
             paths.systemChildren = std::make_shared<Table>(Handle(reinterpret_cast<HANDLE>(state.pidMapping)));
+            Handle identity(reinterpret_cast<HANDLE>(state.identityMapping));
+            identityView.reset(MapViewOfFile(identity.get(), FILE_MAP_WRITE, 0, 0, sizeof(IdentityUpdates)));
+            if (!identityView) return 125;
         }
         if (*argv[4]) paths.sysroot = fs::canonical(argv[4]);
         if (argc == 7) {
@@ -261,8 +268,9 @@ static int runSystemChild(int argc, wchar_t** argv) {
         view.reset();
         data.reset();
         bool trace = std::wstring_view(argv[5]) == L"1";
+        auto identity = static_cast<IdentityUpdates*>(const_cast<void*>(identityView.get()));
         int status = paths.applicationChild ? runApplicationChild(paths, trace, arguments, program) :
-            runSystemProcess(paths, trace, arguments, &program);
+            runSystemProcess(paths, trace, arguments, &program, identity);
         return status >= 0 && status <= 255 ? int(guestExitTag) | status : 0x100;
     } catch (const SignaledExit& error) {
         std::fprintf(stderr, "system child: %s\n", error.what());

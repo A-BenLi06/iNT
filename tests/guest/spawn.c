@@ -238,6 +238,79 @@ static int exec_probe(long pid, int argc, char **argv, char **envp, char **apple
     return output(1, "exec child\n", 11) == 11 ? 43 : 41;
 }
 
+static int query_identity(unsigned pid, const char *name) {
+    unsigned flags = ~0u;
+    char output[128];
+    if (call(169, pid, 0, (word)&flags, sizeof flags, 0, 0) || flags != (name ? 0x20000002 : 0))
+        return 0;
+    long status = call(169, pid, 11, (word)output, sizeof output, 0, 0);
+    return name ? !status && same(output + 8, name) : status == -2;
+}
+
+static unsigned identity_timer(void) {
+    unsigned task = call(-28, 0, 0, 0, 0, 0, 0), reply = call(-26, 0, 0, 0, 0, 0, 0);
+    unsigned m[32] = {19 | (21 << 8), 40, task, reply, 0, 3418, 0, 1};
+    if (call(-31, (word)m, 3, 40, sizeof m, reply, 0) || m[5] != 3518 ||
+        !(m[0] & 0x80000000u) || m[6] != 1) return 0;
+    return m[7];
+}
+
+static int identity_marker(char stage, char owner, int record, unsigned timer) {
+    char name[] = "/var/csops-0-c";
+    name[sizeof name - 4] = stage;
+    name[sizeof name - 2] = owner;
+    if (record) {
+        long fd = call(5, (word)name, 0xa01, 0600, 0, 0, 0); // create, exclusive, write
+        return fd >= 0 && !call(6, fd, 0, 0, 0, 0, 0);
+    }
+    for (unsigned i = 0; i < 200; ++i) {
+        long fd = call(5, (word)name, 0, 0, 0, 0, 0);
+        if (fd >= 0) return !call(6, fd, 0, 0, 0, 0, 0);
+        if (fd != -2 || call(-38, timer, 0, 5000000, 0, 0, 0) != 49) return 0;
+    }
+    return 0;
+}
+
+static const char *identity_name(unsigned stage) {
+    return stage == 0 ? "identity-before" : stage == 1 ? "identity-after" : 0;
+}
+
+static int exec_identity_probe(long pid, int argc, char **argv, char **envp) {
+    unsigned timer = identity_timer();
+    if (!timer) return 90;
+    if (pid == 1) {
+        for (unsigned i = 0; i < 3; ++i) {
+            char stage[] = {(char)('0' + i), 0};
+            char *args[] = {"before", stage, 0};
+            unsigned attrs[64] = {0x80}, child, status;
+            word desc[18] = {sizeof attrs, (word)attrs};
+            if (spawn(&child, "/sbin/identity-before", desc, args, envp) || child != i + 2 ||
+                !query_identity(child, identity_name(0)) || call(37, child, 19, 0, 0, 0, 0)) return 91;
+            if (!identity_marker(stage[0], 'c', 0, timer) || !query_identity(child, identity_name(i)) ||
+                !identity_marker(stage[0], 'p', 1, timer)) return 92;
+            if (call(7, child, (word)&status, 0, 0, 0, 0) != child || status ||
+                call(169, child, 0, (word)&status, sizeof status, 0, 0) != -3) return 93;
+        }
+        return 0;
+    }
+    if (argc != 2 || argv[1][0] < '0' || argv[1][0] > '2' || argv[1][1]) return 94;
+    char stage = argv[1][0];
+    if (pid != stage - '0' + 2 || call(39, 0, 0, 0, 0, 0, 0) != 1) return 95;
+    if (same(argv[0], "before")) {
+        if (stage == '0') {
+            if (call(59, (word)"/sbin/missing", (word)argv, (word)envp, 0, 0, 0) != -2) return 96;
+        } else {
+            char *args[] = {"after", argv[1], 0};
+            const char *replacement = stage == '1' ? "/sbin/identity-after" : "/sbin/identity-unsigned";
+            call(59, (word)replacement, (word)args, (word)envp, 0, 0, 0);
+            return 97;
+        }
+    } else if (!same(argv[0], "after") || stage == '0') return 98;
+    if (!query_identity(0, identity_name(stage - '0')) || !identity_marker(stage, 'c', 1, timer) ||
+        !identity_marker(stage, 'p', 0, timer)) return 99;
+    return 0;
+}
+
 static int critical_child(char *mode, unsigned expected, unsigned policy) {
     unsigned attrs[64] = {0}, child = 0, status = ~0u;
     attrs[37] = policy;
@@ -348,6 +421,7 @@ int main(int argc, char **argv, char **envp, char **apple) {
             return 0;
         }
     }
+    if (envp[0] && same(envp[0], "EXEC_IDENTITY=1")) return exec_identity_probe(pid, argc, argv, envp);
     unsigned flags = ~0u;
     if (call(169, 0, 0, (word)&flags, sizeof flags, 0, 0) || flags) return 24;
     int mib[] = {1, 6}, maxproc = 0;

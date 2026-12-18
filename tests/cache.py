@@ -466,6 +466,23 @@ class SystemRoot(unittest.TestCase):
                             "--timeout-ms", "10000"], capture_output=True, timeout=15)
         self.assertEqual((p.returncode, p.stdout, p.stderr), (0, b"exec child\n", b""))
 
+    def test_boot_observes_child_identity_after_exec(self):
+        folder = self.root / "sbin"
+        folder.mkdir()
+        probe = (BUILD / "spawn").read_bytes()
+        for name in ("launchd", "identity-unsigned"):
+            (folder / name).write_bytes(probe)
+        for name in ("identity-before", "identity-after"):
+            subprocess.run([*linker(), "-arch", "arm64", "-platform_version", "ios", "17.0", "17.0",
+                            "-adhoc_codesign", "-e", "_main", "-o", name, BUILD / "spawn.o"],
+                           cwd=folder, check=True, capture_output=True, timeout=15)
+        data = self.root.parent / "data"
+        data.mkdir()
+        p = subprocess.run([HOST, "--boot", "--sysroot", self.root, "--system-data", data,
+                            "--guest-env", "EXEC_IDENTITY=1", "--trace", "--timeout-ms", "10000"],
+                           capture_output=True, timeout=15)
+        self.assertEqual((p.returncode, p.stdout), (0, b""), p.stderr[-8000:])
+
     def test_boot_rejects_unrecognized_exec_constraint_profile(self):
         folder = self.root / "sbin"
         folder.mkdir()

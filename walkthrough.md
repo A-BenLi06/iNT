@@ -2144,3 +2144,9 @@ Windows 10 x64 上，以 88d62b6 对应的缓存预算宿主（SHA-256 fe5329601
 在已核对的原版 OpenNotes 0.1.0 (36) 和相同测试容器上继续。Windows 10 x64、原版 iOS 27.3 24C69、Unicorn 缓存预算宿主（88d62b6 对应的构建），390×844 隔离窗口且禁网。PID 29172 用鼠标打开原版 Notebook actions 的 Text box，WM_CHAR 输入 iNT note body 36，然后用原版 Save。来宾纸面显示正文，原版库 JSON 在原页的 text 元素中写出同样的字符串。正常关闭后，从同一容器启动新 PID 14848。在 80×19 正文区域核对 RGB SHA-256 a55839872467289d82c2795a692b64d87b7f7ecf1dce3ee8e2b12d961fc6d884 与保存前一致，第二个窗口同样退出 0。截图见 .cache/roadmap-opennotes/add-content/textdrawn.png 和 verify-content/restored-content.png。[原版文本编辑器](https://github.com/edouaz/OpenNotes/blob/v0.1.0-prototype.36/OpenNotes/Editor/TextElementSheet.swift)
 
 另一次界面操作实测 Write with your finger 点击后菜单收起，原版 fingerDrawing 偏好仍未写入，随后的鼠标拖动未产生任何记录于原版 .drawing 文件的笔迹。因此页面正文写入、渲染及重启已具备直接证据，手写、分享扩展和 Windows ARM64 继续分别验收。
+
+## 2026-12-19 07:11:30 UTC+08:00 · 让父客体读到子进程成功 exec 后的签名身份
+
+系统子进程沿用 Startup 句柄清单和 Windows Job。父宿主持有匿名 section 的只读视图，子宿主只继承自身的写视图权限。原客体引擎结束并提交已验证替换后，新身份发布到另一份缓冲，再原子切换代次。读取时复核代次，子进程在发布前终止时仍有上一次已提交内容。查询页用于 CS_OPS_STATUS 和 CS_OPS_IDENTITY。启动授权继续由实际映像验证，应用助手沿用原入口。超出 32 KiB 的已替换远程标识报告实际长度并返回 ERANGE。进程被回收时，查询视图与子进程记录一并释放。
+
+Windows x64 通过 8 项定向回归。现有 spawn 探针中的三次独立子运行检查失败替换后原身份、签名替换后的新身份、无签名替换后的零状态和无标识，并与客体自身读取交叉核对，释放进程后同一 PID 返回 ESRCH。旧宿主到达已替换映像的就绪标记后，父端保留旧标识并触发对照探针失败 92。普通 exec、未识别固件的类别 2 拒绝、嵌套 PID、共享段、WSM bootstrap、关键退出及应用助手回归通过。ARM64 交叉编译和 0xAA64 PE 核验通过，真机运行仍待验收。
