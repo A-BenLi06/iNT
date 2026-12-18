@@ -482,3 +482,26 @@ diff --git a/qemu/tcg/tcg.c b/qemu/tcg/tcg.c
 +            iuwp_check_exit(s);
              break;
          case INDEX_op_call:
+diff --git a/qemu/include/exec/tb-lookup.h b/qemu/include/exec/tb-lookup.h
+--- a/qemu/include/exec/tb-lookup.h
++++ b/qemu/include/exec/tb-lookup.h
+@@ -28,3 +28,18 @@
+-    cpu_get_tb_cpu_state(env, pc, cs_base, flags);
++#if defined(TARGET_AARCH64) && !defined(CONFIG_DEBUG_TCG)
++    /* In A64 mode cpu_get_tb_cpu_state only adds BTYPE and software
++     * single-step state to hflags. Keep the generic implementation for
++     * either dynamic field, and for the debug hflags consistency check. */
++    uint32_t cached = env->hflags;
++    if (likely(FIELD_EX32(cached, TBFLAG_ANY, AARCH64_STATE) &&
++               !FIELD_EX32(cached, TBFLAG_ANY, SS_ACTIVE) &&
++               !FIELD_EX32(cached, TBFLAG_A64, BTYPE) && !env->btype)) {
++        *pc = env->pc;
++        *cs_base = 0;
++        *flags = cached;
++    } else
++#endif
++    {
++        cpu_get_tb_cpu_state(env, pc, cs_base, flags);
++    }
+     hash = tb_jmp_cache_hash_func(env->uc, *pc);
+     tb = cpu->tb_jmp_cache[hash];
