@@ -1580,3 +1580,11 @@ Roadmap 2.0 APP-002。复用 ioswine 6abc931e 的 libsystem_kernel/src/snapshot.
 Windows 10 x64、Unicorn、iOS 27.3 24C69。重新构建 UIKit 桥，Firmware.test_unmodified_taplamp、Firmware.test_webkit_agent 通过。原始 UTM Remote 5.0.9（132）用 tools/ipa.py 的 --auto-uikit --network off --display 390x844 --frame 路径启动，退出 0，可看到 Select a UTM Server、DISCOVERED、帮助和加号。三轮均使用全新临时安装，计时从启动宿主到 390×844 BMP 完整写出，依次为 13.303、17.631、15.436 秒，中位数 15.436 秒，包含宿主执行和抓帧，不含 IPA 安装。RGB SHA-256 均为 761470da9d0a06b628d89517e6417d0ccaf468fe42479d5678e61c44f918bb54。首帧和发现报错截图留在 .cache/roadmap-app002。
 
 自动点按加号所在 0.929,0.036。等场景就绪后，禁网和回环分别出现 NWError -65539、-65551，均显示 Open Settings 和 Retry，未进入编辑器。回环已连接来宾 /var/run/mDNSResponder，随后 sendmsg_nocancel 返回 errno 66，现有桥仅能处理连接、地址查询、记录查询和取消。UTM 另报应用私有场景状态路径 component 带冒号无法建目录，本轮不改 VFS。主要远程连接、服务器配置持久化、同 Aidoku 并行、独立 Win32 窗口和 ARM64 尚未验收。未访问真实 UTM 服务，所有 IPA 和固件留在本机。
+
+## 2026-12-18 23:31:22 UTC+08:00
+
+Roadmap 2.0 APP-002。核对 Apple mDNSResponder d4658af3f5f291311c6aee4210aa6d39bda82bbe 的 dnssd_ipc.h、dnssd_clientstub.c 和 uds_daemon.c。UTM Remote 实际通过 op 1 建立共享连接，用带 SCM_RIGHTS 状态描述符的 op 6 请求 _utm_server._tcp，停止时发 op 63。Windows 10 的 DnsServiceRegister 可以注册并撤回测试项，但 DnsServiceBrowse 在通过 Windows 核对的回环接口 1 上返回 WSAENETUNREACH。保持现有网络授权和 client 行为，只在 --network loopback 和显式宿主变量 INT_DNSSD_LOOPBACK_PORT 同时设置时启用浏览提供器，不跨到其他网卡。
+
+连接 127.0.0.1 上的明确 UDP 端口，复用 Windows DNS 问答编解码 API。查询只接受配套事务与问题的权威应答。根据实际 PTR 集合或 TTL 报告新增和撤回，提供器失联后报告超时。复用现有状态描述符和 socket 就绪轮询。取消或关闭连接即回收 UDP 套接字。Network.test_local_dns_browse_and_cancel 用同机临时 TCP 监听及真实 PTR 数据验证新增、撤回、同上下文重复拒绝和取消后复用。还验证未配置提供器或选择 client 时不会查询该提供器。Network.test_local_dns_service 通过，Windows x64 重建默认宿主通过。
+
+用官方原始 UTM Remote 5.0.9（132）及 iOS 27.3 24C69 做抓帧。权威提供器确实没有发布服务时，加号打开原版手动连接编辑器，Host 字段接受并显示 127.0.0.1，不点击 Connect。回环提供器有 PTR 记录时，实际应用接受浏览后仍有第二条 DNS-SD 请求返回 Unsupported，发现列表行未验收。结果保存在 .cache/roadmap-app002/utm-local-editor-type.png 和 utm-live-editor.png。未验证 UTM 连接、配置持久化、服务解析、局域网发现或 Windows ARM64。

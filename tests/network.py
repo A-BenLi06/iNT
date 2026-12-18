@@ -1,10 +1,12 @@
 """Local TCP fixtures and machine-name lookups from ARM64 Mach-O binaries."""
 import argparse
 from contextlib import contextmanager, ExitStack
+import os
 from pathlib import Path
 import re
 import select
 import socket
+import struct
 import subprocess
 import sys
 import threading
@@ -99,14 +101,68 @@ def json_server(*, session=False, ipv6=False, named=False):
     return server(request, reply, ipv6, session=session, hostname="localhost" if named else None)
 
 
+@contextmanager
+def dnssd_provider(regtype="_int_probe._tcp", *, withdraw=True, publish=True):
+    """Authoritative PTR data for a disposable TCP listener on loopback."""
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as dns, socket.create_server(("127.0.0.1", 0)) as endpoint:
+        dns.bind(("127.0.0.1", 0))
+        dns.settimeout(.1)
+        stop = threading.Event()
+        requests, errors = {}, []
+        owner = b"".join(bytes([len(part)]) + part.encode("ascii") for part in regtype.split("."))
+        owner += b"\x05local\0"
+        question = owner + struct.pack("!HH", 12, 1)
+        label = b"iNT Loopback Probe"
+        target = bytes([len(label)]) + label + b"\xc0\x0c"
+        ptr = b"\xc0\x0c" + struct.pack("!HHIH", 12, 1, 5, len(target)) + target
+        # SRV target and empty TXT are valid DNS-SD additional data. The
+        # guest browse test relies only on PTR and never connects here.
+        full_name = bytes([len(label)]) + label + owner
+        host = b"\x09localhost\x05local\0"
+        srv_data = struct.pack("!HHH", 0, 0, endpoint.getsockname()[1]) + host
+        srv = full_name + struct.pack("!HHIH", 33, 1, 5, len(srv_data)) + srv_data
+        txt = full_name + struct.pack("!HHIH", 16, 1, 5, 1) + b"\0"
+        addr = host + struct.pack("!HHIH", 1, 1, 5, 4) + b"\x7f\0\0\x01"
+
+        def respond():
+            while not stop.is_set():
+                try:
+                    data, peer = dns.recvfrom(1472)
+                except TimeoutError:
+                    continue
+                try:
+                    if peer[0] != "127.0.0.1" or data[2:12] != struct.pack("!HHHHH", 0, 1, 0, 0, 0):
+                        raise AssertionError("unexpected query from host")
+                    if data[12:] != question:
+                        raise AssertionError(f"unexpected DNS question {data[12:]!r}")
+                    requests[peer] = requests.get(peer, 0) + 1
+                    present = publish and (requests[peer] == 1 or not withdraw)
+                    records = ptr + srv + txt + addr if present else b""
+                    dns.sendto(data[:2] + struct.pack("!HHHHH", 0x8400, 1, int(present), 0, 3 if present else 0)
+                               + question + records, peer)
+                except (OSError, AssertionError) as error:
+                    errors.append(error)
+                    return
+
+        worker = threading.Thread(target=respond)
+        worker.start()
+        try:
+            yield str(dns.getsockname()[1]), requests
+        finally:
+            stop.set()
+            worker.join()
+        if errors:
+            raise errors[0]
+
+
 class Network(unittest.TestCase):
-    def guest(self, name, *args, mode="loopback", system=False, timeout=15000, code=0):
+    def guest(self, name, *args, mode="loopback", system=False, timeout=15000, code=0, env=None):
         cmd = [HOST, "--trace", "--timeout-ms", str(timeout)]
         if mode is not None:
             cmd.extend(["--network", mode])
         if system:
             cmd.extend(["--sysroot", SYSROOT])
-        p = subprocess.run([*cmd, BUILD / name, *args], capture_output=True, timeout=30)
+        p = subprocess.run([*cmd, BUILD / name, *args], capture_output=True, timeout=30, env=env)
         self.assertEqual(p.returncode, code, p.stderr[-2500:].decode(errors="replace"))
         return p
 
@@ -167,6 +223,21 @@ class Network(unittest.TestCase):
                 self.assertEqual(p.stdout, b"dnssd ok\n")
                 self.assertIn(b"/var/run/mDNSResponder", p.stderr)
                 self.assertNotIn(b"dns=windows", p.stderr)
+
+    def test_local_dns_browse_and_cancel(self):
+        key = "INT_DNSSD_LOOPBACK_PORT"
+        env = os.environ.copy()
+        env.pop(key, None)
+        result = self.guest("dnssd", "--browse", "0", env=env)
+        self.assertEqual(result.stdout, b"dnssd ok\n")
+        with dnssd_provider() as (port, requests):
+            env[key] = port
+            result = self.guest("dnssd", "--browse", "0", mode="client", env=env)
+            self.assertEqual(result.stdout, b"dnssd ok\n")
+            self.assertFalse(requests)
+            result = self.guest("dnssd", "--browse", "1", env=env)
+            self.assertEqual(result.stdout, b"dnssd ok\n")
+            self.assertEqual(sorted(requests.values()), [2, 2])
 
     def machine_name(self):
         # No public DNS dependency. Compare the local computer's A records
