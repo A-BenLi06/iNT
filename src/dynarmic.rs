@@ -4,7 +4,7 @@ use std::ffi::c_void;
 
 use wsm_dynarmic_sys as ffi;
 
-use crate::commpage::{APPLE_TIMEBASE_HZ, HostClock};
+use crate::commpage::{APPLE_TIMEBASE_HZ, COMM_PAGE_APPROX_TIME_OFF, COMMPAGE_RW_BASE, HostClock};
 use crate::vm::{PAGE_TABLE_ADDR_BITS, VmFault, VmSpace};
 
 /// Complete EL0 AArch64/arm64e thread register state.
@@ -218,7 +218,17 @@ impl DynarmicCpu {
                     | ffi::HALT_USER_DEFINED_1
                     | ffi::HALT_USER_DEFINED_2,
             );
-            ffi::wsm_dynarmic_run(self.jit)
+            // Dynarmic services IC IVAU/IALLU before returning. Resume at the
+            // saved PC only for a pure invalidation, never swallow another event.
+            loop {
+                let reason = ffi::wsm_dynarmic_run(self.jit);
+                if reason != ffi::HALT_CACHE_INVALIDATION
+                    || self.bridge.pending_exit.is_some()
+                    || vm.last_fault.is_some()
+                {
+                    break reason;
+                }
+            }
         };
         self.store_context(ctx);
 
@@ -351,7 +361,13 @@ unsafe extern "C" fn cb_memory_read_64(user_data: *mut c_void, vaddr: u64) -> u6
     let vm = unsafe { &mut *b.vm };
     let mut buf = [0u8; 8];
     if vm.guest_read_bytes(vaddr, &mut buf) {
-        u64::from_le_bytes(buf)
+        // The commpage is guest read-only, so its loads go through this
+        // callback. Keep time moving even in loops with no intervening SVC.
+        if vaddr == COMMPAGE_RW_BASE + COMM_PAGE_APPROX_TIME_OFF as u64 {
+            unsafe { &*b.clock }.now_ticks_24mhz()
+        } else {
+            u64::from_le_bytes(buf)
+        }
     } else {
         unsafe { trigger_mem_abort(b) };
         0

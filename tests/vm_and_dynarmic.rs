@@ -296,11 +296,13 @@ fn vm_16k_split_shared_alias_icache_invalidation_and_cow() {
     assert_eq!(cpu.run_until_event(&mut vm, &clock, &mut ctx), StepExit::Svc(0x80));
     assert_eq!(ctx.x[0], 1);
 
-    // Patch to `movz x0, #2; svc #0x80` through rw_va, invalidate rx_va, re-execute!
+    // Patch through the RW view and have the guest invalidate the RX view.
     let prog2: [u32; 2] = [0xD280_0040, SVC_80];
     vm.guest_write_bytes(rw_va, &prog2.iter().flat_map(|w| w.to_le_bytes()).collect::<Vec<_>>());
-    cpu.invalidate_cache_range(rx_va, GUEST_PAGE_SIZE);
-    ctx.pc = rx_va;
+    let flush = 0x1_002c_0000;
+    map_code(&mut vm, flush, &[0xd50b_7520, 0xd61f_0000]); // ic ivau, x0 / br x0
+    ctx.x[0] = rx_va;
+    ctx.pc = flush;
     assert_eq!(cpu.run_until_event(&mut vm, &clock, &mut ctx), StepExit::Svc(0x80));
     assert_eq!(ctx.x[0], 2);
 
@@ -320,4 +322,55 @@ fn vm_16k_split_shared_alias_icache_invalidation_and_cow() {
     assert!(vm.write_u32(cow_va, 0x1234_5678));
     assert_eq!(vm.read_u32(cow_va), Some(0x1234_5678));
     assert_eq!(vm.read_u32(cow_va + 4), Some(0x5A5A_5A5A));
+}
+
+#[test]
+fn dynarmic_honors_instruction_budget_with_code_and_data_in_one_page() {
+    let text = 0x1_0000_0000;
+    let data = text + 0x1000;
+    let words = [0xf900_0020, 0xd280_0030, SVC_80]; // str x0,[x1] / mov x16,#1 / exit
+    for engine in [Engine::Interpreter, Engine::Dynarmic] {
+        let mut m = Machine::new(text, &words, Memory::new(data, 8)).unwrap();
+        m.cpu.x[0] = 7;
+        m.cpu.x[1] = data;
+        assert_eq!(m.run(engine, 1), Ok(None));
+        assert_eq!(m.cpu.pc, text + 4);
+        assert_eq!(m.memory.read(data, 8), Some(7u64.to_le_bytes().as_slice()));
+        assert_eq!(m.run(engine, 1), Ok(None));
+        assert_eq!(m.cpu.pc, text + 8);
+        assert_eq!(m.run(engine, 1), Ok(Some(7)));
+    }
+}
+
+#[test]
+fn commpage_matches_xnu_layout_and_clock_advances_without_svc() {
+    use wsm::commpage::COMMPAGE_RW_BASE as rw;
+    let clock = HostClock::new();
+    let mut vm = VmSpace::new();
+    map_commpage(&mut vm, &clock).unwrap();
+    let mut page = [0u8; 0x4000];
+    assert!(vm.read_bytes(rw, &mut page));
+    assert_eq!(page[0x025], 14);
+    assert_eq!(page[0x02f], 1);
+    assert_eq!(page[0x037], 14);
+    assert_eq!(vm.read_u32(COMMPAGE_RO_BASE + 0x037).unwrap() & 255, 14);
+    assert_eq!(vm.read_u32(rw + 0x080), Some(0x1b58_8bb3));
+    assert_eq!(page[0x092], 0);
+    assert_eq!(vm.read_u64(rw + 0x098), Some(0));
+    assert_eq!(vm.read_u64(rw + 0x0a0), Some(clock.boot_time_usec()));
+    assert_eq!(page[0x0c8], 1);
+    let caps = vm.read_u64(rw + 0x010).unwrap();
+    assert_eq!(vm.read_u32(rw + 0x020), Some(caps as u32));
+    assert_eq!((caps >> 16) & 0xff, 1);
+    for bit in [5, 25, 48, 50] {
+        assert_ne!(caps & (1 << bit), 0);
+    }
+    let text = 0x1_0000_0000;
+    map_code(&mut vm, text, &[0xf940_0020, SVC_80]); // ldr x0, [x1]
+    let mut cpu = DynarmicCpu::new(&mut vm, &clock, 0).unwrap();
+    let mut ctx = ThreadContext { pc: text, ..Default::default() };
+    ctx.x[1] = rw + 0xc0;
+    let before = clock.now_ticks_24mhz();
+    assert_eq!(cpu.run_until_event(&mut vm, &clock, &mut ctx), StepExit::Svc(0x80));
+    assert!((before..=clock.now_ticks_24mhz()).contains(&ctx.x[0]));
 }

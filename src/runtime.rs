@@ -12,7 +12,7 @@ use crate::dynarmic::{DynarmicCpu, StepExit, ThreadContext};
 use crate::loader::{LoadedImage, load_guest_process};
 use crate::vfs::{GuestDirEntry, GuestStat, GuestVfs, S_IFDIR, S_IFMT};
 use crate::vm::{
-    GUEST_PAGE_SIZE, MappedFile, PROT_EXEC, PROT_READ, PROT_WRITE, VmSpace, align_up_16k,
+    GUEST_PAGE_SIZE, MappedFile, PROT_EXEC, PROT_READ, PROT_WRITE, VmSpace, align_down_16k,
 };
 
 pub const GUEST_PID: u32 = 100;
@@ -29,6 +29,18 @@ const MACH_MSG_TYPE_MOVE_SEND: u8 = 17;
 const MACH_MSG_PORT_DESCRIPTOR: u8 = 0;
 const MACH64_MSG_VECTOR: u64 = 0x0000_0001_0000_0000;
 
+const VM_FLAGS_ANYWHERE: u32 = 1;
+const VM_FLAGS_OVERWRITE: u32 = 0x4000;
+const VM_PROT_ALL: u32 = PROT_READ | PROT_WRITE | PROT_EXEC;
+const KERN_INVALID_ADDRESS: i32 = 1;
+const KERN_PROTECTION_FAILURE: i32 = 2;
+const KERN_NO_SPACE: i32 = 3;
+const KERN_INVALID_ARGUMENT: i32 = 4;
+const MACH_SEND_INVALID_DATA: i32 = 0x1000_0002;
+const MACH_SEND_MSG_TOO_SMALL: i32 = 0x1000_0008;
+const MACH_RCV_TOO_LARGE: i32 = 0x1000_4004;
+const MACH_RCV_INVALID_DATA: i32 = 0x1000_4008;
+const MIG_BAD_ID: i32 = -303;
 const DARWIN_AT_FDCWD: i32 = -2;
 const MAP_FIXED: u32 = 0x0010;
 const MAP_ANON: u32 = 0x1000;
@@ -37,6 +49,7 @@ const EPERM: i32 = 1;
 const ENOENT: i32 = 2;
 const EBADF: i32 = 9;
 const ENOMEM: i32 = 12;
+const EACCES: i32 = 13;
 const EFAULT: i32 = 14;
 const EEXIST: i32 = 17;
 const ENOTDIR: i32 = 20;
@@ -112,7 +125,15 @@ impl DarwinProcess {
         argv.push(guest_prog.to_string());
         argv.extend_from_slice(args);
 
-        let loaded = load_guest_process(&mut vm, &mut vfs, &clock, cwd, guest_prog, &argv, envp)?;
+        let stat = vfs.stat("/", cwd, true)
+            .map_err(|errno| format!("invalid guest cwd {cwd:?} (errno {errno})"))?;
+        if stat.mode & S_IFMT != S_IFDIR {
+            return Err(format!("guest cwd {cwd:?} is not a directory (errno {ENOTDIR})"));
+        }
+        let canonical_cwd = stat.canonical_path;
+        let loaded = load_guest_process(
+            &mut vm, &mut vfs, &clock, &canonical_cwd, guest_prog, &argv, envp,
+        )?;
         let mut ctx = ThreadContext::default();
         ctx.pc = loaded.entry_pc;
         ctx.sp = loaded.initial_sp;
@@ -142,8 +163,6 @@ impl DarwinProcess {
                 cloexec: false,
             },
         );
-
-        let canonical_cwd = vfs.resolve_path("/", cwd, true).unwrap_or_else(|_| "/".to_string());
 
         Ok(Self {
             vm,
@@ -379,7 +398,37 @@ impl DarwinProcess {
             return Ok(None);
         }
 
-        self.handle_bsd_syscall(cpu, w16 as u32)
+        self.handle_bsd_syscall(w16 as u32)
+    }
+
+    /// The fixed-address mapper replaces pages, so check Mach's overwrite policy
+    /// before calling it. Both the kernel traps and MIG must use the same rules.
+    fn mach_vm_map(
+        &mut self,
+        addr: u64,
+        size: u64,
+        mask: u64,
+        flags: u32,
+        prot: u32,
+        max_prot: u32,
+    ) -> Result<u64, i32> {
+        if prot & !max_prot != 0 || max_prot & !VM_PROT_ALL != 0 {
+            return Err(KERN_INVALID_ARGUMENT);
+        }
+        if size == 0 {
+            return Ok(0);
+        }
+        if flags & VM_FLAGS_ANYWHERE != 0 {
+            let is_heap = flags >> 24 != 0;
+            return self.vm.map_anon_aligned(addr, size, mask, prot, max_prot, is_heap)
+                .map_err(|_| KERN_NO_SPACE);
+        }
+        let base = align_down_16k(addr);
+        if base & mask != 0 || (flags & VM_FLAGS_OVERWRITE == 0 && !self.vm.is_range_free(base, size)) {
+            return Err(KERN_NO_SPACE);
+        }
+        self.vm.map_anon_fixed(base, size, prot, max_prot)
+            .map_err(|_| KERN_NO_SPACE)
     }
 
     fn handle_mach_trap(&mut self, trap: i32) -> Result<(), String> {
@@ -391,26 +440,26 @@ impl DarwinProcess {
         }
         match trap {
             // _kernelrpc_mach_vm_allocate_trap(target, addr_inout_ptr, size, flags)
-            -10 => {
+            // _kernelrpc_mach_vm_map_trap(target, addr_inout, size, mask, flags, cur_prot)
+            -10 | -15 => {
                 let addr_ptr = self.ctx.x[1];
                 let size = self.ctx.x[2];
-                let flags = self.ctx.x[3] as u32;
-                let anywhere = (flags & 1) != 0;
-                let req = self.vm.read_u64(addr_ptr).unwrap_or(0);
-                let is_heap = ((flags >> 24) & 0xFF) != 0;
-                let res = if anywhere || req == 0 {
-                    self.vm.map_anon(req, size, PROT_READ | PROT_WRITE, is_heap)
+                let (mask, flags, prot) = if trap == -10 {
+                    (0, self.ctx.x[3] as u32, PROT_READ | PROT_WRITE)
                 } else {
-                    self.vm
-                        .map_anon_fixed(req, size, PROT_READ | PROT_WRITE, PROT_READ | PROT_WRITE | PROT_EXEC)
+                    (self.ctx.x[3], self.ctx.x[4] as u32, self.ctx.x[5] as u32)
                 };
-                match res {
-                    Ok(addr) => {
-                        self.vm.write_u64(addr_ptr, addr);
-                        self.ctx.x[0] = 0;
-                    }
-                    Err(_) => self.ctx.x[0] = 3, // KERN_NO_SPACE
+                let mut buf = [0; 8];
+                if !self.vm.guest_read_bytes(addr_ptr, &mut buf) {
+                    self.ctx.x[0] = KERN_INVALID_ADDRESS as u64;
+                    return Ok(());
                 }
+                let req = u64::from_le_bytes(buf);
+                self.ctx.x[0] = match self.mach_vm_map(req, size, mask, flags, prot, VM_PROT_ALL) {
+                    Ok(addr) if self.vm.write_u64(addr_ptr, addr) => 0,
+                    Ok(_) => KERN_INVALID_ADDRESS as u64,
+                    Err(kr) => kr as u64,
+                };
             }
             // _kernelrpc_mach_vm_purgable_control_trap
             -11 => {
@@ -431,39 +480,10 @@ impl DarwinProcess {
             -14 => {
                 let addr = self.ctx.x[1];
                 let size = self.ctx.x[2];
+                let set_maximum = self.ctx.x[3] as u32 != 0;
                 let new_prot = self.ctx.x[4] as u32;
-                let _ = self.vm.protect(addr, size, new_prot);
-                self.ctx.x[0] = 0;
-            }
-            // _kernelrpc_mach_vm_map_trap(target, addr_inout, size, mask, flags, cur_prot)
-            -15 => {
-                let addr_ptr = self.ctx.x[1];
-                let size = self.ctx.x[2];
-                let mask = self.ctx.x[3];
-                let flags = self.ctx.x[4] as u32;
-                let cur_prot = self.ctx.x[5] as u32;
-                let prot = if cur_prot == 0 {
-                    PROT_READ | PROT_WRITE
-                } else {
-                    cur_prot
-                };
-                let anywhere = (flags & 1) != 0;
-                let req = self.vm.read_u64(addr_ptr).unwrap_or(0);
-                let is_heap = ((flags >> 24) & 0xFF) != 0;
-                let res = if anywhere || req == 0 {
-                    self.vm
-                        .map_anon_aligned(req, size, mask, prot, PROT_READ | PROT_WRITE | PROT_EXEC, is_heap)
-                } else {
-                    self.vm
-                        .map_anon_fixed(req, size, prot, PROT_READ | PROT_WRITE | PROT_EXEC)
-                };
-                match res {
-                    Ok(addr) => {
-                        self.vm.write_u64(addr_ptr, addr);
-                        self.ctx.x[0] = 0;
-                    }
-                    Err(_) => self.ctx.x[0] = 3,
-                }
+                self.ctx.x[0] = self.vm.protect_with_maximum(addr, size, new_prot, set_maximum)
+                    .err().unwrap_or(0) as u64;
             }
             // _kernelrpc_mach_port_allocate_trap(target, right, name_out_ptr)
             -16 => {
@@ -589,30 +609,45 @@ impl DarwinProcess {
     pub fn dispatch_mig_rpc(
         &mut self,
         send_addr: u64,
-        _send_size: u32,
+        send_size: u32,
         rcv_addr: u64,
         rcv_size: u32,
-        _option64: u64,
+        option64: u64,
     ) -> i32 {
-        // mach_msg_header_t (24 bytes):
-        //  0: msgh_bits (u32)
-        //  4: msgh_size (u32)
-        //  8: msgh_remote_port (u32)
-        // 12: msgh_local_port (u32)
-        // 16: msgh_voucher_port (u32)
-        // 20: msgh_id (i32)
-        let mut hdr = [0u8; 24];
-        if !self.vm.read_bytes(send_addr, &mut hdr) {
-            return 0x1000_0008; // MACH_SEND_INVALID_DATA
+        // The trap's send_size is authoritative. MIG stubs may leave msgh_size
+        // unset. Copy only the prefix needed by this routine before any mutation.
+        let mut request = [0u8; 100];
+        if send_size < 24 || send_size & 3 != 0 {
+            return MACH_SEND_MSG_TOO_SMALL;
         }
-        let local_port = u32::from_le_bytes(hdr[12..16].try_into().unwrap());
-        let msgh_id = i32::from_le_bytes(hdr[20..24].try_into().unwrap());
+        if !self.vm.guest_read_bytes(send_addr, &mut request[..24]) {
+            return MACH_SEND_INVALID_DATA;
+        }
+        let local_port = u32::from_le_bytes(request[12..16].try_into().unwrap());
+        let msgh_id = i32::from_le_bytes(request[20..24].try_into().unwrap());
+        let required = match msgh_id {
+            200 | 3405 | 3418 => 40,
+            206 | 3409 => 36,
+            4800 => 52,
+            4801 => 48,
+            4802 => 56,
+            4811 => 100,
+            _ => 24,
+        };
+        if (send_size as usize) < required {
+            return MACH_SEND_MSG_TOO_SMALL;
+        }
+        if required > 24 && !self.vm.guest_read_bytes(send_addr + 24, &mut request[24..required]) {
+            return MACH_SEND_INVALID_DATA;
+        }
+        let word = |off: usize| u32::from_le_bytes(request[off..off + 4].try_into().unwrap());
+        let dword = |off: usize| u64::from_le_bytes(request[off..off + 8].try_into().unwrap());
 
         if self.trace_syscalls {
             eprintln!("[wsm] MIG RPC id={msgh_id} send={send_addr:#x} rcv={rcv_addr:#x} rcv_size={rcv_size}");
         }
 
-        let reply_id = msgh_id + 100;
+        let reply_id = msgh_id.wrapping_add(100);
         let mut reply = vec![0u8; 128];
         let mut reply_bits: u32 = 0x0000_0012; // MACH_MSGH_BITS(MACH_MSG_TYPE_MOVE_SEND_ONCE=18, 0)
         let reply_len: usize;
@@ -621,7 +656,7 @@ impl DarwinProcess {
             // 200: host_info(host, flavor, info_out, count_inout)
             200 => {
                 // NDR (8B) + RetCode (4B) + count (4B) + host_basic_info_data (48B)
-                let flavor = self.vm.read_u32(send_addr + 32).unwrap_or(1);
+                let flavor = word(32);
                 reply[32..36].copy_from_slice(&0u32.to_le_bytes()); // KERN_SUCCESS
                 if flavor == 1 {
                     // HOST_BASIC_INFO (12 ints = 48 bytes)
@@ -670,7 +705,7 @@ impl DarwinProcess {
             }
             // 3405: task_info(task, flavor, info_out, count_inout)
             3405 => {
-                let flavor = self.vm.read_u32(send_addr + 32).unwrap_or(0);
+                let flavor = word(32);
                 reply[32..36].copy_from_slice(&0u32.to_le_bytes());
                 if flavor == 17 {
                     // TASK_DYLD_INFO: all_image_info_addr (8), all_image_info_size (8), all_image_info_format (4) = 5 ints (20 bytes)
@@ -707,7 +742,7 @@ impl DarwinProcess {
             // carrying 1 port descriptor with name = MACH_PORT_NULL (0), disposition = MOVE_SEND (17).
             // `_libxpc_initializer()` treats MACH_PORT_NULL as standalone mode and skips launchd!
             3409 => {
-                let which = self.vm.read_u32(send_addr + 32).unwrap_or(0);
+                let which = word(32);
                 let port_name = match which {
                     4 => MACH_PORT_NULL, // TASK_BOOTSTRAP_PORT -> NULL
                     _ => MACH_PORT_NULL,
@@ -740,102 +775,41 @@ impl DarwinProcess {
                 reply[32..36].copy_from_slice(&0u32.to_le_bytes());
                 reply_len = 36;
             }
-            // 4800: mach_vm_allocate
-            4800 => {
-                let req_addr = self.vm.read_u64(send_addr + 32).unwrap_or(0);
-                let size = self.vm.read_u64(send_addr + 40).unwrap_or(GUEST_PAGE_SIZE);
-                let flags = self.vm.read_u32(send_addr + 48).unwrap_or(1);
-                let anywhere = (flags & 1) != 0;
-                let res = if anywhere || req_addr == 0 {
-                    self.vm.map_anon(req_addr, size, PROT_READ | PROT_WRITE, true)
+            // 4811 has one memory-object descriptor before NDR. Only
+            // anonymous maps (MACH_PORT_NULL) are supported here.
+            4800 | 4811 => {
+                let res = if msgh_id == 4800 {
+                    self.mach_vm_map(dword(32), dword(40), 0, word(48), PROT_READ | PROT_WRITE, VM_PROT_ALL)
+                } else if word(28) != MACH_PORT_NULL {
+                    Err(KERN_INVALID_ARGUMENT)
                 } else {
-                    self.vm
-                        .map_anon_fixed(req_addr, size, PROT_READ | PROT_WRITE, PROT_READ | PROT_WRITE | PROT_EXEC)
+                    self.mach_vm_map(dword(48), dword(56), dword(64), word(72), word(88), word(92))
                 };
                 match res {
                     Ok(addr) => {
-                        reply[32..36].copy_from_slice(&0u32.to_le_bytes());
                         reply[36..44].copy_from_slice(&addr.to_le_bytes());
                         reply_len = 44;
                     }
-                    Err(_) => {
-                        reply[32..36].copy_from_slice(&3u32.to_le_bytes());
+                    Err(kr) => {
+                        reply[32..36].copy_from_slice(&kr.to_le_bytes());
                         reply_len = 36;
                     }
                 }
             }
             // 4801: mach_vm_deallocate
             4801 => {
-                let addr = self.vm.read_u64(send_addr + 32).unwrap_or(0);
-                let size = self.vm.read_u64(send_addr + 40).unwrap_or(0);
-                self.vm.unmap(addr, size);
-                reply[32..36].copy_from_slice(&0u32.to_le_bytes());
+                self.vm.unmap(dword(32), dword(40));
                 reply_len = 36;
             }
             // 4802: mach_vm_protect
             4802 => {
-                let addr = self.vm.read_u64(send_addr + 32).unwrap_or(0);
-                let size = self.vm.read_u64(send_addr + 40).unwrap_or(0);
-                let new_prot = self.vm.read_u32(send_addr + 52).unwrap_or(PROT_READ);
-                let _ = self.vm.protect(addr, size, new_prot);
-                reply[32..36].copy_from_slice(&0u32.to_le_bytes());
-                reply_len = 36;
-            }
-            // 4811: mach_vm_map(target, inout address, size, mask, flags, object, offset, copy, cur_prot, max_prot, inheritance)
-            // Request layout (100 bytes, complex with 1 port descriptor):
-            //   0..24: header, 24..28: body(count=1), 28..40: object port desc, 40..48: NDR,
-            //   48..56: address, 56..64: size, 64..72: mask, 72..76: flags,
-            //   76..84: offset, 84..88: copy, 88..92: cur_prot, 92..96: max_prot, 96..100: inheritance
-            // Reply layout (44 bytes): header (24) + NDR (8) + RetCode (4) + address (8)
-            4811 => {
-                let req_addr = self.vm.read_u64(send_addr + 48).unwrap_or(0);
-                let size = self.vm.read_u64(send_addr + 56).unwrap_or(GUEST_PAGE_SIZE);
-                let mask = self.vm.read_u64(send_addr + 64).unwrap_or(0);
-                let flags = self.vm.read_u32(send_addr + 72).unwrap_or(1);
-                let cur_prot = self.vm.read_u32(send_addr + 88).unwrap_or(PROT_READ | PROT_WRITE);
-                let max_prot = self
-                    .vm
-                    .read_u32(send_addr + 92)
-                    .unwrap_or(PROT_READ | PROT_WRITE | PROT_EXEC);
-                let anywhere = (flags & 1) != 0;
-                let overwrite = (flags & 0x4000) != 0;
-                let is_heap = ((flags >> 24) & 0xFF) != 0;
-                if self.trace_syscalls {
-                    eprintln!(
-                        "[wsm] mach_vm_map(addr={req_addr:#x}, size={size:#x}, mask={mask:#x}, flags={flags:#x}, cur={cur_prot:#x}, max={max_prot:#x})"
-                    );
-                }
-                let res = if anywhere || req_addr == 0 {
-                    self.vm
-                        .map_anon_aligned(req_addr, size, mask, cur_prot, max_prot | cur_prot, is_heap)
-                } else if overwrite || self.vm.is_range_free(req_addr, size) {
-                    self.vm
-                        .map_anon_fixed(req_addr, size, cur_prot, max_prot | cur_prot)
-                } else {
-                    Err("range not free".into())
-                };
-                match res {
-                    Ok(addr) => {
-                        reply[32..36].copy_from_slice(&0u32.to_le_bytes()); // KERN_SUCCESS
-                        reply[36..44].copy_from_slice(&addr.to_le_bytes());
-                        reply_len = 44;
-                    }
-                    Err(e) => {
-                        if self.trace_syscalls {
-                            eprintln!("[wsm] mach_vm_map failed: {e}");
-                        }
-                        reply[32..36].copy_from_slice(&3u32.to_le_bytes()); // KERN_NO_SPACE
-                        reply_len = 36;
-                    }
-                }
-            }
-            // 4803..=4825 catch-all (mach_vm_*)
-            4803..=4810 | 4812..=4825 => {
-                reply[32..36].copy_from_slice(&0u32.to_le_bytes());
+                let kr = self.vm.protect_with_maximum(dword(32), dword(40), word(52), word(48) != 0)
+                    .err().unwrap_or(0);
+                reply[32..36].copy_from_slice(&kr.to_le_bytes());
                 reply_len = 36;
             }
             _ => {
-                reply[32..36].copy_from_slice(&0u32.to_le_bytes());
+                reply[32..36].copy_from_slice(&MIG_BAD_ID.to_le_bytes());
                 reply_len = 36;
             }
         }
@@ -848,14 +822,19 @@ impl DarwinProcess {
         reply[16..20].copy_from_slice(&0u32.to_le_bytes()); // voucher
         reply[20..24].copy_from_slice(&reply_id.to_le_bytes());
 
-        let write_len = reply_len.min(rcv_size as usize);
-        if write_len > 0 && !self.vm.guest_write_bytes(rcv_addr, &reply[..write_len]) {
-            return 0x1000_4003; // MACH_RCV_TOO_LARGE
+        if option64 & 3 == 1 {
+            return 0; // MACH_SEND_MSG without MACH_RCV_MSG
+        }
+        if reply_len > rcv_size as usize {
+            return MACH_RCV_TOO_LARGE;
+        }
+        if !self.vm.guest_write_bytes(rcv_addr, &reply[..reply_len]) {
+            return MACH_RCV_INVALID_DATA;
         }
         0 // MACH_MSG_SUCCESS
     }
 
-    fn handle_bsd_syscall(&mut self, cpu: &mut DynarmicCpu, raw_num: u32) -> Result<Option<i32>, String> {
+    fn handle_bsd_syscall(&mut self, raw_num: u32) -> Result<Option<i32>, String> {
         let (num, a0, a1, a2, a3, a4, a5) = if raw_num == 0 {
             (
                 self.ctx.x[0] as u32,
@@ -960,16 +939,21 @@ impl DarwinProcess {
             58 => self.sys_readlink(a0, a1, a2 as usize),
             // munmap(addr, len)
             73 => {
-                self.vm.unmap(a0, a1);
-                cpu.invalidate_cache_range(a0, align_up_16k(a1));
-                self.set_bsd_ok(0);
+                if a1 == 0 || a0.checked_add(a1).is_none_or(|end| end > crate::vm::GUEST_VA_MAX) {
+                    self.set_bsd_err(EINVAL);
+                } else {
+                    // VmSpace queues the exact page-aligned invalidation on unmap.
+                    self.vm.unmap(a0, a1);
+                    self.set_bsd_ok(0);
+                }
             }
             // mprotect(addr, len, prot)
-            74 => {
-                let _ = self.vm.protect(a0, a1, a2 as u32);
-                cpu.invalidate_cache_range(a0, align_up_16k(a1));
-                self.set_bsd_ok(0);
-            }
+            74 => match self.vm.protect_with_maximum(a0, a1, a2 as u32, false) {
+                Ok(()) => self.set_bsd_ok(0),
+                Err(KERN_INVALID_ADDRESS) => self.set_bsd_err(ENOMEM),
+                Err(KERN_PROTECTION_FAILURE) => self.set_bsd_err(EACCES),
+                Err(_) => self.set_bsd_err(EINVAL),
+            },
             // madvise
             75 => self.set_bsd_ok(0),
             // fcntl / fcntl_nocancel

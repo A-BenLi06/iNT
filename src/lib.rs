@@ -167,32 +167,48 @@ impl Machine {
         use crate::dynarmic::{DynarmicCpu, StepExit, ThreadContext};
         use crate::vm::{PROT_EXEC, PROT_READ, PROT_WRITE, VmSpace, align_down_16k, align_up_16k};
 
+        if budget == 0 {
+            return Ok(None);
+        }
+        if self.entry + (self.text.len() * 4) as u64 > vm::GUEST_VA_MAX
+            || (!self.memory.data.is_empty()
+                && self.memory.base.checked_add(self.memory.data.len() as u64)
+                    .is_none_or(|end| end > vm::GUEST_VA_MAX))
+        {
+            return Err("Machine image exceeds Dynarmic address space".into());
+        }
         let mut vm = VmSpace::new();
         let clock = HostClock::new();
-
-        // Map code pages (RX)
-        let text_bytes: Vec<u8> = self.text.iter().flat_map(|w| w.to_le_bytes()).collect();
-        let text_page = align_down_16k(self.entry);
-        let text_off = (self.entry - text_page) as usize;
-        let text_map_size = align_up_16k(text_off as u64 + text_bytes.len() as u64);
-        vm.map_anon_fixed(
-            text_page,
-            text_map_size,
-            PROT_READ | PROT_WRITE,
-            PROT_READ | PROT_WRITE | PROT_EXEC,
-        )?;
-        vm.write_bytes_force(self.entry, &text_bytes);
-        vm.protect(text_page, text_map_size, PROT_READ | PROT_EXEC)?;
-
-        // Map data pages (RW) when memory is above __PAGEZERO (or mirror at GUEST_VA_MIN offset)
-        let data_relocated = !self.memory.data.is_empty() && self.memory.base < vm::GUEST_VA_MIN;
         let data_base = self.memory.base;
-        if !self.memory.data.is_empty() && !data_relocated {
-            let dp = align_down_16k(data_base);
-            let doff = (data_base - dp) as usize;
-            let dsize = align_up_16k(doff as u64 + self.memory.data.len() as u64);
-            vm.map_anon_fixed(dp, dsize, PROT_READ | PROT_WRITE, PROT_READ | PROT_WRITE)?;
-            vm.write_bytes_force(data_base, &self.memory.data);
+        let text_bytes: Vec<u8> = self.text.iter().flat_map(|w| w.to_le_bytes()).collect();
+        let text_start = align_down_16k(self.entry);
+        let text_end = align_up_16k(self.entry + text_bytes.len() as u64);
+        let rx = PROT_READ | PROT_EXEC;
+        let rw = PROT_READ | PROT_WRITE;
+        vm.map_anon_fixed(text_start, text_end - text_start, rx, rx | PROT_WRITE)?;
+
+        // Machine permits disjoint byte ranges within one 16 KiB page. Map
+        // each page once, combining permissions only on the shared edge.
+        if !self.memory.data.is_empty() {
+            let start = align_down_16k(data_base);
+            let end = align_up_16k(data_base + self.memory.data.len() as u64);
+            if start < text_start {
+                vm.map_anon_fixed(start, end.min(text_start) - start, rw, rw)?;
+            }
+            if end > text_end {
+                let tail = start.max(text_end);
+                vm.map_anon_fixed(tail, end - tail, rw, rw)?;
+            }
+            let common = start.max(text_start);
+            if common < end.min(text_end) {
+                vm.protect(common, end.min(text_end) - common, rw | PROT_EXEC)?;
+            }
+            if !vm.write_bytes_force(data_base, &self.memory.data) {
+                return Err("cannot initialize guest data".into());
+            }
+        }
+        if !vm.write_bytes_force(self.entry, &text_bytes) {
+            return Err("cannot initialize guest text".into());
         }
 
         let mut ctx = ThreadContext {
@@ -204,15 +220,10 @@ impl Machine {
         };
 
         let mut cpu = DynarmicCpu::new(&mut vm, &clock, 0)?;
-        let mut steps_left = budget;
-        while steps_left > 0 {
-            let exit = if data_relocated {
-                // Demo memory at 0x4000 is below 4 GiB __PAGEZERO: handle via callback-backed memory
-                // or step cleanly when data is inside VmSpace.
-                return Err("Dynarmic unified VM requires data base >= 0x1_0000_0000 (above __PAGEZERO)".into());
-            } else {
-                cpu.run_until_event(&mut vm, &clock, &mut ctx)
-            };
+        // The differential harness has an exact instruction budget. The
+        // full Darwin process uses run_until_event for block execution.
+        for _ in 0..budget {
+            let exit = cpu.step_one(&mut vm, &clock, &mut ctx);
 
             self.cpu.x = ctx.x;
             self.cpu.sp = ctx.sp;
@@ -237,7 +248,6 @@ impl Machine {
                     if let Some(code) = res {
                         return Ok(Some(code));
                     }
-                    steps_left = steps_left.saturating_sub(1);
                 }
                 StepExit::MemFault { pc, fault } => {
                     if !self.memory.data.is_empty() {
@@ -251,8 +261,11 @@ impl Machine {
                 StepExit::UndefinedInsn { pc, code } => {
                     return Err(format!("undefined instruction (exc={code}) at {pc:#x}"));
                 }
-                StepExit::Halted { .. } => {
-                    steps_left = steps_left.saturating_sub(1);
+                StepExit::Halted { reason } => {
+                    use wsm_dynarmic_sys::{HALT_CACHE_INVALIDATION, HALT_STEP};
+                    if reason & !(HALT_STEP | HALT_CACHE_INVALIDATION) != 0 {
+                        return Err(format!("unexpected Dynarmic halt {reason:#x}"));
+                    }
                 }
             }
         }

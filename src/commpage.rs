@@ -42,12 +42,11 @@ impl HostClock {
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_micros() as u64)
             .unwrap_or(1_700_000_000_000_000);
-        // Report boot time as 60 seconds before process launch so uptime > 0.
-        let boot_usec = now_usec.saturating_sub(60_000_000);
+        // Guest tick zero and the wall-clock boot epoch both refer to process startup.
         Self {
             freq: freq.max(1),
             start_qpc,
-            boot_usec,
+            boot_usec: now_usec,
             last_quiescent_tick: 0,
             quiescent_counter: 1,
         }
@@ -93,23 +92,21 @@ pub fn build_commpage_image(clock: &HostClock) -> [u8; COMMPAGE_PAGE_SIZE] {
     // +0x000: _COMM_PAGE_SIGNATURE ("commpage 64-bit\0")
     page[0x000..0x010].copy_from_slice(b"commpage 64-bit\0");
 
-    // +0x010: _COMM_PAGE_CPU_CAPABILITIES64 (aligned with x86sim/dynarmic supported features;
-    // excludes SME, AMX, TPRO)
-    let caps64: u64 = (1 << 0)  // AdvSIMD
-        | (1 << 1)              // AdvSIMD_HPFPCvt
-        | (1 << 2)              // FP16
-        | (1 << 4)              // FMA
-        | (1 << 6)              // AES
-        | (1 << 7)              // SHA1
-        | (1 << 8)              // SHA2
-        | (1 << 9)              // CRC32
-        | (1 << 10)             // Atomics (LSE)
-        | (1 << 12)             // RDM
-        | (1 << 13)             // DotProd
-        | (1 << 14)             // SHA512
-        | (1 << 15)             // SHA3
-        | (1 << 16)             // LRCPC (LDAPR)
-        | (1 << 18);            // JSCVT (FJCVTZS)
+    // XNU osfmk/arm/cpu_capabilities.h. Advertise a conservative subset of
+    // Dynarmic's features. Bits 16..23 overlap _COMM_PAGE_NCPUS in the 32-bit view.
+    let caps64: u64 = (1 << 5) // kCache64
+        | (1 << 7) // kFastThreadLocalStorage
+        | (1 << 8) // kHasAdvSIMD
+        | (1 << 9) // kHasAdvSIMD_HPFPCvt
+        | (1 << 10) // kHasVfp
+        | (1 << 13) // kHasFMA
+        | (1 << 15) // kUP
+        | (1 << 16) // one CPU
+        | (1 << 24) // kHasARMv8Crypto
+        | (1 << 25) // kHasFeatLSE
+        | (1 << 26) // kHasARMv8Crc32
+        | (1 << 48) // kHasFeatLRCPC
+        | (1 << 50); // kHasFeatJSCVT
     page[0x010..0x018].copy_from_slice(&caps64.to_le_bytes());
 
     // +0x01E: _COMM_PAGE_VERSION (ARM64 commpage version = 3)
@@ -119,7 +116,6 @@ pub fn build_commpage_image(clock: &HostClock) -> [u8; COMMPAGE_PAGE_SIZE] {
     page[0x020..0x024].copy_from_slice(&(caps64 as u32).to_le_bytes());
 
     // +0x022 / +0x02F / +0x034..+0x036: CPU counts & page shifts
-    page[0x022] = 1; // NCPUS
     page[0x024] = 14; // USER_PAGE_SHIFT_32 (16 KiB)
     page[0x025] = 14; // USER_PAGE_SHIFT_64 (16 KiB)
     page[0x026..0x028].copy_from_slice(&64u16.to_le_bytes()); // CACHE_LINESIZE = 64
@@ -128,13 +124,14 @@ pub fn build_commpage_image(clock: &HostClock) -> [u8; COMMPAGE_PAGE_SIZE] {
     page[0x034] = 1; // ACTIVE_CPUS
     page[0x035] = 1; // PHYSICAL_CPUS
     page[0x036] = 1; // LOGICAL_CPUS
+    page[0x037] = 14; // KERNEL_PAGE_SHIFT
 
     // +0x038: _COMM_PAGE_MEMORY_SIZE (8 GiB)
     let mem_size: u64 = 8u64 * 1024 * 1024 * 1024;
     page[0x038..0x040].copy_from_slice(&mem_size.to_le_bytes());
 
-    // +0x040: _COMM_PAGE_CPUFAMILY (Apple M1)
-    page[0x040..0x044].copy_from_slice(&CPUFAMILY_ARM_M1.to_le_bytes());
+    // +0x080: _COMM_PAGE_CPUFAMILY (Apple M1)
+    page[0x080..0x084].copy_from_slice(&CPUFAMILY_ARM_M1.to_le_bytes());
 
     // +0x088: _COMM_PAGE_TIMEBASE_OFFSET = 0
     page[0x088..0x090].copy_from_slice(&0u64.to_le_bytes());
@@ -142,19 +139,14 @@ pub fn build_commpage_image(clock: &HostClock) -> [u8; COMMPAGE_PAGE_SIZE] {
     page[0x090] = 1;
     // +0x091: _COMM_PAGE_CONT_HWCLOCK = 1
     page[0x091] = 1;
-    // +0x092: _COMM_PAGE_KERNEL_PAGE_SHIFT = 14 (16 KiB)
-    page[0x092] = 14;
+    // CONT_TIMEBASE (+0x098) and CONT_HW_TIMEBASE (+0x0A8) stay zero.
+    page[0x0A0..0x0A8].copy_from_slice(&clock.boot_time_usec().to_le_bytes());
 
     // +0x0C0: _COMM_PAGE_APPROX_TIME
     let now_ticks = clock.now_ticks_24mhz();
     page[COMM_PAGE_APPROX_TIME_OFF..COMM_PAGE_APPROX_TIME_OFF + 8]
         .copy_from_slice(&now_ticks.to_le_bytes());
-    // +0x0C8: _COMM_PAGE_BOOTTIME_USEC
-    page[0x0C8..0x0D0].copy_from_slice(&clock.boot_time_usec().to_le_bytes());
-    // +0x0D0: _COMM_PAGE_APPROX_TIME_SUPPORTED = 1
-    page[0x0D0] = 1;
-    // +0x0D8: _COMM_PAGE_CONT_TIMEBASE = 0
-    page[0x0D8..0x0E0].copy_from_slice(&0u64.to_le_bytes());
+    page[0x0C8] = 1; // APPROX_TIME_SUPPORTED
 
     // +0x180: _COMM_PAGE_CPU_QUIESCENT_COUNTER
     page[COMM_PAGE_CPU_QUIESCENT_COUNTER_OFF..COMM_PAGE_CPU_QUIESCENT_COUNTER_OFF + 8]

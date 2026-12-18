@@ -4,7 +4,7 @@
 //! allocation granularity and maintains a sparse 128 MiB reserved `page_table` (on-demand
 //! `MEM_COMMIT` per 4 KiB host page) for `x86sim/dynarmic` inline fast-path accesses.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 use std::ffi::c_void;
 use std::fs::File;
 use std::path::Path;
@@ -40,6 +40,16 @@ pub const PROT_NONE: u32 = 0x0;
 pub const PROT_READ: u32 = 0x1;
 pub const PROT_WRITE: u32 = 0x2;
 pub const PROT_EXEC: u32 = 0x4;
+const PROT_ALL: u32 = PROT_READ | PROT_WRITE | PROT_EXEC;
+const KERN_INVALID_ADDRESS: i32 = 1;
+const KERN_PROTECTION_FAILURE: i32 = 2;
+
+fn check_protection(prot: u32, max_prot: u32) -> Result<(), String> {
+    if prot & !max_prot != 0 || max_prot & !PROT_ALL != 0 {
+        return Err(format!("invalid VM protections {prot:#x} (maximum {max_prot:#x})"));
+    }
+    Ok(())
+}
 
 #[inline]
 pub const fn align_down_16k(addr: u64) -> u64 {
@@ -49,6 +59,21 @@ pub const fn align_down_16k(addr: u64) -> u64 {
 #[inline]
 pub const fn align_up_16k(addr: u64) -> u64 {
     (addr + GUEST_PAGE_MASK) & !GUEST_PAGE_MASK
+}
+
+fn mapping_size(size: u64) -> Option<u64> {
+    (size <= GUEST_VA_MAX - GUEST_VA_MIN).then(|| align_up_16k(size.max(GUEST_PAGE_SIZE)))
+}
+
+// Find the first address >= start with all masked bits clear, including
+// non-contiguous masks. Carry out of the highest conflicting bit.
+fn aligned_address(start: u64, mask: u64) -> Option<u64> {
+    let mut addr = start;
+    while addr & mask != 0 {
+        let bit = 1u64 << (63 - (addr & mask).leading_zeros());
+        addr = (addr & !(bit - 1)).checked_add(bit)?;
+    }
+    Some(addr)
 }
 
 /// Fault recorded when guest code accesses an unmapped or non-permitted page.
@@ -372,8 +397,6 @@ pub struct VmSpace {
     next_default_hint: u64,
     next_heap_hint: u64,
     next_high_hint: u64,
-    /// Track named/tagged VM regions for `mach_vm_region` queries.
-    regions: BTreeMap<u64, (u64, u32, u32)>, // base -> (size, prot, max_prot)
 }
 
 impl Default for VmSpace {
@@ -398,7 +421,6 @@ impl VmSpace {
             next_default_hint: DEFAULT_ALLOC_START,
             next_heap_hint: HEAP_ALLOC_START,
             next_high_hint: HIGH_ALLOC_START,
-            regions: BTreeMap::new(),
         }
     }
 
@@ -457,32 +479,13 @@ impl VmSpace {
         mask: u64,
         is_heap: bool,
     ) -> Option<u64> {
-        let size = align_up_16k(size.max(GUEST_PAGE_SIZE));
+        let size = mapping_size(size)?;
         let align_mask = mask | GUEST_PAGE_MASK;
-        let align_up = |v: u64| -> Option<u64> {
-            let align = align_mask.checked_add(1)?;
-            if align.is_power_of_two() {
-                v.checked_add(align_mask).map(|x| x & !align_mask)
-            } else {
-                // Non-power-of-two mask fallback: find next address with (addr & align_mask) == 0
-                let step = GUEST_PAGE_SIZE;
-                let mut cur = align_up_16k(v);
-                while (cur & align_mask) != 0 {
-                    cur = cur.checked_add(step)?;
-                    if cur >= GUEST_VA_MAX {
-                        return None;
-                    }
-                }
-                Some(cur)
-            }
-        };
-
-        if hint >= GUEST_VA_MIN {
-            if let Some(aligned) = align_up(hint) {
-                if self.is_range_free(aligned, size) {
-                    return Some(aligned);
-                }
-            }
+        if hint >= GUEST_VA_MIN
+            && let Some(aligned) = aligned_address(hint, align_mask)
+            && self.is_range_free(aligned, size)
+        {
+            return Some(aligned);
         }
 
         let (start, end) = if is_heap {
@@ -517,14 +520,7 @@ impl VmSpace {
         size: u64,
         align_mask: u64,
     ) -> Option<u64> {
-        let align = align_mask.checked_add(1)?;
-        let align_up = |v: u64| -> Option<u64> {
-            if align.is_power_of_two() {
-                v.checked_add(align_mask).map(|x| x & !align_mask)
-            } else {
-                Some(align_up_16k(v))
-            }
-        };
+        let align_up = |v| aligned_address(v, align_mask);
         let mut cur = align_up(start)?;
         while cur.checked_add(size).is_some_and(|e| e <= end) {
             // Skip Commpage reserved window if overlapping
@@ -551,8 +547,9 @@ impl VmSpace {
 
     /// Map anonymous zeroed 16 KiB-aligned memory at exact `base` (replacing any existing mappings).
     pub fn map_anon_fixed(&mut self, base: u64, size: u64, prot: u32, max_prot: u32) -> Result<u64, String> {
+        check_protection(prot, max_prot)?;
         let base = align_down_16k(base);
-        let size = align_up_16k(size.max(GUEST_PAGE_SIZE));
+        let size = mapping_size(size).ok_or("mapping exceeds guest address space")?;
         if base < GUEST_VA_MIN || base.checked_add(size).is_none_or(|e| e > GUEST_VA_MAX) {
             return Err(format!("map_anon_fixed out of guest range: {base:#x} +{size:#x}"));
         }
@@ -568,7 +565,7 @@ impl VmSpace {
             };
             let entry = PageEntry {
                 prot,
-                max_prot: max_prot | prot,
+                max_prot,
                 cow: false,
                 backing,
             };
@@ -576,7 +573,6 @@ impl VmSpace {
             self.pages.insert(vpn, entry);
             self.update_page_table_entry(vpn, fast_ptr);
         }
-        self.regions.insert(base, (size, prot, max_prot | prot));
         self.pending_icache_invalidations.push((base, size));
         Ok(base)
     }
@@ -596,7 +592,8 @@ impl VmSpace {
         max_prot: u32,
         is_heap: bool,
     ) -> Result<u64, String> {
-        let size = align_up_16k(size.max(GUEST_PAGE_SIZE));
+        let size = mapping_size(size).ok_or("mapping exceeds guest address space")?;
+        check_protection(prot, max_prot)?;
         let base = self
             .find_free_range_aligned(size, hint, mask, is_heap)
             .ok_or_else(|| format!("out of guest virtual address space for {size:#x} bytes"))?;
@@ -614,11 +611,13 @@ impl VmSpace {
         max_prot: u32,
         cow: bool,
     ) -> Result<u64, String> {
+        check_protection(prot, max_prot)?;
         let base = align_down_16k(base);
-        let size = align_up_16k(size.max(GUEST_PAGE_SIZE));
+        let size = mapping_size(size).ok_or("mapping exceeds guest address space")?;
         if base < GUEST_VA_MIN || base.checked_add(size).is_none_or(|e| e > GUEST_VA_MAX) {
             return Err(format!("map_file_fixed out of guest range: {base:#x} +{size:#x}"));
         }
+        file_offset.checked_add(size).ok_or("file mapping offset overflow")?;
         let start_vpn = base >> GUEST_PAGE_SHIFT;
         let count = size >> GUEST_PAGE_SHIFT;
         for i in 0..count {
@@ -628,7 +627,7 @@ impl VmSpace {
                 let valid_len = (file.len() - foff).min(GUEST_PAGE_SIZE as usize);
                 PageEntry {
                     prot,
-                    max_prot: max_prot | prot,
+                    max_prot,
                     cow: cow || (prot & PROT_WRITE) != 0,
                     backing: PageBacking::FileView {
                         file: Arc::clone(&file),
@@ -640,7 +639,7 @@ impl VmSpace {
                 // Past EOF: zero-filled anonymous BSS page
                 PageEntry {
                     prot,
-                    max_prot: max_prot | prot,
+                    max_prot,
                     cow: false,
                     backing: PageBacking::Anon(AlignedPage16K::new_zeroed()),
                 }
@@ -649,7 +648,6 @@ impl VmSpace {
             self.pages.insert(vpn, entry);
             self.update_page_table_entry(vpn, fast_ptr);
         }
-        self.regions.insert(base, (size, prot, max_prot | prot));
         self.pending_icache_invalidations.push((base, size));
         Ok(base)
     }
@@ -665,8 +663,9 @@ impl VmSpace {
         max_prot: u32,
         cow: bool,
     ) -> Result<u64, String> {
+        check_protection(prot, max_prot)?;
         let base = align_down_16k(base);
-        let size = align_up_16k(size.max(GUEST_PAGE_SIZE));
+        let size = mapping_size(size).ok_or("mapping exceeds guest address space")?;
         if base < GUEST_VA_MIN || base.checked_add(size).is_none_or(|e| e > GUEST_VA_MAX) {
             return Err(format!("map_bytes_fixed out of guest range: {base:#x} +{size:#x}"));
         }
@@ -683,7 +682,7 @@ impl VmSpace {
             };
             let entry = PageEntry {
                 prot,
-                max_prot: max_prot | prot,
+                max_prot,
                 cow,
                 backing: PageBacking::Anon(page),
             };
@@ -691,7 +690,6 @@ impl VmSpace {
             self.pages.insert(vpn, entry);
             self.update_page_table_entry(vpn, fast_ptr);
         }
-        self.regions.insert(base, (size, prot, max_prot | prot));
         self.pending_icache_invalidations.push((base, size));
         Ok(base)
     }
@@ -708,20 +706,32 @@ impl VmSpace {
     ) -> Result<(), String> {
         let src_base = align_down_16k(src_base);
         let dst_base = align_down_16k(dst_base);
-        let size = align_up_16k(size.max(GUEST_PAGE_SIZE));
+        if [src_base, dst_base].into_iter().any(|base| {
+            base < GUEST_VA_MIN || base.checked_add(size.max(1)).is_none_or(|end| end > GUEST_VA_MAX)
+        }) {
+            return Err("shared alias outside guest address space".into());
+        }
+        let size = mapping_size(size).ok_or("mapping exceeds guest address space")?;
         let count = size >> GUEST_PAGE_SHIFT;
-        for i in 0..count {
-            let src_vpn = (src_base >> GUEST_PAGE_SHIFT) + i;
-            let dst_vpn = (dst_base >> GUEST_PAGE_SHIFT) + i;
-            let Some(src_entry) = self.pages.get(&src_vpn).cloned() else {
-                return Err(format!("map_shared_alias: source page {src_vpn:#x} not mapped"));
+        let src = src_base >> GUEST_PAGE_SHIFT;
+        for vpn in src..src + count {
+            let Some(entry) = self.pages.get(&vpn) else {
+                return Err(format!("map_shared_alias: source page {vpn:#x} not mapped"));
             };
-            let aliased = PageEntry {
-                prot: dst_prot,
-                max_prot: src_entry.max_prot | dst_prot,
-                cow: false,
-                backing: src_entry.backing,
-            };
+            check_protection(dst_prot, entry.max_prot)?;
+        }
+        // Materialize once before sharing. A cloned LazyZero or FileView would
+        // otherwise give each view its own private page on the first write.
+        // Snapshot all views before replacing potentially overlapping mappings.
+        let mut aliases = Vec::with_capacity(count as usize);
+        for vpn in src..src + count {
+            self.materialize_page(vpn);
+            let mut alias = self.pages[&vpn].clone();
+            alias.prot = dst_prot;
+            aliases.push(alias);
+        }
+        for (i, aliased) in aliases.into_iter().enumerate() {
+            let dst_vpn = (dst_base >> GUEST_PAGE_SHIFT) + i as u64;
             let fast_ptr = aliased.fast_rw_ptr();
             self.pages.insert(dst_vpn, aliased);
             self.update_page_table_entry(dst_vpn, fast_ptr);
@@ -732,11 +742,14 @@ impl VmSpace {
 
     /// Unmap `[base, base + size)` at 16 KiB page granularity.
     pub fn unmap(&mut self, base: u64, size: u64) {
-        if size == 0 {
+        if size == 0 || base >= GUEST_VA_MAX {
             return;
         }
-        let start = align_down_16k(base);
-        let end = align_up_16k(base.saturating_add(size));
+        let start = align_down_16k(base.max(GUEST_VA_MIN));
+        let end = align_up_16k(base.saturating_add(size).min(GUEST_VA_MAX));
+        if start >= end {
+            return;
+        }
         let start_vpn = start >> GUEST_PAGE_SHIFT;
         let end_vpn = end >> GUEST_PAGE_SHIFT;
         for vpn in start_vpn..end_vpn {
@@ -748,32 +761,56 @@ impl VmSpace {
 
     /// Update page permissions for `[base, base + size)` at 16 KiB granularity.
     pub fn protect(&mut self, base: u64, size: u64, new_prot: u32) -> Result<(), String> {
+        self.protect_with_maximum(base, size, new_prot, false)
+            .map_err(|code| format!("protect({base:#x}, {size:#x}, {new_prot:#x}) failed: {code}"))
+    }
+
+    /// Mach protection changes validate the entire range before changing any PTE.
+    /// Lowering the maximum can remove current permissions but never grants new ones.
+    pub fn protect_with_maximum(
+        &mut self,
+        base: u64,
+        size: u64,
+        new_prot: u32,
+        set_maximum: bool,
+    ) -> Result<(), i32> {
         if size == 0 {
             return Ok(());
         }
+        if base < GUEST_VA_MIN || base.checked_add(size).is_none_or(|end| end > GUEST_VA_MAX) {
+            return Err(KERN_INVALID_ADDRESS);
+        }
         let start = align_down_16k(base);
-        let end = align_up_16k(base.saturating_add(size));
+        let end = align_up_16k(base + size);
         let start_vpn = start >> GUEST_PAGE_SHIFT;
         let end_vpn = end >> GUEST_PAGE_SHIFT;
         for vpn in start_vpn..end_vpn {
-            if let Some(entry) = self.pages.get_mut(&vpn) {
-                entry.prot = new_prot;
-                let fast_ptr = entry.fast_rw_ptr();
-                self.update_page_table_entry(vpn, fast_ptr);
+            let entry = self.pages.get(&vpn).ok_or(KERN_INVALID_ADDRESS)?;
+            if new_prot & !entry.max_prot != 0 {
+                return Err(KERN_PROTECTION_FAILURE);
             }
+        }
+        for vpn in start_vpn..end_vpn {
+            let entry = self.pages.get_mut(&vpn).unwrap();
+            if set_maximum {
+                entry.max_prot = new_prot;
+                entry.prot &= new_prot;
+            } else {
+                entry.prot = new_prot;
+            }
+            let fast_ptr = entry.fast_rw_ptr();
+            self.update_page_table_entry(vpn, fast_ptr);
         }
         self.pending_icache_invalidations.push((start, end - start));
         Ok(())
     }
 
-    /// Split a COW page into a private mutable 16 KiB `Anon` page and expose it in `page_table`.
-    fn split_cow_page(&mut self, vpn: u64) -> Option<*mut u8> {
-        let entry = self.pages.get_mut(&vpn)?;
-        if (entry.prot & PROT_WRITE) == 0 {
-            return None;
-        }
+    /// Resolve a present page to mutable storage. Guest callers check permissions first.
+    fn materialize_page(&mut self, vpn: u64) {
+        let entry = self.pages.get_mut(&vpn).unwrap();
         let new_page = match &entry.backing {
             PageBacking::LazyZero => AlignedPage16K::new_zeroed(),
+            PageBacking::Anon(_) if !entry.cow => return,
             PageBacking::Anon(p) => AlignedPage16K::from_slice(p.as_slice()),
             PageBacking::FileView {
                 file,
@@ -784,12 +821,10 @@ impl VmSpace {
                 AlignedPage16K::from_slice(slice)
             }
         };
-        let ptr = new_page.as_mut_ptr();
         entry.backing = PageBacking::Anon(new_page);
         entry.cow = false;
         let fast_ptr = entry.fast_rw_ptr();
         self.update_page_table_entry(vpn, fast_ptr);
-        Some(ptr)
     }
 
     /// Fetch a 32-bit instruction word (requires `PROT_EXEC`).
@@ -803,6 +838,9 @@ impl VmSpace {
         let entry = self.pages.get(&vpn)?;
         if (entry.prot & PROT_EXEC) == 0 {
             return None;
+        }
+        if matches!(entry.backing, PageBacking::LazyZero) {
+            return Some(0);
         }
         let (ptr, valid_len) = entry.read_ptr()?;
         if off + 4 <= valid_len {
@@ -893,14 +931,7 @@ impl VmSpace {
             };
 
             if needs_cow {
-                if self.split_cow_page(vpn).is_none() {
-                    self.last_fault = Some(VmFault {
-                        addr: cur,
-                        is_write: true,
-                        is_exec: false,
-                    });
-                    return false;
-                }
+                self.materialize_page(vpn);
             }
 
             if let Some(PageEntry {
@@ -963,25 +994,10 @@ impl VmSpace {
             let vpn = cur >> GUEST_PAGE_SHIFT;
             let off = (cur & GUEST_PAGE_MASK) as usize;
             let step = (GUEST_PAGE_SIZE as usize - off).min(src.len() - pos);
-            let needs_alloc = match self.pages.get(&vpn) {
-                None => return false,
-                Some(e) => matches!(e.backing, PageBacking::FileView { .. } | PageBacking::LazyZero),
-            };
-            if needs_alloc {
-                let entry = self.pages.get_mut(&vpn).unwrap();
-                let new_page = match &entry.backing {
-                    PageBacking::LazyZero => AlignedPage16K::new_zeroed(),
-                    PageBacking::FileView {
-                        file,
-                        file_offset,
-                        valid_len,
-                    } => AlignedPage16K::from_slice(&file.as_slice()[*file_offset..*file_offset + *valid_len]),
-                    PageBacking::Anon(_) => unreachable!(),
-                };
-                entry.backing = PageBacking::Anon(new_page);
-                let fast_ptr = entry.fast_rw_ptr();
-                self.update_page_table_entry(vpn, fast_ptr);
+            if !self.pages.contains_key(&vpn) {
+                return false;
             }
+            self.materialize_page(vpn);
             if let Some(PageEntry {
                 backing: PageBacking::Anon(p),
                 ..
@@ -1064,9 +1080,8 @@ impl VmSpace {
                 max_prot,
             ));
         }
-        // Find next mapped region above `addr`
-        let next_base = self.regions.range(addr..).next().map(|(&b, _)| b)?;
-        let (size, prot, max_prot) = self.regions[&next_base];
-        Some((next_base, size, prot, max_prot))
+        // Use live pages for holes as well, including aliases and split mappings.
+        let next_vpn = self.pages.keys().copied().filter(|&page| page > vpn).min()?;
+        self.query_region(next_vpn << GUEST_PAGE_SHIFT)
     }
 }

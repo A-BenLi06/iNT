@@ -1,11 +1,11 @@
-//! Mach-O 64 / Fat binary loader, `dyld_shared_cache` pre-mapper (with Dynamic Region v3),
+//! Mach-O 64 / Fat binary loader, `dyld_shared_cache` pre-mapper (with Dynamic Region v4),
 //! Commpage mapper, and `dyld4` `KernelArgs` initial stack builder.
 
 use std::fs;
 use std::path::Path;
 
 use wsm_fwprep::cache::dsc::{
-    parse_cache_header, parse_mappings_with_slide, parse_subcache_entries,
+    format_uuid, parse_cache_header, parse_mappings_with_slide, parse_subcache_entries,
 };
 
 use crate::commpage::{
@@ -14,8 +14,7 @@ use crate::commpage::{
 use crate::vfs::{GUEST_DEV_ROOTFS, GuestVfs};
 use crate::vm::{
     GUEST_PAGE_SIZE, MAIN_STACK_BASE, MAIN_STACK_GUARD, MAIN_STACK_SIZE, MAIN_STACK_TOP,
-    MappedFile, PROT_NONE, PROT_READ, PROT_WRITE, SHARED_REGION_BASE_ARM64, VmSpace,
-    align_down_16k, align_up_16k,
+    MappedFile, PROT_NONE, PROT_READ, PROT_WRITE, VmSpace, align_down_16k, align_up_16k,
 };
 
 pub const MH_MAGIC_64: u32 = 0xFEED_FACF;
@@ -98,10 +97,17 @@ pub fn select_arm64_slice(data: &[u8]) -> Result<(usize, usize), String> {
                 break;
             }
             let cputype = u32::from_be_bytes(data[off..off + 4].try_into().unwrap());
-            let cpusubtype = u32::from_be_bytes(data[off + 4..off + 8].try_into().unwrap()) & 0x00FF_FFFF;
-            let slice_off = u32::from_be_bytes(data[off + 8..off + 12].try_into().unwrap()) as usize;
-            let slice_size = u32::from_be_bytes(data[off + 12..off + 16].try_into().unwrap()) as usize;
-            if cputype == CPU_TYPE_ARM64 && slice_off + slice_size <= data.len() {
+            let cpusubtype =
+                u32::from_be_bytes(data[off + 4..off + 8].try_into().unwrap()) & 0x00FF_FFFF;
+            let slice_off =
+                u32::from_be_bytes(data[off + 8..off + 12].try_into().unwrap()) as usize;
+            let slice_size =
+                u32::from_be_bytes(data[off + 12..off + 16].try_into().unwrap()) as usize;
+            if cputype == CPU_TYPE_ARM64
+                && slice_off
+                    .checked_add(slice_size)
+                    .is_some_and(|end| end <= data.len())
+            {
                 if cpusubtype == CPU_SUBTYPE_ARM64E {
                     return Ok((slice_off, slice_size));
                 }
@@ -121,10 +127,17 @@ pub fn select_arm64_slice(data: &[u8]) -> Result<(usize, usize), String> {
                 break;
             }
             let cputype = u32::from_be_bytes(data[off..off + 4].try_into().unwrap());
-            let cpusubtype = u32::from_be_bytes(data[off + 4..off + 8].try_into().unwrap()) & 0x00FF_FFFF;
-            let slice_off = u64::from_be_bytes(data[off + 8..off + 16].try_into().unwrap()) as usize;
-            let slice_size = u64::from_be_bytes(data[off + 16..off + 24].try_into().unwrap()) as usize;
-            if cputype == CPU_TYPE_ARM64 && slice_off + slice_size <= data.len() {
+            let cpusubtype =
+                u32::from_be_bytes(data[off + 4..off + 8].try_into().unwrap()) & 0x00FF_FFFF;
+            let slice_off =
+                u64::from_be_bytes(data[off + 8..off + 16].try_into().unwrap()) as usize;
+            let slice_size =
+                u64::from_be_bytes(data[off + 16..off + 24].try_into().unwrap()) as usize;
+            if cputype == CPU_TYPE_ARM64
+                && slice_off
+                    .checked_add(slice_size)
+                    .is_some_and(|end| end <= data.len())
+            {
                 if cpusubtype == CPU_SUBTYPE_ARM64E {
                     return Ok((slice_off, slice_size));
                 }
@@ -149,9 +162,17 @@ pub fn parse_macho64(data: &[u8]) -> Result<ParsedMacho, String> {
         return Err(format!("expected MH_MAGIC_64, got {magic:#010x}"));
     }
     let cputype = u32::from_le_bytes(slice[4..8].try_into().unwrap());
+    if cputype != CPU_TYPE_ARM64 {
+        return Err(format!("expected ARM64 Mach-O, got CPU type {cputype:#x}"));
+    }
     let cpusubtype = u32::from_le_bytes(slice[8..12].try_into().unwrap());
     let filetype = u32::from_le_bytes(slice[12..16].try_into().unwrap());
     let ncmds = u32::from_le_bytes(slice[16..20].try_into().unwrap()) as usize;
+    let sizeofcmds = u32::from_le_bytes(slice[20..24].try_into().unwrap()) as usize;
+    let commands_end = 32 + sizeofcmds;
+    if commands_end > slice.len() {
+        return Err("truncated Mach-O load commands".into());
+    }
     let flags = u32::from_le_bytes(slice[24..28].try_into().unwrap());
 
     let mut segments = Vec::new();
@@ -163,13 +184,13 @@ pub fn parse_macho64(data: &[u8]) -> Result<ParsedMacho, String> {
 
     let mut pos = 32usize;
     for _ in 0..ncmds {
-        if pos + 8 > slice.len() {
-            break;
+        if pos + 8 > commands_end {
+            return Err("truncated Mach-O load command header".into());
         }
         let cmd = u32::from_le_bytes(slice[pos..pos + 4].try_into().unwrap());
         let cmdsize = u32::from_le_bytes(slice[pos + 4..pos + 8].try_into().unwrap()) as usize;
-        if cmdsize < 8 || pos + cmdsize > slice.len() {
-            break;
+        if cmdsize < 8 || pos + cmdsize > commands_end {
+            return Err(format!("invalid Mach-O load command size for {cmd:#x}"));
         }
         let lc = &slice[pos..pos + cmdsize];
         match cmd {
@@ -182,16 +203,29 @@ pub fn parse_macho64(data: &[u8]) -> Result<ParsedMacho, String> {
                 let maxprot = u32::from_le_bytes(lc[56..60].try_into().unwrap());
                 let initprot = u32::from_le_bytes(lc[60..64].try_into().unwrap());
                 let nsects = u32::from_le_bytes(lc[64..68].try_into().unwrap()) as usize;
+                if filesize > vmsize
+                    || fileoff
+                        .checked_add(filesize)
+                        .is_none_or(|end| end > slice.len() as u64)
+                {
+                    return Err(format!("invalid or truncated Mach-O segment '{name}'"));
+                }
+                if initprot & !maxprot != 0 {
+                    return Err(format!(
+                        "initial protection exceeds maximum for segment '{name}'"
+                    ));
+                }
 
                 for s in 0..nsects {
                     let soff = 72 + s * 80;
                     if soff + 80 > lc.len() {
-                        break;
+                        return Err(format!("truncated section table in segment '{name}'"));
                     }
                     let sectname = read_fixed_cstr(&lc[soff..soff + 16]);
                     if sectname == "__all_image_info" {
-                        all_image_infos_vmaddr =
-                            Some(u64::from_le_bytes(lc[soff + 32..soff + 40].try_into().unwrap()));
+                        all_image_infos_vmaddr = Some(u64::from_le_bytes(
+                            lc[soff + 32..soff + 40].try_into().unwrap(),
+                        ));
                     }
                 }
 
@@ -207,20 +241,25 @@ pub fn parse_macho64(data: &[u8]) -> Result<ParsedMacho, String> {
             }
             LC_LOAD_DYLINKER if lc.len() >= 12 => {
                 let str_off = u32::from_le_bytes(lc[8..12].try_into().unwrap()) as usize;
-                if str_off < lc.len() {
-                    dylinker = Some(read_fixed_cstr(&lc[str_off..]));
+                if str_off < 12 || str_off >= lc.len() || !lc[str_off..].contains(&0) {
+                    return Err("invalid LC_LOAD_DYLINKER path".into());
                 }
+                dylinker = Some(read_fixed_cstr(&lc[str_off..]));
             }
             LC_UNIXTHREAD if lc.len() >= 16 => {
                 // cmd(4), cmdsize(4), flavor(4), count(4), arm_thread_state64_t:
                 // x[29] (232B) + fp (8B) + lr (8B) + sp (8B) + pc (8B) -> pc at offset 256 in state
                 let flavor = u32::from_le_bytes(lc[8..12].try_into().unwrap());
-                if flavor == 6 && lc.len() >= 16 + 256 + 8 {
+                let count = u32::from_le_bytes(lc[12..16].try_into().unwrap()) as usize;
+                if 16 + count * 4 > lc.len() || (flavor == 6 && count < 68) {
+                    return Err("truncated LC_UNIXTHREAD state".into());
+                }
+                if flavor == 6 {
                     let pc = u64::from_le_bytes(lc[16 + 256..16 + 264].try_into().unwrap());
                     unixthread_pc = Some(pc);
                 }
             }
-            LC_MAIN if lc.len() >= 16 => {
+            LC_MAIN if lc.len() >= 24 => {
                 let entryoff = u64::from_le_bytes(lc[8..16].try_into().unwrap());
                 main_entryoff = Some(entryoff);
             }
@@ -229,9 +268,16 @@ pub fn parse_macho64(data: &[u8]) -> Result<ParsedMacho, String> {
                 u.copy_from_slice(&lc[8..24]);
                 uuid = Some(u);
             }
+            LC_SEGMENT_64 | LC_LOAD_DYLINKER | LC_UNIXTHREAD | LC_MAIN | LC_UUID => {
+                return Err(format!("truncated Mach-O load command {cmd:#x}"));
+            }
             _ => {}
         }
         pos += cmdsize;
+    }
+
+    if pos != commands_end {
+        return Err("Mach-O ncmds and sizeofcmds disagree".into());
     }
 
     Ok(ParsedMacho {
@@ -258,7 +304,10 @@ pub fn map_macho_into_vm(
     parsed: &ParsedMacho,
     preferred_base: Option<u64>,
 ) -> Result<(u64, u64), String> {
-    let slice = &raw_bytes[parsed.slice_offset..parsed.slice_offset + parsed.slice_size];
+    let slice = raw_bytes
+        .get(parsed.slice_offset..)
+        .and_then(|data| data.get(..parsed.slice_size))
+        .ok_or("truncated Mach-O slice")?;
 
     let text_seg = parsed
         .segments
@@ -281,25 +330,25 @@ pub fn map_macho_into_vm(
         let seg_va = seg.vmaddr.wrapping_add(slide);
         let page_va = align_down_16k(seg_va);
         let page_off = (seg_va - page_va) as usize;
-        let map_size = align_up_16k(page_off as u64 + seg.vmsize);
+        let map_size = (page_off as u64)
+            .checked_add(seg.vmsize)
+            .and_then(|size| size.checked_add(GUEST_PAGE_SIZE - 1))
+            .map(align_down_16k)
+            .ok_or("Mach-O segment size overflow")?;
 
         if seg.fileoff == 0 && seg.filesize > 0 {
             mh_addr = seg_va;
         }
 
-        // Map anonymous zeroed pages first, then copy file bytes (handling non-16K filesize tail & BSS).
-        vm.map_anon_fixed(page_va, map_size, PROT_READ | PROT_WRITE, seg.maxprot | PROT_READ | PROT_WRITE)?;
-
-        if seg.filesize > 0 {
-            let fstart = seg.fileoff as usize;
-            let flen = (seg.filesize as usize).min(slice.len().saturating_sub(fstart));
-            if flen > 0 {
-                let copy_len = flen.min(seg.vmsize as usize);
-                vm.write_bytes_force(seg_va, &slice[fstart..fstart + copy_len]);
-            }
+        // Kernel writes can populate RX pages without widening the guest's maximum protection.
+        let bytes = slice
+            .get(seg.fileoff as usize..)
+            .and_then(|data| data.get(..seg.filesize as usize))
+            .ok_or_else(|| format!("truncated Mach-O segment '{}'", seg.name))?;
+        vm.map_anon_fixed(page_va, map_size, seg.initprot, seg.maxprot)?;
+        if !vm.write_bytes_force(seg_va, bytes) {
+            return Err(format!("cannot populate Mach-O segment '{}'", seg.name));
         }
-
-        vm.protect(page_va, map_size, seg.initprot)?;
     }
 
     Ok((mh_addr, slide))
@@ -328,11 +377,24 @@ pub fn map_commpage(vm: &mut VmSpace, clock: &HostClock) -> Result<(), String> {
 }
 
 /// Pre-map `dyld_shared_cache_arm64e` (plus all subcaches) at slide 0 and synthesize the
-/// `dyld_data    v3` Dynamic Region header at `cache_base + header.dynamic_data_offset`.
+/// `dyld_data    v4` Dynamic Region header at `cache_base + header.dynamic_data_offset`.
 pub fn map_shared_cache(
     vm: &mut VmSpace,
     vfs: &mut GuestVfs,
 ) -> Result<Option<(u64, u64)>, String> {
+    Ok(map_cache_with_metadata(vm, vfs)?.map(|cache| (cache.base, cache.size)))
+}
+
+struct SharedCache {
+    base: u64,
+    size: u64,
+    uuid: [u8; 16],
+}
+
+fn map_cache_with_metadata(
+    vm: &mut VmSpace,
+    vfs: &mut GuestVfs,
+) -> Result<Option<SharedCache>, String> {
     let main_cache_path = find_prepared_shared_cache(vfs);
     let Some(main_cache_path) = main_cache_path else {
         return Ok(None);
@@ -356,45 +418,48 @@ pub fn map_shared_cache(
     let cache_base = main_mappings
         .first()
         .map(|m| m.address)
-        .unwrap_or(SHARED_REGION_BASE_ARM64);
+        .ok_or("main DSC has no mappings")?;
 
-    for m in &main_mappings {
-        let is_cow = (m.init_prot & PROT_WRITE) != 0;
-        vm.map_file_fixed(
-            m.address,
-            m.size,
-            main_file.clone(),
-            m.file_offset,
-            m.init_prot,
-            m.max_prot,
-            is_cow,
-        )?;
-    }
-
-    let mut max_end = main_mappings
-        .iter()
-        .map(|m| m.address + m.size)
-        .max()
-        .unwrap_or(cache_base);
-
+    // Resolve and validate all declared files before installing the first guest page.
+    let mut files = vec![(main_name.to_owned(), main_file, main_mappings)];
     for sc in &subcaches {
         let sub_path = main_dir.join(format!("{main_name}{}", sc.file_suffix));
-        if !sub_path.exists() {
-            continue;
-        }
-        let sub_file = MappedFile::open_readonly(&sub_path)?;
+        let sub_file = MappedFile::open_readonly(&sub_path)
+            .map_err(|e| format!("cannot open DSC subcache '{}': {e}", sc.file_suffix))?;
         let sub_hdr_len = sub_file.len().min(4 * 1024 * 1024);
         let sub_hdr = parse_cache_header(&sub_file.as_slice()[..sub_hdr_len])
             .map_err(|e| format!("parse subcache '{}' header: {e}", sc.file_suffix))?;
-        let sub_mappings =
-            parse_mappings_with_slide(&sub_file.as_slice()[..sub_hdr_len], &sub_hdr)
-                .map_err(|e| format!("parse subcache '{}' mappings: {e}", sc.file_suffix))?;
-        for m in &sub_mappings {
+        if sub_hdr.uuid != sc.uuid {
+            return Err(format!(
+                "DSC subcache '{}' UUID mismatch: expected {}, got {}",
+                sc.file_suffix,
+                format_uuid(&sc.uuid),
+                format_uuid(&sub_hdr.uuid)
+            ));
+        }
+        let sub_mappings = parse_mappings_with_slide(&sub_file.as_slice()[..sub_hdr_len], &sub_hdr)
+            .map_err(|e| format!("parse subcache '{}' mappings: {e}", sc.file_suffix))?;
+        files.push((sc.file_suffix.clone(), sub_file, sub_mappings));
+    }
+    for (name, file, mappings) in &files {
+        for m in mappings {
+            if m.size == 0
+                || m.file_offset
+                    .checked_add(m.size)
+                    .is_none_or(|end| end > file.len() as u64)
+            {
+                return Err(format!("invalid or truncated DSC mapping in '{name}'"));
+            }
+        }
+    }
+    let mut max_end = cache_base;
+    for (_, file, mappings) in files {
+        for m in mappings {
             let is_cow = (m.init_prot & PROT_WRITE) != 0;
             vm.map_file_fixed(
                 m.address,
                 m.size,
-                sub_file.clone(),
+                file.clone(),
                 m.file_offset,
                 m.init_prot,
                 m.max_prot,
@@ -448,7 +513,11 @@ pub fn map_shared_cache(
     } else {
         max_end.saturating_sub(cache_base)
     };
-    Ok(Some((cache_base, region_size)))
+    Ok(Some(SharedCache {
+        base: cache_base,
+        size: region_size,
+        uuid: main_hdr.uuid,
+    }))
 }
 
 fn find_prepared_shared_cache(vfs: &GuestVfs) -> Option<std::path::PathBuf> {
@@ -464,7 +533,7 @@ fn find_prepared_shared_cache(vfs: &GuestVfs) -> Option<std::path::PathBuf> {
 
 /// Full Phase 2 process loader: maps Commpage, pre-maps `dyld_shared_cache`, maps main
 /// `MH_EXECUTE` and `/usr/lib/dyld`, allocates 8 MiB main stack + guard page, and writes
-/// `KernelArgs` (`[exe.mh, argc, argv..., 0, envp..., 0, apple..., 0]`).
+/// the process arguments. Only dyld receives an extra executable header pointer before argc.
 pub fn load_guest_process(
     vm: &mut VmSpace,
     vfs: &mut GuestVfs,
@@ -478,10 +547,7 @@ pub fn load_guest_process(
     map_commpage(vm, clock)?;
 
     // 2. Pre-map dyld_shared_cache (if present in runtime-out)
-    let (shared_cache_base, shared_cache_size) = match map_shared_cache(vm, vfs)? {
-        Some((b, s)) => (Some(b), s),
-        None => (None, 0),
-    };
+    let shared_cache = map_cache_with_metadata(vm, vfs)?;
 
     // 3. Allocate 8 MiB main stack + bottom 16 KiB PROT_NONE guard page
     vm.map_anon_fixed(MAIN_STACK_GUARD, GUEST_PAGE_SIZE, PROT_NONE, PROT_NONE)?;
@@ -500,8 +566,8 @@ pub fn load_guest_process(
         .host_path
         .as_ref()
         .ok_or_else(|| format!("guest executable '{guest_exe_path}' has no host file"))?;
-    let exe_bytes = fs::read(exe_host)
-        .map_err(|e| format!("read '{}': {e}", exe_host.display()))?;
+    let exe_bytes =
+        fs::read(exe_host).map_err(|e| format!("read '{}': {e}", exe_host.display()))?;
     let exe_parsed = parse_macho64(&exe_bytes)?;
     let (exe_mh_addr, exe_slide) =
         map_macho_into_vm(vm, &exe_bytes, &exe_parsed, Some(DEFAULT_EXE_BASE))?;
@@ -519,8 +585,8 @@ pub fn load_guest_process(
             .host_path
             .as_ref()
             .ok_or_else(|| format!("dylinker '{dylinker_path}' has no host file"))?;
-        let dyld_bytes = fs::read(dyld_host)
-            .map_err(|e| format!("read '{}': {e}", dyld_host.display()))?;
+        let dyld_bytes =
+            fs::read(dyld_host).map_err(|e| format!("read '{}': {e}", dyld_host.display()))?;
         let dyld_parsed = parse_macho64(&dyld_bytes)?;
         let (dmh, dslide) =
             map_macho_into_vm(vm, &dyld_bytes, &dyld_parsed, Some(DEFAULT_DYLD_BASE))?;
@@ -541,9 +607,8 @@ pub fn load_guest_process(
         return Err("executable has neither LC_LOAD_DYLINKER, LC_UNIXTHREAD, nor LC_MAIN".into());
     };
 
-    // 6. Build KernelArgs on the main stack:
-    //    [exe_mh_addr, argc, argv[0..argc], 0, envp[0..envc], 0, apple[0..applec], 0]
-    let apple_vars = vec![
+    // 6. Build argv, envp, and apple[] on the main stack.
+    let mut apple_vars = vec![
         format!("executable_path={}", exe_stat.canonical_path),
         "ptr_munge=0x1122334455667788".to_string(),
         format!(
@@ -559,7 +624,19 @@ pub fn load_guest_process(
         "malloc_entropy=0x1111111111111111,0x2222222222222222".to_string(),
     ];
 
-    let initial_sp = write_kernel_args_to_stack(vm, exe_mh_addr, argv, envp, &apple_vars)?;
+    if let Some(cache) = &shared_cache {
+        apple_vars.push(format!(
+            "dyld_shared_cache_uuid={}",
+            format_uuid(&cache.uuid)
+        ));
+    }
+    let initial_sp = write_initial_stack(
+        vm,
+        dyld_mh_addr.map(|_| exe_mh_addr),
+        argv,
+        envp,
+        &apple_vars,
+    )?;
 
     Ok(LoadedImage {
         entry_pc,
@@ -567,8 +644,8 @@ pub fn load_guest_process(
         exe_mh_addr,
         dyld_mh_addr,
         dyld_all_image_infos,
-        shared_cache_base,
-        shared_cache_size,
+        shared_cache_base: shared_cache.as_ref().map(|cache| cache.base),
+        shared_cache_size: shared_cache.map_or(0, |cache| cache.size),
         canonical_exe_path: exe_stat.canonical_path,
     })
 }
@@ -581,13 +658,24 @@ pub fn write_kernel_args_to_stack(
     envp: &[String],
     apple: &[String],
 ) -> Result<u64, String> {
+    write_initial_stack(vm, Some(exe_mh_addr), argv, envp, apple)
+}
+
+fn write_initial_stack(
+    vm: &mut VmSpace,
+    dyld_executable_header: Option<u64>,
+    argv: &[String],
+    envp: &[String],
+    apple: &[String],
+) -> Result<u64, String> {
     let mut sp = MAIN_STACK_TOP - 64;
 
     let mut push_cstr = |s: &str| -> Result<u64, String> {
         let bytes = s.as_bytes();
         let len = bytes.len() + 1;
         sp -= len as u64;
-        if !vm.guest_write_bytes(sp, bytes) || !vm.guest_write_bytes(sp + bytes.len() as u64, &[0]) {
+        if !vm.guest_write_bytes(sp, bytes) || !vm.guest_write_bytes(sp + bytes.len() as u64, &[0])
+        {
             return Err("failed writing string to guest stack".into());
         }
         Ok(sp)
@@ -609,8 +697,15 @@ pub fn write_kernel_args_to_stack(
     // Align string pool end down to 16 bytes
     sp &= !15;
 
-    // Total 64-bit words: mh(1) + argc(1) + argv(N) + 0(1) + envp(M) + 0(1) + apple(K) + 0(1)
-    let words = 2 + argv_ptrs.len() + 1 + envp_ptrs.len() + 1 + apple_ptrs.len() + 1;
+    // Optional dyld header, argc, and three null-terminated pointer arrays.
+    let words = usize::from(dyld_executable_header.is_some())
+        + 1
+        + argv_ptrs.len()
+        + 1
+        + envp_ptrs.len()
+        + 1
+        + apple_ptrs.len()
+        + 1;
     let total_bytes = (words * 8) as u64;
     sp = (sp - total_bytes) & !15;
 
@@ -623,7 +718,9 @@ pub fn write_kernel_args_to_stack(
         Ok(())
     };
 
-    write_u64(exe_mh_addr)?;
+    if let Some(header) = dyld_executable_header {
+        write_u64(header)?;
+    }
     write_u64(argv_ptrs.len() as u64)?;
     for p in argv_ptrs {
         write_u64(p)?;

@@ -90,30 +90,67 @@ fn wrap_in_fat(arm64e_slice: &[u8]) -> Vec<u8> {
     fat
 }
 
+struct Fixture(std::path::PathBuf);
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+impl Fixture {
+    fn new() -> Self {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static NEXT_ID: AtomicUsize = AtomicUsize::new(0);
+        let tmp = std::env::temp_dir().join(format!(
+            "wsm_test_loader_mig_{}_{}",
+            std::process::id(),
+            NEXT_ID.fetch_add(1, Ordering::Relaxed),
+        ));
+        fs::create_dir(&tmp).unwrap();
+        fs::create_dir_all(tmp.join("rootfs/bin")).unwrap();
+        fs::create_dir_all(tmp.join("rootfs/usr/lib")).unwrap();
+        fs::create_dir_all(tmp.join("Data/private/tmp")).unwrap();
+
+        // Enter the trap supplied in x16, then pass its return value to BSD exit.
+        let dyld_code = [
+            0xD400_1001, // svc #0x80
+            0xD280_0030, // movz x16, #1
+            0xD400_1001, // svc #0x80
+        ];
+        let dyld = build_synthetic_macho64(0, &dyld_code, None, Some(0x1000));
+        let exe =
+            build_synthetic_macho64(0x1_0000_0000, &[0xD503_201F], Some("/usr/lib/dyld"), None);
+        fs::write(tmp.join("rootfs/usr/lib/dyld"), dyld).unwrap();
+        fs::write(tmp.join("rootfs/bin/testprog"), wrap_in_fat(&exe)).unwrap();
+        Self(tmp)
+    }
+
+    fn spawn(&self, cwd: &str) -> Result<DarwinProcess, String> {
+        DarwinProcess::spawn(
+            &self.0,
+            cwd,
+            "/bin/testprog",
+            &["arg1".into()],
+            &["PATH=/bin".into()],
+            true,
+            false,
+        )
+    }
+}
+
+fn trap(proc: &mut DarwinProcess, number: i32, args: &[u64]) -> i32 {
+    proc.ctx.pc = proc.loaded.entry_pc;
+    proc.ctx.x[..args.len()].copy_from_slice(args);
+    proc.ctx.x[16] = number as u64;
+    proc.run().unwrap()
+}
+
 #[test]
 fn fat_arm64e_loader_kernel_args_and_mig_bootstrap_null() {
-    let tmp = std::env::temp_dir().join("wsm_test_loader_mig");
-    let _ = fs::remove_dir_all(&tmp);
-    fs::create_dir_all(tmp.join("rootfs/bin")).unwrap();
-    fs::create_dir_all(tmp.join("rootfs/usr/lib")).unwrap();
-    fs::create_dir_all(tmp.join("Data/private/tmp")).unwrap();
-
-    // Synthetic dyld at 0x1_0400_0000: reads argc from [sp+8], calls mach_msg2_trap(-47) for
-    // MIG 3409 (task_get_special_port TASK_BOOTSTRAP_PORT=4), checks returned port == MACH_PORT_NULL,
-    // and exits with status 0!
-    // Even simpler: test both load_guest_process() AND direct DarwinProcess execution!
-    let dyld_code: [u32; 4] = [
-        0xF940_07E0, // ldr x0, [sp, #8]    (argc -> x0, expect 2)
-        0xD100_0800, // sub x0, x0, #2      (exit code = argc - 2 = 0)
-        0xD280_0030, // movz x16, #1        (BSD exit)
-        0xD400_1001, // svc #0x80
-    ];
-    let dyld_macho = build_synthetic_macho64(0x0, &dyld_code, None, Some(0x1000));
-    let exe_thin = build_synthetic_macho64(0x1_0000_0000, &[0xD503_201F], Some("/usr/lib/dyld"), None);
-    let exe_fat = wrap_in_fat(&exe_thin);
-
-    fs::write(tmp.join("rootfs/usr/lib/dyld"), &dyld_macho).unwrap();
-    fs::write(tmp.join("rootfs/bin/testprog"), &exe_fat).unwrap();
+    let fixture = Fixture::new();
+    let tmp = &fixture.0;
+    let exe_fat = fs::read(tmp.join("rootfs/bin/testprog")).unwrap();
 
     // Verify Fat arm64e slice selection
     let parsed = parse_macho64(&exe_fat).unwrap();
@@ -121,20 +158,14 @@ fn fat_arm64e_loader_kernel_args_and_mig_bootstrap_null() {
     assert_eq!(parsed.dylinker.as_deref(), Some("/usr/lib/dyld"));
 
     // Verify KernelArgs stack & execution via DarwinProcess
-    let mut proc = DarwinProcess::spawn(
-        &tmp,
-        "/",
-        "/bin/testprog",
-        &["arg1".to_string()],
-        &["PATH=/bin".to_string()],
-        true,
-        false,
-    )
-    .expect("spawn synthetic dyld process");
+    let mut proc = fixture.spawn("/").expect("spawn synthetic dyld process");
 
     assert_eq!(proc.loaded.entry_pc, 0x1_0400_1000);
     assert_eq!(proc.loaded.initial_sp % 16, 0);
-    assert_eq!(proc.vm.read_u64(proc.loaded.initial_sp), Some(proc.loaded.exe_mh_addr));
+    assert_eq!(
+        proc.vm.read_u64(proc.loaded.initial_sp),
+        Some(proc.loaded.exe_mh_addr)
+    );
     assert_eq!(proc.vm.read_u64(proc.loaded.initial_sp + 8), Some(2)); // argc = 2
 
     // Test MIG 3409 (task_get_special_port_from_user, TASK_BOOTSTRAP_PORT=4) -> MACH_PORT_NULL complex reply
@@ -148,7 +179,20 @@ fn fat_arm64e_loader_kernel_args_and_mig_bootstrap_null() {
     req[32..36].copy_from_slice(&4u32.to_le_bytes()); // which = TASK_BOOTSTRAP_PORT
     assert!(proc.vm.guest_write_bytes(msg_va, &req));
 
-    let kr = proc.dispatch_mig_rpc(msg_va, 36, msg_va, 64, 0);
+    let kr = trap(
+        &mut proc,
+        -47,
+        &[
+            msg_va,
+            0x2_0000_0003, // MACH64_SEND_KOBJECT_CALL | MACH_SEND_MSG | MACH_RCV_MSG
+            (36 << 32) | 0x1513,
+            (0x9003 << 32) | MACH_PORT_TASK_SELF as u64,
+            3409 << 32,
+            0x9003 << 32,
+            64,
+            0,
+        ],
+    );
     assert_eq!(kr, 0);
     let reply_bits = proc.vm.read_u32(msg_va).unwrap();
     let reply_id = proc.vm.read_u32(msg_va + 20).unwrap();
@@ -156,22 +200,25 @@ fn fat_arm64e_loader_kernel_args_and_mig_bootstrap_null() {
     let port_name = proc.vm.read_u32(msg_va + 28).unwrap();
     let mut disp_type = [0u8; 2];
     proc.vm.read_bytes(msg_va + 38, &mut disp_type);
-    assert_ne!(reply_bits & 0x8000_0000, 0, "reply must be MACH_MSGH_BITS_COMPLEX");
+    assert_ne!(
+        reply_bits & 0x8000_0000,
+        0,
+        "reply must be MACH_MSGH_BITS_COMPLEX"
+    );
     assert_eq!(reply_id, 3509);
     assert_eq!(desc_count, 1);
     assert_eq!(port_name, MACH_PORT_NULL);
     assert_eq!(disp_type[0], 17, "MACH_MSG_TYPE_MOVE_SEND");
     assert_eq!(disp_type[1], 0, "MACH_MSG_PORT_DESCRIPTOR");
 
-    // Run synthetic dyld on Dynarmic and verify exit code 0!
-    let code = proc.run().expect("run synthetic dyld");
-    assert_eq!(code, 0);
-
     // Verify GuestVfs directory listing & path resolution
-    let mut vfs = GuestVfs::open(&tmp).unwrap();
+    let mut vfs = GuestVfs::open(tmp).unwrap();
     let entries = vfs.read_dir("/bin").unwrap();
     assert!(entries.iter().any(|e| e.name == "testprog"));
-    assert_eq!(vfs.resolve_path("/bin", "./testprog", true).unwrap(), "/bin/testprog");
+    assert_eq!(
+        vfs.resolve_path("/bin", "./testprog", true).unwrap(),
+        "/bin/testprog"
+    );
 
     // Verify load_guest_process standalone helper also works
     let mut vm2 = VmSpace::new();
@@ -187,6 +234,77 @@ fn fat_arm64e_loader_kernel_args_and_mig_bootstrap_null() {
     )
     .unwrap();
     assert_eq!(loaded2.entry_pc, 0x1_0400_1000);
+}
 
-    let _ = fs::remove_dir_all(&tmp);
+#[test]
+fn invalid_guest_cwd_rejected_before_launch() {
+    let fixture = Fixture::new();
+    for cwd in ["/missing", "/bin/testprog"] {
+        let err = fixture
+            .spawn(cwd)
+            .err()
+            .expect("cwd must be an existing directory");
+        assert!(err.contains(cwd), "{err}");
+    }
+    assert_eq!(fixture.spawn("/bin/.").unwrap().cwd, "/bin");
+}
+
+#[test]
+fn mig_size_errors_and_unknown_id() {
+    let fixture = Fixture::new();
+    let mut proc = fixture.spawn("/").unwrap();
+    let msg = proc.loaded.initial_sp - 256;
+    assert!(proc.vm.write_u32(msg + 20, 3409));
+    assert_eq!(proc.dispatch_mig_rpc(msg, 20, msg, 40, 3), 0x1000_0008);
+    assert_eq!(proc.dispatch_mig_rpc(msg, 32, msg, 40, 3), 0x1000_0008);
+    assert_eq!(proc.dispatch_mig_rpc(msg, 36, msg, 24, 3), 0x1000_4004);
+    assert_eq!(proc.vm.read_u32(msg + 20), Some(3409));
+    assert_eq!(proc.dispatch_mig_rpc(msg, 36, 0, 40, 3), 0x1000_4008);
+    assert_eq!(proc.dispatch_mig_rpc(0, 36, msg, 40, 3), 0x1000_0002);
+
+    assert!(proc.vm.write_u32(msg + 20, i32::MAX as u32));
+    assert_eq!(proc.dispatch_mig_rpc(msg, 24, msg, 36, 3), 0);
+    assert_eq!(proc.vm.read_u32(msg + 32), Some((-303i32) as u32));
+}
+
+#[test]
+fn fixed_mapping_and_protection_traps_match_mig() {
+    let fixture = Fixture::new();
+    let mut proc = fixture.spawn("/").unwrap();
+    let task = MACH_PORT_TASK_SELF as u64;
+    let msg = proc.loaded.initial_sp - 256;
+    let ptr = msg + 128;
+    let base = 0x3_1000_0000;
+    let size = 0x4000;
+    assert!(proc.vm.write_u64(ptr, base));
+    assert_eq!(trap(&mut proc, -10, &[task, ptr, size, 0]), 0);
+    assert!(proc.vm.write_u32(base, 42));
+    assert_eq!(trap(&mut proc, -10, &[task, ptr, size, 0]), 3);
+    assert_eq!(trap(&mut proc, -15, &[task, ptr, size, 0, 0, 0]), 3);
+    assert!(proc.vm.write_u32(msg + 20, 4800));
+    assert!(proc.vm.write_u64(msg + 32, base));
+    assert!(proc.vm.write_u64(msg + 40, size));
+    assert!(proc.vm.write_u32(msg + 48, 0));
+    assert_eq!(proc.dispatch_mig_rpc(msg, 52, msg, 44, 3), 0);
+    assert_eq!(proc.vm.read_u32(msg + 32), Some(3));
+    assert_eq!(proc.vm.read_u32(base), Some(42));
+
+    // Explicit overwrite with VM_PROT_NONE replaces the page with inaccessible zeroes.
+    assert_eq!(trap(&mut proc, -15, &[task, ptr, size, 0, 0x4000, 0]), 0);
+    assert_eq!(proc.vm.query_region(base).unwrap().2, 0);
+    assert_eq!(trap(&mut proc, -14, &[task, base, size, 0, 3]), 0);
+    assert_eq!(proc.vm.read_u32(base), Some(0));
+    assert_eq!(trap(&mut proc, -14, &[task, base + size, size, 0, 1]), 1);
+    assert_eq!(trap(&mut proc, 74, &[base + size, size, 1]), 12);
+
+    // Lower maximum protection via MIG, then try to restore write through both traps.
+    assert!(proc.vm.write_u32(msg + 20, 4802));
+    assert!(proc.vm.write_u64(msg + 32, base));
+    assert!(proc.vm.write_u64(msg + 40, size));
+    assert!(proc.vm.write_u32(msg + 48, 1));
+    assert!(proc.vm.write_u32(msg + 52, 1));
+    assert_eq!(proc.dispatch_mig_rpc(msg, 56, msg, 36, 3), 0);
+    assert_eq!(proc.vm.read_u32(msg + 32), Some(0));
+    assert_eq!(trap(&mut proc, -14, &[task, base, size, 0, 3]), 2);
+    assert_eq!(trap(&mut proc, 74, &[base, size, 3]), 13);
 }
