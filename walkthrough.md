@@ -1904,3 +1904,9 @@ Windows x64 Unicorn 的现有非阻塞 TCP 和新增定向回归通过。验证�
 Windows x64 宿主重建通过。官方 UTM Remote 5.0.9-2 回放的日志分别记录了 PKCS#12 导入期间的 op8、单张证书和 TLS 期间不受支持的 op113。真实回环监听端再次协商 TLS 1.3。原版 UTM 显示主机未受信任，要求从可信渠道核对对端叶证书的 SHA-256 指纹。保留确认界面，跟踪脚本达到执行预算后退出。RPC、互认证、配置持久化及虚拟机控制仍待验收。主工作区证据见 .cache/roadmap-app002/utm-native-trust-op.log、utm-native-trust-op-listener.log 和 utm-native-trust-op.png。[UTM 连接逻辑](https://github.com/utmapp/UTM/blob/v5.0.9-2/Remote/UTMRemoteClient.swift#L111) [UTM 指纹计算](https://github.com/utmapp/UTM/blob/v5.0.9-2/Remote/UTMRemoteKeyManager.swift#L130)
 
 trust_wire 核对实际的 op8、op113、错误类型和重复操作字段。使用同版 24C69 固件和主工作区现有 trust 探针，通过 TLS.test_security_framework 的显式 CA、错误主机名、过期及默认信任用例，以及 TLS.test_broken_daemon_does_not_fall_back。
+
+## 2026-12-19 01:31:39 UTC+08:00
+
+复测主线 7816d72 的已打包 Windows x64 宿主。核对便携 ZIP 清单中的宿主及 UIKit 桥摘要后，沿用原版 Aidoku 0.9-4、iOS 27.3 24C69 和 390×844 隔离窗口，错开其他运行任务。仅运行现有设置页基准三轮。沿用桥接标记计量客体阶段，并用现有 PrintWindow 捕捉 Windows 客户区内容，分别计时。
+
+三轮设置页 RGB 摘要完全相同。首次观察到客体提交和首次 Windows 内容读回的中位数分别为 13.671 和 13.839 秒。客体抬手到提交中位数 12.300 秒，Windows 投递抬手到读回设置页中位数 13.749 秒。以 Windows 读回口径计算，启动和设置点击距 0.5 目标分别差 5.839 和 13.449 秒。DWM 实际上屏尚待独立测量。逐轮数据在 docs/PERFORMANCE.md，原始记录在本地 build/aidoku-packaged-7816d72-window.log。
