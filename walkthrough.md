@@ -1152,3 +1152,11 @@ Windows x64、iOS 27.3、Aidoku 0.9-4，使用相同的新桥和 --window-settin
 Windows x64 复用临时 workqueue 变体重复 5 万次工作线程请求，旧新新旧两轮分别为 0.500、1.290、0.270、0.452 秒和 0.476、0.276、0.259、0.454 秒。保留新版首次慢值，旧版中位数 465 毫秒，新版 273 毫秒。该样例进程的峰值工作集约 27.5–27.8 → 8.3 MiB，峰值提交约 44.1–44.3 → 23.8 MiB。这些数字只适用于调度压力样例。
 
 真实 iOS 系统库的 LDAXR/STLXR、LDAXP/STLXP 跨线程改写再恢复及重新预订、dispatch、定时器、pthread 创建和回收、互斥与条件变量，arm64e 线程两项、工作队列和执行限制共 10 项通过。x64 和 ARM64 宿主构建成功，ARM64 未上机。
+
+## 2026-12-18 13:55:12 UTC+08:00
+
+固定版 Unicorn Windows 的 TCG 缓存按 4 MiB 分批提交，结尾原先用 base_end - base 回算，实际仍是一整个批次。按剩余预留长度截断 VirtualAlloc 请求。独立签名器已经直接调用 PAC helper，WSM 的 FP/SIMD 辅助 CPU 只执行单条指令，两个辅助实例在配置 CPU 之前通过 uc_ctl_set_tcg_buffer_size 使用 Unicorn 的 1 MiB 下限。主引擎保持默认容量。
+
+临时 x64 对照程序分别使缓存失效并执行 10000 次单步加法，结果均为 10000。1 GiB 和 1 MiB 是读回的虚拟地址预留量，两次实测进程 PrivateUsage 增量分别为 6476 和 2924 KiB。默认宿主和复用现有 WSM DLL 的 x64 实验宿主均通过三种 arm64e 修复、RETAB 及数据指针认证正反例、FP16、arm64e 线程回归。默认宿主另过认证页、异常页与 PAC sysctl。双架构宿主构建及 PE 核对通过，ARM64 仅交叉编译。
+
+Windows x64、iOS 27.3、Aidoku 0.9-4，--window-settings --reactivate 首帧 15.509 秒，点击设置至提交 12.960 秒，RGB e8644945aac7fcf9。最小化后复用窗口和显式激活至读回设置画面分别 185 和 99 毫秒。这是仍在运行的进程，未测进程退出后的恢复。单轮不能证明启动加速。

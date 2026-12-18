@@ -51,7 +51,7 @@ public:
             uc_engine* raw = nullptr;
             check(uc_open(UC_ARCH_ARM64, UC_MODE_ARM, &raw));
             cpu.reset(raw);
-            auth.configure(raw);
+            auth.configureHelper(raw);
             check(uc_mem_map(raw, code, kPage, UC_PROT_READ | UC_PROT_EXEC));
         }
         SimdState state{};

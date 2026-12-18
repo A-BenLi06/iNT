@@ -314,7 +314,22 @@ diff --git a/qemu/include/exec/tb-hash.h b/qemu/include/exec/tb-hash.h
 diff --git a/qemu/accel/tcg/translate-all.c b/qemu/accel/tcg/translate-all.c
 --- a/qemu/accel/tcg/translate-all.c
 +++ b/qemu/accel/tcg/translate-all.c
-@@ -2147,9 +2147,8 @@
+@@ -885,10 +885,8 @@
+         if (left && base >= left && base < right) {
+             // It's our region
+-            uint8_t* base_end = base + COMMIT_COUNT * 4096;
+-            uint32_t size = COMMIT_COUNT * 4096;
+-            if (base_end >= right) {
+-                size = base_end - base;
+-                // whoops, we are almost run out of memory! Commit all instead
+-            }
++            /* A small helper buffer or the last batch of a large one
++             * may have less than a full commit left in the reservation. */
++            size_t remaining = (size_t)(right - base);
++            size_t size = MIN(remaining, COMMIT_COUNT * 4096u);
+             if (VirtualAlloc(base, size, MEM_COMMIT, PAGE_EXECUTE_READWRITE)) {
+                 return EXCEPTION_CONTINUE_EXECUTION;
+@@ -2147,9 +2145,8 @@
  static void tb_jmp_cache_clear_page(CPUState *cpu, target_ulong page_addr)
  {
 -    unsigned int i, i0 = tb_jmp_cache_hash_page(cpu->uc, page_addr);

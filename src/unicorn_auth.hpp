@@ -28,6 +28,12 @@ class UnicornAuth final : public PointerAuth {
     }
 
 public:
+    // Only for the isolated signer and WSM register-only single steps.
+    // Select the Unicorn minimum before the first register access.
+    void configureHelper(uc_engine* cpu) const {
+        check(uc_ctl_set_tcg_buffer_size(cpu, 1u << 20));
+        configure(cpu);
+    }
     void configure(uc_engine* cpu) const {
         check(uc_ctl_set_cpu_model(cpu, UC_CPU_ARM64_MAX));
         auto system = [cpu](unsigned op1, unsigned n, unsigned m, unsigned op2, uint64_t value,
@@ -60,7 +66,7 @@ public:
         if (!randomBytes(keys.data(), sizeof keys)) throw std::runtime_error("cannot initialize guest PAC keys");
         check(uc_open(UC_ARCH_ARM64, UC_MODE_ARM, &signer));
         try {
-            configure(signer);
+            configureHelper(signer);
         } catch (...) {
             uc_close(signer);
             throw;
