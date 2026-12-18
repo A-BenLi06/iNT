@@ -54,6 +54,7 @@ class Process {
     Sysctls sysctls;
     Ports ports;
     Files files;
+    VnodeMonitor vnodes;
     Network network;
     struct Page {
         unsigned prot, maximum;
@@ -485,7 +486,7 @@ class Process {
         if (read.error) return read;
         auto result = files.open(path, flags, metadata, dir);
         if (!result.error && (flags & idroid::darwin::O_TRUNC_))
-            work.fileChanged(files, result.value, VnodeWatch::attributed);
+            vnodes.fileChanged(files, result.value, VnodeWatch::attributed);
         return result;
     }
 
@@ -748,7 +749,7 @@ class Process {
             done += result.value;
             if (result.value < count) break;
         }
-        if (writing && done && !console) work.fileChanged(files, fd, VnodeWatch::written);
+        if (writing && done && !console) vnodes.fileChanged(files, fd, VnodeWatch::written);
         return {done};
     }
 
@@ -1697,7 +1698,7 @@ public:
         case B_fsync: case B_fsync_nocancel: return files.sync(a[0]);
         case B_ftruncate: {
             auto result = files.truncate(a[0], a[1]);
-            if (!result.error) work.fileChanged(files, a[0], VnodeWatch::attributed);
+            if (!result.error) vnodes.fileChanged(files, a[0], VnodeWatch::attributed);
             return result;
         }
         case B_stat64: case B_lstat64: return statFile(a[0], a[1], true);

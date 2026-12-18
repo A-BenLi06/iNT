@@ -28,8 +28,8 @@ extern u64 dispatch_time(u64, long long);
 
 enum {
     event_only = 0x8000, write_only = 1, append = 8,
-    removed = 1, written = 2, extended = 4, renamed = 32,
-    interests = removed | written | extended | renamed,
+    removed = 1, written = 2, extended = 4, renamed = 32, revoked = 64,
+    interests = removed | written | extended | renamed | revoked,
     registered = 0x10000, cancelled = 0x20000, invalid = 0x40000
 };
 static const char path[] = "/Data/watch.txt", moved[] = "/Data/renamed.txt";

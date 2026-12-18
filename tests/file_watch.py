@@ -46,7 +46,7 @@ class FileWatch(unittest.TestCase):
             fd = opened[1]
             self.assertRegex(result.stderr, rb"read\[3\] " + fd + rb" \w+ 1 -> errno 9")
             changes = re.findall(rb"kevent_qos\[374\][^\n]*?change\(id=" + fd +
-                                 rb" filter=-4 flags=(\w+) fflags=27 qos=\w+ err=(\d+)\)", result.stderr)
+                                 rb" filter=-4 flags=(\w+) fflags=67 qos=\w+ err=(\d+)\)", result.stderr)
             self.assertGreaterEqual(len(changes), 5, changes)
             self.assertTrue(all(error == b"0" for _, error in changes), changes)
             flags = [int(value, 16) for value, _ in changes]

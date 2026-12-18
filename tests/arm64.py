@@ -27,8 +27,12 @@ CASES = (
     ("notifications", [], (0, b"", b"")),
     ("vectorio", [], (0, b"vector ok\n", b"vector ok\n")),
 )
-# The experimental native host has no workqueue thread scheduler.
-TRANSLATED_CASES = CASES + (("workinterval", [], (0, b"", b"")),)
+# The experimental native host cannot schedule workqueues or deferred waits.
+TRANSLATED_CASES = CASES + (
+    ("workinterval", [], (0, b"", b"")),
+    ("vnode", [], (0, b"vnode ok\n", b"")),
+    ("kqvnode", [], (0, b"kqvnode ok\n", b"")),
+)
 
 
 def check_pe(exe, machine):
@@ -51,7 +55,7 @@ def check_pe(exe, machine):
 def check_guest(exe):
     with tempfile.TemporaryDirectory() as home:
         for guest, args, expected in (CASES if exe == NATIVE else TRANSLATED_CASES):
-            options = ["--home", home] if guest == "vectorio" else []
+            options = ["--home", home] if guest in ("vectorio", "vnode", "kqvnode") else []
             proc = subprocess.run([exe, *options, BUILD / guest, *args], capture_output=True, timeout=15)
             actual = proc.returncode, proc.stdout, proc.stderr
             if actual != expected:

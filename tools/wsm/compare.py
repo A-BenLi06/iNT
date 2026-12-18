@@ -124,8 +124,9 @@ if __name__ == "__main__":
     check("mementry")
     check("remap")
     check("remap", ("x",))
-    # Both guests create files with O_EXCL. Give each host a clean home.
-    for name, expected in (("sharedfile", b"shared file ok\n"), ("vnode", b"vnode ok\n")):
+    # These guests create files with O_EXCL. Give each host a clean home.
+    for name, expected in (("sharedfile", b"shared file ok\n"), ("vnode", b"vnode ok\n"),
+                           ("kqvnode", b"kqvnode ok\n")):
         for host in HOSTS:
             with tempfile.TemporaryDirectory() as folder:
                 p = subprocess.run([host, "--home", folder, BUILD / name], capture_output=True, timeout=15)

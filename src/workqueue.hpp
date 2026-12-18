@@ -54,7 +54,7 @@ private:
         Time deadline = Time::max();
         Clock::duration interval{};
         std::optional<SyncWait> waiter{};
-        std::optional<VnodeWatch> watch{};
+        std::shared_ptr<VnodeWatch> watch{};
         uint32_t observed = 0, pending = 0;
         int64_t bytes = 0;
         bool gone = false, eof = false;
@@ -239,7 +239,6 @@ private:
         }
         if (e.filter == -4 && (e.flags & add)) { // EVFILT_VNODE
             if (!p.files.contains(e.ident)) return EBADF_;
-            if (!e.fflags || (e.fflags & ~VnodeWatch::supported)) return ENOTSUP_;
             if ((e.flags & vanished) && (e.flags & dispatch2) != dispatch2) return EINVAL_;
             if (it == notes.end() && notes.size() >= 4096) return ENOMEM_;
             bool fresh = it == notes.end() || it->watch->gone;
@@ -247,8 +246,7 @@ private:
             e.flags &= ~(enable | disable | receipt);
             if (!qos(e.qos)) e.qos = manager;
             Note note{e, enabled, false, false, loop};
-            note.watch.emplace();
-            if (auto error = note.watch->sample(p.files.vnodeHandle(e.ident), e.fflags, true)) return error;
+            if (auto error = p.vnodes.attach(p.files, e.ident, e.fflags, note.watch)) return error;
             if (!fresh) {
                 it->watch->sample(p.files.vnodeHandle(e.ident), it->event.fflags, false);
                 note.watch->pending |= it->watch->pending & e.fflags;
@@ -421,24 +419,6 @@ private:
     }
 
 public:
-    // Windows can defer the last-write time until the writer closes its
-    // handle. XNU posts NOTE_WRITE on VNOP_WRITE and NOTE_ATTRIB on setattr
-    // even while the file stays open. Track events while EV_DISPATCH is off.
-    void fileChanged(const Files& files, uint64_t fd, uint32_t hint) {
-        FILE_ID_INFO id{};
-        bool haveId = false;
-        for (auto& n : notes) {
-            if (!n.watch || !n.watch->identified || n.watch->gone || n.watch->deleted || n.deleting) continue;
-            if (!haveId) {
-                auto handle = files.vnodeHandle(fd);
-                if (!handle || !GetFileInformationByHandleEx(handle, FileIdInfo, &id, sizeof id)) return;
-                haveId = true;
-            }
-            if (n.watch->matches(id))
-                n.watch->sample(files.vnodeHandle(n.event.ident), n.event.fflags, false, hint);
-        }
-    }
-
     void closeDescriptor(uint64_t fd) {
         for (auto it = notes.begin(); it != notes.end();) {
             auto& n = *it;

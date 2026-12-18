@@ -537,7 +537,7 @@ Windows x64 上，iOS 27.3 的 [URLSession 测试](tests/system/urlsession.m)对
 
 ### 双架构离线验证
 
-在完成 `./build.ps1 -Test -Arm64` 的构建机上运行下面的命令，生成 `build/iUWP-desktop-check.zip`。它包含测试宿主、十五个自编译的 ARM64 Mach-O 程序、一个 ARM64e 测试模板及配套动态库、验证脚本和第三方说明。验证无需 IPA 或 Apple 固件。解压后可另行运行 `python tests/network.py` 做 TCP 回环、进程内套接字对、NECP、经典事件队列和 DNS-SD 测试。
+在完成 `./build.ps1 -Test -Arm64` 的构建机上运行下面的命令，生成 `build/iUWP-desktop-check.zip`。它包含测试宿主、十七个自编译的 ARM64 Mach-O 程序、一个 ARM64e 测试模板及配套动态库、验证脚本和第三方说明。验证无需 IPA 或 Apple 固件。解压后可另行运行 `python tests/network.py` 做 TCP 回环、进程内套接字对、NECP、经典事件队列和 DNS-SD 测试。
 
 ```powershell
 .venv/Scripts/python.exe tests/arm64.py --pack
@@ -547,7 +547,7 @@ Windows x64 上，iOS 27.3 的 [URLSession 测试](tests/system/urlsession.m)对
 
 | 电脑 | 实际执行的宿主 | 验证状态 |
 | --- | --- | --- |
-| Windows x64 | `iuwp.exe` | 已通过参数、内存、匿名共享映射、Mach 虚拟内存、内存快照、端口、端口通知、向量读写、工作间隔和三种 ARM64e 认证调用测试。 |
+| Windows x64 | `iuwp.exe` | 已通过参数、内存、匿名共享映射、Mach 虚拟内存、内存快照、端口、端口通知、向量读写、工作间隔、工作队列及经典事件队列文件监听和三种 ARM64e 认证调用测试。 |
 | Windows ARM64 | `iuwp-arm64.exe` 与 `iuwp-native-arm64.exe` | 已交叉编译并检查 PE，待真机执行。翻译宿主执行和 x64 相同的用例。实验性原生宿主缺少工作队列调度和 PAC，只运行前八项。 |
 
 认证测试在临时目录中生成 ARM64E、ARM64E_USERLAND 和 ARM64E_USERLAND24 三种链式修复样本。加载器完成指针签名，客体认证调用配套的 `libadd.dylib` 并返回。三次预期退出码均为 56。
@@ -613,7 +613,11 @@ Unicorn 后端直接映射 Windows 文件视图，用于 SQLite WAL 的共享索
 
 应用可以用 `O_EVTONLY` 打开目录或普通文件，再通过 libdispatch 的 `DISPATCH_SOURCE_TYPE_VNODE` 监听变化。这类描述符仅可查询元数据，不能读取文件内容。目录支持监听目录项增删、目录改名和删除。普通文件可监听内容写入、长度增加、只读等属性变化、硬链接数变化、改名和删除。文件改名后，监听仍跟随原文件。在旧路径创建新文件不会转移监听。
 
-应用自己写入或截断文件时，宿主按卷和文件标识匹配已注册的监听，写入方无需先关闭文件。Windows 侧的改动通过每 50 毫秒采样一次的元数据发现。短时间内多次变化可能合并，外部程序的同大小写入需等到文件修改时间更新才能发现。尚未覆盖内存映射写入的完整通知语义。
+直接使用 `kqueue` 的应用可通过 `kevent` 或 `kevent64` 注册 `EVFILT_VNODE`，用 `poll` 或 `select` 检查队列是否可读。每个队列保留自己的事件掩码。仅查询可读性或写回失败不会消耗事件。关闭文件描述符后再复用同一编号，原监听随之失效。这些本地操作可在 `--network off` 下使用，套接字访问仍受网络选项限制。
+
+可在监听掩码中包含 `NOTE_REVOKE`。现有挂载不支持强制卸载，普通文件删除、改名和关闭均不会触发撤销事件。实验性 ARM64 原生宿主仅支持能立即返回的查询，需要挂起等待时返回 `ENOTSUP`。
+
+应用自己写入或截断文件时，宿主按卷和文件标识匹配已注册的监听，写入方无需先关闭文件。Windows 侧的改动通过采样元数据发现。工作队列每 50 毫秒采样一次，经典队列在查询事件时采样。短时间内多次变化可能合并，外部程序的同大小写入需等到文件修改时间更新才能发现。尚未覆盖内存映射写入的完整通知语义。
 
 用 `.venv/Scripts/python.exe -B tests/file_watch.py .cache/sysroot -v` 验证 iOS 27.3 的实际 libdispatch 注册、覆盖、追加、改名、删除和取消回调。用 `.venv/Scripts/python.exe -B tests/runtime.py Runtime.test_windows_file_watch` 验证 Windows 进程对同一文件发起的修改。
 

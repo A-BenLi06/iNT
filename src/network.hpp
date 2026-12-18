@@ -239,9 +239,17 @@ class Network {
 
     Result defer(size_t thread, Attempt attempt, Clock::time_point deadline = Clock::time_point::max()) {
         if (auto result = attempt()) return *result;
+#ifdef IUWP_NATIVE_BACKEND
+        // The native exception handler returns directly to the guest.
+        // It has no scheduler to resume a deferred syscall.
+        (void)thread;
+        (void)deadline;
+        return {idroid::darwin::ENOTSUP_, true};
+#else
         waits.emplace(thread, Waiting{std::move(attempt), deadline});
         blocking = true;
         return {0};
+#endif
     }
 
     template<class P>
@@ -602,9 +610,13 @@ public:
     Result syscall(P& p, int32_t number, const std::array<uint64_t, 8>& a) {
         using namespace idroid::gen;
         using namespace idroid::darwin;
-        if (mode == NetworkMode::off) return {ENOSYS_, true};
+        // Local event queues and descriptor waits need no network access.
+        // Keep socket creation, NECP and all network I/O behind the policy.
         if (number == B_kqueue) return p.files.addSocket({}, {}, std::make_shared<LegacyQueue>());
         if (number == B_kevent || number == B_kevent64) return kevent(p, a, number == B_kevent64);
+        if (number == B_poll || number == B_poll_nocancel) return poll(p, a[0], a[1], a[2]);
+        if (number == B_select || number == B_select_nocancel) return selectSets(p, a);
+        if (mode == NetworkMode::off) return {ENOSYS_, true};
         if (number == B_necp_open) return p.files.addSocket({}, std::make_shared<Necp>());
         if (number == B_necp_client_action) {
             auto session = p.files.necp(a[0]);
@@ -631,8 +643,6 @@ public:
             auto result = socket->open();
             return result.error ? result : p.files.addSocket(std::move(socket));
         }
-        if (number == B_poll || number == B_poll_nocancel) return poll(p, a[0], a[1], a[2]);
-        if (number == B_select || number == B_select_nocancel) return selectSets(p, a);
         auto fd = a[0];
         auto s = p.files.socket(fd);
         if (number == B_ioctl) {

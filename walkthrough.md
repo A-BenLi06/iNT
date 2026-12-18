@@ -878,3 +878,13 @@ Unicorn 与 WSM/Dynarmic 在 iOS 27.3 上均通过命名板及通用板的应用
 接通 iOS 27.3 原版 libdispatch 普通文件监听。旧版 O_EVTONLY 打开成功，注册 EVFILT_VNODE 返回 ENOTSUP，应用等待写入通知超时。复用 iDroid 工作队列和原有目录采样，在 XNU f6217f89 的 bsd/sys/event.h、bsd/vfs/kpi_vfs.c、bsd/kern/ubc_subr.c 和 tests/kqueue_file_tests.c 基础上区分覆盖、增长、属性、链接数、改名和删除。应用自身的写入和截断按卷及文件 ID 立即匹配，避免 Windows 等到写入句柄关闭才更新时间戳。保留原句柄跟踪、只允许查询元数据、禁用时积累和重新启用后交付的行为。外部变化每 50 毫秒采样，可能合并多次变更。未保证映射写入通知。
 
 Windows 10 x64 上 Unicorn 和 WSM/Dynarmic 均用真实 libdispatch 验证注册、同大小写入、追加、改名、删除及取消回调。独立 Mach-O 另验证持续打开的写入句柄、截断、原路径重建和注销。Windows 进程外部操作用例分别触发覆盖、追加、两次只读属性变更、两次硬链接数变更、改名和删除。默认宿主 35 项运行时回归通过，WSM 构建及离线对照通过。交叉编译的 ARM64 宿主通过 PE 检查，未上机。并行跑完整构建及 WSM 对照时 Zig 构建 mementry 阶段返回 AccessDenied，已有两个桌面架构的宿主已构建，下一批改动后串行复跑完整流程。
+
+## 2026-12-18 10:12:53 UTC+08:00
+
+扩展从 ioswine 6abc931e 引入的经典队列，让 kevent 和 kevent64 也能接收 EVFILT_VNODE。与 iDroid 工作队列共用进程内的文件变化记录，每份订阅独立保存事件位。按描述符代次清理失效订阅。默认断网时也允许本地 kqueue、poll 和 select，保留套接字和 NECP 原有开关。实验性原生宿主缺少挂起调度，允许即时查询，需要等待时明确返回 ENOTSUP。在 x64 上按原生宿主的编译选项测试了两条路径。
+
+Aidoku 的 SQLite 和共享索引使用 0x71 和 0x79，两者都带 NOTE_REVOKE。查对 XNU f6217f89 的 bsd/vfs/vfs_vnops.c、vfs_syscalls.c 与 tests/kqueue_file_tests.c，接受组合掩码。常规删除、改名和关闭不代表撤销。当前挂载没有强制卸载机制。实际 iOS 27.3 应用首次开窗、关窗重开分别记录 16 次和 9 次相关注册，原先返回 45，本次全为成功。
+
+新增 kqvnode 覆盖同时订阅、事件掩码、禁用重启、单次通知、无损探测、写回失败、超时和描述符复用。vnode 和 kqvnode 在 x64 各连跑四次，加入 WSM 对照和双架构离线包。./build.ps1 -Test -Arm64 -Library 再次通过，之前的文件占用未复现。35 项运行时、34 项 IPA 检查、WSM 六项 Rust 测试及双后端对照、两后端真实 libdispatch 回调和 Windows 侧文件修改均通过。默认宿主另跑 19 项带固件的网络测试、原子写入、偏好和 SQLite WAL 通过。离线包解压校验 CRC 后在 x64 复测，SHA-256 为 BF449D49596098ECDBD739C598099EE21D604AFDEF89C84D41D10DA34FD02106。Windows ARM64 仅交叉编译和 PE 检查。独立窗口站不可用，系统剪贴板测试跳过。
+
+早期无窗口 Aidoku 检查出现开关已绿而偏好尚未落盘的情况，已单独测量时序，下一次提交记录抓帧修正和窗口回归。

@@ -538,7 +538,7 @@ public:
         return files.contains(fd) && !(files.at(fd).guardFlags & 4); // GUARD_SOCKET_IPC
     }
     bool contains(uint64_t fd) const { return files.contains(fd); }
-    // The workqueue only borrows this handle until closeDescriptor.
+    // Event queues borrow this handle only for the current fd generation.
     HANDLE vnodeHandle(uint64_t fd) const {
         auto it = files.find(fd);
         return it == files.end() ? nullptr : it->second.handle;

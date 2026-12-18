@@ -1,3 +1,4 @@
+#define IUWP_NATIVE_BACKEND 1
 #include "windows_memory.hpp"
 #include <fstream>
 #include <iterator>
@@ -28,6 +29,15 @@ int main() {
         auto allocation = process.syscall(197, {0, size, 3, 0x1002, UINT64_MAX});
         require(!allocation.error);
         auto base = allocation.value;
+        // This backend handles traps synchronously. An empty queue can
+        // be queried, but a request to sleep must not report success.
+        auto queue = process.syscall(idroid::gen::B_kqueue, {});
+        require(!queue.error);
+        auto query = process.syscall(idroid::gen::B_kevent64, {queue.value, 0, 0, base, 1, 1});
+        require(!query.error && !query.value && !process.waiting());
+        auto wait = process.syscall(idroid::gen::B_kevent, {queue.value, 0, 0, base, 1});
+        require(wait.error && wait.value == idroid::darwin::ENOTSUP_ && !process.waiting());
+        require(!process.syscall(idroid::gen::B_close, {queue.value}).error);
         require(!process.syscall(74, {base, size, 1}).error);
         require(!process.syscall(73, {base, size}).error);
         require(process.syscall(4, {1, base, 1}).error);
@@ -42,5 +52,5 @@ int main() {
         require(process.syscall(-14, {task, base, size, 0, 3}).value == 2);
         require(!process.syscall(-12, {task, base, size}).value);
     }
-    std::puts("Windows native mappings, trap sites and cleanup: ok");
+    std::puts("Windows native mappings, trap sites, synchronous waits and cleanup: ok");
 }

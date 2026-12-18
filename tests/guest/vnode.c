@@ -20,6 +20,7 @@ enum {
     vnode = -4, add = 1, remove = 2, enable = 4, clear = 32, dispatch = 128, specific = 256,
     vanished = 512, event_error = 0x4000, registration_flags = add | enable | clear | dispatch | specific | vanished,
     note_delete = 1, note_write = 2, note_extend = 4, note_attrib = 8, note_link = 16, note_rename = 32,
+    note_revoke = 64,
     immediate = 1, errors = 2, workq = 0x20, kevent_worker = 0x80000,
     send_msg = 1, receive_msg = 2, timeout = 0x100, timed_out = 0x10004003,
     make_send = 20, header_size = 24, event_only = 0x8000, create_exclusive = 0xa01
@@ -67,7 +68,16 @@ static int regular_file(void) {
     if (writer < 3 || output(writer, "abc", 3) != 3) return 17;
     watched = call(5, (word)path, event_only, 0, 0, 0, 0);
     if (watched < 3 || call(3, watched, (word)&byte, 1, 0, 0, 0) != -9) return 18; // EBADF
-    interests |= note_extend | note_attrib;
+    // These two mixed masks occur during Aidoku startup. Neither an
+    // ordinary rename nor an unlink should be reported as revocation.
+    interests = note_delete | note_link | note_rename | note_revoke;
+    if (update(registration_flags, &result)) return 28;
+    if (call(154, writer, (word)"b", 1, 1, 0, 0) != 1 || receive(&msg, 100) != timed_out) return 30;
+    interests |= note_attrib;
+    if (update(registration_flags, &result) || call(201, writer, 4, 0, 0, 0, 0) ||
+        receive(&msg, 2000) || msg.id != note_attrib || call(201, writer, 3, 0, 0, 0, 0)) return 29;
+    if (update(remove | enable | specific, &result)) return 37;
+    interests |= note_write | note_extend;
     if (update(registration_flags, &result)) return 19;
 
     // Keep the writer open. Its last-write timestamp can lag on Windows.
@@ -84,7 +94,8 @@ static int regular_file(void) {
         receive(&msg, 2000) || !(msg.id & note_rename)) return 24;
     // A replacement at the original name isn't the watched file.
     if (update(enable | specific, &result) || !create(path) || receive(&msg, 100) != timed_out) return 25;
-    if (call(10, (word)moved, 0, 0, 0, 0, 0) || receive(&msg, 2000) || !(msg.id & note_delete)) return 26;
+    if (call(10, (word)moved, 0, 0, 0, 0, 0) || receive(&msg, 2000) ||
+        !(msg.id & note_delete) || (msg.id & note_revoke)) return 26;
     if (update(remove | enable | specific, &result) || close_fd(watched) || close_fd(writer) ||
         call(10, (word)path, 0, 0, 0, 0, 0) || receive(&msg, 100) != timed_out) return 27;
     return 0;
