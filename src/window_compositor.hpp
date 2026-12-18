@@ -23,18 +23,24 @@ class WindowCompositor {
     uint32_t count = 0;
     size_t uploaded = 0;
     ID2D1Bitmap* edges = nullptr;
+    ID2D1Bitmap* spare = nullptr;
+    struct Scroll {
+        uint32_t first, last, source;
+    };
     void clearEdges() {
         if (edges) edges->Release();
         edges = nullptr;
     }
 
-    static void damage(Bands& bands, const uint8_t* old, const uint8_t* now,
-                       uint32_t width, uint32_t height) {
+    static void damage(Bands& bands, const uint8_t* base, const uint8_t* now,
+                       uint32_t width, uint32_t height, Scroll scroll = {}) {
         size_t pitch = size_t(width) * 4;
         const uint32_t rows = (height + bands.size() - 1) / bands.size();
         // Merge skipped frames too (e.g. while minimized). Compare whole
         // rows first, then inspect only pixels outside the known bounds.
-        for (uint32_t y = 0; y < height; ++y, old += pitch, now += pitch) {
+        for (uint32_t y = 0; y < height; ++y, now += pitch) {
+            uint32_t from = y >= scroll.first && y < scroll.last ? scroll.source + (y - scroll.first) : y;
+            const auto* old = base + from * pitch;
             if (!std::memcmp(old, now, pitch)) continue;
             auto& rect = bands[y / rows];
             if (!rect.bottom) rect = {width, y, 0, y + 1};
@@ -55,10 +61,57 @@ class WindowCompositor {
         }
     }
 
-    bool upload(Layer& layer, const uint8_t* pixels, uint32_t width) {
-        auto bytes = [](D2D1_RECT_U r) {
-            return size_t(r.right - r.left) * (r.bottom - r.top) * 4;
+    static size_t bytes(D2D1_RECT_U r) {
+        return size_t(r.right - r.left) * (r.bottom - r.top) * 4;
+    }
+
+    // Build a candidate from the previous texture. The guest's scroll
+    // range is only a hint. Compare every pixel against the new snapshot,
+    // including pinned headers, fractional movement and newly exposed rows.
+    void reuseScroll(const Frame& previous, const Frame& next, Layer& layer) {
+        auto a = previous.list, b = next.list;
+        if (!(a.up || a.down) || !(b.up || b.down)) return;
+        // A collapsing navigation bar changes the remaining travel. Use
+        // distance from the top first, then the bottom if the top is capped.
+        int dy = int(a.down) - int(b.down);
+        if (!dy) dy = int(b.up) - int(a.up);
+        if (!dy) return;
+        int first = std::max(int(b.top), int(a.top) + dy);
+        int last = std::min(int(b.bottom), int(a.bottom) + dy);
+        if (first >= last) return;
+        auto cost = [](const Bands& bands) {
+            size_t total = 0;
+            for (auto r : bands) total += bytes(r);
+            return total;
         };
+        auto original = cost(layer.dirty);
+        if (original < 65536) return;
+        Scroll scroll{uint32_t(first), uint32_t(last), uint32_t(first - dy)};
+        Bands changed{};
+        damage(changed, previous.bgra.data(), next.bgra.data(), next.width, next.height, scroll);
+        if (cost(changed) > original / 2) return;
+
+        // D2D cannot copy overlapping rectangles in place. Write the whole
+        // candidate to a second bitmap before committing any cache changes.
+        if (!spare) {
+            auto props = D2D1::BitmapProperties(layer.bitmap->GetPixelFormat(), 96, 96);
+            if (FAILED(target->CreateBitmap(layer.bitmap->GetPixelSize(), nullptr, 0, props, &spare)))
+                return;
+        }
+        auto copy = [&](uint32_t dst, uint32_t src, uint32_t rows) {
+            if (!rows) return true;
+            D2D1_POINT_2U origin{0, dst};
+            D2D1_RECT_U rect{0, src, next.width, src + rows};
+            return SUCCEEDED(spare->CopyFromBitmap(&origin, layer.bitmap, &rect));
+        };
+        if (!copy(0, 0, scroll.first) ||
+            !copy(scroll.first, scroll.source, scroll.last - scroll.first) ||
+            !copy(scroll.last, scroll.last, next.height - scroll.last)) return;
+        std::swap(layer.bitmap, spare);
+        layer.dirty = changed;
+    }
+
+    bool upload(Layer& layer, const uint8_t* pixels, uint32_t width) {
         auto copy = [&](D2D1_RECT_U r) {
             auto start = pixels + (size_t(r.top) * width + r.left) * 4;
             if (FAILED(layer.bitmap->CopyFromMemory(&r, start, width * 4))) return false;
@@ -87,6 +140,10 @@ class WindowCompositor {
     }
 
     void trim(uint32_t keep) {
+        if (!keep && spare) {
+            spare->Release();
+            spare = nullptr;
+        }
         while (count > keep) {
             auto& item = cache[--count];
             item.bitmap->Release();
@@ -141,8 +198,13 @@ public:
         trim(next.layers);
         size_t bytes = size_t(next.width) * next.height * 4;
         for (uint32_t i = 0; i < count; ++i) {
-            damage(cache[i].dirty, previous.bgra.data() + i * bytes,
+            auto& layer = cache[i];
+            // Unpainted changes mean the texture no longer matches previous.
+            bool clean = i == 0 && std::none_of(layer.dirty.begin(), layer.dirty.end(),
+                                               [](auto r) { return r.bottom != 0; });
+            damage(layer.dirty, previous.bgra.data() + i * bytes,
                    next.bgra.data() + i * bytes, next.width, next.height);
+            if (clean) reuseScroll(previous, next, layer);
         }
     }
     void flatten(Frame& frame) {

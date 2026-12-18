@@ -300,6 +300,35 @@ class Lifecycle(unittest.TestCase):
                 self.assertIn(b"layers=3 backend=d2d upload=4\n", output.replace(b"\r\n", b"\n"))
             app.close()
 
+    def test_list_texture_scroll(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        cmd = [args.host, "--window", "--trace", "--display", "320x480", "--sysroot", args.sysroot,
+               BUILD / "present", "viewport", "scroll"]
+        with desktop_window(cmd, root) as app:
+            def image():
+                return app.client_image().resize((320, 480))
+
+            for n in range(4):
+                if n:
+                    app.click()
+                stripe = (255, 255, 255) if n & 1 else (0, 255, 0)
+                app.wait(lambda: image().getpixel((40, 70)) == stripe, "scroll stripe", 15)
+                current = image()
+                for y in range(10, 480, 20):
+                    expected = (0, 0, 255) if y < 60 or y >= 420 else (
+                        (0, 255, 0) if (y // 20 + n) & 1 else (255, 255, 255))
+                    self.assertEqual(current.getpixel((40, y)), expected)
+                self.assertEqual(current.getpixel((155, 195)),
+                                 (255, 0, 0) if n == 1 else current.getpixel((40, 195)))
+                self.assertEqual(current.getpixel((155, 215)), current.getpixel((40, 215)))
+            output = (root / "stderr.log").read_bytes().replace(b"\r\n", b"\n")
+            if b"backend=d2d" in output and b"backend=cpu" not in output:
+                # 20 new rows and one 10x10 patch per true scroll. A wrong
+                # offset must instead fall back to the entire changed area.
+                self.assertEqual(output.count(b"layers=1 backend=d2d upload=26000\n"), 2)
+                self.assertIn(b"layers=1 backend=d2d upload=460800\n", output)
+            app.close()
+
     def test_live_drag(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         cmd = [args.host, "--window", "--trace", "--display", "320x480", "--sysroot", args.sysroot,

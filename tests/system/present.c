@@ -14,6 +14,28 @@ int main(int argc, char **argv) {
         // A red row between fixed blue bars. The second submission places
         // an overlay on top of the list, disabling speculative scrolling.
         static uint32_t rows[2][480][320];
+        if (argc > 2 && argv[2][0] == 's') {
+            // Scroll 20 rows in each direction, then send a stale offset.
+            // A small patch inside the translated area also changes.
+            for (unsigned n = 0; n < 4; ++n) {
+                unsigned offset = n == 3 ? 10 : (n & 1) * 20;
+                for (unsigned y = 0; y < 480; ++y)
+                    for (unsigned x = 0; x < 320; ++x)
+                        rows[0][y][x] = y < 60 || y >= 420 ? 0xff0000ff :
+                            n == 1 && y >= 190 && y < 200 && x >= 150 && x < 160 ? 0xffff0000 :
+                            ((y / 20 + n) & 1) ? 0xff00ff00 : 0xffffffff;
+                // Like a collapsing title, the remaining room below changes
+                // by less than the content moves.
+                if (iuwp_submit_list(rows, 320, 480, 1, (IuwpList){60,420,60-offset/2,offset})) return 43;
+                if (n == 3) return 0;
+                IuwpPointer p;
+                int status;
+                do {
+                    status = iuwp_poll_pointer(&p);
+                    if (status < 0) return 44;
+                } while (!status || p.phase != IUWP_POINTER_UP);
+            }
+        }
         for (unsigned y = 0; y < 480; ++y)
             for (unsigned x = 0; x < 320; ++x)
                 rows[0][y][x] = y < 60 || y >= 420 ? 0xff0000ff :
