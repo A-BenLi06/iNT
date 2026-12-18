@@ -447,7 +447,9 @@ Windows x64 上，未修改的 [ioswine NetProbe](https://github.com/dipa-studio
 
 系统目录含 `usr/libexec/trustd` 时，翻译宿主在应用首次提交受支持的请求时启动该程序。它运行在同一 Windows 进程中的独立翻译器实例，拥有自己的来宾内存、端口和认证密钥，只读访问系统目录，无法使用应用的网络和数据目录。默认宿主已验证能打开系统锚点清单及固件随附的有效性数据库。没有在线更新和实时吊销查询，尚未验证证书透明度或吊销策略的完整行为。
 
-当前桥接只接受内联的 SSL 服务端评估请求。各次评估串行执行，等待期间应用的其他来宾线程也会暂停。服务异常、超时或遇到不支持的消息时返回错误，不会切换到宿主验证路径。系统目录不含 `trustd` 时可使用下述私有 CA 模式。
+当前桥接只接受内联的 SSL 服务端评估请求。应用可以同时提交多个请求，`trustd` 按顺序评估。等待回复的线程可以让出 CPU，其他来宾线程继续运行。每个应用最多保留 16 份未取回的请求，每份从提交开始计时，期限为 30 秒。进程本身的执行期限仍然生效。
+
+应用侧保留各自的 Mach 单次发送权。服务结束后，调度器把结果放入对应的回复端口，再交给原有的 Mach 接收和 kqueue 路径。端口已销毁时丢弃该份回复。服务异常、超时或遇到不支持的消息时返回错误，不会切换到宿主验证路径。系统目录不含 `trustd` 时可使用下述私有 CA 模式。
 
 先运行 `./build.ps1 -Test`。以下两条 Git 命令用于第一次准备上游源码。测试只读取固定提交，默认离线校验资源、构建 NetProbe 并将 IPA 安装到临时应用库。加上 `--live` 才通过 `tools/ipa.py run` 启动应用并发起公网请求。响应内容由外部服务提供，可能变化。
 
@@ -457,11 +459,15 @@ git -C .cache/ioswine fetch --depth=1 https://github.com/dipa-studio/ioswine.git
 .venv/Scripts/python.exe -B tests/public_https.py .cache/sysroot --live -v
 ```
 
-另可用 Python 3.13 以上版本通过已验证的 HTTPS 连接采集同一站点提供的证书。第一次运行指定 `--fetch`，只保存公开证书链和验证时间，不覆盖已有文件。后续可离线回放。四个用例分别新建应用和服务，关闭来宾网络。正常证书链由系统根验证，错误主机名返回 `-67602`，缺少中间证书返回 `-25318`，过期返回 `-67818`。
+另可用 Python 3.13 以上版本通过已验证的 HTTPS 连接采集同一站点提供的证书。第一次运行指定 `--fetch`，只保存公开证书链和验证时间，不覆盖已有文件。后续可离线回放。每个用例单独启动应用和服务，关闭来宾网络。正常证书链由系统根验证，错误主机名返回 `-67602`，缺少中间证书返回 `-25318`，过期返回 `-67818`。
+
+第五项检查让应用的主线程和另一个 pthread 分别验证正确、错误的主机名。测试确认应用在首份回复送达前已向同一个 `trustd` 提交两份请求，并核对各自的回复端口和验证结果。Windows 10 x64 上的 Unicorn 和 [WSM 实验宿主](tools/wsm/README.md)均通过这五项检查。
 
 ```powershell
 .venv/Scripts/python.exe -B tests/public_trust.py .cache/sysroot --fetch --chain .cache/public-chain.plist -v
 .venv/Scripts/python.exe -B tests/public_trust.py .cache/sysroot --chain .cache/public-chain.plist -v
+# 只检查两个并发请求
+.venv/Scripts/python.exe -B tests/public_trust.py .cache/sysroot --chain .cache/public-chain.plist -v PublicTrust.test_parallel
 ```
 
 ### HTTPS 与应用指定的信任根
@@ -582,7 +588,7 @@ Unicorn 后端直接映射 Windows 文件视图，用于 SQLite WAL 的共享索
 | 目标 | 验收方式 | 当前进展 |
 | --- | --- | --- |
 | 双架构执行 | 两个桌面架构运行相同的 ARM64 程序，核对输出和退出码 | [离线验证](#双架构离线验证)已在 x64 运行。ARM64 待真机复测。 |
-| Darwin 兼容 | 启动原版 dyld，测试系统调用、线程、虚拟内存和 Mach IPC | x64 上已运行 iOS 27.3 的 libSystem 和 Foundation 样例。跨进程 Mach IPC 尚未完成。 |
+| Darwin 兼容 | 启动原版 dyld，测试系统调用、线程、虚拟内存和 Mach IPC | x64 上已运行 iOS 27.3 的 libSystem 和 Foundation 样例。已验证应用与独立 [trustd 客体](#公网-https-与系统信任根)之间的异步请求与回复。通用跨进程 Mach IPC 尚未完成。 |
 | 网络 | 由应用发起请求并验证响应与证书错误 | 已验证本机 HTTP、重定向、名称解析、[指定信任根的 HTTPS](#https-与应用指定的信任根)及 [NetProbe 公网请求](#公网-https-与系统信任根)。默认关闭网络。 |
 | 图形和交互 | 应用在独立窗口启动，输入后能看到画面变化和应用回调 | 已用 ioswine 样例验证点击、控件、文本编辑、[弹窗和模态转场](#弹窗和模态转场)。已验证 Win32 鼠标连续翻页。[Aidoku](#用真实-ipa-验证书库设置和阅读) 可保留设置、打开本地 CBZ、滑动翻页、重启续读和点按完成章节。已通过[本机 HTTP 书源](#通过本机-http-读取章节)读取章节。通用远程合成待实现。 |
 | Windows 集成 | 导入一次即可从桌面打开，更新后保留各应用的数据 | 已有应用库、快捷方式和独立数据目录。已验证[文档副本导入](#从-windows-选择文档)及[单张照片选择](#从-windows-选择照片)的客体回调。文本剪贴板已接入，系统剪贴板读写仍待隔离环境验证。 |

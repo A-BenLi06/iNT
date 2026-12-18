@@ -91,6 +91,8 @@ try {
             Invoke-BuildTool $zig c++ -std=c++20 -O2 -Wall -Wextra "tests/$unit.cpp" -o "build/$unit.exe"
             Invoke-BuildTool "./build/$unit.exe"
         }
+        Invoke-BuildTool $zig c++ -std=c++20 -O2 -Wall -Wextra -Ithird_party/idroid tests/trust_ports.cpp -lbcrypt -lws2_32 -lcrypt32 -o build/trust_ports.exe
+        Invoke-BuildTool ./build/trust_ports.exe
         Invoke-BuildTool $zig c++ -std=c++20 -O2 -Wall -Wextra tests/clipboard.cpp -luser32 -ladvapi32 -o build/clipboard.exe
         Invoke-BuildTool ./build/clipboard.exe
         Invoke-BuildTool $zig c++ -std=c++20 -O2 -Wall -Wextra -Ithird_party/idroid tests/input.cpp -o build/input.exe

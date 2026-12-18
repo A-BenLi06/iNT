@@ -34,6 +34,7 @@ class Ports {
     struct Vector { uint64_t data, receive; uint32_t sendSize, receiveSize; };
     static_assert(sizeof(Vector) == 24);
     static constexpr uint64_t vectorOption = 1ull << 32;
+    static constexpr uint32_t maxQueueLimit = 1024;
     struct Port {
         uint32_t sends = 0;
         uint32_t sequence = 0;
@@ -46,6 +47,10 @@ class Ports {
         bool guarded = false;
         bool strict = false, importance = false, tempOwner = false;
         std::deque<Envelope> queue;
+        uint32_t reservedReplies = 0;
+        bool full(bool once = false) const {
+            return queue.size() + reservedReplies >= maxQueueLimit || (!once && queue.size() >= limit);
+        }
     };
     struct Header {
         uint32_t bits, size, remote, local, voucher, id;
@@ -67,7 +72,13 @@ class Ports {
     };
     std::map<uint32_t, Connection> connections;
     trust::Client systemTrust;
-    trust::Interrupted interrupted;
+    trust::Channel* trustClient = nullptr; // lifetime owned by systemTrust
+    struct PendingReply {
+        uint64_t ticket;
+        uint32_t target;
+        Clock::time_point deadline;
+    };
+    std::deque<PendingReply> pendingTrust;
     trust::Channel* trustServer = nullptr;
     uint32_t listener = 0, peer = 0, answer = 0;
     std::string bundleIdentifier;
@@ -166,7 +177,7 @@ class Ports {
     // Mach notifications are sent by the kernel using one send-once right.
     // A port-destroyed notification carries the receive right instead of NDR.
     bool notify(uint32_t target, uint32_t id, uint32_t value) {
-        if (!target || !ports.contains(target) || ports.at(target).queue.size() >= maxQueueLimit) return false;
+        if (!target || !ports.contains(target) || ports.at(target).full(true)) return false;
         bool backup = id == 69;
         uint32_t size = backup ? 40 : id == 71 ? 24 : 36;
         if (queued + size > (4u << 20)) return false;
@@ -201,7 +212,7 @@ class Ports {
     // A pending reply and an armed notification also own send-once rights,
     // even before the receiving task acquires a name for the right.
     uint32_t sendOnceCount(uint32_t name) const {
-        uint32_t count = 0;
+        uint32_t count = ports.at(name).reservedReplies;
         for (auto& [_, target] : sendOnce) count += target == name;
         for (auto& [_, request] : deathNotices) count += request.target == name;
         for (auto& [_, port] : ports) {
@@ -214,7 +225,6 @@ class Ports {
         return count;
     }
 
-    static constexpr uint32_t maxQueueLimit = 1024;
     uint32_t receiveRight(uint32_t name) const {
         auto it = ports.find(name);
         if (it == ports.end()) return sets.contains(name) || kernelSends.contains(name) ||
@@ -499,6 +509,49 @@ class Ports {
         return success;
     }
 
+    // Keep the send-once right in this task. Reserve room for a complete
+    // reply before committing the request, even if more sends arrive first.
+    static constexpr size_t trustReservation = sizeof(Header) + trust::Channel::maxBytes;
+    uint32_t submitTrust(uint32_t target, Bytes payload) {
+        using namespace idroid::ipc;
+        auto& port = ports.at(target);
+        if (port.full(true) || queued + trustReservation > (4u << 20) ||
+            pendingTrust.size() >= trust::Channel::limit) return MACH_SEND_TIMED_OUT;
+        if (!trustClient) trustClient = &systemTrust();
+        auto deadline = Clock::now() + std::chrono::seconds(30);
+        auto ticket = trustClient->submit(payload, selfPid, deadline);
+        if (!ticket) return deliverService(target, trust::reply(trust::Verdict::unsupported, {}), true);
+        pendingTrust.push_back({ticket, target, deadline});
+        ++port.reservedReplies;
+        queued += trustReservation;
+        if (trace) std::fprintf(stderr, " trustd submitted ticket=%llu port=%x\n",
+                                (unsigned long long)ticket, target);
+        return success;
+    }
+
+    // Run only on the application CPU. Poll before the ordinary Mach
+    // receive and kqueue checks, so both see the same queue and trailer.
+    void collectTrust() {
+        while (!pendingTrust.empty()) {
+            auto [ticket, target, deadline] = pendingTrust.front();
+            auto response = trustClient->take(ticket);
+            if (!response) return;
+            pendingTrust.pop_front();
+            queued -= trustReservation;
+            // Port names are never recycled in a task. Destroying the
+            // receive right discards this reply, never the following one.
+            auto it = ports.find(target);
+            if (it == ports.end()) continue;
+            --it->second.reservedReplies;
+            bool failed = response->empty();
+            if (failed) *response = trust::reply(trust::Verdict::unsupported, {});
+            if (deliverService(target, *response, true, failed ? Sender::normal : Sender::trustd, true))
+                throw std::runtime_error("reserved trustd reply could not be queued");
+            if (trace) std::fprintf(stderr, " trustd delivered ticket=%llu port=%x failed=%d\n",
+                                    (unsigned long long)ticket, target, failed);
+        }
+    }
+
     uint32_t dispatchService(const idroid::ipc::MsgArgs& m, Bytes request, Connection& service) {
         using namespace idroid::ipc;
         constexpr uint32_t oneway = 0x10000000, sync = 0x40000000;
@@ -518,8 +571,7 @@ class Ports {
                 ioswine::trust::detail::xw_value root;
                 if (decoded == ioswine::trust::TRUST_APPLE_SSL_DECODED &&
                     trust::bootstrap::dictionary(payload, root) && trust::bootstrap::inlineValue(root))
-                    body = systemTrust(payload, selfPid, interrupted);
-                if (!body.empty()) return deliverService(m.local, body, true, Sender::trustd);
+                    return submitTrust(m.local, payload);
                 body = trust::reply(trust::Verdict::unsupported, {});
             } else body = trust::evaluate(payload, trace);
             return deliverService(m.local, body, true);
@@ -542,14 +594,14 @@ class Ports {
         return success;
     }
 
-    uint32_t deliverService(uint32_t target, Bytes body, bool reply, Sender sender = Sender::normal) {
+    uint32_t deliverService(uint32_t target, Bytes body, bool reply, Sender sender = Sender::normal,
+                            bool reserved = false) {
         using namespace idroid::ipc;
-        if (!canReceive(target)) return MACH_SEND_INVALID_DEST;
+        if (!reserved && !canReceive(target)) return MACH_SEND_INVALID_DEST;
         auto& port = ports.at(target);
         auto size = uint32_t(sizeof(Header) + body.size());
         // XNU allows send-once replies even on ports with a zero queue limit.
-        if (port.queue.size() >= (reply ? maxQueueLimit : port.limit) ||
-            queued + size > (4u << 20)) return MACH_SEND_TIMED_OUT;
+        if (port.full(reply) || queued + size > (4u << 20)) return MACH_SEND_TIMED_OUT;
         Header header{(reply ? 18u : moveSend) << 8, size, 0, target, 0, reply ? 0x20000000u : 0x10000000u};
         std::vector<uint8_t> data(size);
         std::memcpy(data.data(), &header, sizeof header);
@@ -671,7 +723,7 @@ class Ports {
             if (m.bits != expected) return MACH_SEND_INVALID_HEADER;
             auto reply = ports.find(m.local);
             if (reply == ports.end() || reply->second.transit) return MACH_SEND_INVALID_RIGHT;
-            if (reply->second.queue.size() >= maxQueueLimit) return MACH_SEND_TIMED_OUT;
+            if (reply->second.full(true)) return MACH_SEND_TIMED_OUT;
             std::vector<uint8_t> request(m.send_size);
             if (!guest.copyIn(m.buf, request.data(), request.size())) return MACH_SEND_INVALID_DATA;
             if (trustServer && m.remote == kernel.bootstrap && (m.id == 0x40000325 || m.id == 0x40000388))
@@ -755,7 +807,7 @@ class Ports {
         if (destination != moveOnce && destination != makeSend &&
             ((destination != copySend && destination != moveSend) || !port.sends))
             return MACH_SEND_INVALID_RIGHT;
-        if (port.queue.size() >= (destination == moveOnce ? maxQueueLimit : port.limit) ||
+        if (port.full(destination == moveOnce) ||
             queued + m.send_size + aux.size() > (4u << 20))
             return MACH_SEND_TIMED_OUT;
         std::vector<uint8_t> bytes(m.send_size);
@@ -965,13 +1017,16 @@ class Ports {
 
 public:
     bool blocking = false;
+    bool awaitingService() const { return !pendingTrust.empty(); }
+    void waitForService(Clock::time_point when) { trustClient->waitUntil(when); }
     Clock::time_point nextTimer() const {
-        auto next = Clock::time_point::max();
+        auto next = awaitingService() ? pendingTrust.front().deadline : Clock::time_point::max();
         for (auto& [_, deadline] : timers)
             if (deadline) next = std::min(next, machDeadline(*deadline));
         return next;
     }
     void fireTimers() {
+        if (awaitingService()) collectTrust();
         if (timers.empty()) return;
         auto now = idroid::commpage::absolute_time();
         for (auto& [name, deadline] : timers) {
@@ -981,7 +1036,7 @@ public:
             // reserved uint64_t fields. Delivery uses the normal port queue.
             auto& port = ports.at(name);
             constexpr uint32_t size = sizeof(Header) + 3 * sizeof(uint64_t);
-            if (port.queue.size() >= port.limit || queued + size > (4u << 20)) continue;
+            if (port.full() || queued + size > (4u << 20)) continue;
             Header h{moveSend << 8, size, 0, name, 0, 0};
             std::vector<uint8_t> bytes(size);
             std::memcpy(bytes.data(), &h, sizeof h);
@@ -1090,14 +1145,13 @@ public:
     bool trace = false;
     explicit Ports(uint32_t pid) : selfPid(pid) {}
     KernelMessages kernel;
-    void enableTrust(const trust::Client& client, trust::Channel* server, trust::Interrupted stop) {
+    void enableTrust(const trust::Client& client, trust::Channel* server) {
         trustServer = server;
         if (server) {
             kernel.uid = kernel.gid = trustUid;
             selfPid = kernel.pid = trustPid;
         } else {
             systemTrust = client;
-            interrupted = std::move(stop);
             kernel.trustPort = newName();
         }
     }

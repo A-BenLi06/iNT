@@ -7,6 +7,9 @@ extern int printf(const char *, ...);
 extern int fflush(void *);
 extern int strcmp(const char *, const char *);
 extern void CFRelease(const void *);
+typedef void *pthread_t;
+extern int pthread_create(pthread_t *, const void *, void *(*)(void *), void *);
+extern int pthread_join(pthread_t, void **);
 
 __attribute__((objc_root_class))
 @interface NSObject
@@ -104,9 +107,28 @@ static int probe(const char *mode) {
     return result;
 }
 
+static void *wrong_name(void *arg) {
+    @autoreleasepool {
+        *(int *)arg = probe("wrong");
+    }
+    return NULL;
+}
+
+static int parallel(void) {
+    // Use distinct SecTrust objects and real guest threads. The second
+    // evaluation must be submitted while the first is waiting on trustd.
+    pthread_t thread;
+    int rejected = 0;
+    if (pthread_create(&thread, NULL, wrong_name, &rejected)) return 26;
+    int accepted = probe("valid");
+    if (pthread_join(thread, NULL)) return 27;
+    return accepted == 0 && rejected == 25 ? 0 : 28;
+}
+
 int main(int argc, char **argv) {
     @autoreleasepool {
-        int result = argc == 2 ? probe(argv[1]) : 1;
+        if (argc != 2) return 1;
+        int result = !strcmp(argv[1], "parallel") ? parallel() : probe(argv[1]);
         fflush(NULL);
         return result;
     }

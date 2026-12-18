@@ -42,8 +42,7 @@ static void configureTrust(Mounts& paths, bool trace) {
             if (worker.joinable()) worker.join();
         }
     };
-    paths.systemTrust = [root=paths.sysroot, program, trace, helper=std::make_shared<Helper>()]
-                        (Bytes body, uint32_t pid, const trust::Interrupted& interrupted) {
+    paths.systemTrust = [root=paths.sysroot, program, trace, helper=std::make_shared<Helper>()]() -> trust::Channel& {
         // A separate guest instance runs only the sysroot's daemon. Do not
         // share the application's files, environment, ports, keys or network.
         if (!helper->worker.joinable()) helper->worker = std::thread([root, program, trace, &txn=helper->channel] {
@@ -66,7 +65,7 @@ static void configureTrust(Mounts& paths, bool trace) {
             }
             txn.close();
         });
-        return helper->channel.send(body, pid, interrupted);
+        return helper->channel;
     };
 }
 #endif

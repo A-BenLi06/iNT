@@ -8,6 +8,7 @@ import http.client
 import json
 from pathlib import Path
 import plistlib
+import re
 import ssl
 import subprocess
 import sys
@@ -81,7 +82,7 @@ def build_guest(folder):
     subprocess.run([*linker(), "-arch", "arm64", "-platform_version", "ios", "17.0", "17.0",
                     "-fixup_chains", "-e", "_main", "-o", exe, obj, source / "public_trust.tbd",
                     source / "objc.tbd", source / "stream.tbd", ioswine / "EditProbe/Foundation.tbd",
-                    ioswine / "TapLamp/libSystem.tbd"], check=True)
+                    source / "pthread.tbd", ioswine / "TapLamp/libSystem.tbd"], check=True)
     return exe
 
 
@@ -94,21 +95,27 @@ class PublicTrust(unittest.TestCase):
         cls.exe = build_guest(cls.folder)
         cls.blob, cls.count = fixture(options.chain, options.fetch)
 
-    def check(self, mode, code):
-        # A fresh application and daemon per policy, with no issuer downloads
-        # or cached intermediates from a preceding successful evaluation.
-        home = self.folder / mode
-        (home / "Documents").mkdir(parents=True)
+    def run_guest(self, mode):
+        # Each case starts a fresh application and daemon with networking
+        # disabled. Only the concurrent pair shares a process and cache.
+        home = Path(tempfile.mkdtemp(prefix=mode + "-", dir=self.folder))
+        (home / "Documents").mkdir()
         (home / "Documents/public-chain.plist").write_bytes(self.blob)
-        p = subprocess.run([options.host, "--sysroot", options.sysroot, "--home", home,
-                            "--network", "off", "--timeout-ms", "45000", "--trace", self.exe, mode],
-                           capture_output=True, timeout=55)
+        return subprocess.run([options.host, "--sysroot", options.sysroot, "--home", home,
+                               "--network", "off", "--timeout-ms", "45000", "--trace", self.exe, mode],
+                              capture_output=True, timeout=55)
+
+    def expected(self, mode, code):
         count = 1 if mode == "incomplete" else self.count
         domain = "NSOSStatusErrorDomain" if code else "(none)"
-        expected = (f"public trust mode={mode} certs={count} accepted={int(not code)} "
-                    f"domain={domain} code={code}\n").encode()
+        return (f"public trust mode={mode} certs={count} accepted={int(not code)} "
+                f"domain={domain} code={code}\n").encode()
+
+    def check(self, mode, code):
+        p = self.run_guest(mode)
+        count = 1 if mode == "incomplete" else self.count
         details = p.stderr[-1500:].decode(errors="replace")
-        self.assertEqual((p.returncode, p.stdout), (25 if code else 0, expected), details)
+        self.assertEqual((p.returncode, p.stdout), (25 if code else 0, self.expected(mode, code)), details)
         self.assertIn(f" trustd op8 decode=6 certs={count}\n".encode(), p.stderr, details)
         self.assertIn(b" trustd reply id=20000000 ", p.stderr, details)
 
@@ -123,6 +130,23 @@ class PublicTrust(unittest.TestCase):
 
     def test_missing_intermediate(self):
         self.check("incomplete", -25318)
+
+    def test_parallel(self):
+        p = self.run_guest("parallel")
+        details = p.stderr[-1500:].decode(errors="replace")
+        self.assertEqual(p.returncode, 0, details)
+        self.assertCountEqual(p.stdout.splitlines(keepends=True),
+                              [self.expected("valid", 0), self.expected("wrong", -67602)])
+        self.assertEqual(p.stderr.count(b" trustd listener="), 1, details)
+        self.assertEqual(p.stderr.count(f" trustd op8 decode=6 certs={self.count}".encode()), 2, details)
+        self.assertEqual(p.stderr.count(b" trustd reply id=20000000 "), 2, details)
+        events = re.findall(rb"trustd (submitted|delivered) ticket=(\d+) port=([0-9a-f]+)", p.stderr)
+        self.assertEqual(len(events), 4, details)
+        first, second = events[0][2], events[1][2]
+        self.assertNotEqual(first, second, details)
+        self.assertEqual(events, [(b"submitted", b"1", first), (b"submitted", b"2", second),
+                                  (b"delivered", b"1", first), (b"delivered", b"2", second)], details)
+        self.assertNotIn(b" trust=", p.stderr, "unexpected host verifier fallback")
 
 
 if __name__ == "__main__":

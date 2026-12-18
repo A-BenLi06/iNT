@@ -29,6 +29,12 @@ $wsm = '.cache/wsm-probe/probe.exe'
 
 离线对照覆盖写时复制、文件共享、Mach 重映射、IPC、无系统调用的死循环、三种 arm64e 链式修复、返回地址认证和半精度比较。有系统目录时再检查 Foundation 中英文转换、工作队列、线程和定时器。加上 `--uikit` 后，脚本会临时安装 TapLamp，核对真实按钮回调、点亮后的黄色区域和两份完整 RGB 画面，保存 `build/wsm-taplamp.png`。
 
+有原版 `trustd` 及其系统信任资源时，还可使用[本地保存的证书链](../../README.md#公网-https-与系统信任根)复测五项证书评估，包含同一应用的两个线程同时提交请求。应用和服务各自使用独立的 Dynarmic 实例。
+
+```powershell
+& $py -B tests/public_trust.py .cache/sysroot --chain .cache/public-chain.plist --host $wsm -v
+```
+
 以下命令从独立应用库启动原版 TapLamp。省略 `--host $wsm` 即可切回默认宿主。
 
 ```powershell

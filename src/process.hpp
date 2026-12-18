@@ -15,6 +15,7 @@
 #include <map>
 #include <set>
 #include <string>
+#include <thread>
 
 namespace iuwp {
 inline bool randomBytes(void* buffer, ULONG count) {
@@ -38,7 +39,6 @@ public:
         throw std::runtime_error("shared file mapping unavailable");
     }
     virtual bool supportsPthreads() const { return false; }
-    virtual bool interrupted() const { return false; }
     virtual void threadPointer(uint64_t) { throw std::runtime_error("guest TLS unavailable"); }
     virtual ~Memory() = default;
 };
@@ -1268,6 +1268,22 @@ public:
     explicit Process(Memory& mem) : ports(GetCurrentProcessId()), memory(mem) {}
     bool waiting() const { return locks.blocking || ports.blocking || network.blocking; }
     bool wakePending() const { return !locks.completed.empty() || ports.receiverReady(); }
+    bool awaitingService() const { return ports.awaitingService(); }
+    // Only idle CPUs sleep here. A service reply may arrive sooner than
+    // either the next guest timer or the process execution deadline.
+    void waitForEvent(std::chrono::steady_clock::time_point next,
+                      std::chrono::steady_clock::time_point deadline, bool cancellable) {
+        using namespace std::chrono;
+        auto now = steady_clock::now();
+        if (next == steady_clock::time_point::max()) throw std::runtime_error("no runnable guest threads");
+        if (now >= deadline || (!awaitingService() && next >= deadline))
+            throw std::runtime_error("guest wait exceeds execution budget");
+        auto wake = std::min(next, deadline);
+        if (cancellable) wake = std::min(wake, now + milliseconds(25));
+        if (wake <= now) return;
+        if (awaitingService()) ports.waitForService(wake);
+        else std::this_thread::sleep_until(wake);
+    }
     template<class Notify>
     auto pollWaits(Notify notify) {
         ports.blocking = locks.blocking = false;
@@ -1409,7 +1425,7 @@ public:
         // its own arenas. Keep the per-image and per-request limits separate.
         if (image.viaDyld && cache) {
             ports.kernel.memorySize = 1ull << 30;
-            ports.enableTrust(paths.systemTrust, paths.trustServer, [this] { return memory.interrupted(); });
+            ports.enableTrust(paths.systemTrust, paths.trustServer);
         }
         ports.setDisplay(paths.display, paths.bundleIdentifier, paths.present, paths.pollPointer, paths.pollInput,
                          paths.pickDocument, paths.visibility);

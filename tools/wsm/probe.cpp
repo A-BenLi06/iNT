@@ -91,7 +91,6 @@ struct Backend final : Memory {
     Backend(const Backend&) = delete;
     ~Backend() override { probe_destroy(guest); }
     bool closing() const { return paths.cancelled && paths.cancelled(); }
-    bool interrupted() const override { return closing() || Clock::now() >= deadline; }
     bool hasThreadPointer() const override { return true; }
     bool supportsPthreads() const override { return true; }
     bool canMapGuestCode() const override { return true; }
@@ -214,11 +213,8 @@ int run(const Image& image, Bytes file, std::span<const std::string> args, const
                 return;
             }
             if (!idle.empty()) wake = std::min(wake, process.nextTimer());
-            if (wake == Clock::time_point::max()) throw std::runtime_error("no runnable guest threads");
-            if (wake >= engine.deadline) throw std::runtime_error("guest wait exceeds execution budget");
             if (engine.closing()) return;
-            if (paths.cancelled) wake = std::min(wake, Clock::now() + std::chrono::milliseconds(25));
-            std::this_thread::sleep_until(wake);
+            process.waitForEvent(wake, engine.deadline, bool(paths.cancelled));
         }
     };
     Stop s{};

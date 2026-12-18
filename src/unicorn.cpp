@@ -21,7 +21,6 @@ class Engine final : public Memory {
     uint32_t blocksUntilClockCheck = 0;
     std::function<bool()> cancelled;
     bool closing() const { return cancelled && cancelled(); }
-    bool interrupted() const override { return closing() || std::chrono::steady_clock::now() >= deadline; }
     // A single emulated CPU shares the address space and the process budget.
     // Save and restore contexts only outside Unicorn's execution callbacks.
     struct Context {
@@ -96,22 +95,19 @@ class Engine final : public Memory {
                 ready.push_back(thread);
             });
         };
+        bool service = process.awaitingService();
         auto next = collect();
         for (;;) {
             if (process.newPthread()) break;
             if (!idle.empty()) {
-                if ((reason != Switch::rotate || process.nextTimer() <= Clock::now()) && process.workPending())
+                if ((service || reason != Switch::rotate || process.nextTimer() <= Clock::now()) && process.workPending())
                     break;
                 // Sampling sockets and vnode watches advances their deadlines.
                 next = std::min(next, process.nextTimer());
             }
             if (!ready.empty()) return resume(next);
-            if (next == Clock::time_point::max()) throw std::runtime_error("no runnable guest threads");
-            if (next >= deadline) throw std::runtime_error("guest wait exceeds execution budget");
-            // Keep a distant guest timer from delaying a desktop close request.
             if (closing()) return 0;
-            auto wake = cancelled ? std::min(next, Clock::now() + std::chrono::milliseconds(25)) : next;
-            if (wake > Clock::now()) std::this_thread::sleep_until(wake);
+            process.waitForEvent(next, deadline, bool(cancelled));
             next = collect();
         }
         auto pthread = process.newPthread();
