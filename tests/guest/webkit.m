@@ -123,13 +123,13 @@ static void checkResult(unsigned step) {
 @implementation ProbeSceneDelegate
 - (void)scene:(UIScene *)scene willConnectToSession:(UISceneSession *)session
       options:(UISceneConnectionOptions *)options {
-    // JSC reads CNTVCT_EL0 rather than using the Darwin time traps.
-    word t0 = call(-3, 0, 0, 0, 0, 0, 0), counter, frequency;
-    __asm__ volatile("mrs %0, cntvct_el0\n mrs %1, cntfrq_el0\n mrs xzr, cntvct_el0"
-                     : "=r"(counter), "=r"(frequency));
+    // JSC and bundled libraries can read the counters directly.
+    word t0 = call(-3, 0, 0, 0, 0, 0, 0), physical, virtualCount, frequency;
+    __asm__ volatile("mrs %0, cntpct_el0\n mrs %1, cntvct_el0\n mrs %2, cntfrq_el0\n mrs xzr, cntpct_el0\n mrs xzr, cntvct_el0"
+                     : "=r"(physical), "=r"(virtualCount), "=r"(frequency));
     word t1 = call(-4, 0, 0, 0, 0, 0, 0);
     if (frequency != 24000000) exit(9);
-    if (counter < t0 || counter > t1) exit(10);
+    if (physical < t0 || virtualCount < physical || virtualCount > t1) exit(10);
     mainThread = pthread_self();
     view = [WKWebView new];
     [view evaluateJavaScript:@"navigator.userAgent" completionHandler:^(id value, NSError *error) {

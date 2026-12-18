@@ -273,14 +273,15 @@ class Engine final : public Memory {
         if (code != 2) {
             auto pc = reg(UC_ARM64_REG_PC);
             read(pc, &instruction, sizeof instruction);
-            // JavaScriptCore reads the virtual counter directly even when
-            // Darwin uses commpage traps. Share their 24 MHz epoch and rate.
+            // The guest's physical and virtual counters share the commpage
+            // clock. There is no separate hypervisor counter offset.
+            constexpr uint32_t cntfrq = 0xd53be000, cntpct = 0xd53be020, cntvct = 0xd53be040;
             auto mrs = instruction & ~31u;
-            if (code == 1 && (mrs == 0xd53be040 || mrs == 0xd53be000)) {
+            if (code == 1 && (mrs == cntfrq || mrs == cntpct || mrs == cntvct)) {
                 unsigned rt = instruction & 31;
                 if (rt != 31) {
                     int dest = rt == 30 ? UC_ARM64_REG_LR : rt == 29 ? UC_ARM64_REG_FP : UC_ARM64_REG_X0 + rt;
-                    set(dest, mrs == 0xd53be040 ? idroid::commpage::absolute_time() : idroid::commpage::kFrequency);
+                    set(dest, mrs == cntfrq ? idroid::commpage::kFrequency : idroid::commpage::absolute_time());
                 }
                 set(UC_ARM64_REG_PC, pc + 4);
                 return;

@@ -1564,3 +1564,11 @@ Windows x64 重建默认宿主，tests/public_trust.py .cache/trust-launch-24C69
 Windows x64 桌面宿主在安装配套 iuwp_phase3.dll 时，复用 teamCreating/wsm 875f781 的 Client、Kernel、会话帧、端口权、消息队列和 VmSpace，通过继承的匿名管道建立每应用独立的双任务会话。工作进程内的服务桥按名称登记 com.apple.trustd，应用桥查询后为各请求生成一次性回复权，核对接收端口、消息类型和发送任务。沿用 ioswine 6abc931e 的内联 op 8 及回复检查和应用本地的原始客体回复权。无需新增 TCP 监听，不连接剪贴板会话。未安装桥时保留独立管道模式，选择 WSM 后出错不切换。
 
 实测 Windows x64、Unicorn、iOS 27.3 24C69。有效链样例 PID 20288 / 29080，任务 101 向任务 100 发出 3644 字节请求并收到 2552 字节回复。tests/public_trust.py 五项离线回放核对双向任务号、各自接收端口及评估结果，损坏服务返回拒绝，未装 DLL 时并发回放通过。构建桥的四项 Rust 回归和 tests/named_session.py --on-demand 通过，Foundation 客户端跨监听任务 101 到 102 恢复请求。现阶段为两端桥接，未直接转移原始客体端口，未跨应用共享 trustd，未验证 ARM64、Dynarmic 或不可信代码隔离。
+
+## 2026-12-18 23:09:38 UTC+08:00
+
+Roadmap 2.0 APP-002 / OS-1A。用 UTM 官方发布的 UTM Remote 5.0.9（132）验证第二款真实 IPA 的启动路径。来源为 https://github.com/utmapp/UTM/releases/tag/v5.0.9-2，资产 SHA-256 为 1b0911ebb7675312518c6e592a9d8d478688f893b5d500125ed2d5d434f69c0b，与 GitHub Release 资产摘要一致。维护者发布的主程序未签名。ZIP CRC 和 iDroid 安装预检通过，标识为 com.utmapp.UTM-Remote，ARM64，minOS 15.0，cryptid=0。保持 IPA 原样并用临时应用库禁网运行。未提交应用或固件。
+
+Windows x64 的 Unicorn 宿主原先在 MRS CNTPCT_EL0 停止。按照 Arm Generic Timer 寄存器编码处理物理计数器，并复用现有 24 MHz commpage 时基。客体没有 hypervisor 计数偏移。继续复用寄存器和 XZR 处理，不引入应用专用逻辑。扩展 Firmware.test_webkit_agent，让两个计数器按顺序落在两次 Darwin 时间查询之间，同时检查频率及 XZR。旧宿主复现 CNTPCT 指令异常，新宿主构建通过并完成现有 WebKit 交互测试。
+
+重新运行 UTM Remote 后进入 UIKit 场景创建，写入 TipKit SQLite 数据库，并查询 com.apple.CARenderServer。原版 UIKitCore 抛出 Failed to create remote render context，宿主退出 125，未生成首帧。核心连接流程、与 Aidoku 并行、Windows ARM64 和其他执行后端均未验收。后续需复用公共 CoreAnimation 图层和远程上下文兼容工作。
