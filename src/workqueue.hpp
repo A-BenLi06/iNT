@@ -62,6 +62,10 @@ private:
     };
     struct Worker { uint32_t priority, eventClass; uint64_t loop; };
     std::map<size_t, Worker> running;
+    // Both schedulers put the returning worker at the front of the idle
+    // queue. A stack reply must re-enter that worker before any new job.
+    struct StackReply { size_t worker; Request request; };
+    std::optional<StackReply> stackReply;
     std::list<Note> notes;
     std::multimap<uint32_t, uint32_t, std::greater<>> requests;
     bool opened = false, returning = false;
@@ -337,7 +341,7 @@ private:
 
     template<class P>
     Result changes(P& p, uint64_t input, uint32_t count, uint64_t output, uint32_t capacity,
-                   uint64_t loop, bool errorsOnly = false) {
+                   uint64_t loop, bool errorsOnly = false, std::vector<Event>* stack = nullptr) {
         using namespace idroid::darwin;
         if (count > 4096 || capacity > INT32_MAX) return {EINVAL_, true};
         std::vector<Event> list(count);
@@ -356,8 +360,12 @@ private:
             if (written < capacity && (error || (e.flags & receipt))) {
                 e.flags |= eventError;
                 e.data = error;
-                if (!p.copyOut(output, &e, sizeof e)) return {EFAULT_, true};
-                output += sizeof e;
+                if (stack) {
+                    stack->push_back(e);
+                } else {
+                    if (!p.copyOut(output, &e, sizeof e)) return {EFAULT_, true};
+                    output += sizeof e;
+                }
                 ++written;
             } else if (error) return {error, true};
         }
@@ -449,14 +457,20 @@ public:
         return next;
     }
     static bool shouldReceive(const Event& e) {
-        return e.filter == -8 && !(e.flags & (remove | vanished));
+        return e.filter == -8 && !(e.flags & (remove | vanished | eventError));
     }
     bool takeReturn() { return std::exchange(returning, false); }
     template<class P>
-    bool pending(P& p) { return opened && (!requests.empty() || readyClass(p).priority); }
+    bool pending(P& p) { return opened && (stackReply || !requests.empty() || readyClass(p).priority); }
 
     template<class P>
     std::optional<Request> take(size_t worker, P& p) {
+        if (stackReply) {
+            if (worker != stackReply->worker) return {};
+            auto request = std::move(stackReply->request);
+            stackReply.reset();
+            return request;
+        }
         if (!opened || !worker || running.contains(worker)) return {};
         auto [c, loop] = readyClass(p);
         if (!requests.empty() && requests.begin()->first > c) {
@@ -623,8 +637,19 @@ public:
             if (it == running.end() || op != (it->second.loop ? 0x100u : it->second.eventClass ? 0x40u : 4u))
                 return {EINVAL_, true};
             if (op != 4 && arg) {
-                auto result = changes(p, a[1], arg, 0, 0, it->second.loop);
+                // XNU kevent_workq_internal and libpthread's
+                // workq_handle_stack_events supply an output array even on
+                // return. Per-change errors and EV_RECEIPT go there. Only
+                // syscall failures such as bad copyin return to the caller.
+                const auto& binding = it->second;
+                Request reply{binding.priority, !binding.loop && binding.eventClass == manager, {}, binding.loop};
+                auto result = changes(p, a[1], arg, 0, 16, binding.loop, false, &reply.events);
                 if (result.error) return result;
+                if (!reply.events.empty()) {
+                    stackReply.emplace(StackReply{worker, std::move(reply)});
+                    returning = true;
+                    return {0}; // keep this bucket bound across the upcall
+                }
             }
             running.erase(it);
             returning = true;

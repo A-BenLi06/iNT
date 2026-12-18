@@ -1088,3 +1088,11 @@ Windows x64、iOS 27.3、Aidoku 0.9-4，隔离桌面 --window-settings --wheel-p
 390×844 --window-settings --wheel-preview 通过，双向均由常规 3 次提交降为 2 次。首次提交 0.662 和 0.552 秒，含补帧 1.113 和 0.999 秒。滚轮预览分别在 37 和 36 毫秒观测到，底栏未动，列表区域变化 26863 像素，回到顶部后为 0。首帧提交速度未见改善。客体桥重建、两份 Objective-C 源码严格语法检查和脚本参数检查通过。未在 Windows ARM64 实测。
 
 首次试验在滚轮输入前切换设置时遇到 ARM64 异常 7，PC 0x18053b910 对应 libsystem_pthread 的 _start_wqthread 断点。查阅本地 libpthread，工作线程返回路径意外返回会触发该断点。首轮 --trace 由于基准读不到带前缀的标记而停止了该隔离测试进程。修正解析后带跟踪、普通复测及最终构建均未再触发，尚未确定根因。
+
+## 2026-12-18 13:16:09 UTC+08:00
+
+对照 XNU f6217f8 的 kern_event.c、workqueue_syscalls.h 与 libpthread 的 workq_handle_stack_events，工作线程交回变更时仍有 16 个回执槽。复用现有 changes 处理，将单项错误与 EV_RECEIPT 成功回执优先交给原线程，保留事件桶和 workloop 绑定，跳过对 EV_ERROR 的 Mach 消息接收。非法输入地址仍返回 EFAULT。
+
+扩展现有 workqueue 客体，旧宿主对缺失端口直接返回 ENOENT，样例退出 49。修复后 Windows x64 的 Unicorn 和 WSM/Dynarmic 均通过该组回归，跟踪确认同一线程接收两类回执。文件监听、工作间隔、arm64e 线程测试通过。Windows ARM64 仅交叉构建。
+
+Aidoku 0.9-4 在 x64 的设置与双向滚轮冒烟通过一次，首帧 17.102 秒，点击到提交 14.222 秒，其中松开到开始合成 13.040 秒。两个方向均在 40 毫秒观测到预览，客体提交 499 和 501 毫秒。此前 _start_wqthread 断点没有当时的系统调用跟踪，无法确认与此错误同源。

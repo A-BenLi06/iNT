@@ -18,7 +18,8 @@ enum {
     trigger = 0x01000000, manager = 0x100000, kevent = 0x80000,
     cooperative = 0x1000000
 };
-static word main_port;
+static word main_port, receipt_port;
+static volatile unsigned receipts;
 static volatile unsigned jobs, events, managers;
 static volatile unsigned phase, loops;
 static word state;
@@ -39,11 +40,27 @@ static void worker(word self, word port, word stack, Event *list, word flags, wo
     if (!self || stack >= self || tls != self + 64 || *(word *)(tls + 16) != port) fail(31);
     if (!port || port == main_port || port != (word)call(-27, 0, 0, 0, 0, 0, 0)) fail(32);
     if (call(372, 0, 0, 0, 0, 0, 0) <= 1) fail(33);
+    if (list && count == 1 && (list->flags & 0x4000)) { // EV_ERROR
+        if (port != receipt_port || !(flags & 0x20000) || !(flags & kevent)) fail(44);
+        if (flags & 0x400000) {
+            if (receipts != 1 || *(word *)((word)list - 8) != (word)&state ||
+                list->filter != -17 || list->ident != (word)&state || list->data) fail(45);
+            ++receipts;
+            work(0x100, 0, 0, 0);
+        } else {
+            if (receipts || !(flags & manager) || list->filter != -8 || list->ident ||
+                list->data != 2 || list->udata != 123 || list->ext[0]) fail(46);
+            ++receipts;
+            work(0x40, 0, 0, 0);
+        }
+        fail(47);
+    }
     if (flags & 0x400000) {
         if (!list || count != 1 || list->filter != -17 || list->ident != (word)&state ||
             *(word *)((word)list - 8) != list->ident) fail(41);
         ++loops;
-        list->flags = remove;
+        receipt_port = port;
+        list->flags = remove | receipt;
         work(0x100, (word)list, 1, 0);
     } else if (!(flags & kevent)) {
         if (jobs == 2) {
@@ -63,6 +80,13 @@ static void worker(word self, word port, word stack, Event *list, word flags, wo
         if (flags & manager) {
             if (list->ident != 2 || list->data != 17) fail(37);
             ++managers;
+            // A bad user pointer is a syscall error. A valid change for a
+            // missing port is an EV_ERROR upcall, never a syscall return.
+            if (work(0x40, 1, 1, 0) != -14) fail(48);
+            receipt_port = port;
+            *list = (Event){.filter = -8, .flags = enable, .udata = 123};
+            work(0x40, (word)list, 1, 0);
+            fail(49);
         } else {
             if (list->ident != 1 || list->udata != 123 || events >= 2 ||
                 list->fflags != (events ? 6 : 2) || list->data != 40 + events) fail(38);
@@ -110,7 +134,7 @@ int main(void) {
     e.flags |= enable;
     if (update(&e, 0) || update(&e, 0) != -2) return 14;
     static Event once = {2, -10, add | oneshot, 0, 0, trigger, 0, 17};
-    if (update(&once, 0) || managers != 1) return 15;
+    if (update(&once, 0) || managers != 1 || receipts != 1) return 15;
     once.flags = remove;
     if (update(&once, 0) != -2 || update(0, 0) != -14) return 16;
     if ((word)call(-27, 0, 0, 0, 0, 0, 0) != main_port) return 17;
@@ -119,7 +143,7 @@ int main(void) {
     loop.ident = loop.ext[1] = (word)&state;
     if (call8(375, loop.ident, (word)&loop, 1, (word)&result, 1, 0, 0, 0x403) || loops) return 18;
     state = 1;
-    if (call8(375, loop.ident, (word)&loop, 1, (word)&result, 1, 0, 0, 0x403) || loops != 1) return 19;
+    if (call8(375, loop.ident, (word)&loop, 1, (word)&result, 1, 0, 0, 0x403) || loops != 1 || receipts != 2) return 19;
     // Neither spin loop issues a syscall. Both contexts must get a time slice.
     if (work(0x20, 0, 1, 0x8ff) || phase != 1) return 20;
     phase = 2;
