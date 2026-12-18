@@ -293,7 +293,7 @@ class Runtime(unittest.TestCase):
     def test_mach_ports(self):
         p = run("ports")
         self.assertEqual((p.returncode, p.stdout, p.stderr), (0, b"ipc ok\n", b""))
-        for name in ("rights", "notifications", "machwait", "portset", "mktimer", "portattrs"):
+        for name in ("rights", "ool", "notifications", "machwait", "portset", "mktimer", "portattrs"):
             with self.subTest(name=name):
                 p = run(name)
                 self.assertEqual((p.returncode, p.stdout, p.stderr), (0, b"", b""))

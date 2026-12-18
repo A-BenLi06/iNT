@@ -38,6 +38,10 @@ class Ports {
     static_assert(sizeof(Vector) == 24);
     static constexpr uint64_t vectorOption = 1ull << 32;
     static constexpr uint32_t maxQueueLimit = 1024;
+    static constexpr size_t maxQueuedBytes = 4u << 20;
+    static constexpr uint32_t sendTooSmall = 0x10000008, sendInvalidMemory = 0x1000000c,
+                              sendTooLarge = 0x1000000e, sendInvalidType = 0x1000000f,
+                              receiveVmError = 0x1000400c | 0x1000; // BODY_ERROR | VM_SPACE
     struct Port {
         uint32_t sends = 0;
         uint32_t sequence = 0;
@@ -405,21 +409,99 @@ class Ports {
         return success;
     }
 
+    // Darwin LP64, pack(4). All descriptor types have the tag at byte 11.
+    // Adapted from iDroid kernel/ipc.cpp (desc_size, copyin_msg,
+    // finish_copyout_msg). Never dereference a guest address on the host.
+    static uint8_t* takeDescriptor(std::span<uint8_t>& rest) {
+        if (rest.size() < 12) return nullptr;
+        size_t n = rest[11] == 0 ? 12 : 16;
+        if (rest.size() < n) return nullptr;
+        auto* desc = rest.data();
+        rest = rest.subspan(n);
+        return desc;
+    }
+
+    template<class Guest>
+    uint32_t snapshot(Guest& guest, const std::vector<uint8_t*>& ranges, size_t inlineBytes,
+                      std::vector<uint8_t>& payload) {
+        size_t total = 0;
+        for (auto* d : ranges) {
+            auto size = field<uint32_t>(d + 12);
+            if (size > maxQueuedBytes - inlineBytes - total) return sendTooLarge;
+            total += size;
+        }
+        if (queued + inlineBytes + total > maxQueuedBytes) return idroid::ipc::MACH_SEND_TIMED_OUT;
+        payload.resize(total);
+        size_t cursor = 0;
+        for (auto* d : ranges) {
+            auto size = field<uint32_t>(d + 12);
+            if (!size) continue;
+            auto source = field<uint64_t>(d);
+            if (d[8] && !guest.accessible(source, size, 1, true)) return sendInvalidMemory;
+            if (!guest.copyIn(source, payload.data() + cursor, size)) return sendInvalidMemory;
+            cursor += size;
+        }
+        // Collect every snapshot before releasing pages. Two byte ranges
+        // can share the same page, and a later descriptor can still fail.
+        for (auto* d : ranges) {
+            auto size = field<uint32_t>(d + 12);
+            if (d[8] && size)
+                guest.machChange({idroid::ipc::kTaskName, field<uint64_t>(d), size}, true);
+        }
+        return success;
+    }
+
+    template<class Guest>
+    static uint32_t mapPayload(Guest& guest, uint8_t* d, Bytes data) {
+        // XNU ipc_kmsg_deflate_memory_descriptor derives the receiver's
+        // deallocate bit from the copy option, not the sender's ownership.
+        auto source = field<uint64_t>(d);
+        bool moved = d[8] != 0;
+        d[8] = d[9] == 1;
+        d[10] = 0;
+        // ARM64 uses a small kernel buffer up to KHEAP_MAX_SIZE. Larger
+        // virtual copies retain the page offset for mach_vm_deallocate.
+        auto offset = data.size() > 32768 && (moved || d[9]) ? source % kPage : 0;
+        uint64_t address = 0;
+        uint32_t result = success;
+        if (!data.empty()) {
+            // Prefer a fresh address when ownership changed hands.
+            if (moved) address = round_up(source + data.size());
+            if (guest.mapAnonymous(address, offset + data.size(), 0, 1, 3, 3)) {
+                result = receiveVmError;
+                address = 0;
+                std::memset(d + 12, 0, 4);
+            } else {
+                address += offset;
+                guest.copyOut(address, data.data(), data.size());
+            }
+        }
+        std::memcpy(d, &address, sizeof address);
+        return result;
+    }
+
     // The receive right follows the containing message until copyout. Validate
     // every descriptor and aggregate move counts before modifying any name.
+    template<class Capture>
     uint32_t transfer(std::vector<uint8_t>& bytes, uint32_t remote, bool movingDestination,
-                      std::optional<uint32_t> packedCount) {
+                      std::optional<uint32_t> packedCount, Capture capture) {
         using namespace idroid::ipc;
-        if (bytes.size() < 28) return MACH_SEND_INVALID_DATA;
+        if (bytes.size() < 28) return sendTooSmall;
         auto count = field<uint32_t>(bytes.data() + 24);
-        if ((packedCount && count != *packedCount) || count > (bytes.size() - 28) / 12)
-            return MACH_SEND_INVALID_DATA;
+        if (packedCount && count != *packedCount) return MACH_SEND_INVALID_DATA;
+        auto rest = std::span(bytes).subspan(28);
+        std::vector<uint8_t*> ranges;
         struct Change { unsigned sends = 0, held = 0, made = 0; bool receive = false; };
         std::map<uint32_t, Change> changes;
         if (movingDestination) changes[remote].sends = 1;
         for (size_t i = 0; i < count; ++i) {
-            auto desc = bytes.data() + 28 + 12 * i;
-            if (desc[11] != 0) return MACH_SEND_INVALID_DATA; // only inline port descriptors
+            auto desc = takeDescriptor(rest);
+            if (!desc) return sendTooSmall;
+            if (desc[11] != 0) {
+                if ((desc[11] != 1 && desc[11] != 3) || desc[9] > 1) return sendInvalidType;
+                ranges.push_back(desc);
+                continue;
+            }
             auto name = field<uint32_t>(desc);
             if (!name || name == UINT32_MAX) {
                 if (desc[10] == makeSend || desc[10] == copySend) desc[10] = moveSend;
@@ -462,6 +544,8 @@ class Ports {
             default: return MACH_SEND_INVALID_RIGHT;
             }
         }
+        if (!ranges.empty())
+            if (auto error = capture(ranges)) return error;
         for (auto& [name, delta] : changes) {
             if (auto entry = memoryEntries.find(name); entry != memoryEntries.end()) {
                 entry->second.inFlight += delta.held;
@@ -526,8 +610,12 @@ class Ports {
             notify(old.noSenders, 71, 0);
             for (auto& e : old.queue) {
                 if (e.local && e.bytes[0] == 18) notify(field<uint32_t>(e.bytes.data() + 8), 71, 0);
-                for (size_t i = 0; i < descriptors(e); ++i) {
-                    auto desc = e.bytes.data() + 28 + 12 * i;
+                auto rest = std::span(e.bytes).subspan(sizeof(Header));
+                auto count = descriptors(e);
+                if (count) rest = rest.subspan(4);
+                for (size_t i = 0; i < count; ++i) {
+                    auto desc = takeDescriptor(rest);
+                    if (desc[11]) continue;
                     auto right = field<uint32_t>(desc);
                     if (desc[10] == moveReceive) pending.push_back(right);
                     else if (auto found = ports.find(right); found != ports.end()) {
@@ -539,9 +627,21 @@ class Ports {
             }
         }
     }
-    void copyout(Envelope& envelope, bool drop) {
-        for (size_t i = 0; i < descriptors(envelope); ++i) {
-            auto desc = envelope.bytes.data() + 28 + 12 * i;
+    template<class Guest>
+    uint32_t copyout(Guest& guest, Envelope& envelope, bool drop) {
+        uint32_t result = success;
+        auto count = descriptors(envelope);
+        if (!count) return success;
+        auto rest = std::span(envelope.bytes).subspan(28);
+        Bytes data = envelope.outOfLine;
+        for (size_t i = 0; i < count; ++i) {
+            auto desc = takeDescriptor(rest);
+            if (desc[11]) {
+                auto size = field<uint32_t>(desc + 12);
+                if (!drop) result |= mapPayload(guest, desc, data.first(size));
+                data = data.subspan(size);
+                continue;
+            }
             auto name = field<uint32_t>(desc);
             if (!name || name == UINT32_MAX) continue;
             if (releaseEntry(name, !drop)) continue;
@@ -563,6 +663,7 @@ class Ports {
                 checkSenders(it->second);
             }
         }
+        return result;
     }
 
     // A service connection owns its incoming receive right and one
@@ -591,14 +692,16 @@ class Ports {
         if ((!plain && m.id != 0x77494e74) || m.bits != (complexMessage | copySend) || m.local)
             return MACH_SEND_INVALID_HEADER;
         if (request.size() < 52 || field<uint32_t>(request.data() + 24) != 2 ||
-            request[38] != moveReceive || (request[50] != makeSend && !(plain && request[50] == moveSend)) ||
+            request[39] || request[51] || request[38] != moveReceive ||
+            (request[50] != makeSend && !(plain && request[50] == moveSend)) ||
             (plain ? request.size() != 52 : !ioswine::xpc::decode(Bytes(request).subspan(52), 0x42133742)))
             return MACH_SEND_INVALID_DATA;
         auto name = field<uint32_t>(request.data() + 28);
         auto callback = field<uint32_t>(request.data() + 40);
         if (name == callback || !canReceive(name) || !canReceive(callback) ||
             !ports.at(name).sends || !ports.at(name).queue.empty()) return MACH_SEND_INVALID_RIGHT;
-        if (auto error = transfer(request, m.remote, false, count)) return error;
+        if (auto error = transfer(request, m.remote, false, count,
+                                  [](auto&) { return MACH_SEND_INVALID_DATA; })) return error;
         bool hid = m.remote == kernel.hidPort;
         bool trustd = m.remote == kernel.trustPort;
         Connection service{callback, {}};
@@ -974,19 +1077,23 @@ class Ports {
             ((destination != copySend && destination != moveSend) || !port.sends))
             return MACH_SEND_INVALID_RIGHT;
         if (port.full(destination == moveOnce) ||
-            queued + m.send_size + aux.size() > (4u << 20))
+            queued + m.send_size + aux.size() > maxQueuedBytes)
             return MACH_SEND_TIMED_OUT;
         std::vector<uint8_t> bytes(m.send_size);
         if (!guest.copyIn(m.buf, bytes.data(), bytes.size())) return MACH_SEND_INVALID_DATA;
+        std::vector<uint8_t> payload;
         if (m.bits & complexMessage) {
-            if (auto error = transfer(bytes, remote, destination == moveSend, count)) return error;
+            auto capture = [&](const auto& ranges) {
+                return snapshot(guest, ranges, bytes.size() + aux.size(), payload);
+            };
+            if (auto error = transfer(bytes, remote, destination == moveSend, count, capture)) return error;
         } else if (destination == moveSend) --port.sends;
         // Keep the reply target private until the receiver acquires its send-once name.
         auto bits = ((destination == moveOnce ? moveOnce : moveSend) << 8) | (reply ? moveOnce : 0);
         Header delivered{bits | (m.bits & complexMessage), m.send_size, m.local, remote, 0, m.id};
         std::memcpy(bytes.data(), &delivered, sizeof delivered);
-        queued += m.send_size + aux.size();
-        port.queue.push_back({std::move(bytes), std::move(aux), m.voucher, true});
+        queued += m.send_size + aux.size() + payload.size();
+        port.queue.push_back({std::move(bytes), std::move(aux), m.voucher, true, false, std::move(payload)});
         if (destination == moveOnce) sendOnce.erase(once);
         else {
             // XNU retains the destination send right in the queued message.
@@ -1022,7 +1129,7 @@ class Ports {
             if (auxBuffer && !guest.copyOut(auxBuffer, &auxSize, 4)) return MACH_RCV_INVALID_DATA;
             return MACH_RCV_TOO_LARGE;
         }
-        bool bodyError = false;
+        uint32_t bodyError = success;
         if (!small) {
             if (!guest.accessible(m.buf, size + trailerBytes, 2)) return MACH_RCV_INVALID_DATA;
             if (auxBuffer && !guest.accessible(auxBuffer, auxSize ? auxSize : 8, 2))
@@ -1052,17 +1159,10 @@ class Ports {
                                   uid, uid, gid, uid, gid, pid, asid, pid ? 1u : 0u,
                                   uint32_t(context), uint32_t(context >> 32), 0, 0};
             // Install transferred rights only when the message leaves the queue.
-            copyout(envelope, false);
-            if (!envelope.outOfLine.empty()) {
-                auto& data = envelope.outOfLine;
-                uint64_t address = 0;
-                if (guest.mapAnonymous(address, data.size(), 0, 1, 3, 3)) {
-                    bodyError = true;
-                    address = 0;
-                    std::memset(bytes.data() + 40, 0, 4);
-                } else guest.copyOut(address, data.data(), data.size());
-                std::memcpy(bytes.data() + 28, &address, sizeof address);
-            }
+            bodyError = copyout(guest, envelope, false);
+            // The kernel display service returns a single OOL plist.
+            if (!local && !envelope.outOfLine.empty())
+                bodyError = mapPayload(guest, bytes.data() + 28, envelope.outOfLine);
             if (!local && size >= 40 && (field<uint32_t>(bytes.data()) & 0x80000000u) &&
                 field<uint32_t>(bytes.data() + 24) == 1 && field<uint32_t>(bytes.data() + 36) == (17u << 16))
                 copySendRight(field<uint32_t>(bytes.data() + 28));
@@ -1082,7 +1182,7 @@ class Ports {
         }
         if (small) {
             if (envelope.local && bytes[0] == 18) notify(field<uint32_t>(bytes.data() + 8), 71, 0);
-            copyout(envelope, true);
+            copyout(guest, envelope, true);
         }
         ++it->second.sequence;
         bool held = envelope.holdsDestinationSend;
@@ -1098,7 +1198,7 @@ class Ports {
             auto pos = std::find(list.begin(), list.end(), member);
             std::rotate(pos, pos + 1, list.end());
         }
-        if (bodyError) return 0x1000400c; // MACH_RCV_BODY_ERROR
+        if (bodyError) return bodyError;
         return small ? MACH_RCV_TOO_LARGE : MACH_MSG_SUCCESS;
     }
 
@@ -1306,14 +1406,16 @@ public:
             }
         }
         auto result = receive(guest, m, 0, 0, true);
-        if (!result && automatic) {
+        // A body error still delivers the header and the other descriptors.
+        bool delivered = !result || result == receiveVmError;
+        if (delivered && automatic) {
             if (downward) top = m.buf;
             else bottom += total;
         }
         e.data = (result == MACH_RCV_TOO_LARGE && (e.fflags & 8)) ? member : 0;
         e.fflags = result;
-        e.ext[0] = result ? 0 : m.buf;
-        e.ext[1] = result == MACH_RCV_TOO_LARGE ? size : result ? 0 : total - aux;
+        e.ext[0] = delivered ? m.buf : 0;
+        e.ext[1] = result == MACH_RCV_TOO_LARGE ? size : delivered ? total - aux : 0;
         e.ext[2] = 0;
         e.ext[3] = aux;
     }

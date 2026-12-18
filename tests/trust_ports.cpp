@@ -11,8 +11,8 @@ struct Guest {
     uint32_t words[4096]{};
     size_t current = 0;
     struct { bool hasThreadPointer() const { return true; } } memory;
-    bool accessible(uint64_t at, size_t n, int) const {
-        return at <= sizeof words && n <= sizeof words - at;
+    bool accessible(uint64_t at, size_t n, int, bool releasable = false) const {
+        return !releasable && at <= sizeof words && n <= sizeof words - at;
     }
     bool copyIn(uint64_t at, void* out, size_t n) {
         if (!accessible(at, n, 1)) return false;
@@ -24,11 +24,64 @@ struct Guest {
         std::memcpy(reinterpret_cast<uint8_t*>(words) + at, in, n);
         return true;
     }
-    uint32_t mapAnonymous(auto&&...) { return 4; }
+    size_t nextMapping = sizeof words;
+    uint32_t mapAnonymous(uint64_t& address, size_t n, auto&&...) {
+        if (!accessible(nextMapping, n, 2)) return 3; // KERN_NO_SPACE
+        address = nextMapping;
+        nextMapping += n;
+        return 0;
+    }
+    uint32_t machChange(const iuwp::Args&, bool) { return 4; }
     uint32_t remap(auto&&...) { return 4; }
 };
 
 #define CHECK(expr) do { if (!(expr)) { std::fprintf(stderr, "line %d: %s\n", __LINE__, #expr); return 1; } } while (false)
+
+// A failed OOL mapping consumes the message but still delivers later descriptors.
+static int partialDelivery() {
+    constexpr uint32_t vmError = 0x1000400c | 0x1000; // MACH_RCV_BODY_ERROR | MACH_MSG_VM_SPACE
+    enum { direct, upward, downward };
+    for (auto mode : {direct, upward, downward}) {
+        iuwp::Ports app(123);
+        Guest guest;
+        auto trap = [&](int number, const iuwp::Args& args = {}) { return app.trap(guest, number, args); };
+        auto carrier = trap(M_mach_reply_port);
+        auto right = trap(M_mach_reply_port);
+        // Only the last word is available for mappings. The first request needs two.
+        constexpr uint64_t slot = sizeof guest.words - 4;
+        guest.nextMapping = slot;
+        uint32_t packet[]{0x80000014, 72, carrier, 0, 0, 42, 3,
+                          256, 0, 0x01000100, 8,
+                          right, 0, 16 << 16,
+                          264, 0, 0x01000100, 4};
+        uint32_t payload[]{1, 2, 0xc0ffee};
+        CHECK(guest.copyOut(0, packet, sizeof packet) && guest.copyOut(256, payload, sizeof payload));
+        CHECK(!trap(M_mach_msg_trap, {0, 1, sizeof packet}));
+        CHECK(!app.canReceive(right) && app.messageSize(carrier) == sizeof packet);
+        guest.words[264 / 4] = 0;
+
+        constexpr uint64_t total = sizeof packet + 8; // default trailer
+        uint64_t bottom = 1024, top = 4096;
+        auto buffer = mode == downward ? top - total : bottom;
+        if (mode == direct) {
+            CHECK(trap(M_mach_msg_trap, {buffer, 0x102, 0, total, carrier}) == vmError);
+        } else {
+            struct { uint64_t ident; uint32_t fflags; int64_t data; uint64_t ext[4]; } e{carrier, 2, 0, {}};
+            app.deliver(guest, e, top, bottom, mode == downward);
+            CHECK(e.fflags == vmError && e.ext[0] == buffer && e.ext[1] == total);
+            CHECK(top == (mode == downward ? buffer : 4096));
+            CHECK(bottom == (mode == upward ? buffer + total : 1024));
+        }
+        auto* msg = guest.words + buffer / 4;
+        CHECK(msg[1] == sizeof packet && msg[3] == carrier && msg[5] == 42 && msg[6] == 3);
+        CHECK(!msg[7] && !msg[8] && !msg[10]);
+        CHECK(msg[11] == right && msg[13] == (16 << 16) && app.canReceive(right));
+        CHECK(msg[14] == slot && !msg[15] && msg[17] == 4 && guest.words[slot / 4] == payload[2]);
+        CHECK(!app.messageSize(carrier));
+    }
+    std::puts("Partial OOL delivery and automatic kevent buffers passed");
+    return 0;
+}
 
 // Follow ioswine's tests/host/launchd_listener_test.c with a private name.
 // Exercise the same bootstrap port used by the trustd client below.
@@ -120,6 +173,7 @@ static int namedListeners(auto& msg, auto trap, auto send, uint32_t task, uint32
 }
 
 int main() {
+    CHECK(!partialDelivery());
     iuwp::trust::Channel channel;
     iuwp::Ports app(123);
     app.enableTrust([&]() -> auto& { return channel; }, nullptr);
