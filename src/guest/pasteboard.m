@@ -39,6 +39,7 @@ enum { general = 0, boardCount = 1 + 16 };
 
 @interface IUWPPasted : NSObject {
     NSXPCConnection *peer;
+    int ownerPid;
     IUWPSavedBoard *boards[boardCount];
     unsigned long long state;
 }
@@ -48,11 +49,18 @@ enum { general = 0, boardCount = 1 + 16 };
 // PBServerConnection uses one peer. Foundation serializes requests on that
 // connection. Keep the boards alive if the framework reconnects.
 - (BOOL)listener:(NSXPCListener *)sender shouldAcceptNewConnection:(NSXPCConnection *)connection {
-    if (sender != listener || !connection || connection.processIdentifier != getpid()) return NO;
+    if (sender != listener || !connection) return NO;
+    int pid = connection.processIdentifier;
+#ifdef IUWP_PASTED_WORKER
+    if (pid <= 1) return NO;
+#else
+    if (pid != getpid()) return NO;
+#endif
     NSXPCInterface *interface = PBNewClientToServerXPCInterface();
     if (!interface) return NO;
     @synchronized (self) {
-        if (peer) return NO;
+        if (peer || (ownerPid && ownerPid != pid)) return NO;
+        ownerPid = pid;
         peer = connection;
     }
     [connection setInvalidationHandler:^{ @synchronized (self) { self->peer = nil; } }];
@@ -105,7 +113,7 @@ enum { general = 0, boardCount = 1 + 16 };
     }
     IUWPSavedBoard *next = [IUWPSavedBoard new];
     if (items) {
-        next.provider = connectProvider(endpoint);
+        next.provider = connectProvider(endpoint, ownerPid);
         if (!next.provider) { reply(nil, PBNotAuthorizedError(nil)); return; }
     }
     long count = boards[slot].collection.changeCount + 1;
@@ -168,6 +176,23 @@ enum { general = 0, boardCount = 1 + 16 };
 - (void)performJanitorialTasksCompletionBlock:(void (^)(void))reply { reply(); }
 @end
 
+#ifdef IUWP_PASTED_WORKER
+int main(void) {
+    @autoreleasepool {
+        static IUWPPasted *service;
+        service = [IUWPPasted new];
+        listener = [[NSXPCListener alloc] initWithMachServiceName:@"org.iuwp.private-pasted"];
+        if (!listener || !service) return 1;
+        [listener setDelegate:service];
+        [listener resume];
+        NSRunLoop *loop = [NSRunLoop currentRunLoop];
+        if (!loop) return 1;
+        for (;;) {
+            @autoreleasepool { [loop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:1]]; }
+        }
+    }
+}
+#else
 static int startListener(void) {
     @autoreleasepool {
         static IUWPPasted *service;
@@ -201,3 +226,4 @@ static void startPasteboard(void) {
         write(2, message, sizeof message - 1);
     }
 }
+#endif

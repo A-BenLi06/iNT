@@ -103,6 +103,10 @@ public sealed class LibraryClient(Folders paths)
     // Published to build/Library or build/Library-arm64 beside the host binaries.
     public static readonly string Root = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", ".."));
     public Folders Paths { get; } = paths;
+    public static bool HasIsolatedBoard => RuntimeInformation.OSArchitecture ==
+        System.Runtime.InteropServices.Architecture.X64 &&
+        new[] { "phase3-sessiond.exe", "iuwp_phase3.dll", "Runtime/iUWPPasted" }
+            .All(file => File.Exists(Path.Combine(Root, "build", file)));
 
     static async Task<string> ReadPipe(StreamReader reader, int limit)
     {
@@ -208,7 +212,8 @@ public sealed class LibraryClient(Folders paths)
         }
     }
 
-    public async Task<bool> Run(string identifier, string? display, bool allowNetwork = false, bool localPasteboard = false)
+    public async Task<bool> Run(string identifier, string? display, bool allowNetwork = false,
+                                bool localPasteboard = false, bool isolatedPasteboard = false)
     {
         if (!Directory.Exists(Paths.Sysroot)) throw new DirectoryNotFoundException(App.Text("MissingSystem"));
         if (await TryActivateInstalled(identifier)) return true;
@@ -216,6 +221,7 @@ public sealed class LibraryClient(Folders paths)
         if (!string.IsNullOrEmpty(display)) arguments.AddRange(["--display", display]);
         if (allowNetwork) arguments.AddRange(["--network", "client"]);
         if (localPasteboard) arguments.Add("--local-pasteboard");
+        if (isolatedPasteboard) arguments.Add("--isolated-pasteboard");
         arguments.AddRange(["--", identifier]);
         var result = await Invoke(arguments.ToArray());
         return result.Output == "iUWP window reused";

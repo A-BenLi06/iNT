@@ -4,6 +4,9 @@
 SessionIpc session;
 static constexpr size_t maxSessionPayload = 16u << 20;
 static constexpr size_t maxSessionSections = 64;
+// In the private WSM transport only, the OOL pad byte distinguishes
+// VM_COPY memory entries. Regular guest OOL padding is cleared on send.
+static constexpr uint8_t entrySnapshot = 0x80;
 size_t pendingSessionBytes = 0;
 std::map<uint32_t, uint32_t> sessionOnce;
 Clock::time_point sessionPoll = Clock::time_point::max();
@@ -22,12 +25,10 @@ uint32_t sharedService(const idroid::ipc::MsgArgs& m, bool checkIn) {
         return deliverService(m.local, ioswine::xpc::reply(code), true);
     };
     if (!session.connect()) return failed(3);
-    auto raw = session.call(checkIn ? SessionIpc::allocate : SessionIpc::lookup);
-    if (!raw) return failed(checkIn ? 3 : 113);
-    if (checkIn && session.call(SessionIpc::publish, raw)) {
-        session.call(SessionIpc::destroy, raw);
-        return failed(16);
-    }
+    // Atomic check-in can claim an existing receive right. Old bridges
+    // return KERN_INVALID_ARGUMENT (4) for an unknown control operation.
+    auto raw = session.call(checkIn ? SessionIpc::checkIn : SessionIpc::lookup);
+    if (!raw || raw == 4) return failed(checkIn ? 16 : 113);
     uint32_t name = 0;
     if (!checkIn) for (auto& [n, p] : ports) if (p.shared == raw) {
         name = n;
@@ -55,7 +56,8 @@ uint32_t sharedService(const idroid::ipc::MsgArgs& m, bool checkIn) {
 }
 
 template<class Guest>
-uint32_t sendShared(Guest& guest, idroid::ipc::MsgArgs m, std::optional<uint32_t> count) {
+uint32_t sendShared(Guest& guest, idroid::ipc::MsgArgs m, std::optional<uint32_t> count,
+                    std::vector<uint8_t>& aux) {
     using namespace idroid::ipc;
     auto dest = m.bits & 255;
     auto local = (m.bits >> 8) & 255;
@@ -138,6 +140,33 @@ uint32_t sendShared(Guest& guest, idroid::ipc::MsgArgs m, std::optional<uint32_t
             }
             auto name = field<uint32_t>(d);
             if (!name || name == UINT32_MAX) continue;
+            if (auto it = memoryEntries.find(name); it != memoryEntries.end()) {
+                auto send = kernelSends.find(name);
+                if (send == kernelSends.end() || send->second <= used[name] ||
+                    (d[10] != moveSend && d[10] != copySend)) return MACH_SEND_INVALID_RIGHT;
+                if (d[10] == moveSend) ++used[name];
+                const auto& entry = it->second;
+                auto length = uint32_t(entry.bytes.size());
+                if (bytes.size() > 65536 - 4 || length > maxSessionPayload - total ||
+                    snapshots.size() >= maxSessionSections) return sendTooLarge;
+                uint64_t temporary = 0;
+                auto view = session.mapping(temporary, length);
+                if (!view) return sendInvalidMemory;
+                std::memcpy(view.get(), entry.bytes.data(), length);
+                snapshots.push_back(std::move(view));
+                total += length;
+                auto offset = size_t(d - bytes.data());
+                bytes.insert(bytes.begin() + offset + 12, 4, 0);
+                d = bytes.data() + offset;
+                rest = std::span(bytes).subspan(offset + 16);
+                std::memcpy(d, &temporary, 8);
+                d[8] = 0;
+                d[9] = 1;
+                d[10] = uint8_t(entrySnapshot | entry.protection);
+                d[11] = 1;
+                std::memcpy(d + 12, &length, 4);
+                continue;
+            }
             if (!ports.contains(name)) return MACH_SEND_INVALID_RIGHT;
             auto& port = ports.at(name);
             uint32_t raw = port.shared;
@@ -157,7 +186,7 @@ uint32_t sendShared(Guest& guest, idroid::ipc::MsgArgs m, std::optional<uint32_t
             std::memcpy(d, &raw, 4);
         }
     }
-    auto kr = session.send(bytes, uint32_t(m.timeout_ms));
+    auto kr = session.send(bytes, aux, uint32_t(m.timeout_ms));
     if (kr) return kr;
     for (auto [source, length] : deallocate)
         guest.machChange({kTaskName, source, length}, true);
@@ -177,6 +206,16 @@ uint32_t sendShared(Guest& guest, idroid::ipc::MsgArgs m, std::optional<uint32_t
         }
     }
     for (auto [name, n] : used) {
+        if (memoryEntries.contains(name)) {
+            auto& refs = kernelSends.at(name);
+            refs -= n;
+            if (!refs) {
+                nameGone(name, false);
+                kernelSends.erase(name);
+                collectEntry(name);
+            }
+            continue;
+        }
         auto& port = ports.at(name);
         port.sends -= n;
         if (!port.sends && !port.inFlight && port.transit == UINT32_MAX) destroy(name);
@@ -211,7 +250,7 @@ void pollShared() {
     if (Clock::now() < sessionPoll) return;
     sessionPoll = Clock::time_point::max();
     auto next = Clock::now() + std::chrono::milliseconds(3);
-    std::vector<uint8_t> bytes;
+    std::vector<uint8_t> bytes, aux;
     std::vector<uint32_t> dead;
     for (auto it = sessionOnce.begin(); it != sessionOnce.end();) {
         auto name = (it++)->first;
@@ -230,10 +269,10 @@ void pollShared() {
                 dead.push_back(name);
             continue;
         }
-        if (port.transit || !port.queue.empty() || queued + 65536 > maxQueuedBytes ||
+        if (port.transit || !port.queue.empty() || queued + 65536 + 1024 > maxQueuedBytes ||
             pendingSessionBytes > maxSessionPayload) continue;
         bytes.resize(65536);
-        auto kr = session.poll(port.shared, bytes);
+        auto kr = session.poll(port.shared, bytes, aux);
         if (kr == idroid::ipc::MACH_RCV_TIMED_OUT) {
             if (!port.sends && !port.inFlight && port.noSenders &&
                 !session.call(SessionIpc::senders, port.shared)) {
@@ -252,25 +291,51 @@ void pollShared() {
         auto sender = session.call(SessionIpc::sender);
         if (trace) std::fprintf(stderr, " ipc=recv port=%x id=%x size=%u kr=0 sender=%u ", name, id, size, sender);
         std::memcpy(bytes.data() + 12, &name, 4);
-        Envelope e{std::move(bytes), {}, 0, true};
+        if (trace && !aux.empty()) std::fprintf(stderr, " ipc=aux size=%zu ", aux.size());
+        Envelope e{std::move(bytes), std::move(aux), 0, true};
         e.sender = Sender::session;
         e.senderTask = sender;
         if (e.bytes[0] && e.bytes[0] != 18)
             throw std::runtime_error("unsupported session reply disposition");
         auto n = descriptors(e);
         if (n) {
+            size_t total = 0, sections = 0;
             auto rest = std::span(e.bytes).subspan(28);
             for (uint32_t i = 0; i < n; ++i) {
                 auto d = takeDescriptor(rest);
                 if (d && (d[11] == 1 || d[11] == 3)) {
                     auto addr = field<uint64_t>(d);
                     auto length = field<uint32_t>(d + 12);
+                    if (d[10] && (d[11] != 1 || (d[10] != (entrySnapshot | 1) &&
+                        d[10] != (entrySnapshot | 3)) || !length || length % kPage))
+                        throw std::runtime_error("invalid shared memory entry");
                     if (length) {
-                        if (!addr || length > maxSessionPayload - e.sectionBytes ||
-                            e.sections.size() >= maxSessionSections)
+                        if (!addr || length > maxSessionPayload - total || ++sections > maxSessionSections)
                             throw std::runtime_error("invalid shared Mach payload");
                         auto view = session.mapping(addr, length);
                         if (!view) throw std::runtime_error("failed to import shared Mach payload");
+                        total += length;
+                        if (d[10]) {
+                            if (memoryEntries.size() >= 256 || length > (64u << 20) - entryBytes)
+                                throw std::runtime_error("shared memory entry quota exceeded");
+                            auto alias = newName();
+                            if (!alias) throw std::runtime_error("shared memory entry name quota exceeded");
+                            std::vector<uint8_t> data(length);
+                            std::memcpy(data.data(), view.get(), length);
+                            memoryEntries.emplace(alias, MemoryEntry{std::move(data), d[10] & 3u, 1});
+                            entryBytes += length;
+                            // Restore the original port descriptor before Mach copyout.
+                            auto offset = size_t(d - e.bytes.data());
+                            std::memset(d, 0, 12);
+                            std::memcpy(d, &alias, 4);
+                            d[10] = moveSend;
+                            e.bytes.erase(e.bytes.begin() + offset + 12, e.bytes.begin() + offset + 16);
+                            rest = std::span(e.bytes).subspan(offset + 12);
+                            size -= 4;
+                            std::memcpy(e.bytes.data() + 4, &size, 4);
+                            if (trace) std::fprintf(stderr, " ipc=entry size=%u ", length);
+                            continue;
+                        }
                         e.sections.push_back(std::move(view));
                         e.sectionBytes += length;
                     }
@@ -301,8 +366,28 @@ void pollShared() {
         }
         if (trace && e.sectionBytes) std::fprintf(stderr, " ipc=ool size=%zu ", e.sectionBytes);
         pendingSessionBytes += e.sectionBytes;
+        queued += size + e.aux.size();
         port.queue.push_back(std::move(e));
-        queued += size;
+    }
+    if (session.lost()) {
+        // The task namespace disappeared. Keep locally owned receive
+        // rights and queued data, but retire remote aliases exactly once.
+        if (trace) std::fprintf(stderr, " ipc=session-lost ");
+        sessionPoll = Clock::time_point::max();
+        for (auto [name, _] : sessionOnce) {
+            deadNames[name] = 1;
+            nameGone(name, true);
+        }
+        sessionOnce.clear();
+        dead.clear();
+        for (auto& [name, port] : ports) {
+            if (!port.shared) continue;
+            if (port.transit == UINT32_MAX) dead.push_back(name);
+            else {
+                port.shared = 0;
+                checkSenders(port);
+            }
+        }
     }
     for (auto name : dead) destroy(name);
 }

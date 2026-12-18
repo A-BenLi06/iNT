@@ -32,12 +32,13 @@ class Ports {
         bool bootstrap = false;
         std::vector<uint8_t> outOfLine{};
         Sender sender = Sender::normal;
-        bool holdsDestinationSend = false;
-        uint32_t memoryReply = 0;
+        // Session metadata and leases live until copyout or queue disposal.
         uint32_t senderTask = 0;
         std::vector<std::shared_ptr<void>> sections{};
         size_t sectionBytes = 0;
         bool localDescriptor = false;
+        bool holdsDestinationSend = false;
+        uint32_t memoryReply = 0;
     };
     struct Vector { uint64_t data, receive; uint32_t sendSize, receiveSize; };
     static_assert(sizeof(Vector) == 24);
@@ -83,7 +84,14 @@ class Ports {
     std::map<uint32_t, Port> ports;
     std::map<std::string, uint32_t, std::less<>> services;
     static constexpr std::string_view pasteboardName = "com.apple.pasteboard.pasted";
-    uint32_t pasteboardListener() const {
+    bool isolatedPasteboard = false;
+    uint32_t pasteboardListener(bool requireLive) {
+        if (isolatedPasteboard) {
+            if (!session.connect()) return 0;
+            auto generation = session.call(SessionIpc::generation, 0, requireLive);
+            // Legacy bridges return KERN_INVALID_ARGUMENT for unknown operations.
+            return (generation & 0x80000000u) ? generation : 0;
+        }
         if (!localPasteboard) return 0;
         auto entry = services.find(pasteboardName);
         return entry != services.end() && ports.at(entry->second).published ? entry->second : 0;
@@ -912,6 +920,10 @@ class Ports {
             auto error = ioswine::xpc::lookupName(body) ? 124 : 22;
             return deliverService(m.local, ioswine::xpc::reply(error), true);
         }
+        // An explicitly provisioned private session can answer the system
+        // lookup. Only its non-system alias may be registered by the worker.
+        if (!checkIn && isolatedPasteboard && *key == pasteboardName)
+            return sharedService(m, false);
         if (!session.service.empty() && *key == session.service && *key != IUWP_DISPLAY_SERVICE)
             return sharedService(m, checkIn);
         auto entry = services.find(*key);
@@ -1025,7 +1037,7 @@ class Ports {
         }
         if (!session.service.empty() && (sessionOnce.contains(m.remote) ||
             (ports.contains(m.remote) && ports.at(m.remote).shared && ports.at(m.remote).transit == UINT32_MAX))) {
-            auto kr = aux.empty() ? sendShared(guest, m, count) : MACH_SEND_INVALID_DATA;
+            auto kr = sendShared(guest, m, count, aux);
             if (trace) std::fprintf(stderr, " ipc=send port=%x id=%x size=%u kr=%x", m.remote, m.id, m.send_size, kr);
             return kr;
         }
@@ -1068,7 +1080,8 @@ class Ports {
             uint32_t memoryReply = 0;
             auto read = [&](auto... args) { return guest.copyIn(args...); };
             auto write = [&](auto... args) { return guest.copyOut(args...); };
-            auto bytes = m.remote == kernel.presentPort ? kernel.submit(m, request, read, write, pasteboardListener()) :
+            auto bytes = m.remote == kernel.presentPort ? kernel.submit(m, request, read, write,
+                [this](bool live) { return pasteboardListener(live); }) :
                 kernel.reply(m, request, outOfLine, [&](uint32_t count, uint32_t policy) {
                 auto name = semaphores.size() < 4096 ? newName() : 0;
                 if (name) semaphores.emplace(name, Semaphore{count, (policy & 2u) != 0});
@@ -1233,8 +1246,10 @@ class Ports {
                 bool remote = envelope.sender == Sender::session;
                 auto name = remote || ports.contains(target) ? newName() : UINT32_MAX;
                 if (!name) return MACH_RCV_INVALID_DATA;
-                if (remote) sessionOnce.emplace(name, target);
-                else if (name != UINT32_MAX) sendOnce.emplace(name, target);
+                if (remote) {
+                    if (session.lost()) name = UINT32_MAX;
+                    else sessionOnce.emplace(name, target);
+                } else if (name != UINT32_MAX) sendOnce.emplace(name, target);
                 std::memcpy(bytes.data() + 8, &name, 4);
             }
             uint32_t uid = local ? kernel.uid : 0, gid = local ? kernel.gid : 0;
@@ -1524,6 +1539,12 @@ public:
     uint32_t selfPid;
     bool trace = false;
     bool localPasteboard = false;
+    void configurePasteboard(bool local, bool isolated) {
+        if (isolated && (local || session.service != "org.iuwp.private-pasted"))
+            throw std::runtime_error("isolated pasteboard requires a private pasteboard session");
+        localPasteboard = local;
+        isolatedPasteboard = isolated;
+    }
     explicit Ports(uint32_t pid) : selfPid(pid) {}
     KernelMessages kernel;
     void enableTrust(const trust::Client& client, trust::Channel* server) {

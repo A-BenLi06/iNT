@@ -1508,6 +1508,51 @@ Windows x64 运行 unittest discover -s tests -p ipa.py -k Launcher，25 项通�
 补齐未订阅端口的死亡状态查询。旧路径只在轮询 backup 或通知订阅时检查远端，强退后孤立队列中的接收权已被 WSM 清理，发送方查询却仍显示 TYPE_SEND。新测试复现退出码 43。现按端口操作向 WSM 查询并转换本地别名，保留无订阅时的低轮询开销。一次性回复权也计入名额。按 WSM runtime/mach.rs 的 sync 语义处理已经死亡的端口，失败保留一次性目标，立即登记时送出通知并增加死名引用。
 
 Windows x64 复用上游 phase3_ipc 的强退场景，Unicorn 与 Dynarmic 双向执行标准 ARM64 陷入。待未读队列含 OOL 映射和接收权才强退服务端，核对端口集仅收到一次 72、取消登记并复用返回的一次性权利、未订阅的孤立权利转为死名、释放两份死名引用。两轮会话资源计数恢复且 sessiond 句柄未增加。原 16 MiB OOL 和本地 notifications、portset、portattrs、machwait 通过。主线程联测 Foundation --restart-server，原服务 PID 2264、客户端 19528、新服务 9212，任务 100、101、102。原客户端一次中断并完成两轮握手、请求和回复。
+
+## 2026-12-18 21:42:28 UTC+08:00
+
+P3 服务重启时保留原 Foundation 代理。观察到原 libxpc 在服务端强退后复用已查询的服务端口重新握手。为 WSM 875f781 加入原子 CheckIn，守护进程可按单个精确服务名暂存接收权，复用原内核队列、转移和销毁路径。普通端口保持原行为，最后一个任务离开时排空未交付权利。检查远端用户态分支 9c3b4fa 发现 Envelope 末尾字段冲突，将本线会话字段集中在原有本地权利字段之前。
+
+Windows x64 重建宿主、桥和 sessiond。ioswine NamedListenerProbe --keep-service 最终联测中 PID 18928 只查询一次服务，PID 10464 强退后收到一次中断，使用原 NSXPCConnection 与代理，在新监听进程 15336 启动前成功排入第二轮握手和请求。任务 100、101、102 双轮随机数、发送者与 52/232/104 字节消息均匹配。--restart-server、--kill-client、--other-service 通过。Rust 验证重复登记拒绝、无关服务销毁、未接管队列与在途接收权回收、最大权限检查通过。
+
+仅验证同一可信私有会话内的主动重启，尚未提供新监听者身份验证、自动启动、丢失请求重放或 ARM64 宿主验证。
+
+## 2026-12-18 21:48:21 UTC+08:00
+
+P3 为 Windows x64 会话守护进程新增 --service，复用 WSM 875f781 的队列、认证、任务空间和条件变量。可信启动器提供唯一服务名和固定宿主参数，客户端与监听端使用不同入口，内核拒绝客户端登记、旧 Publish 和越界查找。查询只建立端口，消息入队才启动同目录的 iuwp.exe。按需重启沿用已保留的服务队列，限制同一请求和短时异常的重试次数。修正 Windows 自动换行对补丁空上下文的影响，所有 Phase 3 补丁固定 LF。
+
+在 Windows x64 重建 DLL 和守护进程，4 项 Rust 检查通过，覆盖角色、无效认证、队列回收及最大权限。复用 ioswine NamedListenerProbe --on-demand，守护进程 PID 15896，客户端 17008 / 任务 100，首个监听端 26080 / 101 被强退后，守护进程自动拉起 15868 / 102。原代理只查询一次，收到一次中断，两轮握手、请求、回复和随机数均通过。原 --kill-client 回归通过。仅验证显式配置的单一可信应用服务，未验证程序签名、多服务目录、桌面应用库自动授权、守护进程被强杀后的子进程清理或 ARM64 宿主。
+
+## 2026-12-18 21:52:50 UTC+08:00
+
+P3 在启动受管监听端前将守护进程自身加入 Windows 作业对象，仅由守护进程持有不可继承的作业句柄。子进程自创建时即受作业管理，守护进程被强退时由系统一并清理。独立客户端不加入该作业。复用 WSM 的传输错误分支标记已断开的命名空间，避免将普通 Mach 发送错误误判为整个会话断开。宿主停止轮询、回收远端别名及一次性权利，保留本地接收权和已交付的数据。
+
+Windows x64 重建 WSM 桥、守护进程及默认桌面宿主。4 项 Rust 定向检查通过。复用 ioswine NamedListenerProbe 的 --kill-daemon，客户端 8960 收到已核对的首轮回复后强退守护进程 6392，同一进程句柄确认监听端 12656 已退出。客户端收到一次中断，旧代理返回 4099，同一客户端随后经私有命名服务完成另一次独立随机数往返，退出码 0。--on-demand 的监听端自动重启和 --private 的隔离回归均通过。作业对象只管理进程生命周期，尚未提供完整沙箱、守护进程自动恢复或 ARM64 宿主验证。
+
+## 2026-12-18 22:04:21 UTC+08:00
+
+P3 将 ioswine 6abc931e 的剪贴板服务和提供者协议接入独立 Windows 进程。x64 应用库增加仅本次的独立进程选项，与原应用内选项互斥。IPA 启动器 --isolated-pasteboard 创建专用 WSM 会话，首次查询后的消息触发 iUWPPasted，使用临时目录且禁用服务网络。系统剪贴板名称仅做客户端查询映射，不开放系统名称登记。独立服务绑定第一个客户端任务，匿名数据提供者必须匹配该任务，原应用内模式仍严格校验本进程。
+
+实际读取暴露了 40 字节辅助向量和大文本 VM_COPY 内存项两个缺口。通过 vectors.patch 复用 WSM Packet 和 OOL 传输，在 phase3_v3_message 分离辅助向量，校验长度并计入队列。用内部快照恢复本地内存项和保护位，沿用原有权利移交、映射和回收逻辑。宿主、DLL 和守护进程需要一起更新。
+
+Windows x64 已构建并发布本地应用库。独立 ioswine 命名板客户端完成写入、读取、修改计数和删除。tests/pasted.py --isolated 经真实 IPA 启动器连续两次验证初始空板、中文换行表情、192 KiB、256 KiB 上限、超限拒绝和后续替换；--client 两项回归通过。25 项 IPA 启动测试、中英文 WPF 启动参数与布局测试、4 项 Rust 检查、双后端 16 MiB OOL 及强退回收、--on-demand 重启均通过。WPF 测试使用启动替身，真实服务联测走 IPA 启动器。独立模式仍限可信包和单应用单会话，未开放跨应用共享、Windows 剪贴板互传快捷键或 ARM64 宿主。
+
+## 2026-12-18 22:11:54 UTC+08:00
+
+为独立进程剪贴板接通 Ctrl+Shift+C/V 和脚本的单次文字导出、导入。复用现有窗口焦点、剪贴板序列号和一次性授权检查。WSM 会在监听进程重启时保留端口，因此在托管内核记录实例编号，仅在授权和实际传输时查询。允许首次按键触发服务启动，传输时要求相同实例仍持有接收权。更新应用库双语提示、命令行和构建说明。
+
+Windows x64 重新构建宿主、WSM DLL、守护进程和应用库。4 项 Rust 测试、输入授权测试、25 项启动器测试通过。iOS 27.3 上 tests/board.py .cache/sysroot --isolated -v 验证 Unicode 往返和未导入对照。EditProbe 两种模式首次导入 Mango，覆盖为 Plum 后导出并粘贴，均恢复 Mango。脚本使用临时剪贴板。Win32 转换和内存适配器测试通过，独立窗口站不可用（183），未验证真实系统剪贴板和物理键盘。未验证 ARM64，仍限可信应用，不跨应用自动共享。
+
+## 2026-12-18 22:13:22 UTC+08:00
+
+与 origin/codex/ios27-userspace 的 9c3b4fa 做三方预检时，发现启动参数帮助和挂载初始化出现冲突。将独立剪贴板参数说明分行，并在应用运行库配置后设置服务选项，让完整用户态分支可以独立前移公共挂载配置。未合并或修改另一分支。src/main.cpp 单文件三方预检通过，Windows x64 宿主重建和 tests/pasted.py .cache/sysroot --isolated -v 通过。未验证完整用户态启动。
+
+## 2026-12-18 22:18:21 UTC+08:00
+
+为独立剪贴板的 --trace 增加客户端和会话 PID，配合 WSM 的 service-start 记录检查进程归属。复用 ioswine 头文件、现有通用板客体和真实 IPA 启动流程，新增 tests/pasted.py --parallel。先核对进程句柄和父子关系，再强退本轮第一个客户端。等其整组进程全部退出，才在第二个应用的数据目录写入放行文件。避免虚拟环境转发进程导致父 PID 判断不准，测试直接使用基础 Python。最初客体标准输出会被宿主缓冲，改用客体访问放行文件的系统调用跟踪作为同步依据。
+
+Windows x64、iOS 27.3 实测 --parallel 通过。第一组客户端、会话、服务 PID 分别为 27180、20148、30308，第二组为 24388、22480、32352。强退后第二组仍保有 192 KiB 文本和原修改计数，256 KiB 往返、超限和替换通过，服务未重启，最终六个进程句柄均有退出信号。另有 25 项启动器测试通过。两个应用标识使用相同的受控程序，尚未验收两个不同的真实应用或 ARM64，不构成不可信应用沙箱。
+
 ## 2026-12-18 21:23:06 UTC+08:00
 
 Added an explicit --boot --sysroot entry for the firmware's /sbin/launchd and shared the mounted image loader with trustd. A system process keeps its real guest path and has no synthetic /App directory. PID 1 starts with guest root credentials, no parent and no inherited app bootstrap service. BSD and Mach expose the same identity. The Windows account and read-only firmware mount are unchanged.
@@ -1520,6 +1565,12 @@ Implemented task bootstrap and local host special-port registration using the XN
 
 ## 2026-12-18 22:21:38 UTC+08:00
 
-Merged upstream 55d342d and retained the independent PID 1 bootstrap state alongside WSM. Added the per-boot executable hash, root device status, console duplication, working directory, session controls, guest hostname and atomic registered-port handling. Kernel-held rights survive caller deallocation. Invalid port tuples leave prior registrations intact.\
-\
+Merged upstream 55d342d and retained the independent PID 1 bootstrap state alongside WSM. Added the per-boot executable hash, root device status, console duplication, working directory, session controls, guest hostname and atomic registered-port handling. Kernel-held rights survive caller deallocation. Invalid port tuples leave prior registrations intact.
+
 On Windows x64 with the original iOS 27.3 24C69 dyld, shared cache and launchd, PID 1 creates the system domain, registers the host service and starts the exclaves-boot and fsck tasks. Main-thread termination still fails. The x64 runtime, IPA and cache suites passed 37, 40 and 33 tests respectively. All nine SystemRoot tests passed again with the expanded ARM64 fixture.
+
+## 2026-12-18 22:31:20 UTC+08:00
+
+Integrated origin/master f64512e. Preserved guest descriptors and upstream WSM memory reply ownership. Allowed the main pthread to retire through the translated scheduler, mapped relative BSD semaphore waits onto Mach permits and deadlines, and added empty exception-port queries. Signal masks are thread-local. A suspended signal waiter parks without spinning. Asynchronous delivery remains unavailable.
+
+On Windows x64 all 38 runtime, 33 cache and 40 IPA tests passed. The new ARM64 probe verifies thread-port death, semaphore handoff and ETIMEDOUT. iOS 27.3 24C69 launchd now reaches posix_spawn for /sbin/fsck and reports ENOSYS. The worker logs its own failure after the initial thread exits.

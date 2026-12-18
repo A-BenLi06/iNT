@@ -27,6 +27,7 @@ public partial class MainWindow : Window
     {
         this.client = client;
         InitializeComponent();
+        IsolatedOnce.Visibility = LibraryClient.HasIsolatedBoard ? Visibility.Visible : Visibility.Collapsed;
         Title = "iUWP · " + Text("LibraryTitle");
         Architecture.Text = RuntimeInformation.OSArchitecture.ToString().ToLowerInvariant();
         Display.DisplayMemberPath = "Key";
@@ -99,9 +100,15 @@ public partial class MainWindow : Window
         EmptyHint.Visibility = EmptyImport.Visibility = catalog.Apps.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
     }
 
+    private void ChooseBoard(object sender, RoutedEventArgs e)
+    {
+        if (sender == PasteboardOnce) IsolatedOnce.IsChecked = false;
+        else PasteboardOnce.IsChecked = false;
+    }
+
     private void Selected(object sender, SelectionChangedEventArgs e)
     {
-        NetworkOnce.IsChecked = PasteboardOnce.IsChecked = false;
+        NetworkOnce.IsChecked = PasteboardOnce.IsChecked = IsolatedOnce.IsChecked = false;
         selectionKey = Selection is { } app ? ShortcutIdentity.AppId(app.Data) : "";
         Details.DataContext = Selection;
         GroupSettings.Visibility = Selection is { Embedded: false, Groups.Length: > 0 }
@@ -126,10 +133,11 @@ public partial class MainWindow : Window
         externalWindow = found ?? LibraryClient.HasWindow(selectionKey);
         var pending = Selection != null && switching.Contains(Selection.Data);
         var active = pending || externalWindow || (Selection != null && running.Contains(Selection.Data));
-        if (active) NetworkOnce.IsChecked = PasteboardOnce.IsChecked = false;
+        if (active) NetworkOnce.IsChecked = PasteboardOnce.IsChecked = IsolatedOnce.IsChecked = false;
         Launch.IsEnabled = !busy && !pending && Selection != null;
         NetworkOnce.IsEnabled = Launch.IsEnabled && !active;
         PasteboardOnce.IsEnabled = NetworkOnce.IsEnabled && Selection is { Embedded: false };
+        IsolatedOnce.IsEnabled = PasteboardOnce.IsEnabled && IsolatedOnce.Visibility == Visibility.Visible;
         LaunchLabel.Text = Text(active ? "Running" : "OpenApp");
     }
 
@@ -218,12 +226,13 @@ public partial class MainWindow : Window
         running.Add(app.Data);
         var allowNetwork = NetworkOnce.IsChecked == true;
         var localPasteboard = !app.Embedded && PasteboardOnce.IsChecked == true;
-        NetworkOnce.IsChecked = PasteboardOnce.IsChecked = false;
+        var isolatedPasteboard = !app.Embedded && IsolatedOnce.IsEnabled && IsolatedOnce.IsChecked == true;
+        NetworkOnce.IsChecked = PasteboardOnce.IsChecked = IsolatedOnce.IsChecked = false;
         UpdateLaunch();
         Status.Text = Text("Started", app.Name);
         try
         {
-            var reused = await client.Run(app.Identifier, SizeOption, allowNetwork, localPasteboard);
+            var reused = await client.Run(app.Identifier, SizeOption, allowNetwork, localPasteboard, isolatedPasteboard);
             Status.Text = Text(reused ? "Reused" : "Closed", app.Name);
         }
         catch (Exception error) { ShowError(error); }

@@ -39,6 +39,8 @@ int main() {
         return local;
     }};
     uint32_t listener = 0;
+    unsigned grants = 0, checks = 0;
+    bool live = true;
     auto submit = [&](uint32_t id, uint32_t units = 0, uint64_t address = base,
                       size_t size = 44, uint32_t ndr = 1) {
         idroid::ipc::MsgArgs message{};
@@ -49,7 +51,10 @@ int main() {
         args[8] = uint32_t(address);
         args[9] = uint32_t(address >> 32);
         args[10] = units;
-        auto result = kernel.submit(message, {reinterpret_cast<uint8_t*>(args), size}, read, write, listener);
+        auto result = kernel.submit(message, {reinterpret_cast<uint8_t*>(args), size}, read, write, [&](bool requireLive) {
+            ++(requireLive ? checks : grants);
+            return requireLive && !live ? 0u : listener;
+        });
         if (result.size() < 36 || field<uint32_t>(&result[4]) != result.size() ||
             field<uint32_t>(&result[20]) != id + 100) return -1;
         auto kr = field<int32_t>(&result[32]);
@@ -149,7 +154,15 @@ int main() {
     CHECK(fromBoard() && submit(IUWP_COPY_TEXT, length) == 4);
     CHECK(toBoard() && submit(IUWP_PASTE_TEXT, length) == 4);
     auto previousGets = gets, previousSets = sets;
+    CHECK(grants == 2 && !checks); // ordinary edits never consult the service
     listener = 0x1203;
+    live = false;
+    CHECK(toBoard() && submit(IUWP_PASTE_TEXT, length) == 4);
+    CHECK(fromBoard());
+    live = true;
+    CHECK(!submit(IUWP_COPY_TEXT, length)); // first demand started the service
+    CHECK(sets == previousSets + 1 && gets == previousGets);
+    ++previousSets;
     CHECK(toBoard());
     listener = 0x1303; // Re-registration does not inherit an earlier grant.
     CHECK(submit(IUWP_PASTE_TEXT, length) == 4);

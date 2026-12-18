@@ -9,12 +9,12 @@ BUILD = ROOT / "build"
 ZIG = ROOT / ".venv/Lib/site-packages/ziglang"
 
 
-def build_library(name, sources, inputs, flags=()):
+def build_library(name, sources, inputs, flags=(), *, executable=False):
     output = BUILD / "Runtime" / name
     output.parent.mkdir(exist_ok=True, parents=True)
     with tempfile.TemporaryDirectory(dir=BUILD) as tmp:
         objects = []
-        dylib = Path(tmp) / output.name
+        binary = Path(tmp) / output.name
         for unit in sources:
             obj = Path(tmp) / (Path(unit).stem + ".o")
             subprocess.run([ZIG / "zig.exe", "clang", "-target", "arm64-apple-ios17.0",
@@ -22,19 +22,22 @@ def build_library(name, sources, inputs, flags=()):
                             "-mno-red-zone", "-fno-stack-protector", "-O2", *flags, "-c", unit,
                             "-o", obj], cwd=ROOT, check=True)
             objects.append(obj)
+        kind = ["-e", "_main"] if executable else ["-dylib", "-install_name", f"/Runtime/{name}"]
         subprocess.run([*linker(), "-arch", "arm64", "-platform_version", "ios", "17.0", "17.0",
-                        "-dylib", "-install_name", f"/Runtime/{name}", "-fixup_chains",
-                        "-adhoc_codesign", "-o", dylib, *objects, *inputs],
+                        *kind, "-fixup_chains",
+                        "-adhoc_codesign", "-o", binary, *objects, *inputs],
                        cwd=ROOT, check=True)
-        dylib.replace(output)
+        binary.replace(output)
     print(f"Built {output}")
 
 
 def build_pasteboard():
     pasted = ROOT / "third_party/ioswine/pasted"
-    build_library("iUWPPasteboard.dylib",
-                  ["src/guest/pasteboard.m", pasted / "provider.m"],
-                  sorted((pasted / "stubs").glob("*.tbd")), ["-fobjc-arc", "-fvisibility=hidden", "-I", pasted])
+    sources = ["src/guest/pasteboard.m", pasted / "provider.m"]
+    inputs = sorted((pasted / "stubs").glob("*.tbd"))
+    flags = ["-fobjc-arc", "-I", pasted]
+    build_library("iUWPPasteboard.dylib", sources, inputs, [*flags, "-fvisibility=hidden"])
+    build_library("iUWPPasted", sources, inputs, [*flags, "-DIUWP_PASTED_WORKER"], executable=True)
 
 
 def build():

@@ -109,7 +109,7 @@ public:
     // pointer to the UI thread, or copy the unused end of a padded row.
     template<class Read, class Write>
     std::vector<uint8_t> submit(const idroid::ipc::MsgArgs& m, Bytes request, Read read, Write write,
-                                uint32_t pasteboard = 0) {
+                                const std::function<uint32_t(bool)>& boardInstance = {}) {
         // The action is single use and expires on the next display request,
         // including a failed transfer, a new poll or a frame submission.
         auto action = std::exchange(clipboard, {});
@@ -154,7 +154,7 @@ public:
             return response(m, 0, count);
         }
         if (m.id == IUWP_COPY_TEXT || m.id == IUWP_PASTE_TEXT) {
-            if (listener && listener != pasteboard) return response(m, invalidArgument);
+            if (listener && (!boardInstance || listener != boardInstance(true))) return response(m, invalidArgument);
             if (request.size() != 44 || field<uint32_t>(request.data() + 24) != 0 ||
                 field<uint32_t>(request.data() + 28) != 1) return response(m, badArguments);
             auto address = field<uint64_t>(request.data() + 32);
@@ -198,9 +198,10 @@ public:
             IuwpInput input{};
             if (event) {
                 input = *event;
-                // Bind explicit transfers to this instance of the local
-                // listener. Editing shortcuts do not require a pasteboard.
+                // Bind only explicit board transfers. A lazy service may
+                // start after this poll, but must be live at transfer time.
                 bool boardKey = input.key == IUWP_KEY_EXPORT_BOARD || input.key == IUWP_KEY_IMPORT_BOARD;
+                auto pasteboard = boardKey && boardInstance ? boardInstance(false) : 0u;
                 if (!boardKey || pasteboard) {
                     clipboard = std::move(event->clipboard);
                     if (boardKey) clipboardListener = pasteboard;
@@ -439,6 +440,20 @@ public:
                 field<uint32_t>(request.data() + 24) != 1 || request[39] != 0 ||
                 (request[38] != 17 && request[38] != 19)) return response(m, badArguments);
             return response(m, destroySemaphore(field<uint32_t>(request.data() + 28)));
+        }
+        if ((m.remote == kHostName && m.id == MIG_host_get_exception_ports) ||
+            (m.remote == kTaskName && m.id == MIG_task_get_exception_ports_from_user)) {
+            if (request.size() != 36 || request[28] != 1) return response(m, badArguments);
+            // As in iDroid, MIG uses a fixed array of null descriptors followed
+            // by NDR and a shared count of zero for the variable-length arrays.
+            constexpr uint32_t count = 32, ndr = 7 + 3 * count;
+            std::array<uint32_t, ndr + 3> words{0x80001200, 0, 0, m.local, 0, m.id + 100, count};
+            words[1] = sizeof words;
+            for (size_t i = 0; i < count; ++i) words[9 + 3 * i] = 17u << 16;
+            words[ndr + 1] = 1;
+            std::vector<uint8_t> bytes(sizeof words);
+            std::memcpy(bytes.data(), words.data(), sizeof words);
+            return bytes;
         }
         if (m.remote == kTaskName && m.id == MIG_mach_ports_lookup) {
             if (request.size() != 24) return response(m, badArguments);

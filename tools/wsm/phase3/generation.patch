@@ -1,0 +1,51 @@
+--- a/ipc.rs
++++ b/ipc.rs
+@@ -37,2 +37,3 @@
+     CheckIn(String),
++    ServiceGeneration(bool),
+     Lookup(String),
+@@ -213,2 +214,5 @@
+         self.code(Request::Publish(key.into(), port))
++    }
++    pub(crate) fn service_generation(&mut self, require_live: bool) -> u32 {
++        self.value(Request::ServiceGeneration(require_live)).unwrap_or(0)
+     }
+--- a/ipc/kernel.rs
++++ b/ipc/kernel.rs
+@@ -22,2 +22,3 @@
+     managed: Option<String>,
++    generation: u32,
+     stopped: bool,
+@@ -330,2 +331,5 @@
+             };
++            if self.managed.as_ref().and_then(|key| self.services.get(key)) == Some(&id) {
++                self.generation = self.generation.saturating_sub(1);
++            }
+             if self.parked == Some(id) {
+@@ -423,2 +427,15 @@
+             }
++        }
++        // Reserve the first generation before lazy startup. At use time
++        // a live worker must still hold this exact service receive right.
++        if let Request::ServiceGeneration(require_live) = req {
++            let key = self.managed.as_ref().ok_or(INVALID_NAME)?;
++            if require_live {
++                let id = *self.services.get(key).ok_or(INVALID_NAME)?;
++                if !self.tasks.values().any(|task| task.listener &&
++                    task.space.names.values().any(|r| r.receiver() == Ok(id))) {
++                    return Err(INVALID_RIGHT);
++                }
++            }
++            return Ok(self.generation);
+         }
+@@ -594,3 +611,5 @@
+     pub(crate) fn manage(&self, name: String) {
+-        self.state.lock().unwrap().managed = Some(name);
++        let mut state = self.state.lock().unwrap();
++        state.managed = Some(name);
++        state.generation = u32::MAX;
+     }
+@@ -664,2 +683,3 @@
+                 dead.retain(|&other| other != id);
++                state.generation = state.generation.saturating_sub(1);
+                 state.parked = Some(id);

@@ -69,6 +69,9 @@ static class LibraryNetwork
         app.Resources.Source = new Uri("/iUWP.Library;component/Styles.xaml", UriKind.Relative);
         using var stream = typeof(App).Assembly.GetManifestResourceStream("Iuwp.Library.Strings.json")!;
         var strings = JsonSerializer.Deserialize<Dictionary<string, Dictionary<string, string>>>(stream)!;
+        Directory.CreateDirectory(Path.Combine(root, "build/Runtime"));
+        foreach (var file in new[] { "phase3-sessiond.exe", "iuwp_phase3.dll", "Runtime/iUWPPasted" })
+            File.WriteAllText(Path.Combine(root, "build", file), "");
         var client = new LibraryClient(new Folders(Path.Combine(root, "apps"), root));
         foreach (var locale in new[] { "en", "zh" })
         {
@@ -78,6 +81,7 @@ static class LibraryNetwork
             var launch = (Button)window.FindName("Launch");
             var network = (CheckBox)window.FindName("NetworkOnce");
             var pasteboard = (CheckBox)window.FindName("PasteboardOnce");
+            var isolated = (CheckBox)window.FindName("IsolatedOnce");
             var details = (StackPanel)window.FindName("Details");
             foreach (var id in new[] { "org.first", "org.second", "org.embedded" })
                 list.Items.Add(new InstalledApp(id, id, "1", "1", null, id == "org.embedded", Path.Combine(root, id),
@@ -119,6 +123,8 @@ static class LibraryNetwork
             catch (IOException) { }
             void CheckOptions(bool enabled, string stage, bool embedded = false)
             {
+                Check(isolated.IsEnabled == (enabled && !embedded && LibraryClient.HasIsolatedBoard) &&
+                      isolated.IsChecked == false, $"isolated board at {stage}");
                 Check(network.IsEnabled == enabled && network.IsChecked == false, $"network at {stage}");
                 Check(pasteboard.IsEnabled == (enabled && !embedded) && pasteboard.IsChecked == false,
                       $"pasteboard at {stage}");
@@ -158,6 +164,9 @@ static class LibraryNetwork
                 content.Measure(size);
                 content.Arrange(new Rect(size));
                 content.UpdateLayout();
+                var boardOptions = (StackPanel)pasteboard.Parent;
+                boardOptions.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+                Check(boardOptions.ActualWidth >= boardOptions.DesiredSize.Width, $"clipboard row {locale} {size}");
                 Check(details.ActualHeight <= ((Grid)details.Parent).ActualHeight &&
                       network.ActualWidth > 0 && network.ActualWidth >= network.DesiredSize.Width &&
                       pasteboardWidth > 0 && pasteboard.ActualWidth >= pasteboardWidth, $"layout {locale} {size}");
@@ -203,6 +212,16 @@ static class LibraryNetwork
             pasteboard.IsChecked = true;
             launch.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             await Finished(" --local-pasteboard -- org.first");
+            if (LibraryClient.HasIsolatedBoard)
+            {
+                Check(isolated.Visibility == Visibility.Visible &&
+                      (string)isolated.Content == strings[locale]["UseIsolatedOnce"], "service option");
+                pasteboard.IsChecked = true;
+                isolated.IsChecked = true;
+                Check(pasteboard.IsChecked == false, "exclusive board mode");
+                launch.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                await Finished(" --isolated-pasteboard -- org.first");
+            }
             ((ComboBox)window.FindName("Display")).SelectedIndex = 1;
             File.WriteAllText(fail, "");
             network.IsChecked = pasteboard.IsChecked = true;

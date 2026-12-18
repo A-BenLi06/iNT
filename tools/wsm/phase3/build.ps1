@@ -45,8 +45,12 @@ foreach ($mod in 'ipc','ipc.rs','vm.rs','shared.rs','session.rs') {
     Copy-Item -Recurse -Force "../upstream/src/$mod" .
 }
 git -C $root apply --whitespace=error --directory=.cache/wsm-phase3/client "$source/sender.patch"
+git -C $root apply --whitespace=error --directory=.cache/wsm-phase3/client "$source/restart.patch"
+git -C $root apply --whitespace=error --directory=.cache/wsm-phase3/client "$source/managed.patch"
+git -C $root apply --whitespace=error --directory=.cache/wsm-phase3/client "$source/vectors.patch"
+git -C $root apply --whitespace=error --directory=.cache/wsm-phase3/client "$source/generation.patch"
 $env:CARGO_TARGET_DIR = "$dir/bin"
-cargo test --locked --lib --release maximum_protection
+cargo test --locked --lib --release -- maximum_protection restart_tests managed_endpoints invalid_token
 cargo build --locked --release
 
 $out = "$dir/bin/release"

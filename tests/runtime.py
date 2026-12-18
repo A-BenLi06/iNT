@@ -314,6 +314,10 @@ class Runtime(unittest.TestCase):
         p = run("workinterval")
         self.assertEqual((p.returncode, p.stdout, p.stderr), (0, b"", b""))
 
+    def test_initial_thread_retirement(self):
+        p = run("semawait", "retire")
+        self.assertEqual((p.returncode, p.stdout, p.stderr), (0, b"continued\n", b""))
+
     def test_workqueue(self):
         for name in ("workqueue", "machevent", "ulock", "psynch", "semawait", "timer", "wlsync"):
             with self.subTest(name=name):

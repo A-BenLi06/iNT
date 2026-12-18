@@ -116,6 +116,8 @@ class Process {
         uint64_t tsd = 0, qos = 0, stack = 0;
         uint32_t port = 0;
         uint64_t workInterval = 0, identifier = 0;
+        uint32_t signalMask = 0;
+        bool bsdSemaphore = false, signalWait = false;
     };
     // Workqueue slots retain their stack and TLS between upcalls. Ordinary
     // pthreads use a separate range and bring their own libpthread stack.
@@ -230,6 +232,7 @@ class Process {
         if (!port) return {EAGAIN_, true};
         auto& state = threads[index];
         state.identifier = nextThreadId++;
+        state.signalMask = threads[current].signalMask;
         state.port = uint32_t(port);
         state.tsd = a[3] + thread.tsdOffset;
         state.qos = flags & 0x00ffffff;
@@ -241,7 +244,9 @@ class Process {
 
     Result terminatePthread(const Args& a) {
         using namespace idroid::darwin;
-        if (current < firstPthread) return {ENOSYS_, true};
+        // dispatch_main can retire the initial pthread while workers continue.
+        // Workqueue threads return through workq_kernreturn instead.
+        if (!memory.supportsPthreads() || (current && current < firstPthread)) return {ENOSYS_, true};
         if (a[2] && !ports.isSelfThread(uint32_t(a[2]))) return {EINVAL_, true};
         if (a[0] && a[1]) machChange({idroid::ipc::kTaskName, a[0], a[1]}, true);
         if (a[3]) ports.trap(*this, idroid::gen::M_semaphore_signal_trap, {a[3]});
@@ -1336,7 +1341,16 @@ class Process {
 public:
     // One Windows app process hosts one guest. PID 1 is reserved for launchd.
     explicit Process(Memory& mem) : ports(GetCurrentProcessId()), memory(mem) {}
-    bool waiting() const { return locks.blocking || ports.blocking || network.blocking; }
+    bool waiting() const {
+        return locks.blocking || ports.blocking || network.blocking || threads[current].signalWait;
+    }
+    static Result semaphoreResult(uint32_t kr) {
+        using namespace idroid::darwin;
+        if (!kr) return {0};
+        if (kr == 49) return {ETIMEDOUT_, true};
+        if (kr == 14) return {EINTR_, true};
+        return {EINVAL_, true};
+    }
     bool wakePending() const { return !locks.completed.empty() || ports.receiverReady(); }
     bool awaitingService() const { return ports.awaitingService(); }
     // Only idle CPUs sleep here. A service reply may arrive sooner than
@@ -1359,7 +1373,8 @@ public:
         ports.blocking = locks.blocking = false;
         ports.fireTimers();
         auto next = ports.pollReceivers(*this, [&](size_t thread, uint32_t value) {
-            notify(thread, Result{value});
+            notify(thread, std::exchange(threads[thread].bsdSemaphore, false)
+                ? semaphoreResult(value) : Result{value});
         });
         next = std::min({next, locks.expire(), ports.nextTimer(), network.pollWaits(notify)});
         while (!locks.completed.empty()) {
@@ -1488,7 +1503,7 @@ public:
             throw std::runtime_error("cannot initialize process identifier");
         executablePath = paths.executableName;
         ports.trace = image.trace;
-        ports.localPasteboard = paths.localPasteboard;
+        ports.configurePasteboard(paths.localPasteboard, paths.isolatedPasteboard);
         cache = image.cache;
         loadDynamicRegion(paths);
         if (paths.init) ports.selfPid = 1;
@@ -1900,6 +1915,37 @@ public:
         case B_bsdthread_register: return registerThread(a);
         case B_bsdthread_create: return createPthread(a);
         case B_bsdthread_terminate: return terminatePthread(a);
+        case B___semwait_signal: case B___semwait_signal_nocancel: {
+            // Reuse Mach's permit queue. Only the BSD caller sees errno on wake.
+            if (!memory.supportsPthreads() || !a[0] || (a[2] && !a[3])) return {ENOTSUP_, true};
+            if (a[2] && (a[4] > UINT32_MAX || a[5] >= 1000000000)) return {EINVAL_, true};
+            if (a[1] && ports.trap(*this, M_semaphore_signal_trap, {a[1]})) return {EINVAL_, true};
+            auto kr = ports.trap(*this, a[2] ? M_semaphore_timedwait_trap : M_semaphore_wait_trap,
+                                 {a[0], a[4], a[5]});
+            threads[current].bsdSemaphore = ports.blocking;
+            return semaphoreResult(kr);
+        }
+        case B_sigprocmask: case B___pthread_sigmask: {
+            auto& mask = threads[current].signalMask;
+            uint32_t next = mask;
+            if (a[1]) {
+                uint32_t set;
+                if (!copyIn(a[1], &set, sizeof set)) return {EFAULT_, true};
+                if (a[0] == 1) next |= set;
+                else if (a[0] == 2) next &= ~set;
+                else if (a[0] == 3) next = set;
+                else return {EINVAL_, true};
+            }
+            if (a[2] && !copyOut(a[2], &mask, sizeof mask)) return {EFAULT_, true};
+            mask = next & ~((1u << 8) | (1u << 16)); // SIGKILL and SIGSTOP
+            return {0};
+        }
+        case B_sigsuspend: case B_sigsuspend_nocancel:
+            // No signal delivery source yet. Suspend only this thread and let
+            // runnable workers, timers and the host execution deadline proceed.
+            if (!memory.supportsPthreads()) return {ENOTSUP_, true};
+            threads[current].signalWait = true;
+            return {0};
         case B_psynch_mutexwait: case B_psynch_mutexdrop:
             if (!memory.hasThreadPointer()) return {ENOSYS_, true};
             return locks.mutex(current, number == B_psynch_mutexdrop, a);

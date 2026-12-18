@@ -757,7 +757,7 @@ struct Desktop {
         frameTiming = std::find(paths.environment.begin(), paths.environment.end(), "IUWP_FRAME_TIMING=1")
                       != paths.environment.end();
         usesUIKit = !paths.runtime.empty();
-        localPasteboard = usesUIKit && paths.localPasteboard;
+        localPasteboard = usesUIKit && (paths.localPasteboard || paths.isolatedPasteboard);
         if (usesUIKit) paths.visibility = &scene;
         paths.cancelled = [this] { return closing && GetTickCount64() >= closeDeadline; };
         paths.interactive = true;

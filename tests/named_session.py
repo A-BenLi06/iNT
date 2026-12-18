@@ -23,18 +23,22 @@ def split_roles(text):
 
     change("int main(void)", "    @autoreleasepool", """static int echo_round(char mode) {
     static int interruptions;
-    int restart = mode == 'r';
+    int restart = mode == 'r' || mode == 'p' || mode == 'd';
     int listening = mode == 's';
+    int local = mode == 'l';
+    NSString *endpoint = local ? @"org.ioswine.test.private" : service;
 """)
     change("        delegate = ", "        [client setRemoteObjectInterface", """        if (!interface) return 11;
-        if (listening) {
+        id<NamedListenerEcho> proxy = 0;
+        if (listening || local) {
             delegate = [EchoDelegate new];
             listener = [[NSXPCListener alloc] initWithMachServiceName:service];
             if (!listener || !delegate) return 11;
             [listener setDelegate:delegate];
             [listener resume];
             LOG("listener ready");
-        } else {
+        }
+        if (!listening) {
         client = [[NSXPCConnection alloc] initWithMachServiceName:service options:0];
         if (!client) return 11;
         if (restart) [client setInterruptionHandler:^{
@@ -42,6 +46,8 @@ def split_roles(text):
             __atomic_add_fetch(&interruptions, 1, __ATOMIC_RELEASE);
         }];
 """)
+    text = text.replace("[service UTF8String]", "[endpoint UTF8String]")
+    text = text.replace("initWithMachServiceName:service", "initWithMachServiceName:endpoint")
     # Each process has its own clock and counters. The parent checks the
     # complete nonce chain without passing the client's nonce to the listener.
     change("        int ok = value == nonce", "        /* Keep the original", """        finish(value == nonce ? 0 : 16);
@@ -60,6 +66,15 @@ def split_roles(text):
 - (void)setInvalidationHandler:(void (^)(void))handler;
 - (void)invalidate;
 """)
+    # Keep the original proxy alive across an interruption. Re-enter only
+    # the upstream echo and run-loop code, without recreating the connection.
+    text = text.replace("id<NamedListenerEcho> proxy = [client", "proxy = [client")
+    text = text.replace('        LOG("client sends', """        }
+        int code;
+        for (;;) {
+        if (!listening) {
+        LOG("client sends""")
+    text = text.replace("        int code;\n        while", "        while")
     # The forced-exit case must leave the connection intact. Only signal
     # the parent once Foundation actually invoked the validated reply block.
     text = text.replace('        LOG("%s code=', r"""
@@ -76,21 +91,33 @@ def split_roles(text):
                 if (mach_absolute_time() - nonce >= timeoutTicks) return 19;
                 @autoreleasepool { [loop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.05]]; }
                 if (!__atomic_load_n(&interruptions, __ATOMIC_ACQUIRE)) continue;
+                if (mode == 'p' || mode == 'd') break;
                 int fd = open("/Data/restart-ready", 0);
                 if (fd < 0) continue;
                 close(fd);
                 break;
             }
-            // A failed immediate reconnect can invalidate the old proxy.
-            // Wait until the replacement checks in before creating another.
+            if (mode == 'p' || mode == 'd') {
+                restart = 0;
+                nonce = mach_absolute_time();
+                __atomic_store_n(&outcome, -1, __ATOMIC_RELEASE);
+                continue;
+            }
+        }
+        break;
         }
         if (!listening) [client invalidate];
+        if (mode == 'd' && code == 15) return code;
         LOG("%s code=""")
     text += """
 int main(int argc, char **argv) {
     if (argc != 2) return 10;
     char mode = argv[1][0];
     int code = echo_round(mode);
+    if (mode == 'd' && code == 15) {
+        __atomic_store_n(&outcome, -1, __ATOMIC_RELEASE);
+        return echo_round('l');
+    }
     if (mode != 'r' || code) return code;
     __atomic_store_n(&outcome, -1, __ATOMIC_RELEASE);
     return echo_round('c');
@@ -99,7 +126,38 @@ int main(int argc, char **argv) {
     return text.replace("20.0 * NSEC_PER_SEC", "60.0 * NSEC_PER_SEC")
 
 
-def run(host, daemon, sysroot, program, work, private, kill_client, other_service, restart):
+def terminate_listener(session, log, *, kill_daemon=False):
+    import _winapi
+    import ctypes
+
+    starts = re.findall(rb"service-start pid=(\d+)", log.read_bytes())
+    if len(starts) != 1:
+        raise RuntimeError("expected one initial service process")
+    pid = int(starts[0])
+    # Validate the parent on the same live process handle we terminate.
+    handle = _winapi.OpenProcess(0x100401, False, pid)  # synchronize, query, terminate
+    try:
+        info = (ctypes.c_size_t * 6)()  # PROCESS_BASIC_INFORMATION
+        query = ctypes.windll.ntdll.NtQueryInformationProcess
+        if (query(ctypes.c_void_p(handle), 0, info, ctypes.sizeof(info), None)
+                or info[4] != pid or info[5] != session.pid or session.poll() is not None):
+            raise RuntimeError("listener does not belong to this test daemon")
+        if kill_daemon:
+            session.kill()
+            session.wait(timeout=5)
+        else:
+            _winapi.TerminateProcess(handle, 23)
+        if _winapi.WaitForSingleObject(handle, 5000):
+            if kill_daemon:
+                # Never leave the verified test listener orphaned on failure.
+                _winapi.TerminateProcess(handle, 23)
+            raise TimeoutError("listener did not stop")
+    finally:
+        _winapi.CloseHandle(handle)
+    return pid
+
+
+def run(host, daemon, sysroot, program, work, private, kill_client, other_service, restart, persistent, managed, kill_daemon):
     # Mirror WSM Session::start and Drop. Keep the endpoint in the private
     # pipe and child environments only, never in argv or diagnostics.
     with ExitStack() as cleanup:
@@ -123,8 +181,24 @@ def run(host, daemon, sysroot, program, work, private, kill_client, other_servic
         env = os.environ.copy()
         env.pop("WSM_SESSION", None)
         env.pop("IUWP_IPC_SERVICE", None)
+        env.pop("IUWP_KEEP_SERVICE", None)
+        def host_args(home, mode):
+            return ("--trace", "--sysroot", sysroot, "--network", "off", "--home", home,
+                    "--timeout-ms", "90000", "--instruction-limit", "3000000000", program, mode)
+
         if not private:
-            session = start(daemon, stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=env)
+            daemon_env = env.copy()
+            if persistent and not managed:
+                daemon_env["IUWP_KEEP_SERVICE"] = SERVICE
+            options = []
+            diagnostics = None
+            if managed:
+                home = work / "server"
+                home.mkdir()
+                diagnostics = cleanup.enter_context((work / "server.log").open("wb"))
+                options = ["--service", SERVICE, *host_args(home, "server")]
+            session = start(daemon, *options, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                            stderr=diagnostics, env=daemon_env)
             ready = queue.Queue(maxsize=1)
             threading.Thread(target=lambda: ready.put(session.stdout.readline(64)), daemon=True).start()
             try:
@@ -135,7 +209,12 @@ def run(host, daemon, sysroot, program, work, private, kill_client, other_servic
                 raise RuntimeError("WSM session failed to start")
             env.update(WSM_SESSION=endpoint.decode(), IUWP_IPC_SERVICE=SERVICE)
         actors = {}
-        client_mode = "restart" if restart else "hold" if kill_client else "client"
+        client_mode = "hold" if kill_client else "client"
+        if restart:
+            client_mode = "persistent" if persistent else "restart"
+
+        if kill_daemon:
+            client_mode = "daemon-loss"
 
         def launch(role):
             home = work / role
@@ -147,9 +226,7 @@ def run(host, daemon, sysroot, program, work, private, kill_client, other_servic
                 # only been authorized for another name with a common prefix.
                 env["IUWP_IPC_SERVICE"] = SERVICE + ".other"
             with output.open("wb") as out, trace.open("wb") as err:
-                child = start(host, "--trace", "--sysroot", sysroot, "--network", "off", "--home", home,
-                              "--timeout-ms", "90000", "--instruction-limit", "3000000000",
-                              program, client_mode if role == "client" else "server",
+                child = start(host, *host_args(home, client_mode if role == "client" else "server"),
                               env=env, stdout=out, stderr=err)
             (work / (role + ".pid")).write_text(str(child.pid), encoding="ascii")
             print(f"{role} PID={child.pid}", flush=True)
@@ -167,11 +244,17 @@ def run(host, daemon, sysroot, program, work, private, kill_client, other_servic
                     time.sleep(.05)
 
         first = "original" if restart else "server"
-        launch(first)
+        if managed:
+            trace = work / "server.log"
+            if trace.stat().st_size:
+                raise RuntimeError("service started before demand")
+            actors[first] = session, trace, trace
+        else:
+            launch(first)
         launch("client")
         if actors[first][0].pid == actors["client"][0].pid:
             raise RuntimeError("expected separate processes")
-        if kill_client or restart:
+        if kill_client or restart or kill_daemon:
             child, _, trace = actors["client"]
             deadline = time.monotonic() + 75
             while not (verified := re.search(rb"XPC verified reply nonce=(\d+)\r?\n", trace.read_bytes())):
@@ -180,18 +263,80 @@ def run(host, daemon, sysroot, program, work, private, kill_client, other_servic
                 time.sleep(.05)
             if actors[first][0].poll() is not None:
                 raise RuntimeError("server exited before forced termination")
-            victim = actors[first][0] if restart else child
-            victim.kill()
-            victim.wait(timeout=5)
-            print(f"terminated PID={victim.pid} after Foundation verified nonce={verified[1].decode()}", flush=True)
-            if restart:
+            if kill_daemon:
+                listener = terminate_listener(session, actors[first][2], kill_daemon=True)
+                status = child.wait(timeout=15)
+                lines = actors["client"][1].read_bytes()
+                log = trace.read_bytes()
+                print(lines.decode(errors="replace"), end="")
+                replies = re.findall(rb"client reply nonce=(\d+)", lines)
+                if (status or lines.count(b"client interrupted") != 1
+                        or b"NSCocoaErrorDomain code=4099" not in lines or len(replies) != 2
+                        or replies[0] != verified[1] or replies[0] == replies[1]
+                        or b"server received nonce=" + replies[1] not in lines
+                        or b"PASS code=0 accepted=1 handled=1" not in lines
+                        or b"checkin=org.ioswine.test.private " not in log
+                        or log.count(b"ipc=session-lost") != 1 or b"ipc=port-destroyed" not in log):
+                    raise RuntimeError(f"unexpected client result after daemon loss: {status}")
+                print(f"PASS daemon {session.pid} killed, listener {listener} reaped, client {child.pid} handled loss")
+                return
+            if managed:
+                victim_pid = terminate_listener(session, actors[first][2])
+            else:
+                victim = actors[first][0] if restart else child
+                victim.kill()
+                victim.wait(timeout=5)
+                victim_pid = victim.pid
+            print(f"terminated PID={victim_pid} after Foundation verified nonce={verified[1].decode()}", flush=True)
+            if restart and not managed:
+                if persistent:
+                    # Prove the existing send right works while no listener
+                    # is running. The guest gets no readiness signal.
+                    deadline = time.monotonic() + 20
+                    while len(re.findall(rb"ipc=send port=[0-9a-f]+ id=10000000 size=\d+ kr=0\b",
+                                         trace.read_bytes())) < 2:
+                        if child.poll() is not None or time.monotonic() >= deadline:
+                            raise RuntimeError("proxy failed to queue the second request during restart")
+                        time.sleep(.05)
                 launch("server")
-                (work / "client" / "restart-ready").touch()
+                if not persistent:
+                    (work / "client" / "restart-ready").touch()
         tasks = {}
         routes = {}
+        if managed:
+            trace = actors[first][2]
+            deadline = time.monotonic() + 75
+            while trace.read_bytes().count(b"service-exit ") < 2:
+                if session.poll() is not None or time.monotonic() >= deadline or child.poll() not in (None, 0):
+                    raise RuntimeError("managed listener did not restart and exit")
+                time.sleep(.05)
+            session.stdin.close()
+            if session.wait(timeout=5):
+                raise RuntimeError("daemon failed during shutdown")
+            log = trace.read_bytes()
+            starts = re.findall(rb"service-start pid=(\d+)", log)
+            exits = re.findall(rb"service-exit pid=(\d+) code=(\d+)", log)
+            if (len(starts) != 2 or int(starts[0]) != victim_pid or
+                    exits != [(starts[0], b"23"), (starts[1], b"0")] or
+                    int(starts[1]) in (session.pid, child.pid, victim_pid)):
+                raise RuntimeError(f"unexpected managed service lifecycle: {starts}, {exits}")
+            print(f"daemon PID={session.pid}, replacement PID={starts[1].decode()}")
+            original, _, replacement = log.partition(b"service-exit ")
+            for role, pid, part in (("original", starts[0], original), ("server", starts[1], replacement)):
+                (work / (role + ".pid")).write_bytes(pid)
+                output = work / (role + ".out")
+                output.write_bytes(b"".join(line for line in part.splitlines(keepends=True)
+                                            if b"NamedListenerProbe:" in line))
+                route = work / (role + ".route")
+                route.write_bytes(part)
+                actors[role] = session, output, route
+
         for role in (("original", "client", "server") if restart else ("client", "server")):
             child, output, trace = actors[role]
-            status = child.wait(timeout=95)
+            if managed and role != "client":
+                status = int(exits[0 if role == "original" else 1][1])
+            else:
+                status = child.wait(timeout=95)
             lines = output.read_bytes()
             if private or other_service:
                 # The listener is still running, but this client must not
@@ -259,8 +404,13 @@ def run(host, daemon, sysroot, program, work, private, kill_client, other_servic
         if restart:
             log = actors["client"][2].read_bytes()
             if (client.count(b"client interrupted") != 1 or b"ipc=port-destroyed" not in log
-                    or log.count(b"ipc=lookup name=" + SERVICE.encode() + b" ") != 2):
+                    or log.count(b"ipc=lookup name=" + SERVICE.encode() + b" ") != (1 if persistent else 2)):
                 raise RuntimeError("missing interruption or replacement service lookup")
+            if persistent:
+                ports = re.findall(rb"ipc=send port=([0-9a-f]+) id=77303074 size=52 kr=0\b", log)
+                if (client.count(b"client resume") != 1 or len(ports) != 2 or ports[0] != ports[1]
+                        or b"restart-ready" in log):
+                    raise RuntimeError("expected one connection and two handshakes on the same service port")
             received.insert(0, verified[1])
         if (len(set(sent)) != (2 if restart else 1) or sent != received
                 or sent != re.findall(rb"client reply nonce=(\d+)", client)):
@@ -272,18 +422,25 @@ if __name__ == "__main__":
     parser.add_argument("sysroot", type=Path)
     parser.add_argument("--ioswine", type=Path, default=ROOT / ".cache/ioswine")
     parser.add_argument("--host", type=Path, default=default_host())
-    parser.add_argument("--daemon", type=Path, default=ROOT / ".cache/wsm-phase3/bin/release/phase3-sessiond.exe")
+    parser.add_argument("--daemon", type=Path)
     mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--kill-daemon", action="store_true", help="verify process cleanup and client interruption")
+    mode.add_argument("--on-demand", action="store_true", help="verify automatic service startup and restart on the same proxy")
+    mode.add_argument("--keep-service", action="store_true", help="reuse the proxy while the listener restarts")
     mode.add_argument("--restart-server", action="store_true", help="restart the listener after one reply")
     mode.add_argument("--kill-client", action="store_true", help="terminate the client before it can invalidate")
     mode.add_argument("--other-service", action="store_true", help="grant the client a different service name")
     mode.add_argument("--private", action="store_true", help="check that unshared listeners stay private")
     parser.add_argument("--logs", type=Path, help="retain output in a new directory")
     args = parser.parse_args()
+    if args.daemon is None:
+        directory = args.host.parent if args.on_demand or args.kill_daemon else ROOT / ".cache/wsm-phase3/bin/release"
+        args.daemon = directory / "phase3-sessiond.exe"
     with tempfile.TemporaryDirectory() as tmp:
         folder = Path(tmp)
         if args.logs:
             args.logs.mkdir()
         program = build(args.ioswine.resolve(), folder, NAME, adapt_source=split_roles)
         run(args.host.resolve(), args.daemon.resolve(), args.sysroot.resolve(), program, args.logs or folder,
-            args.private, args.kill_client, args.other_service, args.restart_server)
+            args.private, args.kill_client, args.other_service, args.restart_server or args.keep_service or args.on_demand,
+            args.keep_service or args.on_demand, args.on_demand or args.kill_daemon, args.kill_daemon)
