@@ -1,5 +1,6 @@
 """Exercise ioswine's Foundation listener across two Windows processes in one WSM session."""
 import argparse
+import json
 from contextlib import ExitStack
 import os
 from pathlib import Path
@@ -13,7 +14,7 @@ import time
 from named_listener import NAME, SERVICE, ROOT, build, default_host
 
 
-def split_roles(text):
+def split_roles(text, *, catalog=False):
     """Share upstream protocol, delegate, nonce generation, proxy and run loop."""
     def change(start, end, replacement):
         nonlocal text
@@ -123,6 +124,20 @@ int main(int argc, char **argv) {
     return echo_round('c');
 }
 """
+    if catalog:
+        text = text.replace("NSString *const service", "NSString *service")
+        for counter in ("accepted", "handled"):
+            text = text.replace(f"__atomic_exchange_n(&{counter}, 1, __ATOMIC_ACQ_REL)",
+                                f"(__atomic_add_fetch(&{counter}, 1, __ATOMIC_ACQ_REL), 0)")
+        text = text.replace("    if (argc != 2) return 10;", """    if (argc != 3) return 10;
+    if (argv[2][0] == 'b') service = @"org.ioswine.test.named-listener.b";
+    if (argv[1][0] == 'n') {
+        extern unsigned bootstrap_port;
+        extern int bootstrap_look_up(unsigned, const char *, unsigned *);
+        unsigned denied = 0;
+        int code = bootstrap_look_up(bootstrap_port, [service UTF8String], &denied);
+        return code == 113 && !denied ? 0 : 20;
+    }""")
     return text.replace("20.0 * NSEC_PER_SEC", "60.0 * NSEC_PER_SEC")
 
 
@@ -417,6 +432,86 @@ def run(host, daemon, sysroot, program, work, private, kill_client, other_servic
             raise RuntimeError("incomplete Foundation round trip or disconnect")
 
 
+
+def catalog_run(host, daemon, sysroot, program, folder):
+    """One authenticated catalog, two actual Foundation services and scoped lookup."""
+    secondary = SERVICE + ".b"
+    def args(data, role, service):
+        data.mkdir()
+        return [str(v) for v in ("--sysroot", sysroot, "--network", "off", "--home", data,
+                                  "--trace", "--timeout-ms", "75000", "--instruction-limit",
+                                  "3000000000", program, role, service)]
+    manifest = folder / "catalog.json"
+    manifest.write_text(json.dumps({
+        "services": [{"name": name, "arguments": args(folder / f"server-{key}", "server", key)}
+                     for name, key in ((SERVICE, "a"), (secondary, "b"))],
+        "clients": [{"id": "both", "services": [SERVICE, secondary]},
+                    {"id": "restricted", "services": [SERVICE]}],
+    }), encoding="ascii")
+    clean = dict(os.environ)
+    for name in ("WSM_SESSION", "IUWP_IPC_SERVICE", "IUWP_IPC_SERVICES", "IUWP_KEEP_SERVICE"):
+        clean.pop(name, None)
+    with (folder / "catalog.log").open("wb") as diagnostics, ExitStack() as cleanup:
+        server = subprocess.Popen([daemon, "--catalog", manifest], env=clean, stdin=subprocess.PIPE,
+                                  stdout=subprocess.PIPE, stderr=diagnostics)
+        def stop():
+            server.stdin.close()
+            try:
+                server.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                server.kill()
+                server.wait(timeout=10)
+            server.stdout.close()
+        cleanup.callback(stop)
+        ready = queue.Queue(maxsize=1)
+        threading.Thread(target=lambda: ready.put(server.stdout.readline(4096)), daemon=True).start()
+        endpoints = json.loads(ready.get(timeout=15))
+        assert set(endpoints) == {"both", "restricted"} and endpoints["both"] != endpoints["restricted"]
+        assert all(re.fullmatch(r"\d{1,5}:[0-9a-f]{32}", e) for e in endpoints.values())
+
+        def client(grant, role, name):
+            label = f"{grant}-{role}-{name}"
+            env = dict(clean, WSM_SESSION=endpoints[grant], IUWP_IPC_SERVICES=SERVICE + "," + secondary)
+            out = cleanup.enter_context((folder / (label + ".out")).open("wb"))
+            err = folder / (label + ".log")
+            proc = subprocess.Popen([host, *args(folder / label, role, name)],
+                                    stdout=out, stderr=cleanup.enter_context(err.open("wb")), env=env)
+            def reap():
+                if proc.poll() is None:
+                    proc.kill()
+                proc.wait(timeout=10)
+            cleanup.callback(reap)
+            return proc, Path(out.name), err
+
+        denied, _, deny_trace = client("restricted", "no", "b")
+        assert denied.wait(timeout=35) == 0, deny_trace.read_bytes()[-1800:]
+        assert b" name=" + secondary.encode() + b" port=0 kr=71" in deny_trace.read_bytes()
+        assert b"service-start" not in Path(diagnostics.name).read_bytes()
+
+        # Keep the first XPC connection alive while the second listener is
+        # started, so two Foundation services run in the same WSM session.
+        first, _, first_trace = client("both", "hold", "a")
+        deadline = time.monotonic() + 55
+        while b"XPC verified reply nonce=" not in first_trace.read_bytes():
+            assert first.poll() is None and time.monotonic() < deadline, first_trace.read_bytes()[-1800:]
+            time.sleep(.025)
+        second, second_out, second_trace = client("both", "client", "b")
+        assert second.wait(timeout=60) == 0 and first.poll() is None, second_trace.read_bytes()[-1800:]
+        assert b"PASS code=0" in second_out.read_bytes()
+        shared, shared_out, shared_trace = client("restricted", "client", "a")
+        assert shared.wait(timeout=60) == 0, shared_trace.read_bytes()[-1800:]
+        assert b"PASS code=0" in shared_out.read_bytes()
+
+        record = Path(diagnostics.name).read_bytes()
+        starts = re.findall(rb"service-start pid=(\d+) name=([^\r\n]+)", record)
+        assert len(starts) == 2 and len({pid for pid, _ in starts}) == 2, starts
+        scope = {name.decode(): int(pid) for pid, name in starts}
+        assert set(scope) == {SERVICE, secondary}
+        tasks = re.findall(rb"ipc=checkin name=([^ ]+) port=[0-9a-f]+ kr=0 task=(\d+)", record)
+        assert len(set(tasks)) == 2, tasks
+        print(f"catalog PID={server.pid}, services={scope}, WSM service tasks={tasks}")
+        print(f"restricted denied secondary (113), clients {first.pid}/{shared.pid} used the same first service")
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("sysroot", type=Path)
@@ -424,6 +519,7 @@ if __name__ == "__main__":
     parser.add_argument("--host", type=Path, default=default_host())
     parser.add_argument("--daemon", type=Path)
     mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--catalog", action="store_true", help="check two Foundation services and per-client grants")
     mode.add_argument("--kill-daemon", action="store_true", help="verify process cleanup and client interruption")
     mode.add_argument("--on-demand", action="store_true", help="verify automatic service startup and restart on the same proxy")
     mode.add_argument("--keep-service", action="store_true", help="reuse the proxy while the listener restarts")
@@ -434,13 +530,17 @@ if __name__ == "__main__":
     parser.add_argument("--logs", type=Path, help="retain output in a new directory")
     args = parser.parse_args()
     if args.daemon is None:
-        directory = args.host.parent if args.on_demand or args.kill_daemon else ROOT / ".cache/wsm-phase3/bin/release"
+        directory = args.host.parent if args.on_demand or args.kill_daemon or args.catalog else ROOT / ".cache/wsm-phase3/bin/release"
         args.daemon = directory / "phase3-sessiond.exe"
     with tempfile.TemporaryDirectory() as tmp:
         folder = Path(tmp)
         if args.logs:
             args.logs.mkdir()
-        program = build(args.ioswine.resolve(), folder, NAME, adapt_source=split_roles)
+        program = build(args.ioswine.resolve(), folder, NAME,
+                        adapt_source=lambda source: split_roles(source, catalog=args.catalog))
+        if args.catalog:
+            catalog_run(args.host.resolve(), args.daemon.resolve(), args.sysroot.resolve(), program, args.logs or folder)
+            raise SystemExit(0)
         run(args.host.resolve(), args.daemon.resolve(), args.sysroot.resolve(), program, args.logs or folder,
             args.private, args.kill_client, args.other_service, args.restart_server or args.keep_service or args.on_demand,
             args.keep_service or args.on_demand, args.on_demand or args.kill_daemon, args.kill_daemon)

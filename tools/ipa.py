@@ -619,7 +619,7 @@ def pasteboard_session(sysroot, trace):
             raise ValueError(f"missing isolated pasteboard component: {file.name}")
     service = "org.iuwp.private-pasted"
     env = os.environ.copy()
-    for key in ("WSM_SESSION", "IUWP_IPC_SERVICE", "IUWP_KEEP_SERVICE"):
+    for key in ("WSM_SESSION", "IUWP_IPC_SERVICE", "IUWP_IPC_SERVICES", "IUWP_KEEP_SERVICE"):
         env.pop(key, None)
     with tempfile.TemporaryDirectory(prefix="iuwp-pasted-") as tmp:
         home = Path(tmp) / "data"
@@ -664,10 +664,10 @@ def launch_host(command, identifier, window, *, private_env=None, trace=False):
     options = {}
     if private_env is not None:
         options["env"] = private_env
-    elif "WSM_SESSION" in os.environ or "IUWP_IPC_SERVICE" in os.environ:
+    elif any(name in os.environ for name in ("WSM_SESSION", "IUWP_IPC_SERVICE", "IUWP_IPC_SERVICES")):
         env = os.environ.copy()
-        env.pop("WSM_SESSION", None)
-        env.pop("IUWP_IPC_SERVICE", None)
+        for name in ("WSM_SESSION", "IUWP_IPC_SERVICE", "IUWP_IPC_SERVICES"):
+            env.pop(name, None)
         options["env"] = env
     if window and sys.stderr is None:
         # pythonw has no console. Keep diagnostics for failed launches.

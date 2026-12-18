@@ -6,6 +6,16 @@
 pwsh -NoProfile -File tools/wsm/phase3/build.ps1 -RuntimeOnly -OutputDirectory build
 ```
 
+### 多服务目录与显式客户端授权
+
+调试协调器可以用 `phase3-sessiond.exe --catalog PATH` 启动目录模式。JSON 中的 `services` 是 `{name, arguments}` 条目数组，`arguments` 是同目录原生 iNT 宿主的参数列表，包含固件、私有数据目录、来宾可执行文件及其参数。目录由可信 Windows 协调器编写。`clients` 是 `{id, services}` 条目数组，为每个客户端入口明确列出可以查询的名称。目录限 16 项服务和 32 个客户端入口。支持空查询授权、多个客户端入口共享同一服务和一个入口查询多个服务。
+
+守护进程在启动管道返回客户端 ID 到会话凭据的 JSON 字典。协调器将对应凭据作为 `WSM_SESSION` 传给授权宿主，并在其 `IUWP_IPC_SERVICES` 中列出要经 WSM 查询的逗号分隔名称。名称列表仅控制路由，权限来自服务端按凭据绑定的授权。普通应用库启动会剥离这些环境变量。监听端凭据只发给各自受管进程。仅能登记自己的名称。已登记服务端口的权利仅限登记与授权查询产生，其他会话端口和一次性回复权仍可按既有 Mach 规则传递。符号 `phase3_named_service` 需要配套更新 DLL 和宿主。
+
+第一个排队请求触发相应服务启动。崩溃时只回收该服务自己的连接，必要时由同名实例重新接收。如果服务启动预算耗尽，撤销该服务端口和后续查询。其他名字保有各自的任务、队列和代次。协调器关闭守护进程标准输入后回收子进程。旧 `--service` 客户端及剪贴板监督方式仍使用原单行凭据协议。当前授权使用可信启动协调器的会话凭据，未与 Windows 或跨用户凭据绑定。
+
+使用 `tests/named_session.py <sysroot> --catalog` 复测两个独立的原版 Foundation NSXPCListener 工作进程、共享服务及未授权查询。使用 `--on-demand` 复测旧单服务接口。
+
 ### 独立 trustd 的专用会话
 
 新版 x64 宿主在首次受支持的证书评估时启动工作进程。需要同时更新宿主和 DLL。运行 `tests/public_trust.py` 的离线回放时，传入含有原版 trustd 和证书资源的系统目录及已保存的公开证书链。测试核对两个 Windows PID 和 WSM 任务号，连续请求复用同一个服务。无需另启 phase3-sessiond。

@@ -38,7 +38,8 @@ class Launcher(unittest.TestCase):
         self.start.return_value.returncode = 42
 
     def test_library_does_not_inherit_ipc_grants(self):
-        inherited = {"WSM_SESSION": "test-only", "IUWP_IPC_SERVICE": "org.test.listener", "KEEP_ME": "1"}
+        inherited = {"WSM_SESSION": "test-only", "IUWP_IPC_SERVICE": "org.test.listener",
+                     "IUWP_IPC_SERVICES": "org.test.first,org.test.second", "KEEP_ME": "1"}
         self.start.return_value.returncode = 0
         with mock.patch.dict(os.environ, inherited):
             for window, stderr in ((False, sys.stderr), (True, None)):
@@ -47,6 +48,7 @@ class Launcher(unittest.TestCase):
                     env = self.start.call_args.kwargs["env"]
                     self.assertNotIn("WSM_SESSION", env)
                     self.assertNotIn("IUWP_IPC_SERVICE", env)
+                    self.assertNotIn("IUWP_IPC_SERVICES", env)
                     self.assertEqual(env["KEEP_ME"], "1")
                     self.assertTrue(inherited.items() <= os.environ.items())
 

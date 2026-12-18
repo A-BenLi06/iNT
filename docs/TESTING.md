@@ -20,7 +20,7 @@
 | Kernel | T1 Mach-O、Mach、VM、BSD、缓存及路径。 |
 | Framework | T2 原版系统库与持久化，需系统目录及客体构建。 |
 | Applications | T4 完整 Aidoku 回归和 Aidoku/UTM Remote 并行强退检查，分别由 `-AidokuIpa`、`-UtmIpa` 提供固定版本。 |
-| Services | T5 Foundation 自动重连、并行独立剪贴板和离线 trustd。前三项需要各自的资产，WSM 会话用例要求 x64。 |
+| Services | T5 Foundation 自动重连、多服务授权、并行独立剪贴板和离线 trustd。各用例需对应的本地资产，WSM 会话用例要求 x64。 |
 | Performance | T6 默认三轮 Aidoku 首帧，并保留原始指标。窗口交互需要运行下文的专用基准。 |
 | SystemBoot | T8 分支具备 boot 测试时执行客体 PID 1 ABI 探针。原版 launchd 需要额外记录系统固件与运行日志。 |
 | Platform | T7 双架构 PE 和当前机器适用的运行测试。x64 上只验证 ARM64 的 PE 架构。 |
