@@ -4,6 +4,8 @@
 #:project ../src/library/iUWP.Library.csproj
 // SPDX-License-Identifier: GPL-3.0-or-later
 // From the repository root, run dotnet run --file tests/library-network.cs --artifacts-path .cache/library-ui
+// Append -- --host-window to include the native host and build/traps.
+using System.Diagnostics;
 using System.IO;
 using System.Text.Json;
 using System.Windows;
@@ -14,6 +16,11 @@ using Iuwp.Library;
 
 static class LibraryNetwork
 {
+    // Exercise the real activation handlers without showing a WPF window.
+    static void Notify(Window window, string method) =>
+        typeof(Window).GetMethod(method, System.Reflection.BindingFlags.Instance |
+            System.Reflection.BindingFlags.NonPublic)!.Invoke(window, [EventArgs.Empty]);
+
     [STAThread]
     public static int Main()
     {
@@ -41,7 +48,7 @@ static class LibraryNetwork
 
     static async Task CheckWindow(Application app, string root)
     {
-        // Keep the real launcher, guest and user profile out of this test.
+        // Keep the real IPA launcher and user profile out of this test.
         Check(LibraryClient.Root == root, "expected isolated library root");
         Directory.CreateDirectory(Path.Combine(root, ".venv/Scripts"));
         foreach (var file in new[] { ".venv/Scripts/python.exe", ".venv/pyvenv.cfg" })
@@ -196,6 +203,48 @@ static class LibraryNetwork
             CheckOptions(true, "returned to UIKit");
             await client.Run("org.second", null); // Same default as --open shortcuts.
             await Finished(" -- org.second");
+            // Optional integration with the built host, no IPA or iOS files needed.
+            if (locale == "zh" && Environment.GetCommandLineArgs().Contains("--host-window"))
+            {
+                Console.WriteLine("Testing external host window");
+                var hostName = System.Runtime.InteropServices.RuntimeInformation.OSArchitecture ==
+                    System.Runtime.InteropServices.Architecture.Arm64 ? "iuwp-arm64.exe" : "iuwp.exe";
+                var host = Path.Combine(Directory.CreateDirectory(Path.Combine(root, "build")).FullName, hostName);
+                File.Copy(Path.Combine("build", hostName), host);
+                var label = (TextBlock)window.FindName("LaunchLabel");
+                var data = ((InstalledApp)list.Items[0]).Data;
+                Notify(window, "OnActivated");
+                network.IsChecked = pasteboard.IsChecked = true;
+                using var child = Process.Start(new ProcessStartInfo(host) {
+                    UseShellExecute = false, CreateNoWindow = true, WindowStyle = ProcessWindowStyle.Hidden,
+                    RedirectStandardError = true,
+                    ArgumentList = { "--window", "--reuse-window", "--bundle-id", "org.first",
+                                     "--home", data, "--timeout-ms", "3200", Path.GetFullPath("build/traps"), "loop" }
+                })!;
+                using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+                while (network.IsEnabled && !child.HasExited) await Task.Delay(20, timeout.Token);
+                CheckOptions(false, "external window");
+                Check(label.Text == strings[locale]["Running"], "external switch button");
+                list.SelectedIndex = 1;
+                CheckOptions(true, "unrelated directory");
+                list.SelectedIndex = 0;
+                CheckOptions(false, "external reselect");
+                launch.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                while (!launch.IsEnabled) await Task.Delay(20, timeout.Token);
+                Check(((TextBlock)window.FindName("Status")).Text ==
+                      string.Format(strings[locale]["Reused"], "org.first") && !File.Exists(runs), "external activation");
+                Notify(window, "OnDeactivated");
+                await child.WaitForExitAsync(timeout.Token);
+                Check(child.ExitCode == 125 && (await child.StandardError.ReadToEndAsync()).Contains("execution budget"),
+                      "expected timed guest exit");
+                launch.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                Check(!launch.IsEnabled && !network.IsEnabled, "pending switch");
+                while (!launch.IsEnabled) await Task.Delay(20, timeout.Token);
+                Check(!File.Exists(runs), "stale switch relaunched the guest");
+                Notify(window, "OnActivated");
+                CheckOptions(true, "external exit");
+                Check(label.Text == strings[locale]["OpenApp"], "external close button");
+            }
             window.Close();
         }
     }

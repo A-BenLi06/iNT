@@ -165,13 +165,28 @@ public sealed class LibraryClient(Folders paths)
     }
 
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
-    static extern IntPtr FindWindowW(string className, string? title);
+    static extern IntPtr FindWindowExW(IntPtr parent, IntPtr after, string className, string? title);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    static extern IntPtr GetPropW(IntPtr window, string name);
+
+    static IntPtr NextWindow(IntPtr after) => FindWindowExW(IntPtr.Zero, after, "iUWP.Desktop", null);
+
+    // Presentation hint only. Never activate a window or pass it data here.
+    // The host checks the actual directory and owning executable on click.
+    internal static bool HasWindow(string key)
+    {
+        if (key.Length == 0) return false;
+        for (var window = NextWindow(IntPtr.Zero); window != IntPtr.Zero; window = NextWindow(window))
+            if (GetPropW(window, key) != IntPtr.Zero) return true;
+        return false;
+    }
 
     // Match tools/ipa.py location(). This hint can only activate an existing
     // window. The host verifies both the directory ID and the owning executable.
     async Task<bool> TryActivateInstalled(string identifier)
     {
-        if (FindWindowW("iUWP.Desktop", null) == IntPtr.Zero ||
+        if (NextWindow(IntPtr.Zero) == IntPtr.Zero ||
             identifier.Length == 0 || identifier.Any(c => !char.IsAsciiLetterOrDigit(c) && c != '.' && c != '-'))
             return false;
         var hash = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(identifier)));

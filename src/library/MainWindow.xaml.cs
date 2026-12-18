@@ -15,6 +15,9 @@ public partial class MainWindow : Window
     private LibraryClient client;
     private Catalog catalog = new([], []);
     private readonly HashSet<string> running = new(StringComparer.OrdinalIgnoreCase);
+    private readonly HashSet<string> switching = new(StringComparer.OrdinalIgnoreCase);
+    private string selectionKey = "";
+    private bool externalWindow;
     private bool busy;
     private InstalledApp? Selection => Apps.SelectedItem as InstalledApp;
     private string? SizeOption => Display.SelectedValue as string;
@@ -33,6 +36,13 @@ public partial class MainWindow : Window
             .Concat(dimensions.Select(x => KeyValuePair.Create(x.Replace("x", " × "), x))).ToArray();
         Display.SelectedIndex = 0;
         UpdateLaunch();
+        // Only monitor the selected app while the library is in use. Opening
+        // a shortcut doesn't create a child process owned by this window.
+        var monitor = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
+        monitor.Tick += (_, _) => RefreshWindow();
+        Activated += (_, _) => { RefreshWindow(); monitor.Start(); };
+        Deactivated += (_, _) => monitor.Stop();
+        Closed += (_, _) => monitor.Stop();
         Loaded += async (_, _) => {
             await Reload();
             if (initialFile != null) await Import(initialFile);
@@ -92,6 +102,7 @@ public partial class MainWindow : Window
     private void Selected(object sender, SelectionChangedEventArgs e)
     {
         NetworkOnce.IsChecked = PasteboardOnce.IsChecked = false;
+        selectionKey = Selection is { } app ? ShortcutIdentity.AppId(app.Data) : "";
         Details.DataContext = Selection;
         Details.Visibility = Selection == null ? Visibility.Collapsed : Visibility.Visible;
         if (Selection != null && LastId != Selection.Identifier)
@@ -102,10 +113,19 @@ public partial class MainWindow : Window
         UpdateLaunch();
     }
 
-    private void UpdateLaunch()
+    private void RefreshWindow()
     {
-        var active = Selection != null && running.Contains(Selection.Data);
-        Launch.IsEnabled = !busy && Selection != null;
+        var found = LibraryClient.HasWindow(selectionKey);
+        if (found != externalWindow) UpdateLaunch(found);
+    }
+
+    private void UpdateLaunch(bool? found = null)
+    {
+        externalWindow = found ?? LibraryClient.HasWindow(selectionKey);
+        var pending = Selection != null && switching.Contains(Selection.Data);
+        var active = pending || externalWindow || (Selection != null && running.Contains(Selection.Data));
+        if (active) NetworkOnce.IsChecked = PasteboardOnce.IsChecked = false;
+        Launch.IsEnabled = !busy && !pending && Selection != null;
         NetworkOnce.IsEnabled = Launch.IsEnabled && !active;
         PasteboardOnce.IsEnabled = NetworkOnce.IsEnabled && Selection is { Embedded: false };
         LaunchLabel.Text = Text(active ? "Running" : "OpenApp");
@@ -176,17 +196,24 @@ public partial class MainWindow : Window
 
     private async void LaunchClick(object sender, RoutedEventArgs e)
     {
-        if (busy || Selection is not { } app) return;
-        if (!running.Add(app.Data))
+        if (busy || Selection is not { } app || switching.Contains(app.Data)) return;
+        // A stale "Switch" action must never start a new guest after exit.
+        if (externalWindow || LibraryClient.HasWindow(selectionKey) || running.Contains(app.Data))
         {
+            switching.Add(app.Data);
+            UpdateLaunch();
             try
             {
                 if (await LibraryClient.Activate(app.Data))
                     Status.Text = Text("Reused", app.Name);
+                else if (!running.Contains(app.Data))
+                    Status.Text = Text("SwitchFailed", app.Name);
             }
             catch (Exception error) { ShowError(error); }
+            finally { switching.Remove(app.Data); UpdateLaunch(); }
             return;
         }
+        running.Add(app.Data);
         var allowNetwork = NetworkOnce.IsChecked == true;
         var localPasteboard = !app.Embedded && PasteboardOnce.IsChecked == true;
         NetworkOnce.IsChecked = PasteboardOnce.IsChecked = false;

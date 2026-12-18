@@ -20,7 +20,7 @@ namespace Iuwp.Library
                                                          [Out] byte[] info, uint length);
 
         // The same FILE_ID_INFO bytes as windowKey() in src/desktop.cpp.
-        static string AppId(string data)
+        internal static string AppId(string data)
         {
             using var dir = CreateFileW(data, 0x80, 7, IntPtr.Zero, 3, 0x02000000, IntPtr.Zero);
             var info = new byte[24];
