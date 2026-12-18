@@ -1990,3 +1990,15 @@ Windows 10 x64 上独立构建并运行 tests/clipboard.cpp。文本转换和内
 BlindRSS 启动后的订阅、SwiftUI 列表和阅读器逐步加载原版固件。0.1.16 同一进程在 16,384 个 16 KiB 缓存页处退出。系统 dyld 启用共享缓存时，按进程将这部分独立上限设为 512 MiB，并沿用现有页保护、冷页计数、永久替换与进程退出回收。客体私有预算、单次映射和直接执行的范围使用原有限制。此改动增加最坏情况下的缓存预留额度，缓存仍按页实际装入。
 
 Windows 10 x64、原版 24C69、官方原版 BlindRSS 0.1.16，在全新容器用 Win32 输入订阅回环源，监听器返回 HTTP 200，客体显示文章正文，达到 16,567 缓存页仍正常关闭。SwiftData 保留已读和打开时间。首次自动回放的 SQLite 诊断连接在重启前未关闭，干扰了 WAL 打开；退出诊断后从同一目录独立禁网重启，原版界面恢复已读状态、显示相同正文并正常关闭。0.1.36 的默认 ImagePlayground 阅读故障另列。通过 7 项定向缓存、映射权限、固件检测和客体故障回归。Windows ARM64 实际运行待验证。证据见 build/blindrss-actions/full-budget-16 与 restore-clean-16。
+
+## 2026-12-19 02:09:26 UTC+08:00 · OpenNotes 原版窗口创建、编辑和重启笔记本
+
+选取 edouaz 自发的 MIT 原生 SwiftUI/UIKit 工具 OpenNotes 0.1.0 build 36，标签提交 5ffc108e2643b6aa3a9f8940299369f45a21e273。官方发布资产 752685430 共 5,067,313 字节，下载 SHA-256 与 GitHub 的 e56b2c8e55f5ccf1a226340a45414e444536e4a79a40ff9bc9fc84c82d1b8bc1 一致。原包 fr.catnotes.app、ARM64、最低 iOS 16.0、cryptid=0，带分享扩展，无内嵌 provisioning profile。已核对安装后 OpenNotes 主程序与资产内文件逐字节相同。[官方预览发布](https://github.com/edouaz/OpenNotes/releases/tag/v0.1.0-prototype.36) · [MIT 许可证](https://github.com/edouaz/OpenNotes/blob/v0.1.0-prototype.36/LICENSE)
+
+测试脚本基线 2f731bb，Windows 10 x64、Unicorn、原版 iOS 27.3 24C69，宿主 SHA-256 e971556f1fa73e39e4fbea17e96f4371065303be654219391eb614a5de68cdb0。在禁网、临时应用容器和 390×844 独立窗口中，通过现有 lifecycle 的 WM_LBUTTONDOWN/UP 点击 New notebook 和 Title，使用 WM_CHAR 输入 iNT Offline Notebook 36，再点击 Create。原版应用写入 CatNotes/library.json，记录该标题和一页 A4 网格纸，另观察到原版磁盘保存的 renameat 成功。
+
+首次进程 PID 13072 保存后进入编辑器，从原版日志确认一页已打开。尝试鼠标拖动时，原版默认关闭手指书写，操作只触发并取消了翻页。之后关窗达到执行预算，退出码 125。第二进程 PID 28372 从同一应用容器读回一册一页，自动打开网格纸，点击左上角库按钮后显示完整笔记本标题与 `1 page`，WM_CLOSE 后退出码 0。兼容级别评为 B，分享扩展、云同步和 Windows ARM64 尚待验收。[原版应用本地存储](https://github.com/edouaz/OpenNotes/blob/v0.1.0-prototype.36/OpenNotes/App/LibraryStore.swift)
+
+后续在 PID 25576 打开同一笔记本，原版工具栏 Add page 创建第二页并显示 `2/2`。原版库 JSON 含两个不同的网格页 ID。通过真实鼠标两次点击原版菜单 `Write with your finger`，偏好数据中仍没有 fingerDrawing，拖动仍表现为翻页。未直接编辑偏好文件。WM_CLOSE 正常退出后，从同一容器启动第四个进程 PID 30812，原版库加载诊断记录一册两页，库列表显示原标题和 `2 pages`，退出码 0。书写仍待验收。[原版编辑器的 Add page 和书写开关](https://github.com/edouaz/OpenNotes/blob/v0.1.0-prototype.36/OpenNotes/Editor/EditorScreen.swift)
+
+主工作区证据为 .cache/roadmap-opennotes/create-notebook/paper.png、reopen-notebook/notebook.png、finger-draw/menuagain.png、reopen-edited-notebook/library.png 及相应日志。运行只使用测试标题和测试容器。

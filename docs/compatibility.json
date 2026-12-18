@@ -334,6 +334,49 @@
         "ff144b0",
         ".cache/roadmap-classipod/classipod-first.log"
       ]
+    },
+    "opennotes": {
+      "bundle_id": "fr.catnotes.app",
+      "release": "0.1.0",
+      "build": "36",
+      "ipa_sha256": "e56b2c8e55f5ccf1a226340a45414e444536e4a79a40ff9bc9fc84c82d1b8bc1",
+      "source": "https://github.com/edouaz/OpenNotes/releases/tag/v0.1.0-prototype.36",
+      "grade": "B",
+      "runtime": "iOS 27.3 24C69",
+      "host": "Windows 10 x64",
+      "cpu": "Unicorn",
+      "graphics": "SwiftUI / UIKit in a Win32 window",
+      "services": [
+        "local Foundation FileManager",
+        "application-private notebook JSON",
+        "UIKit pointer and text input"
+      ],
+      "permissions": [
+        "network off",
+        "isolated test app container"
+      ],
+      "verified": [
+        "maintainer release SHA-256, ARM64 preflight and unchanged installed executable",
+        "Win32 mouse input and WM_CHAR create a titled notebook with one grid page",
+        "original app saves the notebook and opens its grid page in a new host process",
+        "the reopened library displays the exact title and page count, and closes with exit zero",
+        "Add page creates a second distinct page and a new host process displays the two-page notebook"
+      ],
+      "known_issues": [
+        "the first test window reached its execution budget during close after the notebook was saved",
+        "the original finger-writing toggle was visible, but its click did not enable ink input in the test window",
+        "share extension, cloud sync and Windows ARM64 remain unverified"
+      ],
+      "evidence": [
+        "2f731bb",
+        ".cache/roadmap-opennotes/create-notebook/library.png",
+        ".cache/roadmap-opennotes/create-notebook/paper.png",
+        ".cache/roadmap-opennotes/reopen-notebook/notebook.png",
+        ".cache/roadmap-opennotes/reopen-notebook/persisted.png",
+        ".cache/roadmap-opennotes/finger-draw/menuagain.png",
+        ".cache/roadmap-opennotes/reopen-edited-notebook/library.png",
+        ".cache/roadmap-opennotes/reopen-edited.log"
+      ]
     }
   }
 }
