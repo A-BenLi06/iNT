@@ -14,6 +14,8 @@ HELPER = "qemu/target/arm/pauth_helper.c"
 
 PRELUDE = """
 #include <stdint.h>
+#include <stddef.h>
+#define container_of(p, type, field) ((type *)((char *)(p) - offsetof(type, field)))
 #define lowbits(n) ((UINT64_C(1) << (n)) - 1)
 #define extract64(x, s, n) (((uint64_t)(x) >> (s)) & lowbits(n))
 #define extract32(x, s, n) (((uint32_t)(x) >> (s)) & lowbits(n))
@@ -24,6 +26,7 @@ struct ARMPACKey { uint64_t lo, hi; };
 
 CHECK = """
 int main() {
+    static ARMCPU cpu{};
     for (uint64_t i = 0; i < 65536; ++i) {
         for (int row = 0; row < 64; row += 16) {
             uint64_t x = i << row;
@@ -32,8 +35,16 @@ int main() {
         uint64_t x = i * UINT64_C(0x9e3779b97f4a7c15);
         uint64_t m = rol64(~x, 27);
         ARMPACKey k = {rol64(x, 9), x ^ (m >> 1)};
-        if (original::pauth_computepac(x, m, k) != patched::pauth_computepac(x, m, k))
-            return 2;
+        uint64_t expected = original::pauth_computepac(x, m, k);
+        if (expected != patched::pauth_computepac(x, m, k)) return 2;
+        if (expected != patched::pauth_cached(&cpu.env, x, m, k) ||
+            expected != patched::pauth_cached(&cpu.env, x, m, k)) return 3;
+        // The key is not part of the slot index. Changing either half
+        // must invalidate a hit even when the other inputs stay identical.
+        k.lo ^= 1;
+        if (original::pauth_computepac(x, m, k) != patched::pauth_cached(&cpu.env, x, m, k)) return 4;
+        k.hi ^= 1;
+        if (original::pauth_computepac(x, m, k) != patched::pauth_cached(&cpu.env, x, m, k)) return 5;
     }
 }
 """
@@ -58,7 +69,12 @@ def main():
         git("-c", "core.sparseCheckout=false", "read-tree", rev)
         patch = (ROOT / "tools/unicorn/arm64-hotpaths.patch").read_bytes()
         git("apply", "--cached", "--whitespace=error", "-", input=patch.replace(b"\r\n", b"\n"))
-        src = PRELUDE + helpers(rev, "original") + helpers("", "patched") + CHECK
+        # Supply only the enclosing CPU fields used by the real helper.
+        # Declare the C tag at file scope so C++ sees it outside ARMCPU.
+        cpu = git("show", ":qemu/target/arm/cpu.h").decode()
+        memo, slots = re.search(r"(struct PAuthMemo \{[^}]+\}) (pauth_memo\[\d+\];)", cpu).groups()
+        layout = f"{memo};\nstruct CPUARMState {{}};\nstruct ARMCPU {{ CPUARMState env; PAuthMemo {slots} }};\n"
+        src = PRELUDE + layout + helpers(rev, "original") + helpers("", "patched") + CHECK
         (tmp / "check.cpp").write_text(src, encoding="utf-8")
         subprocess.run([ZIG, "c++", "-O2", "check.cpp", "-o", "check.exe"], cwd=tmp, check=True)
         subprocess.run([tmp / "check.exe"], cwd=tmp, check=True)
