@@ -2144,3 +2144,9 @@ Windows 10 x64 上，以 88d62b6 对应的缓存预算宿主（SHA-256 fe5329601
 在已核对的原版 OpenNotes 0.1.0 (36) 和相同测试容器上继续。Windows 10 x64、原版 iOS 27.3 24C69、Unicorn 缓存预算宿主（88d62b6 对应的构建），390×844 隔离窗口且禁网。PID 29172 用鼠标打开原版 Notebook actions 的 Text box，WM_CHAR 输入 iNT note body 36，然后用原版 Save。来宾纸面显示正文，原版库 JSON 在原页的 text 元素中写出同样的字符串。正常关闭后，从同一容器启动新 PID 14848。在 80×19 正文区域核对 RGB SHA-256 a55839872467289d82c2795a692b64d87b7f7ecf1dce3ee8e2b12d961fc6d884 与保存前一致，第二个窗口同样退出 0。截图见 .cache/roadmap-opennotes/add-content/textdrawn.png 和 verify-content/restored-content.png。[原版文本编辑器](https://github.com/edouaz/OpenNotes/blob/v0.1.0-prototype.36/OpenNotes/Editor/TextElementSheet.swift)
 
 另一次界面操作实测 Write with your finger 点击后菜单收起，原版 fingerDrawing 偏好仍未写入，随后的鼠标拖动未产生任何记录于原版 .drawing 文件的笔迹。因此页面正文写入、渲染及重启已具备直接证据，手写、分享扩展和 Windows ARM64 继续分别验收。
+
+## 2026-12-19 07:01:33 UTC+08:00 · 核对五款真实应用流程及合入后的多进程
+
+五款第三方原版 IPA 的主要流程现有 Windows 10 x64 实测证据。新增 FileManager 1.3.3 目录与文本内容编辑，在第二个 Win32 进程读回并继续修改。OpenNotes 0.1.0 补上原版文本框正文，应用正常退出后再次显示相同正文，正文区域 RGB 摘要一致。保留手写、附件和各应用扩展的独立验证范围。版本、摘要和证据见机器可读兼容性表。
+
+在整合系统启动后的主线宿主重跑两项定向验证。Aidoku PID 19252 与 UTM Remote PID 22320 在同一隔离桌面显示，强退 UTM 后 Aidoku 原窗口完成设置操作并正常关闭。WSM 目录使用独立的两个 Foundation 服务进程，两个客户端访问同一个已授权服务，第二个服务的受限查找返回 113。受控 Foundation 服务的验证与真实 IPA 并行窗口的验证分别记录。原始日志为 build/merged-real-apps-1916850.log 和 build/merged-wsm-catalog-1916850.log。
