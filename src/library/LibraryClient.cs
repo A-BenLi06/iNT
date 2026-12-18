@@ -108,7 +108,7 @@ public sealed class LibraryClient(Folders paths)
         new[] { "phase3-sessiond.exe", "iuwp_phase3.dll", "Runtime/iUWPPasted" }
             .All(file => File.Exists(Path.Combine(Root, "build", file)));
 
-    static async Task<string> ReadPipe(StreamReader reader, int limit)
+    internal static async Task<string> ReadPipe(StreamReader reader, int limit)
     {
         // Drain both pipes throughout the app's lifetime, including output we
         // don't display. Guest logs must not grow the library's working set.
@@ -171,7 +171,7 @@ public sealed class LibraryClient(Folders paths)
         RuntimeInformation.OSArchitecture == System.Runtime.InteropServices.Architecture.Arm64
             ? "iuwp-arm64.exe" : "iuwp.exe");
 
-    public static async Task CheckSystem(string system)
+    public static async Task CheckSystem(string system, CancellationToken cancellation = default)
     {
         if (!Path.IsPathFullyQualified(system))
             throw new ArgumentException(App.Text("MissingSystem"));
@@ -185,13 +185,15 @@ public sealed class LibraryClient(Folders paths)
         };
         using var child = Process.Start(start)!;
         var stderr = ReadPipe(child.StandardError, 2048);
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
+        timeout.CancelAfter(TimeSpan.FromSeconds(20));
         try { await child.WaitForExitAsync(timeout.Token); }
         catch (OperationCanceledException) {
             try { child.Kill(); }
             catch (InvalidOperationException) when (child.HasExited) { }
             await child.WaitForExitAsync();
             await stderr;
+            cancellation.ThrowIfCancellationRequested();
             throw new TimeoutException(App.Text("SystemCheckTimeout"));
         }
         var details = await stderr;

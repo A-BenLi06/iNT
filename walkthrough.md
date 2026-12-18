@@ -1754,3 +1754,9 @@ Windows 10 x64、Unicorn、禁网和干净的临时应用库验证通过扩展�
 沿用 Unicorn 2.1.4 和 UIKit 阶段耗时，在 Aidoku 基准增加可选的查找计数。按通用、BR、BLR 和 RET 记录叶子助手快路径、回退命中和退回循环，另计外层循环查找、未命中与建链尝试。生成器只在诊断模式使用带额外参数的助手，沿用原查找键、预算和页权限。已连接的直接跳转绕过这些计数。
 
 Windows 10 x64 的执行边界、可执行重映射和异常测试通过。原版 Aidoku 设置页 RGB 哈希前缀 e8644945aac7fcf9。释放到合成阶段共 46,095,700 次生成代码查找，RET 快速命中率 96.0%，BR/BLR 共 19,360,318 次回退命中，227,247 次外层查找。记录在 build/aidoku-dispatch-6f91554.log。同期有其他构建，未据墙钟比较性能。下一项验证将沿用 QEMU 动态 BTYPE 构造完整翻译块键。
+
+## 2026-12-19 00:41:54 UTC+08:00
+
+- iNT Manager 的目录设置新增本地 IPSW 准备入口。复用现有 iuwp-firmware 和共享资源清单，在目标位置同级创建临时目录。顺序提取原版系统资源、Objective-C trampoline、dyld 缓存及子缓存。宿主检查通过后才移动到新系统目录，用户保存后采用。取消或失败会清理暂存，已有目标不会被覆盖。
+- 首次新目录的 PhotoPickerProbe 能出首帧，但原版 UIKit 报 Artwork 缺失。根据客体异常把原版 UIKit/Core Info.plist、Artwork Info.plist 和 Assets.car 补进清单，一并准备已经用于真实应用的 SystemVersion 和 UTF-8 locale。
+- Windows 10 x64 通过双架构 Manager 发布构建、已有目标保护、损坏 IPSW、取消和暂存清理验证。用现有 Apple 原版 27.3/24C69 下载缓存范围还原本地稀疏 IPSW 驱动 Manager 的实际准备流程，宿主验证通过；新建运行环境上的 PhotoPickerProbe 后台选择与取消回归通过。本地记录在 build/firmware-preparation-7frnr50j/extracted-final 和测试日志。未操作实际图形选择对话框，尚无完整 IPSW 和 Windows ARM64 实机结果。便携包内置提取器另行验收。

@@ -12,5 +12,6 @@
   </PropertyGroup>
   <ItemGroup>
     <EmbeddedResource Include="Strings.json" />
+    <EmbeddedResource Include="../../tools/firmware/uikit.paths" LogicalName="Iuwp.Library.RuntimePaths" />
   </ItemGroup>
 </Project>
