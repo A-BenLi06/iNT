@@ -7,7 +7,7 @@ import subprocess
 import time
 import unittest
 
-from PIL import Image
+from PIL import Image, ImageChops
 
 from aidoku import InstalledAidoku
 from ipa import HOST, launcher
@@ -43,6 +43,24 @@ class Benchmark(InstalledAidoku):
             compose = max(t for p, t in events if p == b"compose" and release <= t <= submit)
             image = app.client_image().resize((390, 844))
             self.check_tab(image, 3, "window settings")
+            if args.scroll:
+                events.clear()
+                drag_start = time.perf_counter()
+                app.drag((.5, .75), (.5, .30))
+                app.wait(lambda: reached(b"released"), "scroll release")
+                drag_release = next(t for p, t in events if p == b"released")
+                during = sum(p == b"submitted" and t < drag_release for p, t in events)
+                app.wait(lambda: reached(b"submitted", 3, drag_release), "scroll and follow-up frames")
+                frames = [t for p, t in events if p == b"submitted" and t >= drag_release]
+                elapsed = time.perf_counter() - drag_start
+                after = app.client_image().resize(image.size)
+                self.check_tab(after, 3, "after scroll")
+                diff = ImageChops.difference(image, after).crop((20, 160, 370, 735)).convert("L")
+                changed = sum(diff.histogram()[24:])
+                self.assertGreater(changed, 1000, "Settings content did not visibly change")
+                print(f"{host.name} before-scroll-release={during} submissions "
+                      f"scroll-release-to-submit={(frames[0]-drag_release)/1e6:.3f}s "
+                      f"drag-to-third-submit={elapsed:.3f}s changed={changed}", flush=True)
             app.close()
         delay = (submit - release) / 1e6
         digest = hashlib.sha256(image.tobytes()).hexdigest()
@@ -120,8 +138,11 @@ if __name__ == "__main__":
     mode.add_argument("--tabs", action="store_true", help="Switch tabs three times after launch")
     mode.add_argument("--window-settings", action="store_true",
                       help="Time a Win32 settings tap from UIKit release to the next frame submission")
+    parser.add_argument("--scroll", action="store_true", help="Drag the Win32 settings list after the tap")
     parser.add_argument("--repeat", type=int, default=1)
     args = parser.parse_args()
+    if args.scroll and not args.window_settings:
+        parser.error("--scroll requires --window-settings")
     if args.repeat < 1:
         parser.error("--repeat must be positive")
     unittest.main(argv=[__file__])
