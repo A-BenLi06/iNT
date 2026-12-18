@@ -13,6 +13,26 @@ namespace iuwp {
 struct Frame {
     uint32_t width, height;
     std::vector<uint8_t> bgra;
+    uint32_t layers = 1;
+
+    // ioswine layer_scene.h texture draws with unit opacity and full UVs.
+    // Keep the original stack until a CPU consumer actually needs pixels.
+    void flatten() {
+        if (layers == 1) return;
+        size_t bytes = size_t(width) * height * 4;
+        for (size_t offset = bytes; offset < bgra.size(); offset += bytes) {
+            for (size_t i = 0; i < bytes; i += 4) {
+                auto src = bgra.data() + offset + i;
+                unsigned inverse = 255 - src[3];
+                for (unsigned c = 0; c < 4; ++c) {
+                    unsigned v = src[c] + (bgra[i + c] * inverse + 127) / 255;
+                    bgra[i + c] = uint8_t(v > 255 ? 255 : v);
+                }
+            }
+        }
+        bgra.resize(bytes);
+        layers = 1;
+    }
 };
 using Present = std::function<void(Frame)>;
 

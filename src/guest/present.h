@@ -13,6 +13,8 @@
 #define IUWP_POLL_BACKGROUND 8u
 #define IUWP_PICK_PHOTO 9u
 #define IUWP_PICK_DOCUMENTS 10u
+#define IUWP_PRESENT_LAYERS 11u
+#define IUWP_MAX_LAYERS 64u
 #define IUWP_BGRA_PREMULTIPLIED 1u
 
 #define IUWP_POINTER_DOWN 1u
@@ -65,6 +67,8 @@ extern "C" {
 // Submit premultiplied BGRA8 pixels synchronously. Stride is in bytes.
 // Keep the buffer readable and unchanged until this call returns. Zero means success.
 int iuwp_submit_frame(const void *bgra, unsigned width, unsigned height, unsigned stride);
+// Consecutive screen-sized, tightly packed textures, back to front.
+int iuwp_submit_layers(const void *bgra, unsigned width, unsigned height, unsigned count);
 
 // Nonblocking. Returns 1 for an event, 0 for an empty queue, -1 on error.
 int iuwp_poll_pointer(IuwpPointer *event);

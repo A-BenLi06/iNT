@@ -21,6 +21,7 @@ extern void CGContextRelease(void *);
 
 // The buffer belongs to this module until the synchronous submit returns.
 extern int iuwp_submit_frame(const void *bgra, unsigned width, unsigned height, unsigned stride);
+extern int iuwp_submit_layers(const void *bgra, unsigned width, unsigned height, unsigned count);
 
 __attribute__((objc_root_class))
 @interface NSObject
@@ -199,22 +200,29 @@ static int render(Entry *entries, unsigned count, UIScreen *screen, double scale
             scale *= .5;
         }
     }
-    void *pixels = calloc(height, stride);
+    // ioswine ca_layer_capture.c rasterizes unsupported subtrees locally.
+    // Take one such texture per window, in stable paint order. Fall back
+    // to a single CoreGraphics context when the stack exceeds our budget.
+    size_t bytes = (size_t)height * stride;
+    _Bool split = screen && count > 1 && count <= maxFrameBytes / bytes;
+retry:
+    ;
+    unsigned char *pixels = calloc(split ? count : 1, bytes);
+    if (!pixels && split) { split = 0; goto retry; }
     if (!pixels) return -1;
     void *space = CGColorSpaceCreateDeviceRGB();
-    void *ctx = space ? CGBitmapContextCreate(pixels, width, height, 8, stride, space,
-        kCGImageAlphaPremultipliedFirst | kCGBitmapByteOrder32Little) : 0;
-    if (space) CGColorSpaceRelease(space);
-    if (!ctx) {
-        free(pixels);
-        return -1;
-    }
-
-    // UIKit uses top-left point coordinates, the bitmap context bottom-left pixels.
-    CGContextTranslateCTM(ctx, 0, height);
-    CGContextScaleCTM(ctx, scale, -scale);
-    CGContextTranslateCTM(ctx, -bounds.origin.x, -bounds.origin.y);
+    if (!space) { free(pixels); return -1; }
+    void *ctx = 0;
     for (unsigned i = 0; i < count; ++i) {
+        if (!ctx) {
+            ctx = CGBitmapContextCreate(pixels + i * bytes, width, height, 8, stride, space,
+                kCGImageAlphaPremultipliedFirst | kCGBitmapByteOrder32Little);
+            if (!ctx) break;
+            // UIKit uses top-left points, the bitmap context bottom-left pixels.
+            CGContextTranslateCTM(ctx, 0, height);
+            CGContextScaleCTM(ctx, scale, -scale);
+            CGContextTranslateCTM(ctx, -bounds.origin.x, -bounds.origin.y);
+        }
         UIView *view = entries[i].view;
         CGContextSaveGState(ctx);
         if (screen) {
@@ -225,10 +233,20 @@ static int render(Entry *entries, unsigned count, UIScreen *screen, double scale
         else if (paint) paint(view, ctx);
         else [[view layer] renderInContext:ctx];
         CGContextRestoreGState(ctx);
+        if (split && i + 1 < count) {
+            CGContextRelease(ctx);
+            ctx = 0;
+        }
     }
-    CGContextRelease(ctx);
-    int status = iuwp_submit_frame(pixels, width, height, stride);
+    CGColorSpaceRelease(space);
+    int status = -1;
+    if (ctx) {
+        CGContextRelease(ctx);
+        status = split ? iuwp_submit_layers(pixels, width, height, count)
+                       : iuwp_submit_frame(pixels, width, height, stride);
+    }
     free(pixels);
+    if (split && status) { split = 0; goto retry; }
     return status;
 }
 

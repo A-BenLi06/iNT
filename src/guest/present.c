@@ -102,6 +102,12 @@ int iuwp_submit_frame(const void *bgra, unsigned width, unsigned height, unsigne
     return exchange(&message, IUWP_PRESENT_FRAME, sizeof(Request), sizeof(Reply));
 }
 
+int iuwp_submit_layers(const void *bgra, unsigned width, unsigned height, unsigned count) {
+    Message message;
+    message.request = (Request){{0}, {0, 1}, (uintptr_t)bgra, width, height, count, IUWP_BGRA_PREMULTIPLIED};
+    return exchange(&message, IUWP_PRESENT_LAYERS, sizeof(Request), sizeof(Reply));
+}
+
 static int valid_pointer(IuwpPointer value) {
     return value.phase <= IUWP_POINTER_CANCEL &&
            value.x >= 0 && value.x <= 1 && value.y >= 0 && value.y <= 1;

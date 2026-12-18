@@ -10,6 +10,15 @@ int main(int argc, char **argv) {
         {0xffff0000, 0xff00ff00, 0xff0000ff, 0xdeadbeef},
         {0x80402010, 0xff123456, 0x00000000, 0xcafef00d}
     };
+    if (argc > 1 && argv[1][0] == 'l') {
+        static const uint32_t layers[] = {0xff0000ff, 0x80402010, 0x80800000, 0, 0, 0x80008000};
+        if (iuwp_submit_layers(layers, 2, 1, 3)) return 33;
+        if (iuwp_submit_layers(layers, 2, 1, 0) != 4 ||
+            iuwp_submit_layers(layers, 2, 1, IUWP_MAX_LAYERS + 1) != 4 ||
+            iuwp_submit_layers(layers, 4096, 4096, 2) != 4 ||
+            iuwp_submit_layers((void *)(UINTPTR_MAX - 8), 2, 1, 2) != 1) return 34;
+        return 0;
+    }
     if (iuwp_submit_frame(first, 2, 1, sizeof first)) return 1;
     if (iuwp_submit_frame(last, 3, 2, sizeof last[0])) return 2;
 

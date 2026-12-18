@@ -410,6 +410,7 @@ int wmain(int argc, wchar_t** argv) {
                              &done, requirePicker, &pickerReplies, closeAfterFrame,
                              &scene, &closeDeadline](iuwp::Frame frame) mutable {
                 if (done && closeAfterFrame) return; // Preserve the requested foreground frame.
+                frame.flatten();
                 saveFrame(framePath, frame);
                 if (!queue->empty()) return;
                 if (next < steps.size()) {
@@ -539,7 +540,7 @@ int wmain(int argc, wchar_t** argv) {
         };
         if (window) {
             auto name = std::filesystem::path(argv[first]).filename().wstring();
-            return iuwp::runDesktop(L"iUWP · " + name, std::move(paths), run);
+            return iuwp::runDesktop(L"iUWP · " + name, std::move(paths), run, trace);
         }
         int status = run(paths);
         if (!status && requireFinalFrame && framePath && !done)

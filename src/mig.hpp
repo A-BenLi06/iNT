@@ -202,7 +202,8 @@ public:
             }
             return response(m, 0, std::bit_cast<std::array<uint32_t, 40>>(input));
         }
-        if (m.id != IUWP_PRESENT_FRAME) return response(m, badId);
+        bool layers = m.id == IUWP_PRESENT_LAYERS;
+        if (!layers && m.id != IUWP_PRESENT_FRAME) return response(m, badId);
         if (request.size() != 56 || request[28] != 1) return response(m, badArguments);
         uint64_t address = field<uint64_t>(request.data() + 32);
         auto width = field<uint32_t>(request.data() + 40);
@@ -210,13 +211,18 @@ public:
         auto stride = field<uint32_t>(request.data() + 48);
         auto format = field<uint32_t>(request.data() + 52);
         constexpr uint32_t maxSide = 16384, maxBytes = 64u << 20;
+        // The layer request uses the stride field for the number of tight
+        // textures. Validate the whole stack before copying any guest data.
+        uint32_t count = layers ? stride : 1;
+        if (!count || count > IUWP_MAX_LAYERS) return response(m, invalidArgument);
+        if (layers) stride = width * 4;
         if (format != IUWP_BGRA_PREMULTIPLIED || !width || !height ||
             width > maxSide || height > maxSide || width > stride / 4 ||
-            width * height > maxBytes / 4) return response(m, invalidArgument);
+            width * height > maxBytes / 4 / count) return response(m, invalidArgument);
         auto row = size_t(width) * 4;
-        auto span = uint64_t(height - 1) * stride + row;
+        auto span = (uint64_t(height) * count - 1) * stride + row;
         if (!address || address > UINT64_MAX - span) return response(m, 1);
-        Frame frame{width, height, std::vector<uint8_t>(row * height)};
+        Frame frame{width, height, std::vector<uint8_t>(row * height * count), count};
         if (stride == row) {
             if (!read(address, frame.bgra.data(), frame.bgra.size())) return response(m, 1);
         } else {

@@ -614,6 +614,16 @@ class Firmware(unittest.TestCase):
                 self.assertEqual(run(*args), selected)
                 (BUILD / "tapped.bmp").write_bytes(selected)
 
+    def test_window_layers(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "layers.bmp"
+            p = subprocess.run([HOST, "--sysroot", SYSROOT, "--display", "320x480",
+                                "--frame", path, BUILD / "present", "layers"], capture_output=True, timeout=20)
+            self.assertEqual((p.returncode, p.stdout, p.stderr), (0, b"", b""))
+            data = path.read_bytes()
+            offset, = struct.unpack_from("<I", data, 10)
+            self.assertEqual(data[offset:], struct.pack("<II", 0xff80007f, 0xc0209008))
+
     def test_frame_transport(self):
         runner = [HOST, "--sysroot", SYSROOT, "--display", "320x480"]
         p = subprocess.run([*runner, BUILD / "present"], capture_output=True, timeout=20)

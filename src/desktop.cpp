@@ -8,6 +8,7 @@
 #include "document.hpp"
 #include "document_dialog.hpp"
 #include <windowsx.h>
+#include "window_compositor.hpp"
 #include <atomic>
 #include <condition_variable>
 #include <exception>
@@ -32,6 +33,8 @@ struct Desktop {
     PointerQueue pointers;
     std::atomic<uint64_t> focusSession{0};
     char16_t highSurrogate = 0;
+    bool trace = false;
+    WindowCompositor compositor;
     Frame image{};
     std::mutex mutex;
     std::condition_variable picked;
@@ -76,7 +79,8 @@ struct Desktop {
         return {x, y, x + w, y + h};
     }
 
-    void drawClient(HDC dc, const RECT& area) const {
+    void drawClient(HDC dc, const RECT& area) {
+        image.flatten();
         if (image.bgra.empty()) {
             // A cold dyld launch can take several seconds. Keep the client
             // responsive and show activity until the first guest frame.
@@ -118,11 +122,15 @@ struct Desktop {
     void paint() {
         PAINTSTRUCT ps{};
         HDC dc = BeginPaint(window, &ps);
-        if (dc) drawClient(dc, ps.rcPaint);
+        bool hardware = dc && compositor.paint(window, dc, viewport(), image);
+        if (trace && !image.bgra.empty())
+            std::fprintf(stderr, "desktop paint %ux%u layers=%u backend=%s\n",
+                         image.width, image.height, image.layers, hardware ? "d2d" : "cpu");
+        if (dc && !hardware) drawClient(dc, ps.rcPaint);
         EndPaint(window, &ps);
     }
 
-    void printClient(HDC dc) const {
+    void printClient(HDC dc) {
         // Keep the caller's clip region, brush origin and stretch mode intact.
         // Printing a complete snapshot must not validate a pending WM_PAINT.
         RECT client{};
@@ -339,7 +347,8 @@ struct Desktop {
 
     void submit(Frame frame) {
         uint64_t pixels = uint64_t(frame.width) * frame.height;
-        if (!pixels || pixels > UINT32_MAX / 4 || frame.bgra.size() != pixels * 4)
+        if (!pixels || !frame.layers || frame.layers > IUWP_MAX_LAYERS ||
+            pixels > UINT32_MAX / 4 / frame.layers || frame.bgra.size() != pixels * 4 * frame.layers)
             throw std::runtime_error("invalid desktop frame");
         {
             std::lock_guard lock(mutex);
@@ -437,8 +446,9 @@ struct Desktop {
 };
 } // namespace
 
-int runDesktop(std::wstring_view title, Mounts paths, std::function<int(const Mounts&)> runGuest) {
+int runDesktop(std::wstring_view title, Mounts paths, std::function<int(const Mounts&)> runGuest, bool trace) {
     Desktop desktop;
+    desktop.trace = trace;
     desktop.create(title, paths.display);
     return desktop.run(std::move(paths), std::move(runGuest));
 }

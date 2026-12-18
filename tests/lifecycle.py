@@ -248,6 +248,21 @@ class Lifecycle(unittest.TestCase):
                "--sysroot", args.sysroot, "--home", data, "--uikit-runtime", runtime, bundle / record["executable"]]
         return root, data, cmd
 
+    def test_layer_stack(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        cmd = [args.host, "--window", "--trace", "--display", "320x480", "--sysroot", args.sysroot,
+               BUILD / "present", "layers"]
+        with desktop_window(cmd, root) as app:
+            def painted():
+                return b"layers=3 backend=" in (root / "stderr.log").read_bytes()
+            app.wait(painted, "window layer stack", 20)
+            image = app.client_image()
+            w, h = image.size
+            for x, expected in ((w // 4, (128, 0, 127)), (3 * w // 4, (32, 144, 8))):
+                actual = image.getpixel((x, h // 2))
+                self.assertLessEqual(max(abs(a - b) for a, b in zip(actual, expected)), 2, actual)
+            app.close()
+
     def test_print_client(self):
         root, _, cmd = self.installed("TapLamp", "320x480")
         with desktop_window(cmd, root) as app:

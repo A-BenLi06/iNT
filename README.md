@@ -272,7 +272,11 @@ Start-Process ./build/ControlProbe.lnk
 
 鼠标左键点击柱条可切换橙色选中状态。拖动时预览落点，松开时保存。关闭后再次运行最后一条命令，应用会从自己的 `/Data/bars` 恢复选择。桌面应用库和旧版 UWP 的 LocalState 分开保存。启动器按 Windows 原生架构选择宿主，也可给 `run` 指定 `--host <exe>`。
 
-客体调用 iOS 27.3 的 `UIApplicationMain`，通过 FrontBoard 建立前台场景，创建 `UIWindow` 和根控制器。激活后由 QuartzCore 和 CoreGraphics 绘制，Win32 窗口通过 GDI 显示。调整窗口大小会等比缩放画面。应用在主线程轮询输入，通过 IOKit 构建手指事件，再由 UIKit 命中测试和 `UIApplication sendEvent:` 投递。本示例已链接显示和输入代码，启动时直接运行，不加 `--uikit`。
+客体调用 iOS 27.3 的 `UIApplicationMain`，通过 FrontBoard 建立前台场景，创建 `UIWindow` 和根控制器。激活后由 QuartzCore 和 CoreGraphics 绘制，Win32 窗口优先使用 Direct2D 硬件绘制，失败时回退到 CPU 合成和 GDI。调整窗口大小会等比缩放画面。应用在主线程轮询输入，通过 IOKit 构建手指事件，再由 UIKit 命中测试和 `UIApplication sendEvent:` 投递。本示例已链接显示和输入代码，启动时直接运行，不加 `--uikit`。
+
+多窗口时沿用 ioswine 的窗口收集和从后到前的绘制顺序。每个可见 UIWindow 由来宾 QuartzCore 绘制成一张屏幕大小的预乘 BGRA8 纹理。宿主使用本地 Mach 显示消息一次接收整组像素，上限 64 层、合计 64 MiB。超过字节预算时来宾仍可合为一张位图。单窗口继续只提交一张图。当前没有拆分窗口内部的 CALayer，也没有实现通用 IWM2 命令流。
+
+加上 `--window --trace` 可在标准错误查看 `desktop paint`、图层数及实际后端 `d2d` 或 `cpu`。无窗口 `--frame` 使用 CPU 合成。可用 `tests/lifecycle.py .cache/sysroot Lifecycle.test_layer_stack` 检查真实窗口，用 `tests/firmware.py .cache/sysroot Firmware.test_window_layers` 检查相同的三层像素和非法请求。
 
 ### 创建本地快捷方式
 
@@ -684,5 +688,5 @@ P0 沿用[首帧基准](#测量-aidoku-首帧)和 [WSM 的 Dynarmic、写时复�
 ## 待定范围
 
 - **macOS** 需要另行验证 AppKit、WindowServer 和桌面应用启动路径，再确定与 iOS 的交付顺序。
-- **兼容范围** 主要验证组合为 Windows 10 x64、iOS 27.3、Unicorn 翻译和 GDI 显示。可选的 [WSM 与 Dynarmic 实验](tools/wsm/README.md)已通过 TapLamp 和 Aidoku 标签切换对照，速度较慢。最低 Windows 版本、更多固件版本及图形加速能力仍需测试。
+- **兼容范围** 主要验证组合为 Windows 10 x64、iOS 27.3、Unicorn 翻译、Direct2D 窗口和 GDI 回退。可选的 [WSM 与 Dynarmic 实验](tools/wsm/README.md)已通过 TapLamp 和 Aidoku 标签切换对照，速度较慢。最低 Windows 版本、更多固件版本及图形加速能力仍需测试。
 - **华东 OS 赛** 可从共用核心中提取 Mach-O 加载、跨架构执行、虚拟内存与 IPC 实验。赛道、资格及是否参赛均待确认，比赛原型可独立验收。
