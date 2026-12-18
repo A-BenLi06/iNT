@@ -585,7 +585,12 @@ class Process {
             (!processSigning || !processSigning->panicCrashEntitled)) unsupported = "crash-entitlement";
         if (!unsupported && !policy.systemService()) unsupported = policy.unsupportedBehavior();
         if (!unsupported && (attr.flags & ~supported)) unsupported = "flags";
-        if (!unsupported && !abi::defaultExtensions(input, policy)) unsupported = "additional-attributes";
+        if (!unsupported && !abi::defaultExtensions(input, policy)) {
+            unsupported = "additional-attributes";
+            if (ports.trace)
+                for (size_t i = sizeof(abi::Attributes); i < input.size(); ++i)
+                    if (input[i]) std::fprintf(stderr, " attr[%zx]=%x", i, unsigned(input[i]));
+        }
         if (unsupported) {
             if (ports.trace) std::fprintf(stderr, " unsupported-spawn-policy=%s", unsupported);
             return {ENOTSUP_, true};
@@ -1267,14 +1272,18 @@ class Process {
     // mach_vm_remap(copy=false) keeps the memory object alive independently
     // of either virtual address. Promote ordinary data pages to the same
     // pointer-backed mappings used for MAP_SHARED, once per source page.
-    uint32_t sharePages(uint64_t& address, uint64_t source, uint64_t size, uint64_t mask,
-                        uint32_t flags, uint32_t prot, uint32_t maximum) {
+    using SharedPages = std::vector<std::shared_ptr<void>>;
+    uint32_t capturePages(uint64_t source, uint64_t size, SharedPages& backing,
+                          uint32_t& access, bool masked) {
         if (!memory.supportsSharedFiles()) return krUnsupported;
+        if (!range_in_guest(source, size)) return krAddress;
         struct alignas(64) Storage { uint8_t bytes[kPage]; };
-        std::vector<std::shared_ptr<void>> backing;
         backing.reserve(size / kPage);
         for (auto p = source; p < source + size; p += kPage) {
+            if (!pages.contains(p)) return krAddress;
             const auto& page = pages.at(p);
+            if (masked) access &= page.prot;
+            if (!(access & 1) || (access & ~page.prot)) return krProtection;
             if (!page.releasable || page.permanent || page.media || page.purgeState || (page.maximum & 4))
                 return krUnsupported;
             if (page.view) backing.push_back(page.view);
@@ -1284,9 +1293,9 @@ class Process {
                 backing.emplace_back(storage, storage->bytes);
             }
         }
-        // Capture the entire source first. A fixed overwrite can remove
-        // part or all of it. Validation failures must leave both sides intact.
-        if (auto error = prepareMapping(address, size, mask, flags)) return error;
+        return krSuccess;
+    }
+    void promotePages(uint64_t source, uint64_t size, std::span<const std::shared_ptr<void>> backing) {
         auto first = pages.lower_bound(source), last = pages.lower_bound(source + size);
         while (first != last) {
             if (first->second.view) { ++first; continue; }
@@ -1305,8 +1314,14 @@ class Process {
                 memory.mapShared(it->first, kPage, page.prot, page.view.get());
             }
         }
+    }
+    uint32_t mapPages(uint64_t& address, uint64_t size, uint64_t mask, uint32_t flags,
+                      uint32_t prot, uint32_t maximum, std::span<const std::shared_ptr<void>> backing,
+                      uint64_t source = 0) {
+        if (auto error = prepareMapping(address, size, mask, flags)) return error;
+        if (source) promotePages(source, size, backing);
         for (size_t i = 0; i < backing.size(); ++i)
-            reserve(address + i * kPage, kPage, prot, {}, true, maximum, {}, std::move(backing[i]));
+            reserve(address + i * kPage, kPage, prot, {}, true, maximum, {}, backing[i]);
         return krSuccess;
     }
 
@@ -1340,7 +1355,10 @@ class Process {
             (!copy && ((prot & ~current) || (maximum & ~limit)))) return krProtection;
         if (!(flags & overwrite) && size > privateAvailable()) return krSpace;
         if (!copy && mutableSource) {
-            if (auto error = sharePages(address, source, size, mask, flags & ~returnData, prot, maximum))
+            SharedPages backing;
+            uint32_t access = 1;
+            if (auto error = capturePages(source, size, backing, access, false)) return error;
+            if (auto error = mapPages(address, size, mask, flags & ~returnData, prot, maximum, backing, source))
                 return error;
             address += offset;
             return krSuccess;

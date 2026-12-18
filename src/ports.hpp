@@ -125,10 +125,12 @@ class Ports {
     std::map<uint32_t, NameRequest> deathNotices;
     std::map<uint32_t, uint32_t> kernelSends;
     // kernelSends counts visible names only. Queued messages (including the
-    // creation reply) hold separate references to the immutable snapshot.
+    // creation reply) hold separate references to the backing pages.
     struct MemoryEntry {
         std::vector<uint8_t> bytes;
         uint32_t protection, inFlight;
+        std::vector<std::shared_ptr<void>> shared{};
+        size_t size() const { return shared.empty() ? bytes.size() : shared.size() * kPage; }
     };
     std::map<uint32_t, MemoryEntry> memoryEntries;
     size_t entryBytes = 0;
@@ -207,19 +209,30 @@ class Ports {
 
     template<class Guest>
     uint32_t makeEntry(Guest& guest, uint64_t& length, uint64_t source, uint32_t permission, uint32_t& name) {
+        if (trace) std::fprintf(stderr, " memory-entry=%llx+%llx permission=%x",
+                                (unsigned long long)source, (unsigned long long)length, permission);
         // ioswine vm.c: snapshot the bytes before the sender can unmap the
         // source. Never disclose unrelated data at the end of the last page.
-        constexpr uint32_t vmCopy = 0x200000, isMask = 0x40;
-        if (!(permission & vmCopy) || (permission & ~(vmCopy | isMask | 3u))) return unsupported;
+        constexpr uint32_t vmCopy = 0x200000, vmShare = 0x400000, isMask = 0x40;
+        auto mode = permission & ~(isMask | 3u);
+        if (mode != vmCopy && mode != vmShare) return unsupported;
         if (!(permission & 1) || !length) return invalidArgument;
         if (memoryEntries.size() >= 256 || length > (64u << 20) - entryBytes) return shortage;
-        std::vector<uint8_t> bytes(round_up(length));
-        if (!guest.copyIn(source, bytes.data(), length)) return invalidAddress;
+        MemoryEntry entry{{}, permission & 3u, 1};
+        if (mode == vmShare) {
+            if (source % kPage || length % kPage) return invalidArgument;
+            if (auto error = guest.capturePages(source, length, entry.shared, entry.protection, permission & isMask))
+                return error;
+        } else {
+            entry.bytes.resize(round_up(length));
+            if (!guest.copyIn(source, entry.bytes.data(), length)) return invalidAddress;
+        }
         name = newName();
         if (!name) return shortage;
-        length = bytes.size();
+        if (mode == vmShare) guest.promotePages(source, length, entry.shared);
+        length = entry.size();
         entryBytes += length;
-        memoryEntries.emplace(name, MemoryEntry{std::move(bytes), permission & 3u, 1});
+        memoryEntries.emplace(name, std::move(entry));
         return success;
     }
     template<class Guest>
@@ -230,21 +243,30 @@ class Ports {
         auto it = memoryEntries.find(object);
         if (it == memoryEntries.end() || !kernelSends.contains(object)) return invalidArgument;
         const auto& entry = it->second;
-        if (copy != 1 || (flags & ~0xff004001u)) return unsupported;
-        if (inherit > 2 || !length || offset % kPage || offset > entry.bytes.size() ||
-            length > entry.bytes.size() - offset) return invalidArgument;
+        if (copy > 1 || (!copy && entry.shared.empty()) || (flags & ~0xff004001u)) return unsupported;
+        if (inherit > 2 || !length || offset % kPage || offset > entry.size() ||
+            length > entry.size() - offset) return invalidArgument;
         constexpr uint32_t isMask = 0x40;
         if ((current | maximum) & ~(isMask | 7u)) return invalidArgument;
         if (current & isMask) current &= entry.protection;
         if (maximum & isMask) maximum &= entry.protection;
         if ((current & ~maximum) || (maximum & ~entry.protection)) return invalidRight;
+        if (!entry.shared.empty()) {
+            auto size = round_up(length);
+            auto backing = std::span(entry.shared).subspan(offset / kPage, size / kPage);
+            if (!copy) return guest.mapPages(address, size, mask, flags, current, maximum, backing);
+            std::vector<uint8_t> snapshot(size);
+            for (size_t i = 0; i < backing.size(); ++i)
+                std::memcpy(snapshot.data() + i * kPage, backing[i].get(), kPage);
+            return guest.mapAnonymous(address, length, mask, flags, current, maximum, snapshot);
+        }
         return guest.mapAnonymous(address, length, mask, flags, current, maximum,
                                   Bytes(entry.bytes).subspan(offset, round_up(length)));
     }
     void collectEntry(uint32_t name) {
         auto it = memoryEntries.find(name);
         if (it != memoryEntries.end() && !it->second.inFlight && !kernelSends.contains(name)) {
-            entryBytes -= it->second.bytes.size();
+            entryBytes -= it->second.size();
             memoryEntries.erase(it);
         }
     }

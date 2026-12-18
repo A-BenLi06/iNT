@@ -5,7 +5,7 @@ enum {
     page = 16384, make_entry = 4817, vm_map = 4811, move_send = 17, copy_send = 19,
     make_send = 20, make_once = 21, send_right = 1 << 16, invalid_argument = 4,
     shortage = 6, invalid_right = 0x1000000a, too_large = 0x10004004,
-    masked_rw = 0x43, vm_copy = 0x200000
+    masked_rw = 0x43, vm_copy = 0x200000, vm_share = 0x400000
 };
 static const u32 complex_bit = 0x80000000u;
 
@@ -43,10 +43,10 @@ static u32 rights(u32 name) {
     return call(-76, task, name, (word)&type, 0, 0, 0) ? 0 : type;
 }
 
-static u32 map_entry(u32 name, word length, word offset, u32 prot, word *address) {
+static u32 map_entry_mode(u32 name, word length, word offset, u32 prot, u32 copy, word *address) {
     message.map = (Map){
         .port = {.descriptors = 1, .name = name, .disposition = copy_send << 16},
-        .ndr = {0, 1}, .length = length, .flags = 1, .copy = 1,
+        .ndr = {0, 1}, .length = length, .flags = 1, .copy = copy,
         .offset = offset, .current = prot, .maximum = prot, .inherit = 2
     };
     u32 error = rpc(vm_map, sizeof(Map), 0);
@@ -58,6 +58,10 @@ static u32 map_entry(u32 name, word length, word offset, u32 prot, word *address
     if (!r->address || r->address % page) return ~0u;
     *address = r->address;
     return 0;
+}
+
+static u32 map_entry(u32 name, word length, word offset, u32 prot, word *address) {
+    return map_entry_mode(name, length, offset, prot, 1, address);
 }
 
 static int rejected(u32 name, word length) {
@@ -92,12 +96,55 @@ static unsigned char pattern(word offset) {
     return 1 + (offset % 251);
 }
 
-static int make(word source, word length, u32 prot, u32 discard_port) {
+static int make_entry_mode(word source, word length, u32 permission, u32 discard_port) {
     message.make = (Make){
         .port = {.descriptors = 1, .disposition = copy_send << 16}, .ndr = {0, 1},
-        .length = length, .source = source, .permission = vm_copy | prot
+        .length = length, .source = source, .permission = permission
     };
     return rpc(make_entry, sizeof(Make), discard_port);
+}
+
+static int make(word source, word length, u32 prot, u32 discard_port) {
+    return make_entry_mode(source, length, vm_copy | prot, discard_port);
+}
+
+static int shared_entry(void) {
+    word source = 0, shared, copied, tail;
+    const word length = 2 * page;
+    if (call(-10, task, (word)&source, length, 1, 0, 0) || source % page) return 111;
+    volatile unsigned char *original = (volatile unsigned char *)source;
+    original[0] = 1;
+    original[length - 1] = 2;
+    if (make_entry_mode(source, length, vm_share | masked_rw, 0) ||
+        message.entry.port.h.size != sizeof(Entry) || message.entry.length != length) return 112;
+    u32 name = message.entry.port.name;
+    if (rights(name) != send_right || map_entry_mode(name, length, 0, masked_rw, 0, &shared) ||
+        shared == source) return 113;
+    volatile unsigned char *alias = (volatile unsigned char *)shared;
+    if (alias[0] != 1 || alias[length - 1] != 2) return 114;
+    original[0] = 3;
+    alias[length - 1] = 4;
+    if (alias[0] != 3 || original[length - 1] != 4) return 115;
+
+    // A private mapping snapshots the current contents even for a shared entry.
+    if (map_entry(name, length, 0, masked_rw, &copied)) return 116;
+    volatile unsigned char *snapshot = (volatile unsigned char *)copied;
+    original[0] = 5;
+    alias[length - 1] = 6;
+    if (snapshot[0] != 3 || snapshot[length - 1] != 4) return 117;
+    snapshot[0] = 7;
+    if (alias[0] != 5 || original[0] != 5) return 118;
+
+    // The entry can still create aliases after the original mapping is gone.
+    if (call(-12, task, source, length, 0, 0, 0) ||
+        map_entry_mode(name, page, page, masked_rw, 0, &tail)) return 119;
+    volatile unsigned char *last = (volatile unsigned char *)tail;
+    if (last[page - 1] != 6 || call(-18, task, name, 0, 0, 0, 0) || rights(name)) return 120;
+    last[page - 1] = 8;
+    if (alias[length - 1] != 8 || snapshot[length - 1] != 4) return 121;
+    if (call(-12, task, shared, length, 0, 0, 0) || last[page - 1] != 8 ||
+        call(-12, task, tail, page, 0, 0, 0) || call(-12, task, copied, length, 0, 0, 0)) return 122;
+    return 0;
 }
 
 static int snapshot(word length, u32 disposition) {
@@ -213,5 +260,7 @@ int main(void) {
     result = snapshot(4 * page, move_send);
     if (result) return 32 + result;
     result = snapshot(page + 1, move_send);
-    return result ? 64 + result : boundaries();
+    if (result) return 64 + result;
+    result = boundaries();
+    return result ? result : shared_entry();
 }

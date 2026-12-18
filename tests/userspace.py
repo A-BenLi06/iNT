@@ -1,4 +1,4 @@
-"""Check iOS userspace startup through the original corecrypto self-test."""
+"""Check iOS userspace startup through creation of the launchd configuration entry."""
 import argparse
 from pathlib import Path
 import re
@@ -53,6 +53,10 @@ def check_startup(trace, identifiers):
         ("FIPS process", r"posix_spawn\[244\].* path=/usr/libexec/cc_fips_test .* pid=\d+ host-pid=\d+ suspended=1 -> 0\b"),
         ("corecrypto self-test", r"FIPSPOST_USER .*all tests PASSED"),
         ("FIPS exit", r"exit\[1\] 0 -> 0\b"),
+        ("directory cleanup", r"posix_spawn\[244\].* path=/usr/libexec/dirs_cleaner .*system-service-image-category=1 pid=\d+ host-pid=\d+ suspended=1 -> 0\b"),
+        ("cleaner exit", r"exit\[1\] 0 -> 0\b"),
+        ("launchd configuration", r"open\[5\].* path=/System/Library/xpc/launchd\.plist -> [0-9a-f]+$"),
+        ("shared memory entry", r"memory-entry=.*permission=400043 mig=4817 .* kr=0 -> 0\b"),
     ]
     lines = iter(trace.splitlines())
     for label, pattern in milestones:

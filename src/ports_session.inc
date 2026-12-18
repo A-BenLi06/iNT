@@ -146,6 +146,9 @@ uint32_t sendShared(Guest& guest, idroid::ipc::MsgArgs m, std::optional<uint32_t
                     (d[10] != moveSend && d[10] != copySend)) return MACH_SEND_INVALID_RIGHT;
                 if (d[10] == moveSend) ++used[name];
                 const auto& entry = it->second;
+                // Transporting a live alias requires a shared section at
+                // both endpoints. A copied payload would lose coherence.
+                if (!entry.shared.empty()) return sendInvalidMemory;
                 auto length = uint32_t(entry.bytes.size());
                 if (bytes.size() > 65536 - 4 || length > maxSessionPayload - total ||
                     snapshots.size() >= maxSessionSections) return sendTooLarge;

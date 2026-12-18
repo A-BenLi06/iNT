@@ -2041,3 +2041,9 @@ Rebuilt Unicorn and ARM64 probes. Windows x64 passed 39 runtime, 42 IPA and 43 c
 Give system workers their own child tables and keep them alive across exec. A session-local Interlocked counter assigns guest PIDs across generations. Only the root owns the Windows Job handle. Descendants inherit Job membership and the aggregate active worker limit. Installed app helpers do not receive the PID mapping. Orphan adoption and full bootstrap forwarding remain open.
 
 Windows x64 passed 39 runtime, 42 IPA and 44 cache tests. The new ARM64 test spawns PID 2 then 3, checks parent identity and reaping, writes through the shared guest data mount and then gets PID 4 for a new direct child of init. Real 24C69 verified through the corecrypto self-test. The host still stopped at 125 following the dirs_cleaner policy rejection.
+
+## 2026-12-19 04:06:21 UTC+08:00
+
+The manifest-matched 24C69 kernel policy requires category 1 targets to have a platform validation, authorized system volume, launch type 1 and init parent. Enforce those predicates in the verified firmware service path. Reuse the remap implementation for page-aligned MAP_MEM_VM_SHARE. Local aliases keep their backing after source unmap and port release. Copy mappings get independent snapshots. Live aliases cannot travel through the snapshot-only session channel yet.
+
+Windows x64 passed 39 runtime, 42 IPA and 44 cache tests including alias lifetime and independent writes. On 24C69 the original dirs_cleaner exited zero. Launchd opened its service configuration and received a shared memory entry via MIG 4817. The next required helper launchd_cache_loader requests additional spawn attributes at offset 0xc8. Host exited 125 after launchd reported ENOTSUP. Full boot remains unverified.

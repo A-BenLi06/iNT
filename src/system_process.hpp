@@ -285,7 +285,7 @@ public:
             if (policy.systemService()) {
                 // Only a verified System Mode init can request this path.
                 // The pinned image was opened below the read-only guest root.
-                if (!checked.allowsSystemService()) {
+                if (!checked.allowsSystemService(state.parent)) {
                     if (trace) std::fprintf(stderr, " unsupported-spawn-policy=system-service-image");
                     return {ENOTSUP_, true};
                 }
