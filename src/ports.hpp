@@ -142,7 +142,8 @@ class Ports {
     };
 
     uint32_t newName() {
-        if (ports.size() + sets.size() + kernelSends.size() + sendOnce.size() + deadNames.size() >= 4096 ||
+        if (ports.size() + sets.size() + kernelSends.size() + sendOnce.size() +
+                sessionOnce.size() + deadNames.size() >= 4096 ||
             next > UINT32_MAX - 256) return 0;
         auto name = next;
         next += 256;
@@ -378,8 +379,10 @@ class Ports {
         if (a[0] != idroid::ipc::kTaskName || !a[1] || a[1] >= UINT32_MAX) return invalidArgument;
         if (!guest.accessible(a[6], 4, 2)) return invalidAddress;
         auto name = uint32_t(a[1]), kind = uint32_t(a[2]), target = uint32_t(a[4]);
+        if (!session.service.empty()) refreshSharedName(name);
         auto it = ports.find(name);
-        if (it == ports.end() && !kernelSends.contains(name) && !deadNames.contains(name)) return invalidName;
+        if (it == ports.end() && !kernelSends.contains(name) && !deadNames.contains(name) &&
+            !sessionOnce.contains(name)) return invalidName;
         if (it != ports.end() && it->second.transit && !it->second.sends) return invalidName;
         auto once = sendOnce.find(target);
         bool consumeOnce = target && a[5] == 18;
@@ -393,7 +396,10 @@ class Ports {
             if (!canReceive(name)) return invalidRight;
             slot = kind == 70 ? &it->second.noSenders : &it->second.backup;
         } else if (kind == 72 || kind == 66) {
-            if (kind == 72 && target && deadNames.contains(name)) return invalidArgument;
+            // WSM runtime/mach.rs passes sync != 0 for an immediate dead
+            // name request. Failed registration must preserve the once right.
+            if (kind == 72 && deadNames.contains(name) && (!a[3] || !target)) return invalidRight;
+            if (sessionOnce.contains(name)) sessionPoll = Clock::now();
             slot = &deathNotices[name].target;
         } else return invalidArgument;
         uint32_t previous = 0;
@@ -1742,6 +1748,7 @@ public:
         default: return unsupported;
         }
         if (a[0] != kTaskName) return invalidArgument;
+        if (!session.service.empty()) refreshSharedName(uint32_t(a[1]));
         if (auto set = sets.find(uint32_t(a[1])); set != sets.end()) {
             if (number == M__kernelrpc_mach_port_type_trap) {
                 uint32_t type = TYPE_PORT_SET;
@@ -1775,6 +1782,7 @@ public:
             if (number != M__kernelrpc_mach_port_deallocate_trap) return invalidRight;
             session.call(SessionIpc::release, once->second);
             sessionOnce.erase(once);
+            nameGone(uint32_t(a[1]), false);
             return success;
         }
         if (auto once = sendOnce.find(uint32_t(a[1])); once != sendOnce.end()) {

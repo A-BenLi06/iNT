@@ -181,9 +181,30 @@ uint32_t sendShared(Guest& guest, idroid::ipc::MsgArgs m, std::optional<uint32_t
         port.sends -= n;
         if (!port.sends && !port.inFlight && port.transit == UINT32_MAX) destroy(name);
     }
-    if (once != sessionOnce.end()) sessionOnce.erase(once);
+    if (once != sessionOnce.end()) {
+        sessionOnce.erase(once);
+        nameGone(m.remote, false);
+    }
     sessionPoll = Clock::now();
     return 0;
+}
+
+// A subscription controls notification delivery, not whether a port dies.
+// Resolve unmonitored rights on use instead of polling every name on a timer.
+void refreshSharedName(uint32_t name) {
+    if (auto once = sessionOnce.find(name); once != sessionOnce.end()) {
+        if (session.call(SessionIpc::type, once->second) == idroid::ipc::TYPE_DEAD_NAME) {
+            session.call(SessionIpc::release, once->second);
+            sessionOnce.erase(once);
+            deadNames[name] = 1;
+            nameGone(name, true);
+        }
+        return;
+    }
+    auto p = ports.find(name);
+    if (p != ports.end() && p->second.shared && p->second.transit == UINT32_MAX &&
+        session.call(SessionIpc::type, p->second.shared) == idroid::ipc::TYPE_DEAD_NAME)
+        destroy(name);
 }
 
 void pollShared() {
@@ -192,6 +213,13 @@ void pollShared() {
     auto next = Clock::now() + std::chrono::milliseconds(3);
     std::vector<uint8_t> bytes;
     std::vector<uint32_t> dead;
+    for (auto it = sessionOnce.begin(); it != sessionOnce.end();) {
+        auto name = (it++)->first;
+        if (deathNotices.contains(name)) {
+            sessionPoll = next;
+            refreshSharedName(name);
+        }
+    }
     for (auto& [name, port] : ports) {
         if (!port.shared) continue;
         sessionPoll = next;

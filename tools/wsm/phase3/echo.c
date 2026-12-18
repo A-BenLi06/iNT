@@ -25,6 +25,54 @@ static unsigned find_service(unsigned boot, unsigned reply, int server) {
     return msg[6] == 1 && msg[9] == ((server ? 16u : 17u) << 16) ? msg[7] : 0;
 }
 
+// Equivalent to WSM phase3_ipc's orphaned queue test, using iUWP trap
+// dispatch and a port set instead of inspecting WSM's private namespace.
+static int orphan(unsigned task, unsigned service, unsigned reply, int server) {
+    unsigned msg[32] = {0};
+    if (server) {
+        // Wait on a different port. The host kills us once sessiond owns
+        // an unread complex message and a mapping for the listener.
+        call(-31, (word)msg, 0x102, 0, sizeof msg, reply, 4000);
+        return 30;
+    }
+    unsigned notify = call(-26, 0, 0, 0, 0, 0, 0);
+    unsigned transferred = call(-26, 0, 0, 0, 0, 0, 0);
+    unsigned set, previous = ~0u;
+    if (!notify || !transferred || call(-16, task, 3, (word)&set, 0, 0, 0) ||
+        call(-22, task, notify, set, 0, 0, 0)) return 31;
+    if (call8(-77, task, service, 72, 1, notify, 21, (word)&previous, 0) || previous) return 32;
+    // Keep one send right to the receive right that will be stranded in
+    // sessiond. Cancel its subscription, retaining the returned once right.
+    unsigned type, cancelled;
+    if (call(-21, task, transferred, transferred, 20, 0, 0) ||
+        call8(-77, task, transferred, 72, 1, notify, 21, (word)&previous, 0) || previous ||
+        call8(-77, task, transferred, 72, 0, 0, 0, (word)&cancelled, 0) ||
+        call(-76, task, cancelled, (word)&type, 0, 0, 0) || type != (1u << 18)) return 42;
+    // The receiver may prefetch one message into its local queue.
+    unsigned first[] = {19, 24, service, 0, 0, 81};
+    if (call(-31, (word)first, 1, sizeof first, 0, 0, 0)) return 33;
+    long page = call(197, 0, 16384, 3, 0x1002, -1, 0);
+    if (page <= 0) return 34;
+    unsigned packet[] = {0x80001513, 56, service, reply, 0, 82, 2,
+                         transferred, 0, 16u << 16, (unsigned)page, page >> 32, 0x01010001, 16384};
+    if (call(-31, (word)packet, 1, sizeof packet, 0, 0, 0)) return 35;
+    if (call8(-47, (word)msg, 0x102, 0, 0, 0, (word)set << 32, sizeof msg, 4000)) return 37;
+    if (msg[3] != notify || msg[5] != 72 || msg[8] != service) return 38;
+    if (call(-76, task, service, (word)&type, 0, 0, 0) || type != (1u << 20)) return 39;
+    if (call(-19, task, service, 4, -2, 0, 0) ||
+        call(-76, task, service, (word)&type, 0, 0, 0) != 15) return 40;
+    if (call(-31, (word)msg, 0x102, 0, sizeof msg, set, 0) != 0x10004003) return 41;
+    // Death must be observable even when there is no pending request.
+    if (call(-76, task, transferred, (word)&type, 0, 0, 0) || type != (1u << 20)) return 43;
+    if (call8(-77, task, transferred, 72, 0, cancelled, 18, (word)&previous, 0) != 17 ||
+        call8(-77, task, transferred, 72, 1, cancelled, 18, (word)&previous, 0) || previous ||
+        call(-76, task, cancelled, (word)&type, 0, 0, 0) != 15) return 44;
+    if (call(-31, (word)msg, 0x102, 0, sizeof msg, set, 0) ||
+        msg[3] != notify || msg[5] != 72 || msg[8] != transferred ||
+        call(-19, task, transferred, 4, -2, 0, 0)) return 45;
+    return 79;
+}
+
 int main(int argc, char **argv) {
     if (argc != 2) return 1;
     int server = argv[1][0] == 's';
@@ -39,6 +87,7 @@ int main(int argc, char **argv) {
     unsigned type;
     if (call(-76, task, service, (word)&type, 0, 0, 0) ||
         type != (server ? 0x20000 : 0x10000)) return 4;
+    if (argv[1][1] == '!') return orphan(task, service, reply, server);
 
     // Private loopback after check-in must never reach the session.
     unsigned loop[9] = {20, 28, reply, 0, 0, 22, 9876};

@@ -1502,3 +1502,9 @@ P3 处理跨任务接收权移交后的服务端强退。原先只查询注册�
 P3 缩小桌面应用的会话权限范围。应用库、快捷方式和命令行通过 IPA 启动器运行普通应用时，子进程不应继承开发终端的 WSM_SESSION 和 IUWP_IPC_SERVICE。仅从传给宿主的环境副本删除这两项，保留父进程和其他环境变量，专用 XPC 测试仍由独立启动器显式授权。此改动不提供完整的进程沙箱。
 
 Windows x64 运行 unittest discover -s tests -p ipa.py -k Launcher，25 项通过，覆盖控制台和无控制台窗口两条启动路径。另核对 origin/codex/ios27-userspace 的 ae588c2，独立 PID 1 的改动未涉及 IPA 启动器。
+
+## 2026-12-18 21:36:19 UTC+08:00
+
+补齐未订阅端口的死亡状态查询。旧路径只在轮询 backup 或通知订阅时检查远端，强退后孤立队列中的接收权已被 WSM 清理，发送方查询却仍显示 TYPE_SEND。新测试复现退出码 43。现按端口操作向 WSM 查询并转换本地别名，保留无订阅时的低轮询开销。一次性回复权也计入名额。按 WSM runtime/mach.rs 的 sync 语义处理已经死亡的端口，失败保留一次性目标，立即登记时送出通知并增加死名引用。
+
+Windows x64 复用上游 phase3_ipc 的强退场景，Unicorn 与 Dynarmic 双向执行标准 ARM64 陷入。待未读队列含 OOL 映射和接收权才强退服务端，核对端口集仅收到一次 72、取消登记并复用返回的一次性权利、未订阅的孤立权利转为死名、释放两份死名引用。两轮会话资源计数恢复且 sessiond 句柄未增加。原 16 MiB OOL 和本地 notifications、portset、portattrs、machwait 通过。主线程联测 Foundation --restart-server，原服务 PID 2264、客户端 19528、新服务 9212，任务 100、101、102。原客户端一次中断并完成两轮握手、请求和回复。
