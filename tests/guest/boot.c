@@ -176,6 +176,13 @@ int main(int argc, char **argv, char **envp, char **apple) {
     long pid = call(20, 0, 0, 0, 0, 0, 0);
     int init = pid == 1;
     if (pid < 1 || call(39, 0, 0, 0, 0, 0, 0) != !init) return 2;
+    // PROC_SELFSET_THREADNAME accepts 63 bytes without a trailing NUL.
+    const char name[] = "012345678901234567890123456789012345678901234567890123456789012";
+    if (call(336, 5, pid, 2, 0, (word)name, sizeof name - 1) ||
+        call(336, 5, pid, 2, 0, (word)name, sizeof name) != -63 ||
+        call(336, 5, pid + 1, 2, 0, (word)name, 1) != -22 ||
+        call(336, 5, pid, 2, 0, 0, 1) != -14 ||
+        call(336, 5, pid, 2, 0, 0, 0)) return 76;
     unsigned uid = init ? 0 : 501;
     if (call(24, 0, 0, 0, 0, 0, 0) != uid || call(25, 0, 0, 0, 0, 0, 0) != uid ||
         call(47, 0, 0, 0, 0, 0, 0) != uid || call(43, 0, 0, 0, 0, 0, 0) != uid) return 3;

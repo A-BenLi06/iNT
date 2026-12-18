@@ -58,11 +58,12 @@ class Ports {
         bool published = false, bootstrapShadow = false;
         bool movable = true;
         uint32_t makeCount = 0, inFlight = 0;
+        uint32_t watchPid = 0;
         uint32_t noSenders = 0, backup = 0;
         uint32_t limit = 5;
         uint64_t context = 0;
         bool guarded = false;
-        bool strict = false, importance = false, tempOwner = false;
+        bool strict = false, importance = false, tempOwner = false, specialReply = false;
         std::deque<Envelope> queue;
         uint32_t reservedReplies = 0;
         bool full(bool once = false) const {
@@ -396,10 +397,11 @@ class Ports {
                         uint32_t& count, bool set) {
         // XNU mach_port_get_attributes and mach_port_set_attributes share
         // the live receive queue. They do not truncate short status buffers.
-        constexpr uint32_t limits = 1, status = 2, requests = 3, extended = 7;
+        constexpr uint32_t limits = 1, status = 2, requests = 3, tempOwner = 4, extended = 7;
         constexpr uint32_t failure = 5, invalidValue = 18;
         uint32_t needed;
         if (flavor == limits || flavor == requests) needed = 1;
+        else if (set && flavor == tempOwner) needed = 0;
         else if (!set && flavor == status) needed = 10;
         else if (!set && flavor == extended) needed = uint32_t(info.size());
         else return invalidArgument;
@@ -418,6 +420,11 @@ class Ports {
                 bool full = port.queue.size() >= port.limit;
                 port.limit = info[0];
                 if (full && port.queue.size() < port.limit) writable(name);
+            } else if (flavor == tempOwner) {
+                // XNU mach_port_set_attributes marks the receive right for
+                // importance donation. Neither guard nor context is changed.
+                if (timers.contains(name) || port.specialReply) return invalidArgument;
+                port.importance = port.tempOwner = true;
             }
             // As on XNU, the size of the dead-name request table is automatic.
         } else if (flavor == limits) info[0] = port.limit;
@@ -1630,6 +1637,24 @@ public:
         kernel.registered[0] = name;
         if (trace) std::fprintf(stderr, "registered-memory=%x length=%x\n", name, entry->length);
     }
+    bool canWatch(uint32_t name) const {
+        auto it = ports.find(name);
+        return it != ports.end() && canReceive(name) && it->second.sends && it->second.importance &&
+               !it->second.watchPid && !it->second.specialReply && !timers.contains(name);
+    }
+    void watch(uint32_t name, uint32_t pid) {
+        auto& port = ports.at(name);
+        port.watchPid = pid;
+        ++port.inFlight;
+    }
+    void unwatch(uint32_t pid) {
+        for (auto& [name, port] : ports) {
+            if (port.watchPid != pid) continue;
+            port.watchPid = 0;
+            --port.inFlight;
+            checkSenders(port);
+        }
+    }
     BootstrapEndpoint copyChildBootstrap() {
         auto it = ports.find(kernel.bootstrapPort);
         if (it == ports.end() || !it->second.inFlight || !canReceive(it->first)) return {};
@@ -1895,7 +1920,11 @@ public:
             uint32_t count = 0;
             return guest.copyOut(a[1], &count, sizeof count) ? success : invalidAddress;
         }
-        case M_thread_get_special_reply_port:
+        case M_thread_get_special_reply_port: {
+            auto name = create();
+            if (name) ports.at(name).specialReply = true;
+            return name;
+        }
         case M_mach_reply_port: return create();
         case M_mach_msg_trap: case M_mach_msg2_trap:
             return message(guest, a, number == M_mach_msg2_trap);
@@ -1913,8 +1942,8 @@ public:
             port.context = a[2];
             port.guarded = opts.flags & contextGuard;
             port.strict = opts.flags & 0x20; // MPO_STRICT
-            port.importance = opts.flags & (0x08 | 0x40); // IMPORTANCE_RECEIVER or DENAP_RECEIVER
-            port.tempOwner = opts.flags & 0x04;
+            port.tempOwner = opts.flags & 0x04; // MPO_TEMPOWNER also enables donation.
+            port.importance = port.tempOwner || (opts.flags & (0x08 | 0x40));
             port.movable = !(opts.flags & 0x80); // MPO_IMMOVABLE_RECEIVE
             if (opts.flags & 0x800) { // MPO_CONNECTION_PORT
                 auto service = ports.find(uint32_t(opts.reserved));

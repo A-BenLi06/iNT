@@ -115,5 +115,19 @@ int main(void) {
     if (attrs(port, status, info, &count) || info[9] != (guarded | strict_guard)) return 28;
     if (unguard(first) || !has_value(0) || attrs(port, status, info, &count) ||
         info[9] || set_value(second) || !has_value(second)) return 29;
+    // MACH_PORT_TEMPOWNER enables importance donation without removing a guard.
+    enum { temp_owner = 4, importance_flags = 9 };
+    if (set_value(0) || guard(first, 1) || request(set, temp_owner, 0, 0) ||
+        !has_value(0) || attrs(port, status, info, &count) ||
+        info[9] != (guarded | strict_guard | importance_flags)) return 30;
+    if (unguard(first) || attrs(port, status, info, &count) || info[9] != importance_flags ||
+        request(get, temp_owner, 1, 0) != 4) return 31;
+    port = call(-91, 0, 0, 0, 0, 0, 0);
+    if (!port || request(set, temp_owner, 0, 0) != 4) return 32;
+    port = call(-50, 0, 0, 0, 0, 0, 0);
+    if (!port || request(set, temp_owner, 0, 0) != 4) return 33;
+    opts[0] = 4;
+    if (call(-24, task, (word)opts, 0, (word)&port, 0, 0) ||
+        attrs(port, status, info, &count) || info[9] != importance_flags) return 34;
     return 0;
 }

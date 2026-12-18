@@ -72,6 +72,8 @@ def check_startup(trace, identifiers):
         ("logical write limit", r"coalition_ledger\[532\] 1 .* -> 0\b"),
         ("jetsam coalition", r"coalition\[458\] 1 .* -> 0\b"),
         ("coalition name", r"coalition_info\[459\] 2 .* -> 0\b"),
+        ("system service proxy", r"posix_spawn\[244\].* path=/usr/libexec/xpcproxy .*system-service-image-category=3 pid=\d+ host-pid=\d+ suspended=0 -> 0\b"),
+        ("direct SpringBoard spawn request", r"posix_spawn\[244\].* path=/System/Library/CoreServices/SpringBoard\.app/SpringBoard spawn-attr="),
     ]
     lines = iter(trace.splitlines())
     for label, pattern in milestones:

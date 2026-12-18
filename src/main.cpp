@@ -46,7 +46,8 @@ static int runSystemProcess(Mounts& paths, bool trace, std::span<const std::stri
         if (paths.init) {
             if (image.hasCodeSignature && !(paths.signing.flags & codesign::bootStatusSigned))
                 throw std::runtime_error("invalid system init signature");
-            if (checked.embedded == codesign::EmbeddedLaunchPolicy::unsupported)
+            if (checked.embedded != codesign::EmbeddedLaunchPolicy::none &&
+                checked.embedded != codesign::EmbeddedLaunchPolicy::kernelParent)
                 throw std::runtime_error("unsupported system init launch constraint");
             if (checked.embedded == codesign::EmbeddedLaunchPolicy::kernelParent) {
                 if (!(paths.signing.flags & codesign::bootStatusPlatform))
@@ -236,6 +237,7 @@ static int runSystemChild(int argc, wchar_t** argv) {
         paths.systemGroup = state.group;
         paths.systemSession = state.session;
         paths.systemSignalMask = state.signalMask;
+        paths.membership = state.membership;
         if (state.trustMapping)
             paths.bootTrust = codesign::BootTrust::adopt(reinterpret_cast<HANDLE>(state.trustMapping), state.trustBytes);
         paths.systemFiles.resize(state.descriptorCount);

@@ -432,6 +432,18 @@ class SystemRoot(unittest.TestCase):
                 self.assertIn(marker, p.stderr)
                 self.assertEqual(p.stdout, b"reaped child\n" if spawned and status == 0 else b"")
 
+    def test_boot_spawn_coalitions(self):
+        folder = self.root / "sbin"
+        folder.mkdir()
+        probe = (BUILD / "spawn").read_bytes()
+        for name in ("launchd", "spawn-child"):
+            (folder / name).write_bytes(probe)
+        p = subprocess.run([HOST, "--boot", "--sysroot", self.root, "--guest-env", "SPAWN_COALITIONS=1",
+                            "--timeout-ms", "10000"], capture_output=True, timeout=15)
+        self.assertEqual((p.returncode, p.stderr), (0, b""), p.stderr)
+        resource, jetsam, child_resource, child_jetsam = struct.unpack("<4Q", p.stdout)
+        self.assertEqual((child_resource, child_jetsam), (resource, jetsam))
+
     def test_boot_registered_memory(self):
         folder = self.root / "sbin"
         folder.mkdir()

@@ -2132,3 +2132,9 @@ Windows 10 x64 上，以 88d62b6 对应的缓存预算宿主（SHA-256 fe5329601
 根据已有 Aidoku 空闲采样，制作两份同源 x64 宿主。候选只改变无就绪线程的普通定时等待。六项现有 Mach、线程、执行预算和时钟回归通过，四轮真实窗口按 A B B A 次序运行并核对了完整设置页 RGB。
 
 设置页抬手至提交在两种顺序下都变慢，首帧变化方向不一致。约 12 秒无输入的进程 CPU 中位数减少 0.29 秒，同时一次采样少一个客体提交。候选未保留。记录逐轮时间、帧数及原始日志摘要供后续避免重复实验。
+
+## 2026-12-19 07:09:15 UTC+08:00
+
+Fast-forwarded through master 1916850. Validate the signed LWCR self category in addition to the firmware trust category, keeping init constraints separate. Pass resource and Jetsam coalition IDs, roles and effective priority metadata through worker startup and exec. Implement PID coalition lookup, current-thread naming, temporary ownership and send reference tracking for service watchports. Scheduling donation and memory pressure accounting remain incomplete.
+
+Windows x64 passed 39 runtime, 42 IPA and 48 cache tests plus the expanded port attribute probe. Real iPhone14,7 24C69 now launches signed xpcproxy processes in independent workers and requests a direct SpringBoard spawn. The startup checker observed both. The proxies trap in libxpc with a missing bootstrap port, the direct launch still rejects spawn flags, and the runtime ends with 125. No Home frame yet.

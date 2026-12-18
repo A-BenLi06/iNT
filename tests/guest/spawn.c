@@ -111,6 +111,41 @@ static int suspended_child(char *const *args) {
     return 0;
 }
 
+static int spawn_coalitions(long pid) {
+    if (pid != 1) {
+        word info[5] = {0};
+        if (call(336, 2, pid, 20, 0, (word)info, sizeof info) != sizeof info) return 80;
+        return output(1, info, 2 * sizeof(word)) == 2 * sizeof(word) ? 0 : 81;
+    }
+    struct membership {
+        word id;
+        unsigned role, reserved;
+        word padding;
+    } groups[2] = {{0}, {.role = 1}};
+    _Static_assert(sizeof groups == 48, "Darwin spawn coalition block");
+    enum { create = 1, terminate = 2, resource = 0, jetsam = 0x10 };
+    if (call(458, create, (word)&groups[0].id, resource, 0, 0, 0) ||
+        call(458, create, (word)&groups[1].id, jetsam, 0, 0, 0)) return 82;
+    word ids[] = {groups[0].id, groups[1].id};
+    if (!ids[0] || !ids[1] || ids[0] == ids[1] || output(1, ids, sizeof ids) != sizeof ids) return 83;
+
+    word attrs[32] = {0};
+    word desc[18] = {sizeof attrs, (word)attrs, [8] = sizeof groups, [9] = (word)groups};
+    char *args[] = {"spawn-child", 0}, *env[] = {"SPAWN_COALITIONS=1", 0};
+    const char *path = "/sbin/spawn-child";
+    unsigned child = 0, status;
+    // The embedded pointer and the descriptor must refer to the same block.
+    attrs[0xd8 / sizeof(word)] = (word)&groups[1];
+    if (spawn(&child, path, desc, args, env) != -22 || child) return 84;
+    attrs[0xd8 / sizeof(word)] = desc[9];
+    if (spawn(&child, path, desc, args, env) || child <= 1) return 85;
+    if (call(7, child, (word)&status, 0, 0, 0, 0) != child || status) return 86;
+    if (call(458, terminate, (word)&groups[1].id, 0, 0, 0, 0)) return 87;
+    child = 0;
+    if (spawn(&child, path, desc, args, env) != -3 || child) return 88;
+    return 0;
+}
+
 static int registered_memory(long pid) {
     enum { page = 16384, masked_rw = 0x43, vm_share = 0x400000, rpc = 19 | (21 << 8) };
     unsigned task = call(-28, 0, 0, 0, 0, 0, 0), reply = call(-26, 0, 0, 0, 0, 0, 0);
@@ -353,6 +388,7 @@ int main(int argc, char **argv, char **envp, char **apple) {
     int mib[] = {1, 6}, maxproc = 0;
     word bytes = sizeof maxproc;
     if (call(202, (word)mib, 2, (word)&maxproc, (word)&bytes, 0, 0) || maxproc != 9) return 22;
+    if (envp[0] && same(envp[0], "SPAWN_COALITIONS=1")) return spawn_coalitions(pid);
     if (envp[0] && same(envp[0], "SPAWN_MEMORY=1")) return registered_memory(pid);
     if (envp[0] && same(envp[0], "SPAWN_TREE=1")) return spawn_tree(pid, argc, argv);
     if (envp[0] && (same(envp[0], "EXEC_PROBE=parent") || same(envp[0], "EXEC_PROBE=before") ||

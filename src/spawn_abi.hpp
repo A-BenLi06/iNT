@@ -18,6 +18,13 @@ struct Descriptor {
     std::array<Block, 7> extensions;
 };
 static_assert(sizeof(Descriptor) == 144);
+struct Coalition {
+    uint64_t id;
+    uint32_t role, reserved;
+    uint64_t padding;
+};
+static_assert(sizeof(Coalition) == 24);
+constexpr uint16_t jetsamSet = 0x8000, useEffectivePriority = 1;
 
 enum Flag : uint16_t {
     resetIds = 0x1, setGroup = 0x2, setSignalDefault = 0x4, setSignalMask = 0x8,
