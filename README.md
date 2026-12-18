@@ -166,6 +166,8 @@ Windows 10 x64、iOS 27.3、Aidoku v0.9-4 在 390×844 窗口的单次测量如�
 
 ## 从桌面应用库打开 IPA
 
+已有宿主构建产物时，可以打包并在其他 Windows x64 环境解压运行。见 [便携预览打包与运行](docs/PORTABLE.md)。
+
 在 Windows 上准备 PowerShell 7、Git、uv、.NET 10 SDK 和下文的 iOS 系统目录。桌面宿主没有系统级沙箱，请只导入来源可信的未加密开发包。
 
 ```powershell

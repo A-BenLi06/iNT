@@ -1696,3 +1696,11 @@ Windows x64 重建通过，Network.test_local_dns_service 与 Network.test_local
 分支的 Aidoku 单轮：首帧前 17.679 秒含翻译 4.698 秒，点击到提交 15.610 秒中约 12% 为翻译。松开至合成 14.316 秒中执行与分派占 11.993 秒。结果用于归因，不作为提速、真实上屏或插桩开销证据。Windows x64 主线重建后开启诊断运行执行限制、故障和可执行重映射三项通过。ARM64 翻译宿主交叉构建及 Platform 的 PE 与 x64 运行通过，ARM64 未实机运行。
 
 相同条件下分别启用全帧和增量模式，Aidoku 设置页 390×844 的 329,160 个 RGB 像素完全相同，SHA-256 均为 e8644945aac7fcf95cc4452e1a47eb2031efce019d0b2517c4f9ad25ee71c0b8。原始帧位于本地 build/aidoku-layer-reference-32656。实际滚动帧率和 30% 点击降幅仍待验证。
+
+## 2026-12-18 23:56:12 UTC+08:00
+
+新增 Windows x64 便携预览的本地打包入口。复用现有 Unicorn 宿主、UIKit 和应用内剪贴板桥以及 IPA 安装与启动脚本。将 WPF 自包含发布固定在 .NET 10.0.16，用上游 SHA-256 校验 CPython 3.14.11 嵌入包及应用目录读取图标所需的 Pillow 13.0.0 wheel。Python 只加载包内模块。应用库继续沿用原有默认数据路径和快捷方式参数。包清单记录打包源码、运行时版本和逐文件 SHA-256，许可证随对应运行时或放入 licenses。
+
+Windows 10 22H2 x64 验证约 83 MiB 的原型 ZIP，解压后核对 572 个文件的摘要。运行 PATH 只含 Windows 系统目录，DOTNET_ROOT、PYTHONHOME 和 PYTHONPATH 指向不存在的位置。隔离桌面的 WPF 界面通过默认导入入口安装外部的 ioswine TapLamp，应用目录可读取，包内启动器通过 --open 启动独立 UIKit 窗口并正常关闭。离线帧捕获生成 1,479,254 字节 BMP，.NET 跟踪确认加载包内 hostfxr。既有 WPF 网络与剪贴板回归通过。原始记录在工作树本地 build/portable-smoke.log。
+
+预览 ZIP 排除固件、IPA、用户数据、Zig、测试工具和 WSM 独立剪贴板组件，仅限本地打包。用户仍需自行准备固件目录。Windows 11、ARM64 和无开发工具的独立机器待验收。
