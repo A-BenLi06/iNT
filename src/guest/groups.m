@@ -27,6 +27,10 @@ __attribute__((objc_root_class))
 
 static NSString *group;
 
+// Only the validated, explicitly configured name may be used to locate
+// a second preferences domain during background termination.
+NSString *iuwp_private_group(void) { return group; }
+
 static NSURL *privateGroup(NSFileManager *manager, SEL command, NSString *identifier) {
     if (![group isEqualToString:identifier]) return 0;
     // Never build a path from the requesting object's description or bytes.

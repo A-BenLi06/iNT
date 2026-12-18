@@ -38,6 +38,7 @@ __attribute__((objc_root_class))
 - (void)addObserver:(id)observer selector:(SEL)method name:(id)name object:(id)sender;
 @end
 @class NSString;
+extern NSString *iuwp_private_group(void);
 extern NSString *NSHomeDirectory(void);
 @interface NSString : NSObject
 + (instancetype)stringWithUTF8String:(const char *)bytes;
@@ -108,10 +109,9 @@ static unsigned followups;
 #define TRACE(s) do { if (trace) write(2, "iUWPUIKit " s "\n", sizeof("iUWPUIKit " s)); } while (0)
 
 // Foundation coalesces writes to an existing domain. Even synchronize
-// can return before the file changes. Compare only the app's persistent
-// domain, excluding registered defaults and command-line overrides.
-static _Bool preferencesPending(void) {
-    NSString *name = [[NSBundle mainBundle] bundleIdentifier];
+// can return before the file changes. Compare persistent domains only,
+// excluding registered defaults and command-line overrides.
+static _Bool domainPending(NSString *name) {
     if (!name) return 0;
     NSDictionary *current = [[NSUserDefaults standardUserDefaults] persistentDomainForName:name];
     NSString *format = [NSString stringWithUTF8String:"%@/Library/Preferences/%@.plist"];
@@ -119,6 +119,13 @@ static _Bool preferencesPending(void) {
     NSDictionary *saved = [NSDictionary dictionaryWithContentsOfFile:path];
     if (![current count] && ![saved count]) return 0;
     return !saved || ![current isEqualToDictionary:saved];
+}
+
+static _Bool preferencesPending(void) {
+    // Both domains share the same close deadline. Foundation already
+    // stores named suites under this installation's Library/Preferences.
+    return domainPending([[NSBundle mainBundle] bundleIdentifier]) ||
+           domainPending(iuwp_private_group());
 }
 
 // A synchronous bitmap can take longer than an entire swipe. Coalesce
