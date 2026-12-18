@@ -164,11 +164,14 @@ int iuwp_poll_input(IuwpInput *event) {
     return 1;
 }
 
-int iuwp_input_waiting(void) {
+static int input_waiting(uint32_t id) {
     Message message;
-    if (exchange(&message, IUWP_INPUT_WAITING, sizeof(Header), sizeof(WordReply))) return -1;
+    if (exchange(&message, id, sizeof(Header), sizeof(WordReply))) return -1;
     return message.word.value <= 1 ? (int)message.word.value : -1;
 }
+
+int iuwp_input_waiting(void) { return input_waiting(IUWP_INPUT_WAITING); }
+int iuwp_wheel_waiting(void) { return input_waiting(IUWP_WHEEL_WAITING); }
 
 int iuwp_poll_background(void) {
     Message message;

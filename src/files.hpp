@@ -49,7 +49,7 @@ struct Mounts {
     SceneVisibility* visibility = nullptr;
     PollPointer pollPointer;
     PollInput pollInput;
-    std::function<bool()> inputWaiting;
+    std::function<bool(bool wheelOnly)> inputWaiting;
     PickDocument pickDocument;
     std::vector<std::string> environment;
     std::function<bool()> cancelled;

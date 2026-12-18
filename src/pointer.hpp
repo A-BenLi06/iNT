@@ -39,6 +39,7 @@ class PointerQueue {
     std::array<PendingInput, capacity> events{};
     size_t head = 0, count = 0;
     std::optional<IuwpPointer> active;
+    std::optional<PointerPosition> lastWheel;
     uint64_t lastPointerTime = 0, wheelSequence = 0;
 
     static uint64_t timestamp() {
@@ -55,10 +56,20 @@ class PointerQueue {
         auto event = std::exchange(events[head], PendingInput{});
         head = (head + 1) % capacity;
         --count;
+        if (event.key == IUWP_KEY_WHEEL) lastWheel = PointerPosition{event.pointer.x, event.pointer.y};
+        else lastWheel.reset();
         return event;
     }
 
 public:
+    bool wheelWaiting() {
+        std::lock_guard lock(mutex);
+        if (!count || !lastWheel) return false;
+        const auto& next = events[head];
+        return next.key == IUWP_KEY_WHEEL && next.wheel != 0 &&
+               next.pointer.x == lastWheel->x && next.pointer.y == lastWheel->y;
+    }
+
     bool empty() {
         std::lock_guard lock(mutex);
         return count == 0;

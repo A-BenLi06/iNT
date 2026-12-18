@@ -1436,7 +1436,7 @@ public:
     }
     void setDisplay(Display display, std::string_view bundle = {}, Present present = {},
                     PollPointer poll = {}, PollInput input = {}, PickDocument pick = {},
-                    SceneVisibility* visibility = nullptr, std::function<bool()> waiting = {}) {
+                    SceneVisibility* visibility = nullptr, std::function<bool(bool wheelOnly)> waiting = {}) {
         kernel.display = display;
         if (display.available()) {
             kernel.displayPort = newName();

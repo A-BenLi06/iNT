@@ -17,6 +17,8 @@
 #define IUWP_PRESENT_LIST 12u
 #define IUWP_PRESENT_LIST_EDGES 13u
 #define IUWP_INPUT_WAITING 14u
+#define IUWP_WHEEL_WAITING 15u
+#define IUWP_DEFER_WHEEL (-2)
 // Full-width list viewport [top,bottom) and available pixel travel.
 typedef struct { uint32_t top, bottom, up, down; } IuwpList;
 // Optional BGRA rows immediately above and below the visible list, packed
@@ -114,6 +116,7 @@ int iuwp_poll_pointer(IuwpPointer *event);
 int iuwp_poll_input(IuwpInput *event);
 // Same status without dequeuing an event or transferring any input data.
 int iuwp_input_waiting(void);
+int iuwp_wheel_waiting(void);
 // Called on the main loop after UIKit enters the background. Returns 1
 // for window close, 0 while minimized, and -1 on a transport error.
 int iuwp_poll_background(void);

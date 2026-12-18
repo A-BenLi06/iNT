@@ -59,16 +59,24 @@ int main() {
                 field<int32_t>(&result[36 + offsetof(IuwpInput, key)]) : -1;
         if (id == IUWP_PASTE_TEXT)
             return result.size() == 40 && field<uint32_t>(&result[36]) == destination.size() ? 0 : -1;
-        if (id == IUWP_POLL_BACKGROUND || id == IUWP_INPUT_WAITING)
+        if (id == IUWP_POLL_BACKGROUND || id == IUWP_INPUT_WAITING || id == IUWP_WHEEL_WAITING)
             return result.size() == 40 ? field<int32_t>(&result[36]) : -1;
         return 0;
     };
     auto poll = [&] { return submit(IUWP_POLL_INPUT, 0, 0, 24); };
     auto waiting = [&] { return submit(IUWP_INPUT_WAITING, 0, 0, 24); };
     CHECK(waiting() == 0 && submit(IUWP_INPUT_WAITING) == -304);
-    kernel.inputWaiting = [&] { return !queue.empty(); };
+    auto wheelWaiting = [&] { return submit(IUWP_WHEEL_WAITING, 0, 0, 24); };
+    CHECK(!wheelWaiting() && submit(IUWP_WHEEL_WAITING) == -304);
+    kernel.inputWaiting = [&](bool wheelOnly) { return wheelOnly ? queue.wheelWaiting() : !queue.empty(); };
     CHECK(waiting() == 0 && queue.wheel({.5f, .5f}, .25f));
+    CHECK(!wheelWaiting());
     CHECK(waiting() == 1 && waiting() == 1 && poll() == IUWP_KEY_WHEEL && waiting() == 0);
+    CHECK(queue.wheel({.5f, .5f}, -.25f) && wheelWaiting() && wheelWaiting());
+    CHECK(poll() == IUWP_KEY_WHEEL && !wheelWaiting());
+    CHECK(queue.wheel({.5f, .5f}, .25f) && queue.wheel({.5f, .5f}, -.25f));
+    CHECK(!wheelWaiting() && waiting() && poll() == IUWP_KEY_WHEEL);
+    CHECK(queue.wheel({.6f, .5f}, .25f) && !wheelWaiting() && poll() == IUWP_KEY_WHEEL);
     auto background = [&] { return submit(IUWP_POLL_BACKGROUND, 0, 0, 24); };
     CHECK(background() == 0 && submit(IUWP_POLL_BACKGROUND) == -304);
     SceneVisibility scene;

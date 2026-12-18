@@ -705,7 +705,9 @@ struct Desktop {
             if (point) polledDrag.consume(*point);
             return point;
         };
-        paths.inputWaiting = [this] { return !pointers.empty(); };
+        paths.inputWaiting = [this](bool wheelOnly) {
+            return wheelOnly ? pointers.wheelWaiting() : !pointers.empty();
+        };
         paths.pollInput = [this] {
             auto input = pointers.pollInput();
             if (input && input->key == IUWP_KEY_WHEEL) ++polledWheels;

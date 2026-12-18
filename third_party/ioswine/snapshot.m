@@ -199,12 +199,18 @@ static _Bool paintRows(CALayer *layer, unsigned char *pixels, unsigned width, un
 }
 
 static int render(Entry *entries, unsigned count, UIScreen *screen, double scale,
-                  SampleWindow sample, PaintWindow paint, _Bool *motion, _Bool deferFirst, _Bool preview) {
+                  SampleWindow sample, PaintWindow paint, _Bool *motion, _Bool deferFirst, _Bool preview, _Bool yieldToWheel) {
     if (!count || !(scale > 0)) return -1;
     MARK("layout");
     [objc_getClass("CATransaction") flush];
     for (unsigned i = 0; i < count; ++i) [entries[i].view layoutIfNeeded];
     MARK("sample");
+    // Layout can take longer than a wheel burst. Leave the new offset in
+    // UIKit and let the next run-loop turn paint both detents together.
+    if (yieldToWheel && iuwp_wheel_waiting() == 1) {
+        MARK("skip-wheel");
+        return IUWP_DEFER_WHEEL;
+    }
     CGRect bounds = screen ? [screen bounds] : [entries[0].view bounds];
     double w = bounds.size.width * scale + 0.5, h = bounds.size.height * scale + 0.5;
     if (!(w >= 1 && w < maxDimension + 1 && h >= 1 && h < maxDimension + 1)) return -1;
@@ -316,11 +322,11 @@ int iuwp_present_view(void *view, double scale) {
     if (!view || !pthread_main_np()) return -1;
     @autoreleasepool {
         Entry entry = {(UIView *)view, 0};
-        return render(&entry, 1, 0, scale, 0, 0, 0, 0, 0);
+        return render(&entry, 1, 0, scale, 0, 0, 0, 0, 0, 0);
     }
 }
 
-int iuwp_paint_windows(SampleWindow sample, PaintWindow paint, _Bool *motion, _Bool deferFirst, _Bool preview) {
+int iuwp_paint_windows(SampleWindow sample, PaintWindow paint, _Bool *motion, _Bool deferFirst, _Bool preview, _Bool yieldToWheel) {
     if (!pthread_main_np()) return -1;
     @autoreleasepool {
         UIApplication *app = [UIApplication sharedApplication];
@@ -337,10 +343,10 @@ int iuwp_paint_windows(SampleWindow sample, PaintWindow paint, _Bool *motion, _B
             count = collect(sceneWindows(scene), screen, entries, count);
         }
         count = collect([app windows], screen, entries, count);
-        return render(entries, count, screen, [screen scale], sample, paint, motion, deferFirst, preview);
+        return render(entries, count, screen, [screen scale], sample, paint, motion, deferFirst, preview, yieldToWheel);
     }
 }
 
 int iuwp_present_windows(void) {
-    return iuwp_paint_windows(0, 0, 0, 0, 0);
+    return iuwp_paint_windows(0, 0, 0, 0, 0, 0);
 }

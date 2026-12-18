@@ -1306,3 +1306,11 @@ Windows 10 x64 与 ARM64 翻译宿主构建成功，核对 PE 和 GetPointerInfo
 P2 桌面键盘编辑。复用 ioswine 键盘桥在主线程查找当前焦点及 EditProbe，扩展原 160 字节消息与 --key 脚本，保留滚轮和剪贴板授权校验。UITextField、UITextView 支持左右方向、Home/End 和 Shift 伸缩选区，按控件记录向前选区的数值范围。Home/End 按文档首尾处理。Windows 收到输入法组合开始消息后暂停派发这些键及 Delete，组合结束或焦点离开时清除状态。客体处于 markedTextRange 时也跳过。Delete 不自动重复，拒绝改动只读控件。实测 characterRangeByExtendingPosition 在文末和连续表情处返回意外范围，最终按 NSString 的组合字符边界建立 UIKit 选区，删除前核对焦点和实际选区，文末直接返回。
 
 Windows x64 和 ARM64 翻译宿主构建并检查 PE，重建客体桥。x64 iOS 27.3 的 EditProbe 输入中Ma🙂🙂ngo，验证删除中文、整枚表情和选区后精确恢复 Mango，检查文末 Delete 无动作、反向缩选和首尾移动。只读控件可选不可删，密码控件原有剪贴板保护通过。隔离 Win32 窗口的 Lifecycle.test_window_typing 实测左移、Delete、补字后恢复原文。输入队列、快捷键、内存剪贴板及两个启动脚本用例通过。私有窗口站不可用（183），跳过 Windows 剪贴板往返，未接触用户剪贴板。ARM64、真实中文输入法候选窗和双向混排未实机验证。
+
+## 2026-12-18 15:35:11 UTC+08:00
+
+### P0 在布局结束时合并连续滚轮的绘制
+
+Aidoku 首次下滚的布局约 223 ms，随后单层绘制约 133 ms。复用 ioswine 快照的布局边界和显示端口，在分配位图之前只读查询队首。仅允许同坐标、未抵消的连续滚轮推迟绘制一次。保留 UIKit 已应用的偏移和刷新请求，下一次增量即使无效也补画。绘制已经开始时沿用宿主预览。
+
+Windows x64 与 ARM64 交叉构建和 UIKit 桥构建通过。input.cpp 检查消息长度、只读重复查询、位置变化和增量抵消。x64 Aidoku 0.9-4 单次 --window-settings --wheel-inflight 验证两种反向时机和画面恢复。布局中反向跳过旧画面，从布局完成到取到反向输入 18 ms，绘制中反向则保留一帧并预览，区间 193 ms。两者输入时机不同。独立下滚提交 444 ms，首帧 14.505 s，设置点击到提交 12.133 s，松手到开始合成占 11.104 s。尚未达到日常交互目标，ARM64 未上机。

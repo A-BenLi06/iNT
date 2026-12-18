@@ -10,7 +10,7 @@ extern _Bool iuwp_capture_edges;
 extern _Bool iuwp_wheel(void *window, const IuwpInput *event);
 extern IuwpList iuwp_list_bounds(void *, double, unsigned, void **);
 extern IuwpList (*iuwp_list_hint)(void *, double, unsigned, void **);
-extern int iuwp_compose_windows(_Bool *animating, _Bool preview);
+extern int iuwp_compose_windows(_Bool *animating, _Bool preview, _Bool yieldToWheel);
 extern double CACurrentMediaTime(void);
 extern void iuwp_install_scroll_clock(void);
 extern void iuwp_install_groups(void);
@@ -132,7 +132,7 @@ static void tick(CFRunLoopTimerRef timer, void *context) {
     static UIWindow *contact;
     static unsigned moves;
     static IuwpInput event;
-    static _Bool pending;
+    static _Bool pending, yieldedWheel;
     static _Bool deliveringKey;
     static double nextRefresh, holdUntil, motionUntil;
     // A synchronous UIKit call can run a nested loop. Do not consume the
@@ -188,7 +188,7 @@ static void tick(CFRunLoopTimerRef timer, void *context) {
                 if (!followups) followups = 1;
             } else {
                 if (iuwp_frame_marker) frameMarker("wheel-ignored");
-                return;
+                if (!yieldedWheel) return;
             }
             needsFrame = 1;
         } else if (status > 0) {
@@ -230,7 +230,7 @@ static void tick(CFRunLoopTimerRef timer, void *context) {
                     // Preview a live pan once UIKit has seen the initial pair.
                     if (iuwp_frame_marker) frameMarker("preview");
                     // Keep needsFrame set for a full-size redraw if held.
-                    int result = iuwp_compose_windows(0, 1);
+                    int result = iuwp_compose_windows(0, 1, 0);
                     if (iuwp_frame_marker) frameMarker(result ? "deferred" : "submitted");
                     return;
                 }
@@ -295,7 +295,10 @@ static void tick(CFRunLoopTimerRef timer, void *context) {
         iuwp_capture_edges = interactive && !needsFrame && !contact && followups < 2;
         // A non-animated wheel offset is already in the model. Submit it
         // at full scale, then inspect any resulting animations on refresh.
-        int result = iuwp_compose_windows(sample && !wheel ? &motion : 0, 0);
+        // Always paint after one deferral, even if the next delta cancels.
+        int result = iuwp_compose_windows(sample && !wheel ? &motion : 0, 0, wheel && !yieldedWheel);
+        if (result == IUWP_DEFER_WHEEL) yieldedWheel = 1;
+        else if (!result) yieldedWheel = 0;
         iuwp_capture_edges = 0;
         if (iuwp_frame_marker) frameMarker(result ? "deferred" : "submitted");
         if (result) return;
