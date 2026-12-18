@@ -125,7 +125,45 @@ static int critical_child(char *mode) {
     return 0;
 }
 
+static int app_helper(void) {
+    if (call(24, 0, 0, 0, 0, 0, 0) != 501 || call(47, 0, 0, 0, 0, 0, 0) != 501 ||
+        call(39, 0, 0, 0, 0, 0, 0) <= 1) return 41;
+    long fd = call(5, (word)"/Data/tmp/spawn-owner", 0, 0, 0, 0, 0);
+    unsigned parent = 0;
+    if (fd < 0 || call(3, fd, (word)&parent, sizeof parent, 0, 0, 0) != sizeof parent ||
+        call(39, 0, 0, 0, 0, 0, 0) != parent) return 42;
+    if (call(97, 2, 1, 0, 0, 0, 0) != -78) return 51; // Parent launched with network off.
+    call(6, fd, 0, 0, 0, 0, 0);
+    fd = call(5, (word)"/Data/tmp/spawn-reply", 0x601, 0600, 0, 0, 0);
+    if (fd < 0 || output(fd, "b", 1) != 1 || call(6, fd, 0, 0, 0, 0, 0)) return 43;
+    return 37;
+}
+
+static int app_parent(int expect_tamper, const char *otherApp) {
+    const char *helper = "/App/Helpers/app-child";
+    char *args[] = {"app-child", "--app-child", 0};
+    unsigned child = 0, status = 0;
+    if (expect_tamper) return spawn(&child, helper, 0, args, 0) == -13 && !child ? 0 : 44;
+    const char *denied[] = {"/usr/libexec/trustd", "/Data/tmp/app-child", "/App/../another-app",
+                            "/App/PlugIns/Other.appex/other", "/App/after-install", otherApp};
+    for (unsigned i = 0; i < sizeof denied / sizeof *denied; ++i)
+        if (spawn(&child, denied[i], 0, args, 0) != -13 || child) return 45;
+    char *env[] = {"DYLD_INSERT_LIBRARIES=/Data/tmp/extra.dylib", 0};
+    if (spawn(&child, helper, 0, args, env) != -13 || child) return 46;
+
+    unsigned parent = call(20, 0, 0, 0, 0, 0, 0);
+    long fd = call(5, (word)"/Data/tmp/spawn-owner", 0x601, 0600, 0, 0, 0);
+    if (fd < 0 || output(fd, &parent, sizeof parent) != sizeof parent || call(6, fd, 0, 0, 0, 0, 0)) return 47;
+    if (spawn(&child, helper, 0, args, 0) || child <= 1 || child == parent) return 48;
+    if (call(7, child, (word)&status, 0, 0, 0, 0) != child || status != (37 << 8)) return 49;
+    if (call(7, child, (word)&status, 1, 0, 0, 0) != -10) return 50;
+    return 0;
+}
+
 int main(int argc, char **argv, char **envp, char **apple) {
+    if (argc == 2 && same(argv[1], "--app-child")) return app_helper();
+    if (argc == 3 && same(argv[1], "--app-parent")) return app_parent(0, argv[2]);
+    if (argc == 3 && same(argv[1], "--app-tamper")) return app_parent(1, argv[2]);
     const long pid = call(20, 0, 0, 0, 0, 0, 0);
     if (pid == 1) {
         for (char **entry = envp; *entry; ++entry) {

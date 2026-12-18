@@ -74,6 +74,8 @@ struct Mounts {
     std::filesystem::path executable, interpreter;
     std::filesystem::path cache;
     std::string cacheName, executableName, bundleIdentifier;
+    std::map<std::string, std::string> spawnHelpers;
+    bool applicationChild = false;
     Display display;
     Present present;
     SceneVisibility* visibility = nullptr;
@@ -258,7 +260,7 @@ public:
         }
         return snapshot;
     }
-    bool spawnAtRoot() const { return cwd == "/"; }
+    bool spawnAtDefaultDirectory() const { return cwd == (hasHome() ? "/Data" : "/"); }
     static bool validBootFiles(std::span<const BootDescriptor> descriptors) {
         using namespace idroid::darwin;
         if (descriptors.size() > maxBootDescriptors) return false;

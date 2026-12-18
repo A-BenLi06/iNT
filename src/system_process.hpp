@@ -20,6 +20,7 @@ struct Startup {
     uint32_t pid, parent, group, session;
     uint32_t arguments, environment, textBytes, timeout, descriptorCount, signalMask;
     uint32_t bootstrapName = 0, trustBytes = 0;
+    uint32_t applicationChild = 0, networkMode = 0;
     uint64_t instructions, bootstrapInput = 0, bootstrapOutput = 0, executable = 0, trustMapping = 0;
 };
 inline constexpr size_t maxText = 128 * 1024, maxStrings = 1024;
@@ -36,6 +37,22 @@ inline Result executable(const std::filesystem::path& root, std::string_view gue
     auto utf8 = std::u8string_view(reinterpret_cast<const char8_t*>(relative.data()), relative.size());
     target = root / std::filesystem::path(utf8);
     return {0};
+}
+
+inline Result applicationExecutable(const std::filesystem::path& bundle, std::string_view guest,
+                                    std::filesystem::path& target) {
+    if (!guest.starts_with(Mounts::app)) return {idroid::darwin::EACCES_, true};
+    return executable(bundle, guest.substr(Mounts::app.size() - 1), target);
+}
+
+inline bool matchesInstalledImage(Bytes image, std::string_view sha256) {
+    std::array<uint8_t, 32> digest{};
+    if (sha256.size() != digest.size() * 2 || BCryptHash(BCRYPT_SHA256_ALG_HANDLE, nullptr, 0,
+        const_cast<PUCHAR>(image.data()), ULONG(image.size()), digest.data(), ULONG(digest.size())) < 0) return false;
+    constexpr std::string_view hex = "0123456789abcdef";
+    for (size_t i = 0; i < digest.size(); ++i)
+        if (sha256[i * 2] != hex[digest[i] >> 4] || sha256[i * 2 + 1] != hex[digest[i] & 15]) return false;
+    return true;
 }
 
 inline Handle duplicate(HANDLE original) {
@@ -185,18 +202,29 @@ public:
     Result create(const std::filesystem::path& root, std::string_view guest, Startup state,
                   const std::vector<std::string>& argv, const std::vector<std::string>& env,
                   std::span<const BootDescriptor> descriptors, BootstrapGrant grantBootstrap,
-                  const std::shared_ptr<const codesign::BootTrust>& trust,
+                  const std::shared_ptr<const codesign::BootTrust>& trust, const Mounts* application,
                   bool suspended, bool wantsBootstrap, bool panicOnNonzero, bool trace) {
         using namespace idroid::darwin;
         if (full()) return {EAGAIN_, true};
         std::filesystem::path target;
-        if (auto resolved = executable(root, guest, target); resolved.error) return resolved;
+        std::string_view installedHash;
+        if (application) {
+            auto allowed = application->spawnHelpers.find(std::string(guest));
+            if (allowed == application->spawnHelpers.end()) return {EACCES_, true};
+            installedHash = allowed->second;
+            if (auto resolved = applicationExecutable(application->bundle, guest, target); resolved.error) return resolved;
+        } else if (auto resolved = executable(root, guest, target); resolved.error) return resolved;
         inbox::Entry program;
         if (!openMountedImage(target, program)) return {ENOENT_, true};
         Mounts::Signing signing;
         try {
             auto file = readMountedImage(program);
-            auto image = parse(file, LoadMode::dynamic);
+            if (application && !matchesInstalledImage(file, installedHash)) {
+                if (trace) std::fprintf(stderr, " invalid-installed-helper");
+                return {EACCES_, true};
+            }
+            auto mode = application && root.empty() ? LoadMode::embedded : LoadMode::dynamic;
+            auto image = parse(file, mode);
             auto checked = codesign::bootSigning(image, file, trust.get());
             signing = std::move(checked.identity);
             if (image.hasCodeSignature && !(signing.flags & codesign::bootStatusSigned)) {
@@ -212,6 +240,17 @@ public:
         }
         std::string strings(guest);
         strings.push_back(0);
+        if (application) {
+            state.applicationChild = 1;
+            state.networkMode = uint32_t(application->network);
+            for (const auto& path : {application->home, application->bundle}) {
+                auto utf8 = path.u8string();
+                strings.append(reinterpret_cast<const char*>(utf8.data()), utf8.size());
+                strings.push_back(0);
+            }
+            strings += application->bundleIdentifier;
+            strings.push_back(0);
+        }
         for (const auto* vector : {&argv, &env}) {
             for (const auto& value : *vector) {
                 strings += value;
@@ -281,8 +320,9 @@ public:
         auto length = GetModuleFileNameW(nullptr, host.data(), DWORD(host.size()));
         if (!length || length >= host.size()) return {EIO_, true};
         host.resize(length);
+        auto rootArgument = root.empty() ? std::wstring{} : (root / L".").wstring();
         auto command = L"iuwp --system-child " + std::to_wstring(uintptr_t(shared.get())) + L" " +
-            std::to_wstring(bytes) + L" \"" + (root / L".").wstring() + (trace ? L"\" 1" : L"\" 0");
+            std::to_wstring(bytes) + L" \"" + rootArgument + (trace ? L"\" 1" : L"\" 0");
         wchar_t system[MAX_PATH]{};
         length = GetSystemWindowsDirectoryW(system, MAX_PATH);
         if (!length || length >= MAX_PATH) return {EIO_, true};
@@ -305,8 +345,11 @@ public:
         children.push_back({state.pid, state.group, state.session, Handle(process.hProcess),
                             suspended ? std::move(thread) : Handle{}, needsBootstrap, panicOnNonzero, std::move(signing)});
         ++nextPid;
-        if (trace) std::fprintf(stderr, " pid=%u host-pid=%lu suspended=%d%s", state.pid, process.dwProcessId,
-                                suspended, needsBootstrap ? " bootstrap-pending" : "");
+        if (trace) {
+            std::fprintf(stderr, " pid=%u host-pid=%lu suspended=%d%s", state.pid, process.dwProcessId,
+                         suspended, needsBootstrap ? " bootstrap-pending" : "");
+            if (application) std::fprintf(stderr, " app-parent-host-pid=%lu", GetCurrentProcessId());
+        }
         return {state.pid};
     }
 };
