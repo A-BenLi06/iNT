@@ -75,11 +75,25 @@ static class LibraryNetwork
             foreach (var id in new[] { "org.first", "org.second", "org.embedded" })
                 list.Items.Add(new InstalledApp(id, id, "1", "1", null, id == "org.embedded", Path.Combine(root, id)));
             var item = (InstalledApp)list.Items[0];
+            Directory.CreateDirectory(item.Data);
             var programs = Directory.CreateDirectory(Path.Combine(root, locale)).FullName;
             var shortcut = client.AddToStartMenu(programs, item with { Name = "小/阅读器" }, "360x480");
             Check(shortcut == Path.Combine(programs, "iUWP", "小阅读器.lnk"), "Start menu path");
             dynamic shell = Activator.CreateInstance(Type.GetTypeFromProgID("WScript.Shell", true)!)!;
             dynamic link = shell.CreateShortcut(shortcut);
+            dynamic explorer = Activator.CreateInstance(Type.GetTypeFromProgID("Shell.Application", true)!)!;
+            string Identity(string path) => explorer.NameSpace(Path.GetDirectoryName(path))
+                .ParseName(Path.GetFileName(path)).ExtendedProperty("System.AppUserModel.ID");
+            string appId = Identity(shortcut);
+            Check(appId.StartsWith("iUWP.App.", StringComparison.Ordinal), "Start menu AppUserModelID");
+            var manual = Path.Combine(programs, "manual.lnk");
+            client.Shortcut(manual, item, null);
+            Check(Identity(manual) == appId, "same app across shortcut types");
+            var other = (InstalledApp)list.Items[1];
+            Directory.CreateDirectory(other.Data);
+            var second = client.AddToStartMenu(programs, other, null);
+            Check(Identity(second).StartsWith("iUWP.App.", StringComparison.Ordinal) && Identity(second) != appId,
+                  "separate app groups");
             string args = link.Arguments;
             Check(args.EndsWith("\"--open\" \"org.first\" \"--display\" \"360x480\"") &&
                   !args.Contains("--network") && !args.Contains("--local-pasteboard"), "Start menu arguments");

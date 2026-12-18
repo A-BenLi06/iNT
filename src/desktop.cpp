@@ -10,6 +10,7 @@
 #include <windowsx.h>
 #include "window_compositor.hpp"
 #include <atomic>
+#include <bit>
 #include <chrono>
 #include <condition_variable>
 #include <exception>
@@ -42,6 +43,23 @@ std::wstring windowKey(const wchar_t* home) {
         key += hex[b & 15];
     }
     return key;
+}
+
+// One guest per host process. Set the identity before creating any window,
+// so owned dialogs and the top-level window share the shortcut's group.
+void setTaskbarIdentity(const std::wstring& key, bool trace) {
+    static const HMODULE shell = LoadLibraryExW(L"shell32.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    if (!shell) return;
+    using SetId = HRESULT(WINAPI*)(PCWSTR);
+    using GetId = HRESULT(WINAPI*)(PWSTR*);
+    auto set = std::bit_cast<SetId>(GetProcAddress(shell, "SetCurrentProcessExplicitAppUserModelID"));
+    if (set && SUCCEEDED(set(key.c_str())) && trace) {
+        auto get = std::bit_cast<GetId>(GetProcAddress(shell, "GetCurrentProcessExplicitAppUserModelID"));
+        PWSTR actual = nullptr;
+        if (get && SUCCEEDED(get(&actual)) && actual)
+            std::fprintf(stderr, "desktop app-id=%ls\n", actual);
+        CoTaskMemFree(actual);
+    }
 }
 
 struct Desktop {
@@ -724,6 +742,13 @@ int runDesktop(std::wstring_view title, Mounts paths, std::function<int(const Mo
                 return 0;
             }
         }
+    }
+    if (reuse) {
+        setTaskbarIdentity(desktop.key, trace);
+    } else if (!paths.home.empty() && !paths.bundleIdentifier.empty()) {
+        // Do not opt a direct launch into the single-window protocol.
+        try { setTaskbarIdentity(windowKey(paths.home.c_str()), trace); }
+        catch (const std::system_error&) { /* Optional on filesystems without file IDs. */ }
     }
     desktop.trace = trace;
     desktop.create(title, paths.display);

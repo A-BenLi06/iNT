@@ -49,6 +49,15 @@ try {
     $link.WorkingDirectory = $root
     $link.Arguments = $arguments
     $link.Save()
+    $hash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData(
+        [Text.Encoding]::UTF8.GetBytes($Identifier))).ToLowerInvariant()
+    $data = Join-Path $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Library) "$hash\data"
+    if ([IO.Directory]::Exists($data)) {
+        if (!('Iuwp.Library.ShortcutIdentity' -as [type])) {
+            Add-Type -Path (Join-Path $root 'src\library\ShortcutIdentity.cs')
+        }
+        [Iuwp.Library.ShortcutIdentity]::Stamp($temporary, $data)
+    }
     [IO.File]::Move($temporary, $destination)
 } finally {
     [IO.File]::Delete($temporary)

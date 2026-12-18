@@ -542,10 +542,26 @@ class Lifecycle(unittest.TestCase):
         root, data, cmd = self.installed("SceneLifecycleProbe", "320x480")
         checkpoint = data / "Documents/SceneLifecycleProbe-page.txt"
         frame = b"frame submitted"
+        # Compare the actual shell link property to the host's OS readback.
+        identifier = cmd[cmd.index("--bundle-id") + 1]
+        script = """
+            $ErrorActionPreference = 'Stop'
+            $link = Join-Path $env:IUWP_TEST_ROOT 'probe.lnk'
+            & ./tools/desktop-shortcut.ps1 -Identifier $env:IUWP_TEST_ID -Output $link -Library (
+                Join-Path $env:IUWP_TEST_ROOT 'apps')
+            $shell = New-Object -ComObject Shell.Application
+            $shell.NameSpace($env:IUWP_TEST_ROOT).ParseName('probe.lnk').ExtendedProperty('System.AppUserModel.ID')
+        """
+        identity = subprocess.check_output(["pwsh", "-NoProfile", "-Command", script], cwd=BUILD.parent,
+                                           env=dict(os.environ, IUWP_TEST_ROOT=str(root),
+                                                    IUWP_TEST_ID=identifier), timeout=30).strip()
+        self.assertTrue(identity.startswith(b"iUWP.App."), identity)
         # A close during cold launch cannot rely on a scene or input timer.
         with desktop_window(cmd, root) as app:
             app.close(timeout_ms=8000)
+        self.assertIn(b"desktop app-id=" + identity, (root / "stderr.log").read_bytes().splitlines())
         self.assertFalse(checkpoint.exists())
+        cmd.insert(1, "--reuse-window")
         with desktop_window(cmd, root) as app:
             app.marker(frame)
             # Unlike a scripted tap, a real click spans several input polls.
@@ -594,11 +610,18 @@ class Lifecycle(unittest.TestCase):
         self.assertIn("event=tap count=2 activation=0 page=C", first)
         self.assertEqual(first.count("event=appWillTerminate "), 1)
         self.assertLess(first.index("outcome=file-written page=C"), first.index("event=appWillTerminate"))
+        # Reinstall before opening the new version. Its bundle directory changes.
+        self.assertEqual(launcher.install(root / "apps", BUILD / "SceneLifecycleProbe.ipa",
+                                          expected_id=identifier), 0)
+        record, bundle = launcher.installation(data.parent, identifier)
+        self.assertNotEqual(cmd[-1], bundle / record["executable"])
+        cmd[-1] = bundle / record["executable"]
         with desktop_window(cmd, root) as app:
             app.marker(frame)
             app.minimize(True)
             app.marker(b"background")
             reopened = app.close()
+        self.assertIn(b"desktop app-id=" + identity, (root / "stderr.log").read_bytes().splitlines())
         self.assertIn("outcome=file-restored page=C", reopened)
         self.assertIn("event=sceneDidBecomeActive count=1 activation=0 page=C", reopened)
         self.assertNotIn("event=tap ", reopened)

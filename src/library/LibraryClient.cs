@@ -252,6 +252,7 @@ public sealed class LibraryClient(Folders paths)
             link.WorkingDirectory = Root;
             link.Description = app.Name;
             link.Save();
+            ShortcutIdentity.Stamp(tmp, app.Data);
             File.Move(tmp, filename, false);
         }
         finally { File.Delete(tmp); }
