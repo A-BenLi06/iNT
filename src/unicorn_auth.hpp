@@ -2,40 +2,28 @@
 #include "process.hpp"
 #include <unicorn/unicorn.h>
 
+extern "C" int iuwp_loader_pauth(uc_engine*, unsigned, uint64_t, uint64_t, uint64_t*);
+
 namespace iuwp {
 namespace {
 void check(uc_err result) {
     if (result != UC_ERR_OK) throw std::runtime_error(uc_strerror(result));
 }
 
-// A second CPU executes PAC instructions for the loader. Never reenter the
+// A second CPU holds the loader PAC state. Never reenter the
 // running guest CPU from a page fault. Both CPUs use the same per-process keys.
 class UnicornAuth final : public PointerAuth {
     uc_engine* signer = nullptr;
     std::array<uint64_t, 10> keys;
     bool arm64eABI;
-    static constexpr uint64_t code = 0x10000;
-    bool completed = false;
-
-    static void stop(uc_engine* cpu, uint32_t exception, void* data) noexcept {
-        // UC_HOOK_INTR reports AArch64 SVC as exception 2.
-        static_cast<UnicornAuth*>(data)->completed = exception == 2;
-        uc_emu_stop(cpu);
-    }
 
     uint64_t invoke(uint64_t value, unsigned key, uint64_t modifier, bool verify, bool generic = false) {
         if (key > 3) throw std::runtime_error("invalid PAC key");
         // For an ARM64 main executable XNU leaves EnIA and EnDA clear.
-        // PAC/AUT with either disabled key is the identity operation. Avoid
-        // starting the second CPU for every such fixup in the shared cache.
         if (!generic && !arm64eABI && (key == 0 || key == 2)) return value;
-        check(uc_reg_write(signer, UC_ARM64_REG_X0, &value));
-        check(uc_reg_write(signer, UC_ARM64_REG_X1, &modifier));
         auto slot = generic ? 8 : key + (verify ? 4 : 0);
-        completed = false;
-        check(uc_emu_start(signer, code + slot * 8, 0, 0, 0));
-        if (!completed) throw std::runtime_error("unexpected pointer authentication exception");
-        check(uc_reg_read(signer, UC_ARM64_REG_X0, &value));
+        if (!iuwp_loader_pauth(signer, slot, value, modifier, &value))
+            throw std::runtime_error("unexpected pointer authentication exception");
         return value;
     }
 
@@ -73,22 +61,6 @@ public:
         check(uc_open(UC_ARCH_ARM64, UC_MODE_ARM, &signer));
         try {
             configure(signer);
-            // PAC{IA,IB,DA,DB} X0,X1, their AUT counterparts, then PACGA X0,X0,X1.
-            constexpr uint32_t instructions[] = {0xdac10020, 0xdac10420, 0xdac10820, 0xdac10c20,
-                                                 0xdac11020, 0xdac11420, 0xdac11820, 0xdac11c20,
-                                                 0x9ac13000};
-            // Unicorn invalidates the block at until-1 and empty stop
-            // blocks on that page on every exit. An explicit SVC with
-            // until=0 lets the signer reuse its nine translated blocks.
-            uint32_t slots[std::size(instructions)][2];
-            for (size_t i = 0; i < std::size(instructions); ++i) {
-                slots[i][0] = instructions[i];
-                slots[i][1] = 0xd4000001; // SVC #0 on this isolated CPU only
-            }
-            check(uc_mem_map(signer, code, kPage, UC_PROT_READ | UC_PROT_EXEC));
-            check(uc_mem_write(signer, code, slots, sizeof slots));
-            uc_hook hook;
-            check(uc_hook_add(signer, &hook, UC_HOOK_INTR, reinterpret_cast<void*>(stop), this, 1, 0));
         } catch (...) {
             uc_close(signer);
             throw;

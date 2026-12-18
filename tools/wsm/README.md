@@ -68,5 +68,5 @@ $apps = '.cache/wsm-apps'
 - [build.ps1](build.ps1) 仅在缓存内适配依赖。复用 WSM 的 Boost 兼容头，按 16 KiB 索引 A64 客体页，按 Win64 约定传递 CAS 参数。翻译缓存预留 512 MiB，Windows 按需提交内存。
 - [bridge.rs](bridge.rs) 将与原文件相同的 Mach-O 整页交给 WSM 文件映射，可写页首次写入时分离。已修复的段、段尾和零填充区另行分配。共享文件和 Mach 别名使用 [Windows 共享视图](shared.ps1)，生命周期由 iUWP 管理。CASP 在单个客体 CPU 上串行执行，跨进程原子性没有保证。
 - [probe.cpp](probe.cpp) 使用 iUWP 的 Process 和 Memory 接口。工作线程、pthread 和主线程共用一颗 CPU，按[翻译块计数](ticks.ps1)轮转，指令上限的检查精度为一个块。共享缓存首次访问缺页后，从触发访问的指令重试。
-- [pauth.hpp](pauth.hpp) 复用加载器的独立 Unicorn 实例执行指针认证。Dynarmic 缺少的寄存器型浮点和 SIMD 指令可交给另一个隔离实例单步执行。两者都不映射应用内存。主体翻译和线程上下文由 Dynarmic 负责。实验仅覆盖 Windows x64，未覆盖所有指令、应用和系统服务。
+- [pauth.hpp](pauth.hpp) 复用加载器的独立 Unicorn 实例，直接调用 Unicorn 的 PAC、AUT 和 PACGA 函数。每次认证都保留密钥和异常检查，省去单独启动模拟循环的开销。Dynarmic 缺少的寄存器型浮点和 SIMD 指令可交给另一个隔离实例单步执行。两者都不映射应用内存。主体翻译和线程上下文由 Dynarmic 负责。实验仅覆盖 Windows x64，未覆盖所有指令、应用和系统服务。
 - WSM 以 GPL-3.0-only 发布，该实验按此许可提供。Dynarmic 主体采用 0BSD，各依赖的许可证随源码保存在缓存中。

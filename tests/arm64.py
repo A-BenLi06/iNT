@@ -68,8 +68,8 @@ def check_guest(exe):
 
 
 def check_authenticated_calls(exe, root):
-    # The loader's signer and the guest CPU must use separate JIT caches
-    # with matching PAC keys. No Apple libraries or system directory needed.
+    # The loader and guest CPU need separate state with matching PAC keys.
+    # No Apple libraries or system directory needed.
     bundle = root / "Probe.app"
     library = bundle / "Frameworks/libadd.dylib"
     library.parent.mkdir(parents=True)
@@ -99,6 +99,24 @@ def check_authenticated_calls(exe, root):
         if p.returncode != (125 if corrupt else 56) or p.stdout or bool(p.stderr) != corrupt:
             raise RuntimeError(f"{exe.name} RETAB corrupt={corrupt}: {p!r}")
     print(f"{exe.name} RETAB accepted an intact return address and rejected a damaged signature")
+
+    # AUTDA and AUTDB preserve the tag byte. A damaged signature sets
+    # bits 54:53 to 01 or 10 respectively, even with the same modifier.
+    for key in (0, 1):
+        for corrupt in (False, True):
+            expected = 0xab00 | ((key + 1) << 5 if corrupt else 0)
+            struct.pack_into("<9I", sample, start,
+                             0xd2f56000, 0xd2802461,  # x0 = 0xab << 56, x1 = 0x123
+                             0xdac10820 | key << 10,  # pacda/db x0,x1
+                             0xd24f0000 if corrupt else 0xd503201f,  # flip bit 49
+                             0xdac11820 | key << 10,  # autda/db x0,x1
+                             0xd2e00002 | expected << 5,  # movz x2,expected,lsl 48
+                             0xeb02001f, 0x1a9f17e0, 0xd65f03c0)  # cmp x0,x2; cset w0,eq; ret
+            guest.write_bytes(sample)
+            p = subprocess.run([exe, "--home", home, guest], capture_output=True, timeout=15)
+            if (p.returncode, p.stdout, p.stderr) != (1, b"", b""):
+                raise RuntimeError(f"{exe.name} data key={key} corrupt={corrupt}: {p!r}")
+    print(f"{exe.name} AUTDA and AUTDB preserved tags and reported both signature errors")
 
 
 def package():
