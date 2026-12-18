@@ -37,14 +37,23 @@ inline bool supportedAttributeLayout(uint64_t bytes) {
     return bytes == xnuAttributeBytes || bytes == ios27AttributeBytes;
 }
 
-struct Policy {
-    uint32_t processType, crashBehavior, taskSecurity;
-    uint8_t launchType;
+// XNU osfmk/kern/cs_blobs.h.
+constexpr uint8_t systemServiceLaunch = 1;
+// XNU bsd/sys/spawn.h and bsd/kern/kern_exit.c.
+constexpr uint32_t panicOnCrash = 0x1, panicOnNonzeroExit = 0x2;
+constexpr uint32_t daemonInteractive = 0x400;
 
-    const char* unsupported() const {
-        if (launchType) return "launch-type";
-        if (taskSecurity) return "task-security";
-        if (crashBehavior) return "crash-policy";
+struct Policy {
+    uint32_t processType = 0, crashBehavior = 0, taskSecurity = 0;
+    uint8_t launchType = 0;
+
+    bool systemService() const { return launchType == systemServiceLaunch; }
+
+    const char* unsupportedBehavior() const {
+        if (crashBehavior & ~(panicOnCrash | panicOnNonzeroExit)) return "crash-policy";
+        // Interactive early boot helpers execute synchronously with launchd.
+        // Mach importance propagation across services is still unsupported.
+        if (processType == daemonInteractive && systemService()) return nullptr;
         if (processType) return "process-type";
         return nullptr;
     }
@@ -65,7 +74,7 @@ inline Policy readPolicy(std::span<const uint8_t> data) {
 // Validate the unsupported fields separately. XNU's initializer sets the
 // legacy coalition ID to one, and uses -1 for the jetsam defaults and
 // CPU_SUBTYPE_ANY. Alignment padding is not initialized by libSystem.
-inline bool defaultExtensions(std::span<uint8_t> data) {
+inline bool defaultExtensions(std::span<uint8_t> data, const Policy& policy) {
     const auto harmless = [&](size_t offset, size_t length, uint8_t sentinel) {
         auto field = std::span(data).subspan(offset, length);
         if (!std::ranges::all_of(field, [](uint8_t byte) { return byte == 0; }) &&
@@ -87,6 +96,10 @@ inline bool defaultExtensions(std::span<uint8_t> data) {
         // their following 32-bit fields start at 0xac and 0xb4.
         for (size_t offset : {170u, 171u, 177u, 178u, 179u}) data[offset] = 0;
     }
+    // These fields are checked separately before the child is created.
+    if (policy.systemService()) data[0xa8] = 0;
+    std::ranges::fill(data.subspan(0x24, 4), 0);
+    std::ranges::fill(data.subspan(0x94, 4), 0);
     // Extension pointers and additional scalar fields must be inactive.
     return std::ranges::all_of(data.subspan(sizeof(Attributes)), [](uint8_t byte) { return byte == 0; });
 }

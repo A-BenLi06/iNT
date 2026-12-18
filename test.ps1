@@ -6,13 +6,15 @@ param(
     [string]$Sysroot,
     [string]$AidokuIpa,
     [string]$UtmIpa,
+    [string]$CalculatorIpa,
     [string]$TrustSysroot,
     [string]$TrustChain,
+    [string]$PortableZip,
     [ValidateRange(1, 20)][int]$Repeat = 3
 )
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $false
-foreach ($parameter in 'Sysroot', 'AidokuIpa', 'UtmIpa', 'TrustSysroot', 'TrustChain') {
+foreach ($parameter in 'Sysroot', 'AidokuIpa', 'UtmIpa', 'CalculatorIpa', 'TrustSysroot', 'TrustChain', 'PortableZip') {
     $value = Get-Variable -Name $parameter -ValueOnly
     if ($value) { Set-Variable -Name $parameter -Value ([IO.Path]::GetFullPath($value, $PWD.Path)) }
 }
@@ -58,6 +60,7 @@ try {
     $systemMissing = if (!$Sysroot) { 'Specify -Sysroot with a local iOS system directory.' }
     $appMissing = if (!$AidokuIpa) { 'Specify -AidokuIpa with the verified Aidoku fixture.' } else { $systemMissing }
     $parallelMissing = if (!$UtmIpa) { 'Specify -UtmIpa with the verified UTM Remote fixture.' } else { $appMissing }
+    $calculatorMissing = if (!$CalculatorIpa) { 'Specify -CalculatorIpa with the verified Calculator fixture.' } else { $systemMissing }
     $serviceMissing = if ($architecture -ne 'X64') { 'The WSM service bridge currently targets x64.' } else { $systemMissing }
     $trustMissing = if (!$TrustSysroot -or !$TrustChain) { 'Specify -TrustSysroot and -TrustChain for offline replay.' }
     $bootMissing = if (!(Select-String -Path tests/cache.py -Pattern 'def test_boot_identity' -Quiet)) {
@@ -71,6 +74,7 @@ try {
     Invoke-RegressionCase Framework persistence @('tests/persistence.py', $Sysroot) @($hostFile, "$Sysroot/usr/lib/dyld") $systemMissing
     Invoke-RegressionCase Applications aidoku @('tests/aidoku.py', $Sysroot, $AidokuIpa) @($hostFile, "$Sysroot/usr/lib/dyld", $AidokuIpa, 'build/Runtime/iUWPUIKit.dylib') $appMissing
     Invoke-RegressionCase Applications parallel-aidoku-utm @('tests/parallel_apps.py', $Sysroot, $AidokuIpa, $UtmIpa) @($hostFile, "$Sysroot/usr/lib/dyld", $AidokuIpa, $UtmIpa, 'build/Runtime/iUWPUIKit.dylib') $parallelMissing
+    Invoke-RegressionCase Applications calculator-window @('tests/calculator.py', $Sysroot, $CalculatorIpa) @($hostFile, "$Sysroot/usr/lib/dyld", $CalculatorIpa, 'build/Runtime/iUWPUIKit.dylib') $calculatorMissing
     Invoke-RegressionCase Services named-session @('tests/named_session.py', $Sysroot, '--on-demand') @($hostFile, 'build/phase3-sessiond.exe', 'build/iuwp_phase3.dll', '.cache/ioswine/.git/HEAD', "$Sysroot/usr/lib/dyld") $serviceMissing
     Invoke-RegressionCase Services named-catalog @('tests/named_session.py', $Sysroot, '--catalog') @($hostFile, 'build/phase3-sessiond.exe', 'build/iuwp_phase3.dll', '.cache/ioswine/.git/HEAD', "$Sysroot/usr/lib/dyld") $serviceMissing
     Invoke-RegressionCase Services pasteboard-parallel @('tests/pasted.py', $Sysroot, '--parallel') @($hostFile, 'build/phase3-sessiond.exe', 'build/iuwp_phase3.dll', 'build/Runtime/iUWPPasted', '.cache/ioswine/.git/HEAD', "$Sysroot/usr/lib/dyld") $serviceMissing
@@ -82,6 +86,15 @@ try {
     Invoke-RegressionCase SystemBoot boot-bootstrap @('tests/cache.py', '-k', 'boot_inherits_bootstrap') @($hostFile, 'build/linker-probe', 'build/bootipc', 'build/iuwp_phase3.dll') $bootIpcMissing
     $platformName = if ($architecture -eq 'Arm64') { 'arm64-runtime' } else { 'pe-headers-and-x64-runtime' }
     Invoke-RegressionCase Platform $platformName @('tests/arm64.py') @('build/iuwp.exe', 'build/iuwp-arm64.exe', 'build/iuwp-native-arm64.exe')
+    if ($PortableZip) {
+        $portableArgs = @('tests/portable.py', $PortableZip)
+        $portableFiles = @($PortableZip)
+        if ($Sysroot) {
+            $portableArgs += $Sysroot
+            $portableFiles += @('build/TapLamp.ipa', "$Sysroot/usr/lib/dyld")
+        }
+        Invoke-RegressionCase Platform portable-preview $portableArgs $portableFiles
+    }
     $commit = git rev-parse HEAD 2>$null
     $manifest = [pscustomobject]@{
         schema = 1; suite = $Suite; commit = $commit; architecture = $architecture

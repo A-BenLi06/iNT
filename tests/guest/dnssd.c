@@ -10,10 +10,10 @@ enum {
     close_fd = 6, sendmsg = 28, recvfrom = 29, socket = 97, connect = 98,
     sendto = 133, socketpair = 135, AF_UNIX = 1, SOCK_STREAM = 1,
     SOL_SOCKET = 0xffff, SCM_RIGHTS = 1, HEADER = 28, NO_RECORD = -65554,
-    UNSUPPORTED = -65544, BAD_PARAM = -65540, QUERY_RECORD = 8, GET_ADDR_INFO = 15
+    UNSUPPORTED = -65544, BAD_PARAM = -65540, RESOLVE = 7, QUERY_RECORD = 8, GET_ADDR_INFO = 15
 };
 enum answer_kind { DUAL_STACK, MISSING, IPV4 };
-enum option { DEFAULT, LOCAL_ONLY, BAD_FLAGS, UNKNOWN_TAG, SHORT_TLV, ALLOW_FAILOVER };
+enum option { DEFAULT, LOCAL_ONLY, BAD_FLAGS, UNKNOWN_TAG, SHORT_TLV, ALLOW_FAILOVER, INCLUDE_AWDL };
 struct iovec { const void *base; word length; };
 struct rights { unsigned length; int level, type, fd; };
 struct msghdr {
@@ -91,6 +91,10 @@ static int submit(int fd, word context, byte op, const char *name, int ipv4, enu
     }
     if (option == BAD_FLAGS) body[4] |= 1;
     if (option == LOCAL_ONLY) __builtin_memset(body + 5, 0xff, 4);
+    if (option == INCLUDE_AWDL) {
+        body[2] |= 0x10;
+        body[8] = 1;
+    }
     unsigned len = 0;
     while (name[len]) {
         CHECK(len < 254);
@@ -240,6 +244,9 @@ static int txt_submit(int fd, word context, const char *owner) {
     return send_status(fd, packet, body);
 }
 
+static const byte fixture_txt[] = {14, 'M', 'o', 'd', 'e', 'l', '=', 'T', 'e', 's', 't', 'N', 'o', 'd', 'e',
+                                   7, 'B', 'l', 'o', 'b', '=', 0, 255};
+
 static int txt_event(int fd, word context, const char *owner) {
     byte hdr[HEADER], body[136];
     CHECK(receive(fd, hdr, sizeof hdr));
@@ -254,12 +261,10 @@ static int txt_event(int fd, word context, const char *owner) {
         CHECK(off < len && body[off++] == owner[i]);
         if (!owner[i]) break;
     }
-    const byte text[] = {14, 'M', 'o', 'd', 'e', 'l', '=', 'T', 'e', 's', 't', 'N', 'o', 'd', 'e',
-                         7, 'B', 'l', 'o', 'b', '=', 0, 255};
-    CHECK(len == off + 10 + sizeof text);
-    CHECK(be16(body + off) == 16 && be16(body + off + 2) == 1 && be16(body + off + 4) == sizeof text);
-    for (unsigned i = 0; i < sizeof text; ++i) CHECK(text[i] == body[off + 6 + i]);
-    CHECK(be32(body + off + 6 + sizeof text) > 0);
+    CHECK(len == off + 10 + sizeof fixture_txt);
+    CHECK(be16(body + off) == 16 && be16(body + off + 2) == 1 && be16(body + off + 4) == sizeof fixture_txt);
+    for (unsigned i = 0; i < sizeof fixture_txt; ++i) CHECK(fixture_txt[i] == body[off + 6 + i]);
+    CHECK(be32(body + off + 6 + sizeof fixture_txt) > 0);
     return 0;
 }
 
@@ -291,6 +296,63 @@ static int browse(int fd, int enabled) {
     return query(fd, followup, GET_ADDR_INFO, "localhost", IPV4, 0x7f000001, DEFAULT);
 }
 
+static int resolve_submit(int fd, word context, const char *domain) {
+    byte packet[HEADER + 80] = {[3] = 1, [15] = RESOLVE, [HEADER + 8] = 1};
+    __builtin_memcpy(packet + 16, &context, 8);
+    static const char labels[] = "iNT Loopback Probe\0_int_probe._tcp.";
+    unsigned body = 9 + sizeof labels;
+    __builtin_memcpy(packet + HEADER + 9, labels, sizeof labels);
+    for (unsigned i = 0;; ++i) {
+        CHECK(body < sizeof packet - HEADER);
+        packet[HEADER + body++] = domain[i];
+        if (!domain[i]) break;
+    }
+    return send_status(fd, packet, body);
+}
+
+static int resolve_service(int fd, const char *expected) {
+    CHECK(resolve_submit(fd, followup, "example.org.") == UNSUPPORTED);
+    if (matches(expected, "disabled")) {
+        CHECK(resolve_submit(fd, followup, "local.") == UNSUPPORTED);
+        CHECK(submit(fd, followup, GET_ADDR_INFO, "localhost.", 0, INCLUDE_AWDL) == UNSUPPORTED);
+        return 0;
+    }
+    CHECK(!resolve_submit(fd, cancelled, "local."));
+    CHECK(resolve_submit(fd, cancelled, "local.") == -65547);
+    CHECK(!cancel(fd, cancelled));
+    CHECK(!resolve_submit(fd, followup, "local."));
+    byte hdr[HEADER], body[136];
+    CHECK(receive(fd, hdr, sizeof hdr));
+    word context;
+    __builtin_memcpy(&context, hdr + 16, 8);
+    CHECK(be32(hdr) == 1 && be32(hdr + 12) == 67 && context == followup);
+    unsigned n = be32(hdr + 4);
+    CHECK(n >= 18 && n <= sizeof body && receive(fd, body, n));
+    CHECK(be32(body) == 0 && be32(body + 4) == 1);
+    const char owner[] = "iNT\\032Loopback\\032Probe._int_probe._tcp.local.";
+    CHECK(n >= 17 + sizeof owner);
+    for (unsigned i = 0; i < sizeof owner; ++i) CHECK(body[12+i] == owner[i]);
+    const byte *target = body + 12 + sizeof owner;
+    if (matches(expected, "missing") || matches(expected, "outside")) {
+        CHECK((int)be32(body + 8) == (expected[0] == 'm' ? NO_RECORD : UNSUPPORTED));
+        CHECK(n == 17 + sizeof owner && !target[0] && !be16(target + 1) && !be16(target + 3));
+        return 0;
+    }
+    unsigned port = 0;
+    for (const char *c = expected; *c; ++c) {
+        CHECK(*c >= '0' && *c <= '9');
+        port = port * 10 + *c - '0';
+    }
+    const char host[] = "localhost.";
+    CHECK(!be32(body + 8) && n == 16 + sizeof owner + sizeof host + sizeof fixture_txt);
+    for (unsigned i = 0; i < sizeof host; ++i) CHECK(target[i] == host[i]);
+    const byte *tail = target + sizeof host;
+    CHECK(be16(tail) == port && be16(tail + 2) == sizeof fixture_txt);
+    for (unsigned i = 0; i < sizeof fixture_txt; ++i) CHECK(tail[4+i] == fixture_txt[i]);
+    CHECK(submit(fd, followup, GET_ADDR_INFO, "outside.example", 0, INCLUDE_AWDL) == UNSUPPORTED);
+    return query(fd, 1, GET_ADDR_INFO, host, DUAL_STACK, 0x7f000001, INCLUDE_AWDL);
+}
+
 int main(int argc, char **argv) {
     CHECK(argc == 1 || argc == 3);
     struct { byte length, family; char path[104]; } addr = {0, AF_UNIX, "/var/run/mDNSResponderX"};
@@ -317,6 +379,8 @@ int main(int argc, char **argv) {
         result = query(fd, 7, QUERY_RECORD, "localhost", IPV4, 0x7f000001, ALLOW_FAILOVER);
     } else if (matches(argv[1], "--browse")) {
         result = browse(fd, argv[2][0] == '1');
+    } else if (matches(argv[1], "--resolve")) {
+        result = resolve_service(fd, argv[2]);
     } else if (matches(argv[1], "--blocked")) {
         result = query(fd, 1, GET_ADDR_INFO, argv[2], MISSING, 0, DEFAULT);
         if (!result) result = query(fd, 2, GET_ADDR_INFO, argv[2], MISSING, 0, LOCAL_ONLY);

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 #include "display.hpp"
-#include <d2d1.h>
+#include "texture_damage.hpp"
 #include <array>
 #include <bit>
 #include <cstring>
@@ -24,41 +24,9 @@ class WindowCompositor {
     size_t uploaded = 0;
     ID2D1Bitmap* edges = nullptr;
     ID2D1Bitmap* spare = nullptr;
-    struct Scroll {
-        uint32_t first, last, source;
-    };
     void clearEdges() {
         if (edges) edges->Release();
         edges = nullptr;
-    }
-
-    static void damage(Bands& bands, const uint8_t* base, const uint8_t* now,
-                       uint32_t width, uint32_t height, Scroll scroll = {}) {
-        size_t pitch = size_t(width) * 4;
-        const uint32_t rows = (height + bands.size() - 1) / bands.size();
-        // Merge skipped frames too (e.g. while minimized). Compare whole
-        // rows first, then inspect only pixels outside the known bounds.
-        for (uint32_t y = 0; y < height; ++y, now += pitch) {
-            uint32_t from = y >= scroll.first && y < scroll.last ? scroll.source + (y - scroll.first) : y;
-            const auto* old = base + from * pitch;
-            if (!std::memcmp(old, now, pitch)) continue;
-            auto& rect = bands[y / rows];
-            if (!rect.bottom) rect = {width, y, 0, y + 1};
-            if (y < rect.top) rect.top = y;
-            if (y >= rect.bottom) rect.bottom = y + 1;
-            for (uint32_t x = 0; x < rect.left; ++x) {
-                if (std::memcmp(old + 4*x, now + 4*x, 4)) {
-                    rect.left = x;
-                    break;
-                }
-            }
-            for (uint32_t x = width; x > rect.right; --x) {
-                if (std::memcmp(old + 4*(x-1), now + 4*(x-1), 4)) {
-                    rect.right = x;
-                    break;
-                }
-            }
-        }
     }
 
     static size_t bytes(D2D1_RECT_U r) {
@@ -85,9 +53,9 @@ class WindowCompositor {
         };
         auto original = cost(layer.dirty);
         if (original < 65536) return;
-        Scroll scroll{uint32_t(first), uint32_t(last), uint32_t(first - dy)};
+        TextureScroll scroll{uint32_t(first), uint32_t(last), uint32_t(first - dy)};
         Bands changed{};
-        damage(changed, previous.bgra.data(), next.bgra.data(), next.width, next.height, scroll);
+        addTextureDamage(changed, previous.bgra.data(), next.bgra.data(), next.width, next.height, scroll);
         if (cost(changed) > original / 2) return;
 
         // D2D cannot copy overlapping rectangles in place. Write the whole
@@ -205,8 +173,8 @@ public:
             // Unpainted changes mean the texture no longer matches previous.
             bool clean = i == 0 && std::none_of(layer.dirty.begin(), layer.dirty.end(),
                                                [](auto r) { return r.bottom != 0; });
-            damage(layer.dirty, previous.bgra.data() + i * bytes,
-                   next.bgra.data() + i * bytes, next.width, next.height);
+            addTextureDamage(layer.dirty, previous.bgra.data() + i * bytes,
+                             next.bgra.data() + i * bytes, next.width, next.height);
             if (clean) reuseScroll(previous, next, layer);
         }
     }

@@ -55,6 +55,11 @@ public:
         DWORD ttl;
         Clock::time_point expiry;
     };
+    struct Service {
+        std::string host;
+        uint16_t port;
+        Clock::time_point expiry;
+    };
 
     static uint16_t configuredPort() {
         // Read host launch environment only. --guest-env cannot supply this.
@@ -71,7 +76,7 @@ public:
 
     bool unreachable() const { return Clock::now() - lastResponse >= responseTimeout; }
     bool good() const { return fd != INVALID_SOCKET; }
-    static bool full() { return live.load() >= limit; }
+    static bool full(size_t needed = 1) { return live.load() + needed > limit; }
     LoopbackQuery(const LoopbackQuery&) = delete;
     LoopbackQuery(std::string query, uint16_t port, WORD recordType)
         : name(std::move(query)), type(recordType) {
@@ -222,6 +227,29 @@ public:
             if (!bytes) return false;
             auto ttl = std::min(record->dwTtl, DWORD(60));
             answer.emplace(Txt{std::move(*bytes), ttl, now + std::chrono::seconds(ttl)});
+            return true;
+        });
+        return answer;
+    }
+
+    std::optional<std::optional<Service>> srv() {
+        std::optional<std::optional<Service>> answer;
+        poll([&](auto entries, const auto& owner, auto now, auto, auto) {
+            PDNS_RECORDA record = nullptr;
+            for (auto entry = entries; entry; entry = entry->pNext) {
+                if (entry->wType != DNS_TYPE_SRV || entry->Flags.S.Section != DnsSectionAnswer)
+                    continue;
+                if (record || !entry->pName || dnsKey(entry->pName) != owner) return false;
+                record = entry;
+            }
+            if (!record || !record->dwTtl || !record->Data.SRV.wPort ||
+                !record->Data.SRV.pNameTarget || dnsKey(record->Data.SRV.pNameTarget).empty()) {
+                answer.emplace();
+                return true;
+            }
+            auto ttl = std::min(record->dwTtl, DWORD(60));
+            answer.emplace(Service{record->Data.SRV.pNameTarget, record->Data.SRV.wPort,
+                                   now + std::chrono::seconds(ttl)});
             return true;
         });
         return answer;

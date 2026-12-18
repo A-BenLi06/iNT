@@ -439,9 +439,9 @@ diff --git a/qemu/accel/tcg/translator.c b/qemu/accel/tcg/translator.c
 +    TCGLabel *budget_ok = NULL;
 
      /* Initialize DisasContext */
-@@ -76,13 +89,51 @@
+@@ -76,13 +89,53 @@
      if (HOOK_EXISTS_BOUNDED(uc, UC_HOOK_BLOCK, tb->pc)) {
-         ops->pc_sync(db, cpu);
+-        ops->pc_sync(db, cpu);
 +        if (uc->iuwp_budget && uc->hooks_count[UC_HOOK_BLOCK_IDX] == 1) {
 +            /* Two 15-bit counters, with bit 15 of each half reserved
 +             * for overflow. Enter the normal callback before executing
@@ -470,6 +470,9 @@ diff --git a/qemu/accel/tcg/translator.c b/qemu/accel/tcg/translator.c
 +            tcg_temp_free_i32(tcg_ctx, charge);
 +            tcg_temp_free_i32(tcg_ctx, value);
 +        }
++        /* The inline path has no block callback. Sync the guest PC
++         * when the budget, exit or ordinary hook needs it. */
++        ops->pc_sync(db, cpu);
          prev_op = tcg_last_op(tcg_ctx);
          block_hook = true;
 -        gen_uc_tracecode(tcg_ctx, 0xf8f8f8f8, UC_HOOK_BLOCK_IDX, uc, db->pc_first);
@@ -494,7 +497,7 @@ diff --git a/qemu/accel/tcg/translator.c b/qemu/accel/tcg/translator.c
 +    }
      // tcg_dump_ops(tcg_ctx, false, "tb start");
 
-@@ -168,4 +218,8 @@
+@@ -168,4 +220,8 @@
 
          tcg_op->args[1] = db->tb->size;
 +        if (budget_charge) {

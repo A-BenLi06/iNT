@@ -32,6 +32,12 @@ static void unexpected_worker(void) {
     __builtin_trap();
 }
 
+static long register_worker(void) {
+    word registration[7] = {56, 0, 0, 64, 16};
+    return call(366, (word)unexpected_worker, (word)unexpected_worker, 16384,
+                (word)registration, sizeof registration, 0);
+}
+
 struct file_action {
     int kind, fd;
     union {
@@ -68,6 +74,9 @@ static int suspended_child(char *const *args) {
         if (spawn(&pid, path, desc, args, env) != -45 || pid) return 25 + i;
         attrs[index] = 0;
     }
+    attrs[37] = 2; // A plain PID 1 has no signed panic-on-exit entitlement.
+    if (spawn(&pid, path, desc, args, env) != -45 || pid) return 31;
+    attrs[37] = 0;
     // LibSystem does not initialize the alignment bytes after one-byte fields.
     ((unsigned char *)attrs)[0xa9] = 0x5a;
     ((unsigned char *)attrs)[0xb2] = 0x5a;
@@ -85,9 +94,7 @@ static int suspended_child(char *const *args) {
         call(169, pid, 0, 1, sizeof flags, 0, 0) != -14 ||
         call(169, pid, 0, (word)&flags, sizeof flags - 1, 0, 0) != -22) return 23;
 
-    word registration[7] = {56, 0, 0, 64, 16};
-    if (call(366, (word)unexpected_worker, (word)unexpected_worker, 16384,
-             (word)registration, sizeof registration, 0) < 0) return 13;
+    if (register_worker() < 0) return 13;
     enum { add = 1, enable = 4, disable = 8, oneshot = 16, clear = 32, eof = 0x8000 };
     const unsigned exit_status = 0x84000000;
     struct proc_event watch = {pid, -5, add | disable, 0, 123, exit_status, 0, -1, {0}};
@@ -147,8 +154,97 @@ static int exec_probe(long pid, int argc, char **argv, char **envp, char **apple
     return output(1, "exec child\n", 11) == 11 ? 43 : 41;
 }
 
+static int critical_child(char *mode, unsigned expected, unsigned policy) {
+    unsigned attrs[64] = {0}, child = 0, status = ~0u;
+    attrs[37] = policy;
+    word desc[18] = {sizeof attrs, (word)attrs};
+    const char *path = "/sbin/spawn-child";
+    char *args[] = {"spawn-child", mode, 0};
+    long result = spawn(&child, path, desc, args, 0);
+    if (result == -45 && !child) return 0; // Verified separately by the host test.
+    if (result || child != 2) return 32;
+    if ((policy & 2 && same(mode, "critical-nonzero")) || (policy & 1 && same(mode, "critical-trap"))) {
+        call(111, 0, 0, 0, 0, 0, 0); // Wait without reaping in the parent.
+        return 33;
+    }
+    if (expected && register_worker() < 0) return 35;
+    enum { add = 1, enable = 4, disable = 8 };
+    struct proc_event watch = {child, -5, add | disable, 0, 0, 0x84000000, 0, 0, {0}};
+    struct proc_event event;
+    if (expected && poll_exit(&watch, &event)) return 35;
+    if (call(7, child, (word)&status, 0, 0, 0, 0) != child || status != expected) return 34;
+    watch.flags = enable;
+    if (expected && (poll_exit(&watch, &event) != 1 || event.ident != child || event.data != expected)) return 36;
+    output(1, "reaped child\n", 13);
+    return 0;
+}
+
+static int app_helper(void) {
+    if (call(24, 0, 0, 0, 0, 0, 0) != 501 || call(47, 0, 0, 0, 0, 0, 0) != 501 ||
+        call(39, 0, 0, 0, 0, 0, 0) <= 1) return 41;
+    long fd = call(5, (word)"/Data/tmp/spawn-owner", 0, 0, 0, 0, 0);
+    unsigned parent = 0;
+    if (fd < 0 || call(3, fd, (word)&parent, sizeof parent, 0, 0, 0) != sizeof parent ||
+        call(39, 0, 0, 0, 0, 0, 0) != parent) return 42;
+    if (call(97, 2, 1, 0, 0, 0, 0) != -78) return 51; // Parent launched with network off.
+    call(6, fd, 0, 0, 0, 0, 0);
+    fd = call(5, (word)"/Data/tmp/spawn-reply", 0x601, 0600, 0, 0, 0);
+    if (fd < 0 || output(fd, "b", 1) != 1 || call(6, fd, 0, 0, 0, 0, 0)) return 43;
+    return 37;
+}
+
+static int app_parent(int expect_tamper, const char *otherApp) {
+    const char *helper = "/App/Helpers/app-child";
+    char *args[] = {"app-child", "--app-child", 0};
+    unsigned child = 0, status = 0;
+    if (expect_tamper) return spawn(&child, helper, 0, args, 0) == -13 && !child ? 0 : 44;
+    const char *denied[] = {"/usr/libexec/trustd", "/Data/tmp/app-child", "/App/../another-app",
+                            "/App/PlugIns/Other.appex/other", "/App/after-install", otherApp};
+    for (unsigned i = 0; i < sizeof denied / sizeof *denied; ++i)
+        if (spawn(&child, denied[i], 0, args, 0) != -13 || child) return 45;
+    char *env[] = {"DYLD_INSERT_LIBRARIES=/Data/tmp/extra.dylib", 0};
+    if (spawn(&child, helper, 0, args, env) != -13 || child) return 46;
+
+    unsigned parent = call(20, 0, 0, 0, 0, 0, 0);
+    long fd = call(5, (word)"/Data/tmp/spawn-owner", 0x601, 0600, 0, 0, 0);
+    if (fd < 0 || output(fd, &parent, sizeof parent) != sizeof parent || call(6, fd, 0, 0, 0, 0, 0)) return 47;
+    if (spawn(&child, helper, 0, args, 0) || child <= 1 || child == parent) return 48;
+    if (call(7, child, (word)&status, 0, 0, 0, 0) != child || status != (37 << 8)) return 49;
+    if (call(7, child, (word)&status, 1, 0, 0, 0) != -10) return 50;
+    return 0;
+}
+
 int main(int argc, char **argv, char **envp, char **apple) {
+    if (argc == 2 && same(argv[1], "--app-child")) return app_helper();
+    if (argc == 3 && same(argv[1], "--app-parent")) return app_parent(0, argv[2]);
+    if (argc == 3 && same(argv[1], "--app-tamper")) return app_parent(1, argv[2]);
     const long pid = call(20, 0, 0, 0, 0, 0, 0);
+    if (pid == 1) {
+        unsigned policy = 2;
+        for (char **entry = envp; *entry; ++entry) {
+            if (same(*entry, "SPAWN_POLICY=1")) policy = 1;
+            if (same(*entry, "SPAWN_POLICY=3")) policy = 3;
+            if (same(*entry, "SPAWN_POLICY=4")) policy = 4;
+        }
+        for (char **entry = envp; *entry; ++entry) {
+            if (same(*entry, "SPAWN_CRITICAL=zero")) return critical_child("critical-zero", 0, policy);
+            if (same(*entry, "SPAWN_CRITICAL=nonzero")) return critical_child("critical-nonzero", 37 << 8, policy);
+            if (same(*entry, "SPAWN_CRITICAL=trap")) return critical_child("critical-trap", 5, policy);
+            if (same(*entry, "SPAWN_CRITICAL=abort")) return critical_child("critical-abort", 6, policy);
+            if (same(*entry, "SPAWN_CRITICAL=signal-term")) return critical_child("critical-signal-term", 6, policy);
+            if (same(*entry, "SPAWN_CRITICAL=error")) return critical_child("critical-error", 9, policy);
+        }
+    } else if (argc == 2) {
+        if (same(argv[1], "critical-zero")) return 0;
+        if (same(argv[1], "critical-nonzero")) return 37;
+        if (same(argv[1], "critical-trap")) __builtin_trap();
+        if (same(argv[1], "critical-abort")) return call(521, 1, 42, 0, 0, (word)"spawn probe", 0);
+        if (same(argv[1], "critical-signal-term")) return call(521, 2, 15, 0, 0, (word)"signal reason", 1);
+        if (same(argv[1], "critical-error")) {
+            __asm__ volatile("svc #0");
+            return 0;
+        }
+    }
     unsigned flags = ~0u;
     if (call(169, 0, 0, (word)&flags, sizeof flags, 0, 0) || flags) return 24;
     int mib[] = {1, 6}, maxproc = 0;

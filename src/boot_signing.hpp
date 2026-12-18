@@ -39,6 +39,20 @@ public:
         return adopt(CreateFileMappingW(input.handle, nullptr, PAGE_READONLY, 0, 0, nullptr), size_t(length.QuadPart));
     }
 
+    bool matchesSystemLaunchProfile() const {
+        // SHA-384 of StaticTrustCache in the iPhone14,7 d27ap 24C69 Erase
+        // Install build manifest. AMFI from that build supplies these rules.
+        constexpr std::array<uint8_t, 48> expected = {
+            0xec, 0xcc, 0x7c, 0x0c, 0xc6, 0x27, 0x81, 0x50, 0x38, 0xc1, 0x0c, 0x09,
+            0x5e, 0x14, 0x1e, 0xfc, 0x63, 0x8e, 0x53, 0xa2, 0xf7, 0xd4, 0x7c, 0xb7,
+            0x9a, 0x7b, 0xd7, 0x65, 0x7b, 0x47, 0x6d, 0xb0, 0x04, 0xae, 0x6f, 0xcb,
+            0x0a, 0xd4, 0xef, 0x95, 0xc9, 0x13, 0x67, 0xf1, 0xcd, 0x55, 0xcd, 0xc1,
+        };
+        std::array<uint8_t, expected.size()> digest{};
+        return BCryptHash(BCRYPT_SHA384_ALG_HANDLE, nullptr, 0, static_cast<PUCHAR>(view.get()),
+                          ULONG(length), digest.data(), ULONG(digest.size())) >= 0 && digest == expected;
+    }
+
     HANDLE handle() const { return mapping.get(); }
     size_t size() const { return length; }
 
@@ -51,7 +65,27 @@ public:
 inline constexpr uint32_t bootStatusValid = 0x1, bootStatusAdHoc = 0x2,
     bootStatusPlatform = 0x04000000, bootStatusSigned = 0x20000000;
 
-inline Mounts::Signing bootSigning(const Image& image, Bytes file, const BootTrust* cache = nullptr) {
+enum class EmbeddedLaunchPolicy { none, kernelParent, unsupported };
+
+struct BootSigning {
+    Mounts::Signing identity;
+    EmbeddedLaunchPolicy embedded = EmbeddedLaunchPolicy::none;
+    std::optional<StaticTrustEntry> member;
+
+    bool hasImplicitConstraint() const { return member && member->constraintCategory; }
+    bool matchesSystemCategory(uint8_t category) const {
+        return member && !member->flags && member->constraintCategory == category;
+    }
+    bool allowsSystemService() const {
+        // Code verification and the on-system-volume predicate use the
+        // pinned executable on the configured read-only guest root.
+        // Categories 3 and 12 both allow launch type 1.
+        return embedded == EmbeddedLaunchPolicy::none &&
+            (matchesSystemCategory(3) || matchesSystemCategory(12));
+    }
+};
+
+inline BootSigning bootSigning(const Image& image, Bytes file, const BootTrust* cache = nullptr) {
     auto code = verifiedCodeDirectory(file);
     if (!code) return {};
     for (const auto& segment : image.segments)
@@ -60,16 +94,16 @@ inline Mounts::Signing bootSigning(const Image& image, Bytes file, const BootTru
     auto flags = bootStatusSigned | (code->flags & bootStatusAdHoc);
     auto entry = cache ? cache->member(code->hash) : std::nullopt;
     if (entry) flags |= bootStatusPlatform | bootStatusValid;
-    bool hasConstraint = false;
-    for (auto slot : {SpecialSlot::launchSelf, SpecialSlot::launchParent,
-                      SpecialSlot::launchResponsible, SpecialSlot::libraryConstraint}) {
+    Mounts::Signing identity{flags, std::move(code->identifier),
+        bool(entry) && verifiedBooleanEntitlement(*code, panicCrashEntitlement)};
+    for (auto slot : {SpecialSlot::launchSelf, SpecialSlot::launchResponsible, SpecialSlot::libraryConstraint}) {
         auto policy = verifiedSpecialSlot(*code, slot);
-        // Missing, corrupt or unrecognized payloads must never authorize a
-        // constrained image. An empty verified slot means no policy data.
-        if (!policy || !policy->empty()) hasConstraint = true;
+        if (!policy || !policy->empty()) return {std::move(identity), EmbeddedLaunchPolicy::unsupported, entry};
     }
-    return {flags, std::move(code->identifier),
-            bool(entry) && verifiedBooleanEntitlement(*code, panicCrashEntitlement), hasConstraint,
-            uint8_t(entry ? entry->constraintCategory : 0)};
+    auto parent = verifiedSpecialSlot(*code, SpecialSlot::launchParent);
+    if (!parent || (!parent->empty() && !requiresKernelParent(*parent)))
+        return {std::move(identity), EmbeddedLaunchPolicy::unsupported, entry};
+    return {std::move(identity), parent->empty() ? EmbeddedLaunchPolicy::none : EmbeddedLaunchPolicy::kernelParent,
+            entry};
 }
 }

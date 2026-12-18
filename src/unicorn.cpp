@@ -107,6 +107,7 @@ class Engine final : public Memory {
 
     void setResult(Result result) {
         set(UC_ARM64_REG_X0, result.value);
+        if (result.second) set(UC_ARM64_REG_X1, *result.second);
         set(UC_ARM64_REG_NZCV, (reg(UC_ARM64_REG_NZCV) & ~carry) | (result.error ? carry : 0));
     }
 
@@ -238,7 +239,7 @@ class Engine final : public Memory {
         // Reuse the mandatory block hook across all guest thread switches.
         if (!engine.blocksUntilClockCheck) {
             auto now = std::chrono::steady_clock::now();
-            if (engine.closing() || now >= engine.deadline) {
+            if (engine.closing() || now >= engine.deadline || engine.process.criticalChildExit()) {
                 uc_emu_stop(uc);
                 return;
             }
@@ -349,7 +350,23 @@ class Engine final : public Memory {
             std::snprintf(message, sizeof message,
                 "unexpected ARM64 exception %u at 0x%llx (instruction 0x%08x, LR 0x%llx)",
                 code, (unsigned long long)pc, instruction, (unsigned long long)reg(UC_ARM64_REG_LR));
-            throw std::runtime_error(message);
+            std::string context;
+            if (cache) {
+                try {
+                    if (auto location = cache->codeLocation(pc)) {
+                        char offset[24];
+                        std::snprintf(offset, sizeof offset, "+0x%llx", (unsigned long long)location->offset);
+                        context = " in ";
+                        context.append(location->name).append(offset);
+                    }
+                } catch (const std::runtime_error&) {
+                    // Invalid or incomplete cache metadata must preserve the original fault.
+                }
+            }
+            // Unicorn reports AArch64 BRK as exception 7 at the instruction.
+            if (code == 7 && (instruction & 0xffe0001fU) == 0xd4200000U)
+                throw system_process::SignaledExit(system_process::GuestSignal::trap, true, message + context);
+            throw std::runtime_error(message + context);
         }
         auto pc = reg(UC_ARM64_REG_PC) - 4;
         read(pc, &instruction, sizeof instruction);
@@ -552,6 +569,7 @@ public:
                 if (closing()) return 0;
                 if (trace && (failure || result != UC_ERR_OK)) traceStop();
                 if (failure) std::rethrow_exception(failure);
+                if (auto fatal = process.criticalChildExit()) throw fatal->failure();
                 check(result);
                 if (steady_clock::now() >= deadline) throw std::runtime_error("guest exceeded execution budget");
                 if (process.exited || action == Switch::none) break;

@@ -1783,6 +1783,235 @@ Windows 10 x64 的执行边界、可执行重映射和异常测试通过。原�
 - 首次新目录的 PhotoPickerProbe 能出首帧，但原版 UIKit 报 Artwork 缺失。根据客体异常把原版 UIKit/Core Info.plist、Artwork Info.plist 和 Assets.car 补进清单，一并准备已经用于真实应用的 SystemVersion 和 UTF-8 locale。
 - Windows 10 x64 通过双架构 Manager 发布构建、已有目标保护、损坏 IPSW、取消和暂存清理验证。用现有 Apple 原版 27.3/24C69 下载缓存范围还原本地稀疏 IPSW 驱动 Manager 的实际准备流程，宿主验证通过；新建运行环境上的 PhotoPickerProbe 后台选择与取消回归通过。本地记录在 build/firmware-preparation-7frnr50j/extracted-final 和测试日志。未操作实际图形选择对话框，尚无完整 IPSW 和 Windows ARM64 实机结果。便携包内置提取器另行验收。
 
+## 2026-12-19 00:35:33 UTC+08:00
+
+对照完整用户态分支 87d310d。其进程内路径读取 spawn 属性的 flags、信号缺省值和屏蔽值，未应用后续启动及崩溃策略。主线从原版 iPhone14,7 24C69 已验证的父签名槽解析 LWCR v1。该约束类别为 0，仅要求 is-kernel-proc=true。宿主启动初始系统进程时核对该约束、签名页及本地静态信任条目，再记录内核父身份。拒绝缺失信任条目、无效签名、损坏或超出已实现范围的显式约束。子进程的隐式类别和其他约束继续使用拒绝路径。启动类型诊断区分已核验的 init 与普通客体 PID 1，暂不放行 launch-type=1。[XNU 启动类型](https://github.com/apple-oss-distributions/xnu/blob/ac9718fb/osfmk/kern/cs_blobs.h) · [XNU 启动约束入口](https://github.com/apple-oss-distributions/xnu/blob/ac9718fb/security/mac_process.c#L867)
+
+Windows x64 通过 13 项 SystemRoot 和现有签名校验。无信任缓存、损坏父约束和损坏签名这三种离线副本在客体执行前分别被拒绝。原版 launchd 在维护程序缺席的只读实验根内打印 system-init=verified kernel-parent，三次签名状态为 0x24000003，并进入系统域。首个请求仍为 launch-type=1、psa_apptype=0x400 交互式守护进程、crash=3，返回 ENOTSUP，未创建 Windows 子进程。本轮未执行 fsck 或 mount。Windows ARM64 真机及目标约束类别、进程调度和崩溃动作仍待验证。[XNU 进程类型](https://github.com/apple-oss-distributions/xnu/blob/ac9718fb/bsd/sys/spawn_internal.h#L322)
+
+## 2026-12-19 00:33:23 +08:00 · SpeedyNote 的 Darwin 匿名管道
+
+按 iDroid a64df1c 的 kernel/bsd_fs.cpp 和 XNU sys_pipe.c 实现 pipe 与 pipe2 的双寄存器返回。复用原有客体流队列和描述符等待，在现有 FD 表中保留单向读写端点、独立访问模式、关闭时的 EOF/EPIPE、非阻塞状态、select/poll 和 512 字节原子写入语义。匿名管道可用于禁网进程，未打开宿主套接字，也未增加跨进程共享。XNU 参考：https://github.com/apple-oss-distributions/xnu/blob/main/bsd/kern/sys_pipe.c
+
+Windows x64 构建通过。定向验证覆盖禁网管道、双 FD 回传、读写权限、select/poll、复制关闭、EOF/EPIPE、短空间原子写入和描述符耗尽回滚，已有 AF_UNIX socketpair 回归通过。Windows ARM64 实验性原生宿主交叉编译通过，未在 ARM64 实机运行。管道跨进程继承、kqueue 和 SIGPIPE 投递尚未覆盖。
+
+官方 SpeedyNote 1.6.3 IPA、iOS 27.3 24C69、Windows x64 Unicorn 与临时应用库。两次 pipe 调用成功后 Qt 进入帧提交和退出流程，单帧与等待八次额外更新后均以 0 退出。两次 1024×768 捕获均为全黑，未验证可见界面、编辑或持久化。日志见主工作区 .cache/roadmap-app004/pipe-next.log 和 pipe-wait.log，后者请求八次额外更新并记录 Metal IOMainPort 和 IOSurface 事件注册失败。Qt 6.9.3 的 iOS 插件使用 QRhiBackingStore，启用 Metal 时将 RasterSurface 提升为 MetalSurface。源码参考：https://github.com/qt/qtbase/blob/v6.9.3/src/plugins/platforms/ios/qioswindow.mm
+
+## 2026-12-19 00:29:47 UTC+08:00
+
+复用 Unicorn 2.1.4 原有的 BTI 能力判断和动态 BTYPE 合成，让叶子助手和通用查找共用完整 AArch64 标志。单步、调试、缓存键失效及代码权限继续沿用原实现。
+
+Windows x64 链接通过。本地直接比较从上游及候选源码提取的标志计算，分别在普通和调试守卫下覆盖 128 种 AArch64、单步、BTI 能力及缓存/动态 BTYPE 组合。现有指令与时间边界、可执行重映射、异常测试、三种 ARM64e 格式和认证返回检查通过。原版 Aidoku 的设置页画面前缀保持 e8644945aac7fcf9。抬手至合成阶段 BR/BLR 回退命中从 19,360,318 降到 369,037，外层查找约 22.7 万次。原始记录在 build/aidoku-btype-dispatch.log。同期负载不同，尚未用关闭诊断的交替测量确认墙钟收益。ARM64 真机待测。
+
+## 2026-12-19 00:34:39 UTC+08:00
+
+补录 818527b 的两轮无插桩交替实测。按照基线、候选、候选、基线的顺序运行同一 Aidoku 设置操作，使用同一固件和 UIKit 桥，每次独立安装。四轮最终画面完整摘要一致。首帧为 16.543、28.786、19.266、16.065 秒，抬手到提交为 26.191、20.164、14.280、12.324 秒。若干并行链接与交叉编译和各轮重叠程度不一，端到端提速待同条件复验。原始记录为 build/aidoku-btype-abba.log。
+
+## 2026-12-19 00:44:10 +08:00 · UTM Remote 的原版 PKCS#12 导入
+
+扩展 ioswine 派生的 trustd 请求解析器，精确匹配原版 SecPolicyCreateBasicX509 的单项策略与全部布尔检查（含 NoNetworkAccess）。仅在原版隔离 trustd 可用时转发 Basic X.509，保留现有消息大小、类型、任务归属和回复校验路径。未安装测试证书或改动 TLS 判定。Apple 源码：https://github.com/apple-oss-distributions/Security/blob/main/OSX/sec/Security/SecImportExport.c
+
+Windows x64 下 trust_wire 回归通过，含禁用 NoNetworkAccess 的反向测试。复用 ioswine KeychainProbe 生成临时 RSA-4096 及与 UTM 同格式的 PKCS#12，原版 SecPKCS12Import 返回一项，导出的证书 DER 与本地夹具完全一致，自签名证书仍未通过信任评估。原有临时 Keychain 隔离测试、TLS 证书接受/拒绝和 trustd 失败路径也通过。测试使用同版 24C69 原始固件、禁网和独立应用目录。
+
+官方 UTM Remote 5.0.9-2 IPA（SHA-256 1b0911ebb7675312518c6e592a9d8d478688f893b5d500125ed2d5d434f69c0b）在 Windows x64、Unicorn、显式回环 DNS-SD 夹具上验证。原版应用完成 RSA-4096 生成并经原版 trustd 评估导入链，随后首次抵达 SecItemAdd，返回 -4 并显示在连接编辑器内。采集脚本随后耗尽执行预算。未验证身份持久化、TLS 握手或远程连接。复用同版独立固件目录，普通文件为复制件，保持原有硬链接保护。主工作区证据为 .cache/roadmap-app002/utm-native-import.log 和 utm-native-import.png。
+
+## 2026-12-19 00:54:09 UTC+08:00
+
+- 根据现有 Windows 宿主、应用容器、会话授权、剪贴板和 System Mode 签名检查记录权限边界，供 Roadmap 2.0 的隔离验收使用。检查架构与测试入口链接。当前仍仅限可信 IPA 和固件，持续跟踪真实应用授权撤销和两种架构的 Windows 资源隔离。
+
+## 2026-12-19 00:54:20 UTC+08:00
+
+- 增加可选 IUWP_DIRECT_COMPOSITION 路径。每个提交的 UIWindow 纹理映射到 DirectComposition 表面，D3D11 按既有纹理差异更新数据。显式引用下方图层，依次建立预乘 Alpha 的合成树。按视口缩放，窗口绘制回退时保留 CPU 读回和原有 Direct2D 拖动预览。
+- Windows 10 x64 三层、透明叠放、4 字节局部更新和既有两条图层路径均通过。初轮用空参照层会反向叠放，修正后 DWM 实际窗口读回通过。Windows x64、ARM64 翻译和 ARM64 原生宿主均编译，ARM64 实机未运行。真实 Aidoku 滚动、设备丢失注入及帧率验收另行记录。刷新状态表中的已合并 boot、SpeedyNote、UTM Remote 和 BTYPE 证据。
+
+## 2026-12-19 00:51:58 UTC+08:00
+
+新增独立的 Windows x64 固件提取器便携包。构建开关 -PrepareDistribution 生成 iuwp-firmware.exe、对应源码归档和独立 SHA-256 清单。-IncludeFirmware 只接收摘要匹配的构建产物，安装位置与现有 Manager 一致。Go 1.26.12 的实际链接记录共 19 项，逐项核对固定版本、许可证和所需 notices。保留 GPL-3.0 的 iDroid 适配器、MIT 的 AEA、Apple LZFSE BSD、Corellium libzbitmap MIT、HashiCorp LRU MPL、Go、Zig 和 MinGW 来源及重建说明。常规包仍默认不带提取器。固件、IPA 和开发工具未进入 ZIP。[Go 许可](https://go.dev/LICENSE) · [iDroid 源码](https://github.com/tiann/iDroid/tree/a64df1cec9600a74c423cf9f0f61a056b09be953/tools/fwprep/aea) · [LZFSE 许可](https://github.com/lzfse/lzfse/blob/e634ca58b4821d9f3d560cdc6df5dec02ffc93fd/LICENSE) · [libzbitmap 许可](https://github.com/eafer/libzbitmap/blob/2fcb0809f5879697c6f97df8058e9f7b1df96e0d/LICENSE)
+
+Windows 10 x64 复用本地 Go、Zig、模块及便携依赖缓存。提取器与 AEA 两组 Go 测试通过，完整便携包生成并通过 574 个文件的 SHA-256 核对。源码归档禁用 Go 模块代理之后，可解析含 19 个外部模块的依赖图。破坏二进制摘要后，打包在 WPF 构建前拒绝产物。解压版提取器在仅含 Windows System32 的 PATH、无可用 Go 或 Zig 下，读取已有 24C69 原版稀疏 IPSW，提取的原版 SystemVersion.plist 与原版准备结果逐字节相同。提取器 SHA-256 为 c1391937a778ee9006ec25570f90f4433f3d42970e5014986127d5f69cc481af，对应源码归档 SHA-256 为 b3ecef67e9c87a1bf75576fd7cd5120e4bbd5b85c1248b1f0438a7e966c6ff6b。包只在隔离工作树 build/iNT-portable-win-x64-firmware.zip 生成。本轮未重跑图形向导或完整缓存提取，Windows 11、Windows ARM64 及独立无开发工具系统尚待实测。
+
+## 2026-12-19 00:52:20 UTC+08:00
+
+根据原版 Aidoku 首帧前的 I/O 诊断，整页读取累计 1.730 秒，slide-start 项仅 37.893 毫秒。共享缓存文件改用同步 Win32 ReadFile 的显式 64 位偏移，省去独立定位。保留文件范围、短读错误、按需分页、页权限和认证链。沿用现有稀疏缓存用例，将数据放到 4 GiB 以上验证偏移高位。
+
+Windows x64 候选链接和全部 14 项 Cache 回归通过。用相同固件、Unicorn 静态库与 UIKit 桥对照，首轮两版各读 10,606 页，主机整页读取总耗时为 1,159.162 和 344.303 毫秒。首个提交后立即截图的摘要不同，原测量在反向顺序前退出。此阶段仅记录实际 I/O 和首次提交观测，稳定画面、反向比较和 ARM64 实机仍待验证。
+
+## 2026-12-19 00:54:50 UTC+08:00
+
+补录 Aidoku 的反向对照。先运行偏移读取宿主，再运行原宿主。两版首次提交前均读取 10,605 页，整页读取累计 365.177 和 1,194.727 毫秒。进程首次观察到客体提交分别为 14.296 和 14.527 秒。沿用现有设置页的稳定画面对照，两版完整 RGB 摘要相同。测量与另一应用运行有重叠，确认约 70% 的整页读取耗时下降，端到端冷启动收益仍待独立验收。原始记录为 build/aidoku-first-frame-cache-ba.log。
+
+## 2026-12-19 00:55:27 +08:00 · 原版 SecIdentity 证书和 RSA 私钥往返
+
+沿用 ioswine XPC/DER 解析器和每客体进程的易失 Keychain。按原版 SecItemAdd 的两条请求存储软件 RSA 证书和 PKCS#1 私钥。查询用证书 pkhh 和私钥 klbl 配对，并核对两侧 DER 中的 RSA 公钥参数，经原版 Security 还原 SecIdentity。只接受受支持的本地条目属性，未处理的访问分组和证书策略均返回错误。私钥代码未写盘，退出清零存储缓冲区，未调整证书信任或 TLS。参考 https://github.com/apple-oss-distributions/Security/blob/main/OSX/sec/Security/SecItem.m
+
+Windows x64 Unicorn 下复用原版 KeychainProbe 验证。仅加入证书时身份查询返回未找到。加入完整身份后可以用查得的私钥签名，并以证书公钥验签，导出的证书 DER 与临时夹具相同。另验证重复登记、拒绝未实现的策略、同一数据目录重启后身份为空，以及原有口令条目隔离。该范围未实现持久化、证书策略过滤或删除。
+
+官方 UTM Remote 5.0.9-2、原版 iOS 27.3 24C69 和显式回环 DNS-SD 夹具，实测证书与私钥两次登记均成功。连接编辑器越过先前的 -4，进入连接等待并发出 mDNSResponder DNSServiceResolve 操作 7。目前操作 7 仍未实现，未到达 TLS 握手，也未验收远程连接。主工作区记录为 .cache/roadmap-app002/utm-native-identity.log 和 utm-native-identity.png。
+
+## 2026-12-19 01:01:29 UTC+08:00
+
+- 将实际 Aidoku 图层验证接入既有基准的 --direct-composition。使用原版 Aidoku v0.9-4、iOS 27.3 24C69、Windows 10 x64 和 Intel HD Graphics P530，在 Win32 窗口打开并滚动设置，RGB 摘要 e8644945aac7fcf9 与基线一致。当前整合宿主记录 3 次 DirectComposition 绘制及 5,567,640 字节上传，1.610 秒拖动期间观察到两次客体提交。两轮跟踪用于功能和图层数据验证，未用于关闭跟踪的性能结论。
+- 整合宿主通过 27 项 Cache/SystemRoot、匿名管道和向量 I/O、两项原版 Security/Keychain 用例及 x64 平台回归。普通构建链接的几个客体探针带有 libSystem 依赖，用已有 tests/ld64.py 链接缓存测试所需的独立探针后通过。x64 和两种 ARM64 宿主编译及 PE 架构核对通过，ARM64 真机未运行。实施状态更新页偏移读缓存、应用内易失证书私钥、真实 Aidoku 图层路径和便携提取器证据。
+
+## 2026-12-19 01:03:20 UTC+08:00
+
+按 XNU 实现 POSIX_SPAWN_PANIC_ON_NON_ZERO_EXIT。仅接受拥有本地静态信任缓存和签名 DER 证明的崩溃策略权限的调用方，其他崩溃位、截止时间和未实现的启动策略继续拒绝。Windows 子进程用宿主内部退出标签表明正常客体退出。父进程复用进程句柄和现有 Job，关键子进程正常返回非零时终止这次客体启动及其余子进程。等待、系统调用和执行检查点均可观察到退出。宿主或翻译失败归入异常结束，Windows 本机仍正常运行。[XNU 标志](https://github.com/apple-oss-distributions/xnu/blob/ac9718fb/bsd/sys/spawn.h#L81) · [权限检查](https://github.com/apple-oss-distributions/xnu/blob/ac9718fb/bsd/kern/kern_exec.c#L4322) · [退出语义](https://github.com/apple-oss-distributions/xnu/blob/ac9718fb/bsd/kern/kern_exit.c#L1680)
+
+Windows x64 重建、13 项 SystemRoot 回归和签名专用夹具通过。受控签名父进程的子进程返回 0 时继续运行，ARM64 BRK 导致的宿主异常结束不会触发非零退出策略。其他崩溃位、截止时间和显式 false 权限均在建进程前拒绝。返回 37 时分别验证休眠等待中的父进程和正在执行循环的父进程都会退出。在休眠场景中，Windows Job 同时回收了仍挂起的兄弟进程，两个 Windows PID 均已退出。日志在隔离工作树 build/critical-exit-*.log。
+
+原版 24C69 launchd 在 fsck 和 mount 缺席的只读根中再次通过签名父约束并进入系统域。首个请求仍因 launch-type=1 返回 ENOTSUP，未创建宿主子进程。crash=3 还需建模崩溃信号与退出原因。XNU 的 DAEMON_INTERACTIVE 包含 Mach 静态优先级捐赠，目前仍拒绝该类型。未执行维护程序或验收真实系统服务，Windows ARM64 真机尚待验证。[XNU 守护进程策略](https://github.com/apple-oss-distributions/xnu/blob/ac9718fb/osfmk/kern/task_policy.c#L1947)
+
+## 2026-12-19 01:03:42 +08:00 · 回环 Bonjour SRV/TXT 解析
+
+沿用 ioswine 派生的共享 DNS-SD 连接、Windows DNS 编解码和显式回环提供者。DNSServiceResolve 独立连接先向同一已授权提供者确认 PTR，再并行请求 SRV 和 TXT。仅接受 localhost 及其保留子域的 SRV 目标，回送实际端口和原始 TXT，缺少 SRV 返回 NoSuchRecord。支持请求完成前取消，目前每次请求在首次完整结果后释放查询。未扩大 DNS 或连接授权。Apple mDNSResponder d4658af3 参考：https://github.com/apple-oss-distributions/mDNSResponder/blob/d4658af3/mDNSShared/dnssd_clientstub.c
+
+Windows x64 Unicorn 下本地 DNS、browse、TXT 与新增 Resolve 回归通过。覆盖了正确端口和二进制 TXT、取消、缺少 PTR、缺少 SRV、非回环目标、未设置提供者及 client 模式隔离。
+
+官方 UTM Remote 5.0.9-2 在禁用外部网络的独立回环夹具收到原版 op 67 Resolve 回复，对应本地 TLS 监听端口 61531。PTR、SRV、TXT 的 UDP 请求和客户端读回均见跟踪。此后应用提示连接超时，本地监听端未收到 TCP 或 TLS 流量，采集脚本最终达到执行预算。主工作区证据为 .cache/roadmap-app002/utm-native-resolve.log 和 utm-native-resolve.png。远程连接未验收。
+
+## 2026-12-19 01:12:58 UTC+08:00
+
+- Platform 套件支持显式传入便携 ZIP，复用既有 TapLamp 样例和隔离桌面。检查文件路径、完整清单和 SHA-256，校验可选提取器的对应源码，再在只含 Windows System32 的 PATH 下调用包内 Python 导入样例、检查首帧、打开并关闭解包后的 Manager。
+- Windows 10 x64 上 574 个条目的便携预览通过，项目源码检查点 d93a54c。另验证包内提取器输出的原版 24C69 SystemVersion.plist 与新准备环境逐字节相同。产物和记录位于 build/iNT-portable-win-x64-firmware.zip、build/iNT-portable-win-x64-firmware.qa.json 与 build/test-results/5f839bcd-82be-460b-8788-c79414ad0b28。ARM64 真机仍待验证。
+- 重新构建含主线非零退出和 SRV/TXT 解析的 x64 宿主。13 项 SystemRoot、签名关键子进程的七个模式及 3 项原有和新增回环 DNS 回归通过。WSM 多服务目录以两个独立原版 Foundation 服务验证共享查询和未授权拒绝，使用受控应用探针记录。
+
+## 2026-12-19 01:10:53 UTC+08:00
+
+把系统子进程非零退出策略纳入 tests/cache.py 的 SystemRoot 定向回归。沿用 spawn.c、现有 LLD 工具和临时系统根，针对同一个测试 Mach-O 加入一个 DER 权限槽和一条本地生成的临时静态缓存记录。这些签名材料只供测试使用。现有签名损坏回归复用同一段 Mach-O 加载命令读取逻辑。
+
+Windows x64 上重建 spawn 夹具。具备签名权限的父进程正常回收退出码为 0 的子进程，客体返回 37 时中断正在等待的本次启动。带有签名保护的 false 权限会在创建 Windows 子进程前返回 ENOTSUP。已有非授权 PID 1、损坏签名和普通子进程退出回归仍通过。运行 python -B tests/cache.py SystemRoot.test_boot_spawns_critical_child 可单独重放。主工作区已整合的 Windows 宿主通过全部 14 项 SystemRoot。本次只改测试和记录，未运行 Apple 固件、维护程序或 ARM64 真机。
+
+## 2026-12-19 01:11:22 +08:00 · Bonjour 回环目标的 GetAddrInfo
+
+原版 UTM Resolve 回包后，请求 GetAddrInfo 的 flags 为 0xc010d000、接口为 1、协议为 0。诊断记录显示原路径因附带的 0x00100000 标志而拒绝请求。按 Apple 的 kDNSServiceFlagsIncludeAWDL 仅在明确启用回环提供者、接口为客体 lo0 且目标为 localhost 保留域的情况下识别该附加标志。沿用原有 IPv4 和 IPv6 回环答复，不引入 AWDL 接口或其他 DNS 路径。Apple mDNSResponder d4658af3 参考：https://github.com/apple-oss-distributions/mDNSResponder/blob/d4658af3/mDNSShared/dns_sd.h
+
+Windows x64 Unicorn 通过现有本地 DNS、browse/TXT 与 Resolve 定向回归。测试核对两族回环地址，并拒绝关闭提供者、client 模式和非回环名称上的同一标志。原版 UTM Remote 5.0.9-2 读取 localhost 地址结果并创建 AF_INET/TCP 套接字，随后两次 connectx 返回 EOPNOTSUPP。该次回放未观测到 TCP 或 TLS 握手，未验收远程服务。主工作区证据见 .cache/roadmap-app002/utm-native-addrinfo.log 和 utm-native-loopaddr.log。
+
+## 2026-12-19 01:07:52 UTC+08:00
+
+复用 Unicorn 2.1.4 的块入口预算和退出检查，把客体 PC 同步放到可能调用 iNT block helper 的路径。Aidoku 已有采样在启动和设置交互都命中短消息分派块。两个正常运行的分支在进入 helper 前同步 PC，各指令保留原有的 PC 恢复元数据，预算和退出判断的顺序保持一致。
+
+Windows x64 两版链接成功。通过既有运行边界、故障、可执行重映射、线程退役、工作队列和共享缓存撤销执行回归七项，以及 ARM64e 调用与认证返回检查。最初的线程退役测试用了本地旧 semawait 夹具，两版均复现空输出。用当前夹具复测通过。原版和候选在只读写入、取消映射访问和错误 SVC 的跟踪中分别报告同一故障 PC 0x1000006b0、0x100000748、0x10000095c。
+
+同版 Aidoku、iOS 固件和 UIKit 桥的无插桩 A/B 通过设置页完整 RGB 比对。首帧为 15.651 和 13.940 秒，抬手到提交为 15.374 和 13.103 秒。另一应用运行与该轮重叠，端到端效果待重复测量。原始记录在 build/entry-pc-runtime.log 和 build/aidoku-entry-pc-ab.log。ARM64 真机待验证。
+
+## 2026-12-19 01:21:52 UTC+08:00
+
+- 便携预览新增 -Architecture arm64。复用 x64 打包步骤，选择对应的 Unicorn Windows 宿主、.NET/WPF、CPython 和 Pillow，按官方固定版本与哈希获取所需文件。ARM64 Manager 位于 build/Library-arm64。打包前核对原生 PE，指定 -IncludeFirmware 时额外验证相同架构的提取器与对应源码归档。
+- 在 Windows 10 x64 上交叉生成 ARM64 基础包和带提取器的包。带提取器的归档通过 572 个文件摘要与 14 项 ARM64 原生 PE 检查，包含官方 ARM64 Python 和 Pillow、自包含 .NET/WPF、应用宿主及原生 iuwp-firmware。使用静态模式保存证据，ARM64 真机执行仍需验收。
+
+## 2026-12-19 01:19:06 UTC+08:00
+
+为 tools/build-firmware.ps1 增加 -Architecture arm64。沿用 Go 1.26.12、Zig 0.14.1、AEA 及原有模块和许可核对。Windows x64 可用 aarch64-windows-gnu 交叉构建。可执行文件、对应源码和分发清单放入 build/arm64。清单沿用 schema 1，平台为 win-arm64。默认 x64 继续使用原有 build 路径和 win-x64 清单。发布构建产物前核对 PE 架构和 Go 构建标记。[Go 1.26 链接器](https://go.dev/doc/go1.26#linker) · [Zig 0.14 平台支持](https://ziglang.org/download/0.14.0/release-notes.html)
+
+Windows 10 x64 上复用缓存完成两架构构建。ARM64 提取器和两组测试程序均识别为 PE 0xAA64。提取器记录 windows/arm64、CGO_ENABLED=1，与 x64 的 19 个实际链接模块及 Windows Kernel32/UCRT 导入一致。可执行文件 SHA-256 为 fa050cbd5e80129ac9e5b953c823a248b83fdca753f8705938a1db73ec417e27，对应源码归档 SHA-256 为 660c51e5820097d030d77aee8243acd6259fb52cd94e9c07c7e86db28db782b7。默认 x64 的两组 Go 测试、PE 0x8664、分发归档校验和提取器帮助命令均通过。ARM64 测试程序已链接，原生执行及固件提取尚待 Windows ARM64 真机验证。本轮未修改便携包入口。
+
+## 2026-12-19 01:20:41 +08:00 · 原版 UTM 经 lo0 建立回环 TCP 与 TLS
+
+官方 UTM Remote 5.0.9-2 的两次 connectx 调用均指定客体 lo0（接口 1），无源地址及附加数据，目的分别为 IPv4 与 IPv6 回环。仅在回环网络模式下，为这种普通 TCP 连接复用现有 Winsock 连接、目标校验和非阻塞等待。其他源接口、源地址、附加发送参数及外部网络许可继续由现有路径处理。XNU ABI 参考 https://github.com/apple-oss-distributions/xnu/blob/main/bsd/sys/socket.h
+
+Windows x64 Unicorn 的现有非阻塞 TCP 和新增定向回归通过。验证了 IPv4 与 IPv6 lo0、拒绝其他接口和非回环目的地址，以及使用复制描述符完成数据传输。官方原始 IPA 继续通过此前的身份登记、Bonjour Resolve 和地址解析，真实监听端 127.0.0.1:62605 收到 TCP 和 ClientHello，并协商 TLS 1.3。
+
+同一次测试中，原版 UTM 显示主机尚未受信任，并要求核对指纹后手动确认。证书评估请求经现有桥接记录为 decode=4，表示存在未知字段；该改动未调整证书策略。夹具是普通 TLS 服务，未确认主机信任，未验收 UTM RPC、互认证或虚拟机控制。脚本在停留于确认界面时达到执行预算。证据位于主工作区 .cache/roadmap-app002/utm-native-connectx.log、utm-native-tls.log、utm-native-tls-listener.log 和 utm-native-tls.png。
+
+## 2026-12-19 01:25:05 UTC+08:00
+
+- 更新 UTM Remote 的验收边界。原版客户端在明确授权的回环环境中完成证书/私钥登记、Bonjour 解析、lo0 地址查询及 connectx。真实本地监听器记录 TLS 1.3，应用显示服务端证书指纹确认，远程 RPC 和虚拟机操作仍待验收。
+- 整合 Windows 10 x64 宿主通过 14 项 SystemRoot（含签名非零退出自动回归）、缓存分支权限、执行预算、异常及重映射，以及 6 项回环 DNS 和网络权限回归。便携包测试继续把架构静态检查与真机执行分开。
+
+## 2026-12-19 01:28:26 +08:00 · 核正 trustd 操作号与 UTM 证书诊断
+
+复核上条记录中的 decode=4。原版 iOS 27.3 24C69 在建立 TLS 后发送操作 113，线上字典只含 operation、eventName 和 eventAttributes，与 Apple Security-61901.120.67 的 Networking Analytics 操作号和结构一致。此前日志固定标成 op8。使用现有 ioswine XPC 解码器读取唯一的无符号操作号，诊断只记录操作号和解析状态。真正的证书评估仍执行原有解析、路由和回复验证，遥测仍返回不支持。[操作号](https://github.com/apple-oss-distributions/Security/blob/Security-61901.120.67/OSX/sec/ipc/securityd_client.h#L294) [Apple Security 客户端](https://github.com/apple-oss-distributions/Security/blob/Security-61901.120.67/OSX/sec/Security/SecTrust.c#L2909) [原版 trustd 接收逻辑](https://github.com/apple-oss-distributions/Security/blob/Security-61901.120.67/trust/trustd/trustd.c#L420)
+
+Windows x64 宿主重建通过。官方 UTM Remote 5.0.9-2 回放的日志分别记录了 PKCS#12 导入期间的 op8、单张证书和 TLS 期间不受支持的 op113。真实回环监听端再次协商 TLS 1.3。原版 UTM 显示主机未受信任，要求从可信渠道核对对端叶证书的 SHA-256 指纹。保留确认界面，跟踪脚本达到执行预算后退出。RPC、互认证、配置持久化及虚拟机控制仍待验收。主工作区证据见 .cache/roadmap-app002/utm-native-trust-op.log、utm-native-trust-op-listener.log 和 utm-native-trust-op.png。[UTM 连接逻辑](https://github.com/utmapp/UTM/blob/v5.0.9-2/Remote/UTMRemoteClient.swift#L111) [UTM 指纹计算](https://github.com/utmapp/UTM/blob/v5.0.9-2/Remote/UTMRemoteKeyManager.swift#L130)
+
+trust_wire 核对实际的 op8、op113、错误类型和重复操作字段。使用同版 24C69 固件和主工作区现有 trust 探针，通过 TLS.test_security_framework 的显式 CA、错误主机名、过期及默认信任用例，以及 TLS.test_broken_daemon_does_not_fall_back。
+
+## 2026-12-19 01:31:39 UTC+08:00
+
+复测主线 7816d72 的已打包 Windows x64 宿主。核对便携 ZIP 清单中的宿主及 UIKit 桥摘要后，沿用原版 Aidoku 0.9-4、iOS 27.3 24C69 和 390×844 隔离窗口，错开其他运行任务。仅运行现有设置页基准三轮。沿用桥接标记计量客体阶段，并用现有 PrintWindow 捕捉 Windows 客户区内容，分别计时。
+
+三轮设置页 RGB 摘要完全相同。首次观察到客体提交和首次 Windows 内容读回的中位数分别为 13.671 和 13.839 秒。客体抬手到提交中位数 12.300 秒，Windows 投递抬手到读回设置页中位数 13.749 秒。以 Windows 读回口径计算，启动和设置点击距 0.5 目标分别差 5.839 和 13.449 秒。DWM 实际上屏尚待独立测量。逐轮数据在 docs/PERFORMANCE.md，原始记录在本地 build/aidoku-packaged-7816d72-window.log。
+
+## 2026-12-19 01:37:35 UTC+08:00
+
+Application Mode 复用 System Mode 的 Windows 子进程启动、Job、客体 PID、wait4 和退出回收。安装器将同一包内的薄 ARM64 MH_EXECUTE 助手摘要绑定到安装版本，通过宿主启动参数发放给该版本。最多登记 16 个直接助手。子进程从核对摘要及签名策略的只读句柄加载，沿用该安装的 /App、/Data、Bundle ID、普通应用 UID/GID 及网络模式。外部宿主路径、跨容器路径、未登记文件、嵌套 Bundle、系统守护程序路径及覆盖动态加载器或服务授权的变量均被拒绝。现有只读及防链接机制照常执行。Apple 的原版 XPC 服务由 launchd 管理，本次实现对应直接调用 posix_spawn 的包内助手。[Apple 包内助手](https://developer.apple.com/documentation/xcode/embedding-a-helper-tool-in-a-sandboxed-app) · [Apple XPC 生命周期](https://developer.apple.com/documentation/xpc)
+
+Windows x64 重建及全部 14 项 SystemRoot 通过，包括原有 WSM bootstrap 和签名退出策略。应用库的 25 项启动器回归和同安装助手测试通过。真实安装探针检查同一数据目录的往返、准确的客体 PPID、网络关闭、客体退出码 37 及 reap 后 ECHILD。拒绝了另一已安装应用的实际 Windows 路径、嵌套 .appex、系统守护程序、遍历、启动后添加的助手和篡改摘要的助手。使用原版 iOS 27.3 24C69 dyld 和共享缓存复测签名的受控应用。应用 Windows PID 34568，助手 Windows PID 34588，客体子 PID 2，wait4 正常收集退出。日志在 build/app-spawn-original-24C69.log，未执行系统守护程序。
+
+现有路径只覆盖受信安装的直接子进程、默认 /Data 工作目录及原有合成文件描述符继承。未验收递归启动、嵌套 App 扩展、子进程的 WSM/XPC、剪贴板、共享 Keychain、第三方 IPA 中的实际助手和 Windows ARM64 真机。
+
+## 2026-12-19 01:42:43 UTC+08:00 · Aidoku 连续运行验收入口
+
+复用已核对原版 IPA 摘要的 Aidoku 窗口基准。可选持续运行同一个隔离 Win32 客体，按指定间隔切换 Library 和 Settings，等待客体提交并核对实际读回的选中标签。每次记录累计时间、Windows PID、提交内存、峰值、句柄数与 RGB SHA-256，完成后正常关闭应用。默认基准行为继续使用原有短流程。
+
+Windows 10 x64、原版 iOS 27.3 24C69 和现有便携宿主通过短程验证。相同 PID 先后显示 Settings、Library、Settings，句柄数三次均为 529，返回 Settings 的完整图像摘要一致，窗口正常退出。独立的两小时运行需统计实际持续时间及资源趋势。同步更新三轮冷启动及交互验收表，采用便携宿主的实测读回数据。
+
+## 2026-12-19 01:40:12 UTC+08:00 · 原版 SwiftUI Calculator 离线运算及历史持久化
+
+选取 c12n 自行发布的 MIT 计算工具 SwiftUI Calculator 1.1.1 (3)，源码标签提交 eb6097733c9d5191437508ce61f7f1af408e4cab。官方资产 679602423 为 387573 字节，下载 SHA-256 与 GitHub 发布元数据中的 7c309a4575f10f05f0a97e6e4459182d68256620759dcacd5e93c98d1fadc662 相同。复用 iDroid 静态检查确认 com.c12n.calculator、ARM64、cryptid=0、最低 iOS 17.0，包内无 provisioning profile。安装后主程序与发布包内主程序的字节一致。[官方发布](https://github.com/c12n/swiftui-calculator/releases/tag/v1.1.1) · [MIT 许可证](https://github.com/c12n/swiftui-calculator/blob/v1.1.1/LICENSE)
+
+在独立工作树 d20edc8 上使用现有 IPA 安装和帧回放，Windows 10 x64 / Unicorn、原版 iOS 27.3 24C69、390×844、禁网。固定现有宿主快照 SHA-256 e971556f1fa73e39e4fbea17e96f4371065303be654219391eb614a5de68cdb0。原版界面首帧通过。在同一测试容器按下 `2 3 + 1 9 =`，屏幕显示 42，关闭时退出码为 0。应用自己的 UserDefaults 在该容器保存一条记录，表达式为 23 + 19、显示结果为 42、精确数值为 42。重新启动一个客体进程，点开左上角 History 后显示同一条记录，第二次退出码也是 0。[原版历史存储](https://github.com/c12n/swiftui-calculator/blob/v1.1.1/Calculator/History.swift)
+
+统一沿用 `tools/ipa.py run --uikit --network off --display 390x844 --frame ... --close-after-frame`。回放先等 4 帧，再按归一化坐标 `0.377,0.825`、`0.618,0.825`、`0.862,0.825`、`0.138,0.825`、`0.618,0.603`、`0.862,0.936`，输入间隔 2 帧，最后等待 8 帧。重启后等 4 帧，点击 `0.092,0.036` 再等 8 帧。第一次带跟踪的较长回放在输入等号前达到预算，缩短帧等待并使用无跟踪回放后完成操作和重启验证。
+
+兼容级别评为 B。操作键的 Liquid Glass 色底不完整，原版 UIKit 另有场景归档写入 EACCES。转换器、触感反馈、独立 Win32 窗口和 Windows ARM64 暂未验收。主工作区证据和本地回放脚本在 .cache/roadmap-calculator，文件为 calculator-first.png、calculator-computed.png、calculator-reopened.png、calculator-replay.log 和 replay-calculator.py。
+
+## 2026-12-19 01:41:15 UTC+08:00
+
+对 7816d72 已打包 x64 宿主复用既有 Aidoku 客体 PC 采样，使用与三轮复测相同的 IPA、24C69、UIKit 桥和隔离窗口。画面摘要一致。依据原版共享缓存的指令窗口，释放至合成的 6,364 个样本中有 1,416 个含至少一种指针认证相关指令，启动首帧前为 1,264/6,398。Swift 核心库在释放至合成中占 26.9%，263 个去除 PAC 样本中 162 个来自该库。结果用于缩小宿主归因范围，保留原有认证及错误语义。客体 PC 全部保存在本地 build/aidoku-packaged-guest-pc.log，统计见 docs/PERFORMANCE.md。
+
+## 2026-12-19 01:50:01 UTC+08:00 · 保留真正的客体终止原因
+
+BlindRSS 在打开文章时触发原版共享缓存中的 ARM64 BRK。原地址落在 ImagePlayground 的可执行段，距 Mach-O 头 0x4e960。用现有共享缓存索引和 Mach-O 命令解析在异常路径定位实际可执行段，并附上该映像名和相对偏移。无映像匹配或元数据出错时保留原始地址、指令及异常。Manager 继续排空输出，在应用运行出错时保留标准错误最后 2048 字符，使较长的启动日志之后仍能看到退出原因。
+
+Windows x64 构建通过。现有缓存探针在已编译客体库中触发真实 BRK，核对退出码 125、库名及偏移。另通过原有初始化、无效 LINKEDIT 和执行权限撤销三项回归。中英文 Manager 启动测试验证 48 KiB 启动日志后的最终诊断仍完整，日志保留量不超过 2048 字符。
+
+## 2026-12-19 01:48:00 UTC+08:00 · Calculator 的 Win32 鼠标输入与重启回归
+
+在 Applications 增加可选的 calculator-window 用例。复用 parallel_apps 的发布摘要验证和安装流程、lifecycle 的隔离桌面、PrintWindow、鼠标消息与关闭等待。使用 Windows 10 x64、禁网、原版 iOS 27.3 24C69 和 390×844 窗口。以 WM_LBUTTONDOWN/UP 输入 2 + 3 =，客户区显示 5。WM_CLOSE 退出码为 0，核对容器中的原版 UserDefaults 只有一条记录，包含表达式、显示值和精确值。用同一容器打开新的宿主进程，点击 History 后显示 2 + 3 = 5，再由 WM_CLOSE 正常退出。
+
+使用 `./test.ps1 -Suite Applications -Sysroot <系统目录> -CalculatorIpa <官方 IPA>` 单独运行新增用例，实测 46.776 秒通过，两个宿主 PID 分别为 34972、35504。缺 IPA 的独立运行在 JSON 中记为 unavailable。最初的诊断还尝试点击历史条目回填并逐像素对比，超时后未将这一额外行为纳入已验证范围。本次未运行全量套件，未验收 Windows ARM64。主工作区 .cache/roadmap-calculator 中的 calculator-window-result.png、calculator-window-history.png 和 calculator-window-suite.log 保留了证据。
+
+## 2026-12-19 01:49:31 UTC+08:00 · ClassiPod 原版离线音乐播放器选型及首帧阻塞
+
+选取维护者自发的 ClassiPod 2.1.0 (27)，BSD-4-Clause，标签提交 71f70fc6968111c5145b8da50f0616c985893b96。11,273,363 字节的原始 IPA 与 GitHub 资产元数据及独立发布的 SHA-256 文件一致，摘要为 cc5688ad22dfa6114dd158a355870973ee720a63baa4d4df7ceadff3d455f35f。iDroid 检查确认 com.adeeteya.classipod、ARM64、cryptid=0、iOS 15.0 起，无内嵌 provisioning profile。安装后的 Runner 和 Flutter 主映像与发布包内的原始字节一致。该应用可索引本地音乐目录并在无网络时播放。[官方发布及摘要文件](https://github.com/adeeteya/Classipod/releases/tag/2.1.0) · [许可证](https://github.com/adeeteya/Classipod/blob/2.1.0/LICENSE) · [原版 iOS 发行及本地文件验收](https://github.com/adeeteya/Classipod/blob/2.1.0/docs/apple-releases.md)
+
+独立工作树 ff144b0 使用 Windows 10 x64、Unicorn、同一现有宿主快照和 24C69，禁网运行一次。原版 dyld 映射 Flutter 3.47.5，Metal 在两次 mach_host 205（host_get_io_main）请求之后报告 IOMainPort failed fffffed1，后续栈帧落在已映射的 Flutter 代码范围，最终于 0x18959fa54 触发 BRK。宿主退出码 125，未提交首帧，兼容级别为 D。选目录、索引、播放和重启持久化待验收。后续与现有 Metal 工作共用 IOKit 服务端口和真实图形设备验证。主工作区证据为 .cache/roadmap-classipod/classipod-first.log。[XNU 的 host_get_io_main 接口](https://github.com/apple-oss-distributions/xnu/blob/main/osfmk/mach/mach_host.defs#L135) · [Flutter iOS 渲染后端](https://docs.flutter.dev/perf/impeller#ios)
+
+## 2026-12-19 01:50:29 +08:00 · 核对原版 System Mode 启动约束
+
+对照完整用户态分支 87d310d。该分支跑到原版 fsck、mount 及 fork，spawn 路径只读取基础 flags、signal defaults 和 signal mask。主线复用现有 BootTrust、签名专用槽、已验证的 kernel-parent PID 1 及 Windows 子进程模型，在读取启动类型 1 时再核对固件策略和目标签名类别。现有非零退出处理、应用子进程政策和拒绝未知扩展的行为继续由同一实现负责。[XNU launch type](https://github.com/apple-oss-distributions/xnu/blob/ac9718fb/osfmk/kern/cs_blobs.h) · [XNU spawn](https://github.com/apple-oss-distributions/xnu/blob/ac9718fb/bsd/sys/spawn.h)
+
+策略来自官方 iPhone14,7 d27ap 24C69 Erase Install IPSW。KernelCache 原始 IM4P 及 StaticTrustCache 均通过 BuildManifest SHA-384 对照。沿用 iNT 提取器读取原版目标。AMFI 的类别分派中，类别 3 要求静态信任验证、允许 launch type 0/1，类别 12 允许 0/1/2，两者均要求系统卷或已授权验证卷。iNT 将受信任的只读虚拟固件根映射为系统卷，仅在匹配该固件的官方信任缓存摘要、真实 PID 1 的签名类别 2 和已验证 kernel-parent 时开放类型 1。目标须从同一虚拟根的固定只读句柄读取，通过代码签名校验及零 flags 的类别 3 或 12 静态信任校验。带额外嵌入约束的目标继续拒绝。代码中没有 fsck 或 mount 的路径特例。
+
+Windows 10 x64 宿主编译及现有 14 项 SystemRoot 回归通过。在可丢弃的只读虚拟根禁网运行原版 launchd，未配置任何客体磁盘设备。首个 /sbin/fsck 请求通过 PID 1 身份、256 字节属性、三个合成描述符动作和目标类别 3，随后返回 ENOTSUP。单独用原版 mount 镜像检查同一目标认证入口，确认类别 12 同样通过。替换无可信签名的测试目标、改动静态缓存 UUID 各有一次拒绝对照，分别记录 system-service-image 和 launch-type-firmware。四次均未启动 Windows 子进程，本地日志为 build/launchd-system-policy-24C69.log、build/launchd-system-policy-category12.log、build/launchd-system-policy-untrusted.log 及 build/launchd-system-policy-different-policy-cache.log。
+
+原版 fsck 请求的 0x3 崩溃策略和 DAEMON_INTERACTIVE 进程类型 0x400 尚未实现，拒绝发生在崩溃策略检查。待落实真实客体崩溃状态和 Mach importance 后，才能验证实际执行 fsck、mount、后续 fork 及服务通信。该固件验证限定于系统模式 x64。
+
+## 2026-12-19 01:59:20 UTC+08:00 · 核对真实应用及完整用户态的最新验收
+
+将 Calculator 原版 1.1.1 的 Win32 鼠标运算和重启历史记为 B，ClassiPod 2.1.0 的 Flutter Metal 启动故障记为 D。官方 BlindRSS 0.1.36 以 24C69、独立 Win32 窗口和临时应用库验证。用户操作的回环订阅收到 HTTP 200，原版 SwiftData 保存订阅和文章。默认点击文章触发原版 ImagePlayground BRK，禁网重启后仍显示文章清单。应用关闭前的正文读取无验收，兼容表记 C。另核验了官方 0.1.16 的发布摘要，该版本保存了同一受控 RSS 内容，随后达到 16,384 页的共享缓存上限。仅记录本地样本、日志和摘要。
+
+fetch 复核完整用户态远端 9062f8b。该分支复用主线共享任务、WSM 和独立可写客体 /var，证据显示原版 fsck 和首个 mount 完成，第二个 mount 调用 execve apfs_boot_util 后退出 69。主线 2f731bb 的固定信任缓存和 PID 1 校验已通过原版 fsck 启动类型，当前拒绝未完成的崩溃策略。两条分支的实际进度分别记录。iUWP 研究分支仍为 e6216e7。
+
+## 2026-12-19 01:58:38 UTC+08:00
+
+复用既有 Windows 宿主线程上下文采样与匹配 PDB，按 UIKit 标记分段。Aidoku 抬手至合成在 3,454 个宿主 PC 样本中有 604 个 PAC 辅助、151 个虚拟地址参数及 49 个 QARMA 样本。沿用 Unicorn 2.1.4 的地址范围、TSZ 与 TBI/TBID 计算，将其共享给页表遍历和 PAC 指令。PAC 路径省去页粒度、EPD 与 HPD 处理。保留原版密钥、缓存、认证和故障语义。
+
+3,145,728 种原版与候选地址参数组合一致。Windows x64 五项既有缓存回归与 ARM64e 三种 ABI、认证返回、AUTDA/AUTDB 标签和坏签名探针通过。同一宿主前端的四次 Aidoku 设置页 RGB 摘要一致。两种顺序中抬手至提交分别观察到 14.691→12.650 和 14.047→13.163 秒，首帧差值方向相反。同期长测 PID 35232 在 4 秒内消耗 1.11 CPU 秒，稳定端到端收益与 ARM64 真机仍待验收。本地原始记录为 build/aidoku-native-pc.json、build/aidoku-pac-va-ab.log 和 build/aidoku-pac-va-ba.log。
+
+## 2026-12-19 01:58:52 UTC+08:00 · 定位系统剪贴板隔离测试的跳过原因
+
+在私有窗口站测试中，失败时立即记录对应的 Win32 API 和错误号，身份或可见性校验失败时单独报告原因。具名和系统分配名称的创建仍使用 CWF_CREATE_ONLY。只有进程窗口站和线程桌面均确认属于本次创建的非交互对象后，测试才执行真实剪贴板往返。
+
+Windows 10 x64 上独立构建并运行 tests/clipboard.cpp。文本转换和内存适配器通过。真实往返在创建阶段跳过，准确原因为 `CreateWindowStationW(system-assigned name) failed (183)`。具名创建先返回访问拒绝，随后 Windows 用登录会话派生的名称发现窗口站已经存在。测试在打开任何剪贴板前即退出，真实 Win32 往返仍待验收。[Microsoft CreateWindowStationW](https://learn.microsoft.com/windows/win32/api/winuser/nf-winuser-createwindowstationw) · [Win32 错误码](https://learn.microsoft.com/windows/win32/debug/system-error-codes--0-499-)
+
+## 2026-12-19 02:05:56 UTC+08:00 · 为原版 dyld 保留独立的常驻缓存额度
+
+BlindRSS 启动后的订阅、SwiftUI 列表和阅读器逐步加载原版固件。0.1.16 同一进程在 16,384 个 16 KiB 缓存页处退出。系统 dyld 启用共享缓存时，按进程将这部分独立上限设为 512 MiB，并沿用现有页保护、冷页计数、永久替换与进程退出回收。客体私有预算、单次映射和直接执行的范围使用原有限制。此改动增加最坏情况下的缓存预留额度，缓存仍按页实际装入。
+
+Windows 10 x64、原版 24C69、官方原版 BlindRSS 0.1.16，在全新容器用 Win32 输入订阅回环源，监听器返回 HTTP 200，客体显示文章正文，达到 16,567 缓存页仍正常关闭。SwiftData 保留已读和打开时间。首次自动回放的 SQLite 诊断连接在重启前未关闭，干扰了 WAL 打开；退出诊断后从同一目录独立禁网重启，原版界面恢复已读状态、显示相同正文并正常关闭。0.1.36 的默认 ImagePlayground 阅读故障另列。通过 7 项定向缓存、映射权限、固件检测和客体故障回归。Windows ARM64 实际运行待验证。证据见 build/blindrss-actions/full-budget-16 与 restore-clean-16。
 ## 2026-12-19 01:56:29 UTC+08:00
 
 Merged master fffe029 and replaced the branch-local child runner and signature reader with the shared Windows Job, WSM and verified code paths. Added a restricted launch profile for entitled platform init and the observed interactive boot task categories. Critical child failures stop the guest. Other launch policies remain unsupported. The directory-backed APFS root keeps its read-only flags. Optional --system-data maps an isolated writable directory to /private/var and /var across system processes. This models guest mount semantics without a block device.
@@ -1800,3 +2029,9 @@ Windows x64 passed 40 cache, 38 runtime and 41 IPA tests. The new ARM64 probe co
 Resolve the unique target profile through guest directory enumeration. Missing and ambiguous profiles leave the product type unset. Guest root can store and query hw.mempath locally. Exec preserves CLOFORK, append mode, group, session, login and signal mask. The firmware test uses an explicit instruction budget because cc_fips_test exceeds the normal application limit.
 
 Windows x64 passed 38 runtime, 41 IPA and 41 cache tests. On iOS 27.3 24C69 launchd opened the D27 profile and started the original cc_fips_test. Corecrypto reported all tests passed and the guest exited zero. The next required program dirs_cleaner failed launch policy validation with ENOTSUP. Host exit 125. The partial sysroot omits optional services. No user session or SpringBoard yet.
+
+## 2026-12-19 03:37:38 UTC+08:00
+
+Integrated master 88d62b6 with the guest exit and crash handling from 75f4e58. Kept system data and child exec separate from application helper privileges. System service launch now uses the shared verified init, firmware profile and target category checks. Interactive early helpers without a bootstrap channel remain supported. Mach importance donation across workers remains unimplemented.
+
+Rebuilt Unicorn and ARM64 probes. Windows x64 passed 39 runtime, 42 IPA and 43 cache tests including entitled crash behavior, app helpers, bootstrap, exec and writable system data. Verified the real 24C69 init, fsck category 3, mount category 12, the APFS helper, Jetsam profile and complete corecrypto self-test. Launchd stops at the unsupported category 1 image for dirs_cleaner. Host exit 125.

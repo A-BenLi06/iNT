@@ -7,8 +7,10 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from hashlib import sha256
 from pathlib import Path
 from ipa import HOST, package
+from ld64 import linker
 
 BUILD = Path(__file__).resolve().parents[1] / "build"
 BASE = 0x180000000
@@ -110,20 +112,26 @@ class Cache(unittest.TestCase):
         size = (1 + pages) * PAGE
         main = header(1, [(BASE, 1, 0, 0, 1), (BASE + PAGE, pages, 1, 0, 1)], bytes(16))
         struct.pack_into("<Q", main, 0xe8, size)
+        # Host file offsets are independent of guest addresses. Put the data
+        # above 4 GiB to exercise both halves of the positional read.
+        file_offset = 1 << 32
+        for offset in (0x200 + 32 + 16, 0x400 + 56 + 16):
+            struct.pack_into("<Q", main, offset, file_offset)
+        last_page = file_offset + (pages - 1) * PAGE
         for offset in (0x200 + 32 + 24, 0x400 + 56 + 48):
             struct.pack_into("<I", main, offset, 3)  # data maxProt = READ | WRITE
         marker = b"lastpage"
         with self.path.open("wb") as stream:
             make_sparse(stream)
             stream.write(main)
-            stream.seek(size - PAGE)
+            stream.seek(last_page)
             stream.write(marker)
-            stream.truncate(size)
+            stream.truncate(last_page + PAGE)
         p = subprocess.run([HOST, "--cache", self.path, BUILD / "cacheprotect"],
                            capture_output=True, timeout=10)
         self.assertEqual((p.returncode, p.stdout, p.stderr), (0, b"", b""))
         with self.path.open("rb") as stream:
-            stream.seek(size - PAGE)
+            stream.seek(last_page)
             self.assertEqual(stream.read(len(marker)), marker)
 
     def test_permanent_overwrite(self):
@@ -216,6 +224,57 @@ class Media(unittest.TestCase):
         # Only the last page is read, released and read again after refill.
         marks = [line.strip() for line in p.stderr.splitlines() if b"media_resident=" in line]
         self.assertEqual(marks, [b"media_resident=1 media_reserved=16384"] * 2)
+
+
+def macho_commands(image):
+    count, = struct.unpack_from("<I", image, 16)
+    offset = 32
+    for _ in range(count):
+        kind, size = struct.unpack_from("<II", image, offset)
+        yield kind, offset
+        offset += size
+
+
+def critical_spawn_fixture(image, entitled):
+    """Extend only the LLD-signed spawn fixture with a synthetic DER entitlement."""
+    def der(tag, value):
+        return bytes((tag, len(value))) + value
+
+    key = der(0x0c, b"com.apple.private.spawn-panic-crash-behavior")
+    pair = der(0x30, key + der(1, b"\xff" if entitled else b"\0"))
+    payload = der(0x70, der(2, b"\x01") + der(0xb0, pair))
+    entitlement = struct.pack(">II", 0xfade7172, len(payload) + 8) + payload
+    signature = next(at for kind, at in macho_commands(image) if kind == 0x1d)
+    linkedit = next(at for kind, at in macho_commands(image)
+                    if kind == 0x19 and image[at + 8:at + 18] == b"__LINKEDIT")
+    start, = struct.unpack_from("<I", image, signature + 8)
+    assert struct.unpack_from(">II", image, start + 8) == (1, 0)
+    cd_at = start + struct.unpack_from(">I", image, start + 16)[0]
+    cd_size, = struct.unpack_from(">I", image, cd_at + 4)
+    cd = bytearray(image[cd_at:cd_at + cd_size])
+    hashes, _, special, pages, limit = struct.unpack_from(">5I", cd, 16)
+    assert special == 0 and limit == start and cd[36:38] == b"\x20\x02"
+    cd[hashes:hashes] = sha256(entitlement).digest() + bytes(6 * 32)
+    hashes += 7 * 32
+    struct.pack_into(">I", cd, 4, len(cd))
+    struct.pack_into(">I", cd, 16, hashes)
+    struct.pack_into(">I", cd, 24, 7)
+
+    blob_size = 28 + len(cd) + len(entitlement)
+    prefix = bytearray(image[:start])
+    struct.pack_into("<I", prefix, signature + 12, blob_size)
+    linkedit_start, = struct.unpack_from("<Q", prefix, linkedit + 40)
+    linkedit_size = start + blob_size - linkedit_start
+    struct.pack_into("<Q", prefix, linkedit + 32, (linkedit_size + PAGE - 1) & -PAGE)
+    struct.pack_into("<Q", prefix, linkedit + 48, linkedit_size)
+    page = 1 << cd[39]
+    for index in range(pages):
+        digest = hashes + index * 32
+        cd[digest:digest + 32] = sha256(prefix[index * page:(index + 1) * page]).digest()
+    blob = struct.pack(">7I", 0xfade0cc0, blob_size, 2, 0, 28, 7, 28 + len(cd))
+    cache = struct.pack("<I16sI", 2, bytes(16), 1) + sha256(cd).digest()[:20] + bytes((2, 0, 0, 0))
+    trust = der(0x30, der(0x16, b"IM4P") + der(0x16, b"trst") + der(0x16, b"1") + der(4, cache))
+    return prefix + blob + cd + entitlement, trust
 
 
 class SystemRoot(unittest.TestCase):
@@ -321,15 +380,11 @@ class SystemRoot(unittest.TestCase):
         signed_probe = BUILD / "signed-probe"
         if signed_probe.is_file():
             child = bytearray(signed_probe.read_bytes())
-            count, = struct.unpack_from("<I", child, 16)
-            offset = 32
-            for _ in range(count):
-                kind, size = struct.unpack_from("<II", child, offset)
+            for kind, offset in macho_commands(child):
                 if kind == 0x1D:  # LC_CODE_SIGNATURE
                     signature, = struct.unpack_from("<I", child, offset + 8)
                     child[signature] ^= 1
                     break
-                offset += size
             else:
                 self.fail("build/signed-probe has no code signature")
             (image.parent / "invalid-child").write_bytes(child)
@@ -337,6 +392,44 @@ class SystemRoot(unittest.TestCase):
                                capture_output=True, timeout=15)
             self.assertEqual(p.returncode, 0, p.stderr)
             self.assertIn(b"invalid-system-image-signature -> errno 8", p.stderr)
+            self.assertIn(b"unsupported-spawn-policy=launch-type-caller", p.stderr)
+            self.assertNotIn(b"system-init=verified kernel-parent", p.stderr)
+
+    def test_boot_spawns_critical_child(self):
+        image = self.root / "sbin/launchd"
+        image.parent.mkdir()
+        (image.parent / "spawn-child").write_bytes((BUILD / "spawn").read_bytes())
+        linked = self.root.parent / "ad-hoc-spawn"
+        subprocess.run([*linker(), "-arch", "arm64", "-platform_version", "ios", "17.0", "17.0",
+                        "-adhoc_codesign", "-e", "_main", "-o", linked, BUILD / "spawn.o"],
+                       check=True, capture_output=True, timeout=15)
+        raw = linked.read_bytes()
+        cases = (
+            (2, "zero", True, 0, True, b""),
+            (2, "trap", True, 0, True, b"unexpected ARM64 exception 7"),
+            (2, "abort", True, 0, True, b"guest abort (namespace 1, code 42) spawn probe"),
+            (1, "nonzero", True, 0, True, b""),
+            (1, "trap", True, 125, True, b"required child 2 terminated by guest signal 5"),
+            (1, "signal-term", True, 0, True, b"guest abort (namespace 2, code 15)"),
+            (3, "error", True, 0, True, b"expected Darwin svc #0x80"),
+            (3, "abort", True, 125, True, b"required child 2 terminated by guest signal 6"),
+            (3, "nonzero", True, 125, True, b"required child 2 exited with status 37"),
+            (3, "trap", False, 0, False, b"unsupported-spawn-policy=crash-entitlement"),
+            (4, "zero", True, 0, False, b"unsupported-spawn-policy=crash-policy"),
+        )
+        for policy, mode, entitled, status, spawned, marker in cases:
+            with self.subTest(policy=policy, mode=mode, entitled=entitled):
+                init, trust = critical_spawn_fixture(raw, entitled)
+                image.write_bytes(init)
+                (self.root / "StaticTrustCache").write_bytes(trust)
+                p = subprocess.run([HOST, "--boot", "--sysroot", self.root, "--network", "off",
+                                    "--trace", "--timeout-ms", "6000", "--guest-env", f"SPAWN_CRITICAL={mode}",
+                                    "--guest-env", f"SPAWN_POLICY={policy}"],
+                                   capture_output=True, timeout=10)
+                self.assertEqual(p.returncode, status, p.stderr)
+                self.assertEqual(b"host-pid=" in p.stderr, spawned, p.stderr)
+                self.assertIn(marker, p.stderr)
+                self.assertEqual(p.stdout, b"reaped child\n" if spawned and status == 0 else b"")
 
     def test_boot_child_execve(self):
         folder = self.root / "sbin"
@@ -469,6 +562,9 @@ class CachedLibrary(unittest.TestCase):
                 for section in range(pos + 72, pos + size, 80):
                     addr = struct.unpack_from("<Q", self.sub, section + 32)[0]
                     struct.pack_into("<Q", self.sub, section + 32, addr + self.address)
+                    if self.sub[section:section + 7] == b"__text\0":
+                        self.code_address = addr
+                        self.code_offset = struct.unpack_from("<I", self.sub, section + 48)[0]
                 if self.sub[pos + 8:pos + 18] == b"__LINKEDIT":
                     self.assertEqual(va, PAGE * 3)
                     struct.pack_into("<Q", self.sub, pos + 40, PAGE)
@@ -498,6 +594,13 @@ class CachedLibrary(unittest.TestCase):
     def test_compiled_initializers(self):
         self.assertEqual(self.launch(), b"")
         self.assertEqual(self.launch(), b"")
+
+    def test_exception_identifies_cached_image(self):
+        # An actual BRK in the compiled library still terminates the guest.
+        struct.pack_into("<I", self.sub, PAGE + self.code_offset, 0xd4200020)
+        diagnostic = self.launch(125)
+        self.assertIn(b"unexpected ARM64 exception", diagnostic)
+        self.assertIn(f"in libcached.dylib+{self.code_address:#x}".encode(), diagnostic)
 
     def test_ipa(self):
         self.save()

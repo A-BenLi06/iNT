@@ -9,7 +9,8 @@ enum {
     setsockopt = 105, getsockopt = 118, poll = 230, connectx = 447,
     AF_INET = 2, AF_INET6 = 30, SOCK_STREAM = 1,
     SOL_SOCKET = 0xffff, SO_ERROR = 0x1007, SO_NOSIGPIPE = 0x1022,
-    F_GETFL = 3, F_SETFL = 4, O_NONBLOCK = 4, EBADF = 9, EAGAIN = 35, EINPROGRESS = 36,
+    F_GETFL = 3, F_SETFL = 4, O_NONBLOCK = 4, EBADF = 9, EACCES = 13, EAGAIN = 35, EINPROGRESS = 36,
+    EOPNOTSUPP = 102,
     POLLIN = 1, POLLOUT = 4, POLLERR = 8, POLLHUP = 16, POLLNVAL = 32
 };
 
@@ -104,6 +105,16 @@ int main(int argc, char **argv) {
     CHECK(!call(setsockopt, fd, SOL_SOCKET, SO_NOSIGPIPE, (word)&enabled, sizeof enabled, 0));
     CHECK(option(original, SO_NOSIGPIPE, 1));
 
+    if (argc == 3 && argv[2][1] == 's') {
+        ep.interface = 2;
+        CHECK(call8(connectx, original, (word)&ep, 0, 0, 0, 0, 0, 0) == -EOPNOTSUPP);
+        ep.interface = 1;
+        unsigned char outside4[16] = {16, AF_INET, port >> 8, port, 192, 0, 2, 1};
+        unsigned char outside6[28] = {28, AF_INET6, port >> 8, port, [8] = 0x20, 1, 0xd, 0xb8, [23] = 1};
+        ep.dst = server[1] == AF_INET6 ? outside6 : outside4;
+        CHECK(call8(connectx, original, (word)&ep, 0, 0, 0, 0, 0, 0) == -EACCES);
+        ep.dst = server;
+    }
     // Begin on one descriptor, then finish and perform all I/O on its alias.
     long result = call8(connectx, original, (word)&ep, 0, 0, 0, 0, 0, 0);
     CHECK(result == 0 || result == -EINPROGRESS);

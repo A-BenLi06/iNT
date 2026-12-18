@@ -12,7 +12,7 @@ namespace wire = ioswine::xpc::detail;
 using Bytes = std::vector<uint8_t>;
 enum class Sample {
     tls, anchored, legacy, otherPolicy, unknownOption, duplicate, missingField,
-    badUsage, partialExtension, changedExtension, unknownKey, tooManyCerts
+    badUsage, partialExtension, changedExtension, unknownKey, tooManyCerts, basic, basicOnline
 };
 
 constexpr int64_t cutoff = 1773446400000000000LL; // Unix nanoseconds
@@ -43,6 +43,17 @@ static Bytes request(Sample sample, wire::Type duration = wire::signedInt, uint6
         }
         root.array("policies", [&](Writer& list) {
             list.array({}, [&](Writer& pair) {
+                if (sample == Sample::basic || sample == Sample::basicOnline) {
+                    pair.text({}, "1.2.840.113635.100.1.2++basicX509");
+                    pair.container({}, wire::dictionary, [&](Writer& p) {
+                        for (auto name : {"BasicConstraints", "CriticalExtensions", "TemporalValidity",
+                                          "WeakKeySize", "WeakSignature", "UnparseableExtension",
+                                          "DuplicateExtension", "IdLinkage", "NonEmptySubject",
+                                          "BlackListedLeaf", "GrayListedLeaf"}) p.boolean(name, true);
+                        p.boolean("NoNetworkAccess", sample == Sample::basic);
+                    });
+                    return;
+                }
                 pair.text({}, sample == Sample::otherPolicy ? "sslClient" : "1.2.840.113635.100.1.3.1++sslServer");
                 pair.container({}, wire::dictionary, [&](Writer& p) {
                     p.text("SSLHostname", "localhost");

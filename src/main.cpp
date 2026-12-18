@@ -40,7 +40,26 @@ static int runSystemProcess(Mounts& paths, bool trace, std::span<const std::stri
     auto image = parse(file, LoadMode::dynamic);
     image.trace = trace;
     if (paths.init) paths.bootTrust = codesign::BootTrust::open(paths.sysroot);
-    if (paths.init || paths.systemPid) paths.signing = codesign::bootSigning(image, file, paths.bootTrust.get());
+    if (paths.init || paths.systemPid) {
+        auto checked = codesign::bootSigning(image, file, paths.bootTrust.get());
+        paths.signing = std::move(checked.identity);
+        if (paths.init) {
+            if (image.hasCodeSignature && !(paths.signing.flags & codesign::bootStatusSigned))
+                throw std::runtime_error("invalid system init signature");
+            if (checked.embedded == codesign::EmbeddedLaunchPolicy::unsupported)
+                throw std::runtime_error("unsupported system init launch constraint");
+            if (checked.embedded == codesign::EmbeddedLaunchPolicy::kernelParent) {
+                if (!(paths.signing.flags & codesign::bootStatusPlatform))
+                    throw std::runtime_error("system init parent constraint requires a trusted image");
+                // Only the host's initial execution of this fixed image models
+                // a kernel parent. A guest-provided PID never establishes it.
+                paths.signing.verifiedInitParent = true;
+                paths.signing.systemServiceLauncher =
+                    checked.matchesSystemCategory(2) && paths.bootTrust->matchesSystemLaunchProfile();
+                if (trace) std::fprintf(stderr, "system-init=verified kernel-parent\n");
+            }
+        }
+    }
     prepareSystem(image, file, paths);
     if (!paths.systemPid) return run(image, file, args, paths);
     // Prepare the next address space before stopping the old engine. The
@@ -68,14 +87,15 @@ static int runSystemProcess(Mounts& paths, bool trace, std::span<const std::stri
             next.bytes = readMountedImage(input);
             next.image = parse(next.bytes, LoadMode::dynamic);
             next.image.trace = trace;
-            target.signing = codesign::bootSigning(next.image, next.bytes, paths.bootTrust.get());
+            auto checked = codesign::bootSigning(next.image, next.bytes, paths.bootTrust.get());
+            target.signing = std::move(checked.identity);
             if (next.image.hasCodeSignature && !(target.signing.flags & codesign::bootStatusSigned))
                 return {8, true};
-            if (target.signing.hasLaunchConstraint) return {ENOTSUP_, true};
+            if (checked.embedded != codesign::EmbeddedLaunchPolicy::none) return {ENOTSUP_, true};
             if (paths.signing.flags & codesign::bootStatusPlatform) {
                 if (!(target.signing.flags & codesign::bootStatusPlatform)) return {EACCES_, true};
             }
-            if (target.signing.trustCategory && target.signing.trustCategory != 2)
+            if (checked.hasImplicitConstraint() && !checked.matchesSystemCategory(2))
                 return {ENOTSUP_, true};
             target.interpreter.clear();
             prepareSystem(next.image, next.bytes, target);
@@ -128,6 +148,20 @@ static void mountSystemData(Mounts& paths, const wchar_t* directory) {
         throw std::runtime_error("system data must be a directory that does not overlap the system root");
 }
 
+static int runApplicationChild(Mounts& paths, bool trace, std::span<const std::string> args,
+                               const inbox::Entry& program) {
+    auto resolved = system_process::applicationExecutable(paths.bundle, paths.executableName, paths.executable);
+    if (resolved.error) throw std::runtime_error("invalid installed helper path");
+    auto file = readMountedImage(program);
+    auto mode = paths.sysroot.empty() ? LoadMode::embedded : LoadMode::dynamic;
+    auto image = parse(file, mode);
+    image.trace = trace;
+    paths.signing = codesign::bootSigning(image, file).identity;
+    prepareSystem(image, file, paths);
+    if (!image.viaDyld) BundleLinker{}.resolve(paths.executable, image, file);
+    return run(image, file, args, paths);
+}
+
 static int runSystemChild(int argc, wchar_t** argv) {
     using namespace system_process;
     if (argc != 6 && argc != 7) return 125;
@@ -140,10 +174,15 @@ static int runSystemChild(int argc, wchar_t** argv) {
         Startup state;
         std::memcpy(&state, view.get(), sizeof state);
         auto fileBytes = size_t(state.descriptorCount) * sizeof(BootDescriptor);
-        if (state.parent != 1 || state.pid < 2 || state.pid > INT32_MAX || state.arguments > maxStrings || state.environment > maxStrings ||
+        if (state.applicationChild > 1 || state.pid < 2 || state.pid > INT32_MAX ||
+            state.arguments > maxStrings || state.environment > maxStrings ||
             state.descriptorCount > maxBootDescriptors || state.textBytes > maxText || !state.executable ||
             bool(state.trustMapping) != bool(state.trustBytes) ||
             length != sizeof state + fileBytes + state.textBytes) return 125;
+        if (state.applicationChild) {
+            if (state.parent <= 1 || state.trustMapping || state.bootstrapName ||
+                state.networkMode > uint32_t(NetworkMode::client)) return 125;
+        } else if (state.parent != 1 || state.networkMode) return 125;
         inbox::Entry program;
         program.handle = reinterpret_cast<HANDLE>(state.executable);
         if (GetFileType(program.handle) != FILE_TYPE_DISK ||
@@ -158,9 +197,25 @@ static int runSystemChild(int argc, wchar_t** argv) {
             return value;
         };
         Mounts paths;
-        paths.sysroot = fs::canonical(argv[4]);
-        if (argc == 7) mountSystemData(paths, argv[6]);
+        if (*argv[4]) paths.sysroot = fs::canonical(argv[4]);
+        if (argc == 7) {
+            if (state.applicationChild || paths.sysroot.empty()) return 125;
+            mountSystemData(paths, argv[6]);
+        }
         paths.executableName = next();
+        if (state.applicationChild) {
+            auto path = [&] {
+                auto value = next();
+                return fs::path(std::u8string_view(reinterpret_cast<const char8_t*>(value.data()), value.size()));
+            };
+            paths.applicationChild = true;
+            paths.home = path();
+            paths.bundle = path();
+            paths.bundleIdentifier = next();
+            if (!paths.home.is_absolute() || !paths.bundle.is_absolute() || paths.home.filename() != L"data" ||
+                paths.home.parent_path() != paths.bundle.parent_path() || paths.bundleIdentifier.empty()) return 125;
+            paths.network = NetworkMode(state.networkMode);
+        } else if (paths.sysroot.empty()) return 125;
         paths.systemPid = state.pid;
         paths.systemParent = state.parent;
         paths.systemGroup = state.group;
@@ -190,7 +245,13 @@ static int runSystemChild(int argc, wchar_t** argv) {
         if (!input.empty()) return 125;
         view.reset();
         data.reset();
-        return runSystemProcess(paths, std::wstring_view(argv[5]) == L"1", arguments, &program);
+        bool trace = std::wstring_view(argv[5]) == L"1";
+        int status = paths.applicationChild ? runApplicationChild(paths, trace, arguments, program) :
+            runSystemProcess(paths, trace, arguments, &program);
+        return status >= 0 && status <= 255 ? int(guestExitTag) | status : 0x100;
+    } catch (const SignaledExit& error) {
+        std::fprintf(stderr, "system child: %s\n", error.what());
+        return error.status();
     } catch (const std::exception& error) {
         std::fprintf(stderr, "system child: %s\n", error.what());
         return 0x100;
@@ -331,6 +392,7 @@ int wmain(int argc, wchar_t** argv) {
     }
     int first = 1;
     bool boot = false;
+    std::map<std::string, std::string> spawnHelpers;
     bool trace = false, window = false, reuse = false, localPasteboard = false, closeAfterFrame = false;
     auto network = iuwp::NetworkMode::off;
     iuwp::Display display;
@@ -484,6 +546,17 @@ int wmain(int argc, wchar_t** argv) {
             first += 2;
             continue;
         }
+        if (arg == L"--spawn-helper" && first + 2 < argc) {
+            auto path = utf8(argv[first + 1]), digest = utf8(argv[first + 2]);
+            if (spawnHelpers.size() >= 16 || path.size() > 517 || !path.starts_with(iuwp::Mounts::app) ||
+                digest.size() != 64 || digest.find_first_not_of("0123456789abcdef") != digest.npos ||
+                !spawnHelpers.emplace(std::move(path), std::move(digest)).second) {
+                std::fprintf(stderr, "invalid installed helper approval\n");
+                return 125;
+            }
+            first += 3;
+            continue;
+        }
         if (arg == L"--bundle-id" && first + 1 < argc) {
             bundleIdentifier = utf8(argv[first + 1]);
             if (bundleIdentifier.empty() ||
@@ -543,7 +616,7 @@ int wmain(int argc, wchar_t** argv) {
         std::fprintf(stderr, "--system-data requires --boot\n");
         return 125;
     }
-    if (boot && (!sysroot || !*sysroot || first != argc || dyld || cache || home || runtime ||
+    if (boot && (!sysroot || !*sysroot || first != argc || dyld || cache || home || runtime || !spawnHelpers.empty() ||
                  !bundleIdentifier.empty() || window || reuse || display.available() || framePath ||
                  localPasteboard || !steps.empty() || !pickedFiles.empty() || cancelPicker || closeAfterFrame)) {
         std::fprintf(stderr, "usage: iuwp --boot --sysroot <dir> [--trace] [--timeout-ms N] [--instruction-limit N] [--network off|loopback|client] [--guest-env NAME=VALUE]...\n");
@@ -634,6 +707,11 @@ int wmain(int argc, wchar_t** argv) {
                     (info.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT))
                     throw std::runtime_error("invalid installed app directory");
             }
+        }
+        if (!spawnHelpers.empty()) {
+            if (!installation || dyld || cache)
+                throw std::runtime_error("app helper approvals require an installed bundle and its standard loader");
+            paths.spawnHelpers = std::move(spawnHelpers);
         }
         auto bytes = home ? iuwp::readMountedImage(executable) : iuwp::readImage(argv[first]);
         auto mode = (dyld || sysroot) ? iuwp::LoadMode::dynamic :

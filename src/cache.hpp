@@ -2,29 +2,49 @@
 #include "image.hpp"
 #include "trie.hpp"
 #include "../third_party/ioswine/dsc.hpp"
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
 #include <array>
 #include <deque>
 #include <filesystem>
-#include <fstream>
 #include <map>
+#include <memory>
+#include <optional>
 
 namespace iuwp {
 class SharedCache {
     struct File {
-        std::ifstream input;
+        std::unique_ptr<void, decltype(&CloseHandle)> input{nullptr, CloseHandle};
         uint64_t length;
-        explicit File(const std::filesystem::path& path) : input(path, std::ios::binary | std::ios::ate) {
-            auto size = input.tellg();
-            if (size < 0) throw std::runtime_error("cannot open dyld shared cache file");
-            length = uint64_t(size);
+        explicit File(const std::filesystem::path& path) {
+            auto handle = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                                      nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+            if (handle == INVALID_HANDLE_VALUE) throw std::runtime_error("cannot open dyld shared cache file");
+            input.reset(handle);
+            LARGE_INTEGER size{};
+            if (GetFileType(handle) != FILE_TYPE_DISK || !GetFileSizeEx(handle, &size) || size.QuadPart < 0)
+                throw std::runtime_error("cannot open dyld shared cache file");
+            length = uint64_t(size.QuadPart);
         }
         void bounds(uint64_t pos, uint64_t lengthNeeded) const {
             if (pos > length || lengthNeeded > length - pos)
                 throw std::runtime_error("dyld shared cache range outside file");
         }
-        void read(uint64_t pos, void* dest, size_t count) {
+        void read(uint64_t pos, void* dest, size_t count) const {
             bounds(pos, count);
-            if (!input.seekg(std::streamoff(pos)).read(static_cast<char*>(dest), std::streamsize(count)))
+            if (!count) return;
+            // ReadFile is synchronous on this handle and consumes the explicit
+            // byte offset without a separate seek.
+            OVERLAPPED offset{};
+            offset.Offset = DWORD(pos);
+            offset.OffsetHigh = DWORD(pos >> 32);
+            DWORD read = 0;
+            if (count > MAXDWORD || !ReadFile(input.get(), dest, DWORD(count), &read, &offset) || read != count)
                 throw std::runtime_error("cannot read dyld shared cache file");
         }
         template<class T> T get(uint64_t pos) {
@@ -143,6 +163,18 @@ class SharedCache {
         indexed = true;
     }
 
+    Image imageCommands(uint64_t address, uint64_t& budget) {
+        using namespace idroid::macho;
+        std::array<uint8_t, kHeaderSize> header;
+        read(address, header);
+        auto size = kHeaderSize + uint64_t(parse_header(header.data()).sizeofcmds);
+        if (size > budget || size > (4ull << 20)) throw std::runtime_error("excessive cached commands");
+        budget -= size;
+        std::vector<uint8_t> commands(size);
+        read(address, commands);
+        return parse(commands, LoadMode::cached, 0, address);
+    }
+
 public:
     std::shared_ptr<PointerAuth> auth;
     uint64_t dynamicAddress = 0, dynamicSize = 0;
@@ -189,13 +221,29 @@ public:
 
     uint64_t base() const { return first; }
     uint64_t end() const { return limit; }
-    // Profiling only. Paths remain owned by the cache's stable name index.
+    // Paths remain owned by the cache's stable name index.
     std::map<uint64_t, std::string_view> imageStarts() {
         if (!indexed) indexNames();
         std::map<uint64_t, std::string_view> result;
         for (const auto& [path, address] : names)
             result.emplace(address, std::string_view(path).substr(path.rfind('/') + 1));
         return result;
+    }
+
+    struct CodeLocation { std::string_view name; uint64_t offset; };
+    std::optional<CodeLocation> codeLocation(uint64_t address) {
+        auto mapping = find(address);
+        if (!mapping || !(mapping->table.protection & 4)) return {};
+        const auto starts = imageStarts();
+        auto it = starts.upper_bound(address);
+        if (it == starts.begin()) return {};
+        auto [base, name] = *std::prev(it);
+        uint64_t budget = 4ull << 20;
+        const auto image = imageCommands(base, budget);
+        for (const auto& segment : image.segments)
+            if ((segment.protection & 4) && address >= segment.base && address - segment.base < segment.size)
+                return CodeLocation{name, address - base};
+        return {};
     }
 
     uint64_t addressOf(std::string_view path) {
@@ -211,15 +259,7 @@ public:
     // Cache segments refer to different files. Materialize only the command table,
     // exports and initializer lists for the linker. Executable pages stay lazy.
     Image library(uint64_t address, std::vector<uint8_t>& data, uint64_t& budget) {
-        using namespace idroid::macho;
-        std::array<uint8_t, kHeaderSize> header;
-        read(address, header);
-        auto size = kHeaderSize + uint64_t(parse_header(header.data()).sizeofcmds);
-        if (size > budget || size > (4ull << 20)) throw std::runtime_error("excessive cached commands");
-        budget -= size;
-        std::vector<uint8_t> commands(size);
-        read(address, commands);
-        auto image = parse(commands, LoadMode::cached, 0, address);
+        auto image = imageCommands(address, budget);
         auto append = [&](uint64_t start, uint64_t length, bool slide) {
             if (length > budget) throw std::runtime_error("cache metadata exceeds budget");
             budget -= length;

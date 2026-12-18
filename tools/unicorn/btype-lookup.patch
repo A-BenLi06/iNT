@@ -1,0 +1,96 @@
+diff --git a/qemu/accel/tcg/tcg-runtime.c b/qemu/accel/tcg/tcg-runtime.c
+index 2c291e7..12dbddb 100644
+--- a/qemu/accel/tcg/tcg-runtime.c
++++ b/qemu/accel/tcg/tcg-runtime.c
+@@ -164,8 +164,8 @@ static __attribute__((noinline)) void *iuwp_lookup_slow(CPUArchState *env)
+  * dynamic flags, the full table, cache refill and the exit trampoline. */
+ static inline void *iuwp_lookup_cached(CPUArchState *env)
+ {
+-    uint32_t flags = env->hflags;
+-    if (likely(iuwp_static_a64(env, flags))) {
++    uint32_t flags;
++    if (likely(iuwp_a64_tb_flags(env, &flags))) {
+         CPUState *cpu = env_cpu(env);
+         target_ulong pc = env->pc;
+         unsigned hash = tb_jmp_cache_hash_func(env->uc, pc);
+diff --git a/qemu/include/exec/tb-lookup.h b/qemu/include/exec/tb-lookup.h
+index f3d6b25..8bd5735 100644
+--- a/qemu/include/exec/tb-lookup.h
++++ b/qemu/include/exec/tb-lookup.h
+@@ -16,18 +16,20 @@
+ #include "exec/exec-all.h"
+ #include "exec/tb-hash.h"
+
+-/* The A64 indirect branch helper can use its env argument directly.
+- * Keep the dynamic-state guard and the entire cache key common to both
+- * callers. The full lookup handles single stepping and branch types. */
+-static inline bool iuwp_static_a64(CPUArchState *env, uint32_t flags)
++/* The A64 indirect branch helper and full table use the same flags.
++ * Keep debug consistency checks and single-step calculation in QEMU's
++ * full state lookup. */
++static inline bool iuwp_a64_tb_flags(CPUArchState *env, uint32_t *flags)
+ {
+ #if defined(TARGET_AARCH64) && !defined(CONFIG_DEBUG_TCG)
+-    return FIELD_EX32(flags, TBFLAG_ANY, AARCH64_STATE) &&
+-           !FIELD_EX32(flags, TBFLAG_ANY, SS_ACTIVE) &&
+-           !FIELD_EX32(flags, TBFLAG_A64, BTYPE) && !env->btype;
+-#else
+-    return false;
++    const uint32_t cached = env->hflags;
++    if (FIELD_EX32(cached, TBFLAG_ANY, AARCH64_STATE) &&
++        !FIELD_EX32(cached, TBFLAG_ANY, SS_ACTIVE)) {
++        *flags = arm_tb_btype_flags(env, cached);
++        return true;
++    }
+ #endif
++    return false;
+ }
+
+ static inline bool iuwp_tb_match(CPUState *cpu, TranslationBlock *tb,
+@@ -48,10 +50,9 @@ tb_lookup__cpu_state(CPUState *cpu, target_ulong *pc, target_ulong *cs_base,
+     TranslationBlock *tb;
+     uint32_t hash;
+
+-    if (likely(iuwp_static_a64(env, env->hflags))) {
++    if (likely(iuwp_a64_tb_flags(env, flags))) {
+         *pc = env->pc;
+         *cs_base = 0;
+-        *flags = env->hflags;
+     } else {
+         cpu_get_tb_cpu_state(env, pc, cs_base, flags);
+     }
+diff --git a/qemu/target/arm/cpu.h b/qemu/target/arm/cpu.h
+index 2c62862..047cc33 100644
+--- a/qemu/target/arm/cpu.h
++++ b/qemu/target/arm/cpu.h
+@@ -3796,4 +3796,15 @@ static inline bool isar_feature_any_ccidx(const ARMISARegisters *id)
+  */
+ #define cpu_isar_feature(name, cpu) isar_feature_##name(&cpu->isar)
+
++/* BTYPE is dynamic and excluded from cached hflags. Use the same composition
++ * for every A64 TB lookup. Most returns have neither BTYPE value to update. */
++static inline uint32_t arm_tb_btype_flags(CPUARMState *env, uint32_t flags)
++{
++    if ((env->btype || FIELD_EX32(flags, TBFLAG_A64, BTYPE)) &&
++        cpu_isar_feature(aa64_bti, env_archcpu(env))) {
++        FIELD_DP32(flags, TBFLAG_A64, BTYPE, env->btype, flags);
++    }
++    return flags;
++}
++
+ #endif
+diff --git a/qemu/target/arm/helper.c b/qemu/target/arm/helper.c
+index 60c9db9..5e6b592 100644
+--- a/qemu/target/arm/helper.c
++++ b/qemu/target/arm/helper.c
+@@ -11815,9 +11815,7 @@ void cpu_get_tb_cpu_state(CPUARMState *env, target_ulong *pc,
+
+     if (FIELD_EX32(flags, TBFLAG_ANY, AARCH64_STATE)) {
+         *pc = env->pc;
+-        if (cpu_isar_feature(aa64_bti, env_archcpu(env))) {
+-            FIELD_DP32(flags, TBFLAG_A64, BTYPE, env->btype, flags);
+-        }
++        flags = arm_tb_btype_flags(env, flags);
+         pstate_for_ss = env->pstate;
+     } else {
+         *pc = env->regs[15];

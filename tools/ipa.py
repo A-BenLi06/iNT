@@ -28,6 +28,7 @@ import ipa_preflight as upstream
 MAX_INSTALL = 2 << 30
 MAX_IMAGE = 256 << 20
 MAX_PLIST = 16 << 20
+MAX_SPAWN_HELPERS = 16
 ALREADY_INSTALLED = 80  # ERROR_FILE_EXISTS, distinct from upstream preflight errors
 LOCALE_NAME_MAX_LENGTH = 85
 # plistlib can also raise LookupError for unknown XML encodings or malformed
@@ -212,6 +213,17 @@ def stage_shell_icon(home, folder, info, staged, record):
         return None
 
 
+def spawn_helper_path(relative):
+    if not isinstance(relative, str) or len(relative.encode("utf-8")) > 512:
+        raise ValueError("invalid installed helper path")
+    parts = [component(part) for part in relative.split("/")]
+    if any(not part or part.lower().endswith((".app", ".appex", ".xpc")) for part in parts[:-1]):
+        raise ValueError("a nested bundle cannot inherit the application's identity")
+    if not parts[-1]:
+        raise ValueError("invalid installed helper path")
+    return relative
+
+
 def install(library, path, *, new_only=False, expected_id=None):
     with zipfile.ZipFile(path) as archive:
         if sum(i.file_size for i in archive.infolist()) > MAX_INSTALL:
@@ -233,6 +245,7 @@ def install(library, path, *, new_only=False, expected_id=None):
             stage = Path(tmp) / "bundle"
             stage.mkdir()
             used = set()
+            helpers = {}
             total = 0
             for key in members:
                 relative = key.removeprefix(root)
@@ -246,6 +259,7 @@ def install(library, path, *, new_only=False, expected_id=None):
                 if total > MAX_INSTALL:
                     raise ValueError("expanded bundle exceeds installation budget")
                 target.parent.mkdir(parents=True, exist_ok=True)
+                header = b""
                 with archive.open(item) as source, target.open("xb") as dest:
                     if relative == name:
                         # Prefer plain ARM64 when a universal file also contains ARM64e.
@@ -258,9 +272,25 @@ def install(library, path, *, new_only=False, expected_id=None):
                         source.seek(start)
                         dest.write(upstream.read_at(source, start, size, item.file_size))
                     else:
+                        # Only thin ARM64 executables in this bundle can use
+                        # its direct child path. Other members still install.
+                        header = source.read(32)
+                        dest.write(header)
                         shutil.copyfileobj(source, dest)
+                if (relative != name and item is members[key] and 32 <= item.file_size <= MAX_IMAGE and len(header) == 32
+                        and struct.unpack_from("<II", header) == (upstream.MH_MAGIC_64, upstream.ARM64)
+                        and struct.unpack_from("<I", header, 12)[0] == 2  # MH_EXECUTE
+                        and len(helpers) < MAX_SPAWN_HELPERS):
+                    try:
+                        helper = spawn_helper_path(relative)
+                    except ValueError:
+                        continue
+                    with target.open("rb") as staged:
+                        helpers[helper] = hashlib.file_digest(staged, "sha256").hexdigest()
             version = uuid.uuid4().hex
             record = dict(identifier=bundle, executable=name, version=version)
+            if helpers:
+                record["spawn_helpers"] = helpers
             staged_icon = Path(tmp) / "shell.ico"
             had_icon = stage_shell_icon(home, stage, info, staged_icon, record)
             manifest = Path(tmp) / "current.json"
@@ -576,6 +606,13 @@ def run(library, identifier, args, dyld, cache=None, sysroot=None, *, host=None,
     if len(files) > 16 or (files and cancel_picker):
         raise ValueError("use up to 16 --pick-file arguments or --cancel-picker")
     command = [host or default_host(), "--bundle-id", identifier]
+    helpers = {} if dyld or cache else record.get("spawn_helpers", {})
+    if not isinstance(helpers, dict) or len(helpers) > MAX_SPAWN_HELPERS:
+        raise ValueError("invalid installed helper list")
+    for path, digest in helpers.items():
+        if not isinstance(digest, str) or not re.fullmatch("[0-9a-f]{64}", digest):
+            raise ValueError("invalid installed helper digest")
+        command.extend(("--spawn-helper", "/App/" + spawn_helper_path(path), digest))
     if close_after_frame:
         if window or not (uikit and sysroot and display and frame):
             raise ValueError("--close-after-frame requires a UIKit runtime, --sysroot, --display and --frame")

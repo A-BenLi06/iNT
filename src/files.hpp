@@ -38,7 +38,10 @@ inline bool randomBytes(void* buffer, ULONG count) {
 struct Result {
     uint64_t value;
     bool error = false;
+    std::optional<uint32_t> second{};
 };
+
+enum class PipeEnd { none, read, write };
 
 // Boot children pass only synthetic descriptors. This table never grants a host handle.
 struct BootDescriptor {
@@ -72,8 +75,8 @@ struct Mounts {
         uint32_t flags = 0;
         std::string identifier;
         bool panicCrashEntitled = false;
-        bool hasLaunchConstraint = false;
-        uint8_t trustCategory = 0;
+        bool verifiedInitParent = false;
+        bool systemServiceLauncher = false;
     };
     Signing signing;
     std::shared_ptr<const codesign::BootTrust> bootTrust;
@@ -90,6 +93,8 @@ struct Mounts {
     std::filesystem::path executable, interpreter;
     std::filesystem::path cache;
     std::string cacheName, executableName, bundleIdentifier;
+    std::map<std::string, std::string> spawnHelpers;
+    bool applicationChild = false;
     Display display;
     Present present;
     SceneVisibility* visibility = nullptr;
@@ -154,6 +159,7 @@ class Files {
         std::shared_ptr<GuestSocket> socket;
         std::shared_ptr<Necp> necp;
         std::shared_ptr<LegacyQueue> queue;
+        PipeEnd pipeEnd = PipeEnd::none;
         bool nonblocking = false;
     };
     struct File {
@@ -281,7 +287,7 @@ public:
         }
         return snapshot;
     }
-    bool spawnAtRoot() const { return cwd == "/"; }
+    bool spawnAtDefaultDirectory() const { return cwd == (hasHome() ? "/Data" : "/"); }
     static bool validBootFiles(std::span<const BootDescriptor> descriptors) {
         using namespace idroid::darwin;
         if (descriptors.size() > maxBootDescriptors) return false;
@@ -600,12 +606,20 @@ public:
     }
 
     Result addSocket(std::shared_ptr<GuestSocket> socket, std::shared_ptr<Necp> necp = {},
-                     std::shared_ptr<LegacyQueue> queue = {}) {
+                     std::shared_ptr<LegacyQueue> queue = {}, PipeEnd pipeEnd = PipeEnd::none,
+                     uint32_t pipeFlags = 0) {
         using namespace idroid::darwin;
         if (files.size() >= descriptorLimit) return {EMFILE_, true};
         uint64_t fd = 0;
         while (files.contains(fd)) ++fd;
         File file{nullptr, bool(socket), bool(socket), false, 0, {}, O_RDWR_};
+        if (pipeEnd != PipeEnd::none) {
+            file.readable = pipeEnd == PipeEnd::read;
+            file.writable = pipeEnd == PipeEnd::write;
+            file.flags = (file.readable ? O_RDONLY_ : O_WRONLY_) | pipeFlags;
+            file.description->pipeEnd = pipeEnd;
+            file.description->nonblocking = (pipeFlags & O_NONBLOCK_) != 0;
+        }
         if (necp) {
             file.flags |= O_CLOFORK_ | O_CLOEXEC_;
             file.description->necp = std::move(necp);
@@ -615,9 +629,16 @@ public:
         files.emplace(fd, std::move(file));
         return {fd};
     }
-    std::shared_ptr<GuestSocket> socket(uint64_t fd) const {
+    std::shared_ptr<GuestSocket> stream(uint64_t fd) const {
         auto it = files.find(fd);
         return it == files.end() ? nullptr : it->second.description->socket;
+    }
+    PipeEnd pipeEnd(uint64_t fd) const {
+        auto it = files.find(fd);
+        return it == files.end() ? PipeEnd::none : it->second.description->pipeEnd;
+    }
+    std::shared_ptr<GuestSocket> socket(uint64_t fd) const {
+        return pipeEnd(fd) == PipeEnd::none ? stream(fd) : nullptr;
     }
     std::shared_ptr<Necp> necp(uint64_t fd) const {
         auto it = files.find(fd);
@@ -723,13 +744,17 @@ public:
         if (!files.contains(fd)) return {EBADF_, true};
         auto& f = files.at(fd);
         switch (cmd) {
-        case 1: return {f.description->necp ? descriptorFlags(fd) : uint32_t(bool(f.flags & O_CLOEXEC_))}; // F_GETFD
+        case 1: return {f.description->necp || f.description->pipeEnd != PipeEnd::none ?
+                            descriptorFlags(fd) : uint32_t(bool(f.flags & O_CLOEXEC_))}; // F_GETFD
         case 2: // F_SETFD
             if (f.guard && !(arg & 1)) return {EPERM_, true};
             f.flags = (f.flags & ~O_CLOEXEC_) | (arg & 1 ? O_CLOEXEC_ : 0);
+            if (f.description->pipeEnd != PipeEnd::none)
+                f.flags = (f.flags & ~O_CLOFORK_) | (arg & 2 ? O_CLOFORK_ : 0);
             return {0};
         case 3: // F_GETFL
-            if (f.description->socket) return {O_RDWR_ | (nonblocking(fd) ? O_NONBLOCK_ : 0u)};
+            if (f.description->socket)
+                return {(f.flags & O_ACCMODE_) | (nonblocking(fd) ? O_NONBLOCK_ : 0u)};
             return {f.flags & (O_ACCMODE_ | O_APPEND_ | O_NONBLOCK_ | O_EVTONLY_ | executeOnly | O_DIRECTORY_)};
         case 4: // F_SETFL
             if (!f.description->socket || (arg & ~(O_ACCMODE_ | O_NONBLOCK_))) return {EINVAL_, true};
@@ -891,7 +916,9 @@ public:
         auto h = files.at(fd).handle;
         if (!h) {
             out = {};
-            if (files.at(fd).description->socket) {
+            if (pipeEnd(fd) != PipeEnd::none) {
+                out.mode = 0010660; // S_IFIFO
+            } else if (files.at(fd).description->socket) {
                 out.mode = 0140666;
                 out.nlink = 1;
             } else if (!files.at(fd).contents.empty()) {
@@ -1105,7 +1132,7 @@ public:
         using namespace idroid::darwin;
         if (!files.contains(fd)) return {EBADF_, true};
         if (origin > 2) return {EINVAL_, true};
-        if (socket(fd) || necp(fd) || queue(fd)) return {ESPIPE_, true};
+        if (stream(fd) || necp(fd) || queue(fd)) return {ESPIPE_, true};
         if (device(fd)) return {0};
         auto& file = files.at(fd);
         if (!file.contents.empty()) {

@@ -16,13 +16,16 @@ namespace iuwp {
 // kernel/bsd_net.cpp. Only GuestSocket owns a Winsock handle. Darwin fds and
 // LP64 user structures never alias host descriptors or guest pointers.
 class GuestSocket {
+    static constexpr size_t streamCapacity = 65536;
+    static constexpr size_t atomicPipeWrite = 512; // XNU PIPE_BUF
     std::weak_ptr<GuestSocket> peer;
     std::deque<std::vector<char>> packets;
     std::deque<char> stream;
     size_t queued = 0;
-    bool full() const { return packets.size() >= 128 || queued >= 65536 || stream.size() >= 65536; }
+    bool full() const { return packets.size() >= 128 || queued >= 65536 || stream.size() >= streamCapacity; }
 public:
     bool localStream = false;
+    PipeEnd pipeEnd = PipeEnd::none;
     std::unique_ptr<DnsSd> dns;
     SOCKET handle = INVALID_SOCKET;
     uint32_t family;
@@ -38,23 +41,25 @@ public:
 
     // CFSocket uses an AF_UNIX datagram pair to interrupt select(). Keep
     // the wakeup traffic inside one virtual process, without a host port.
-    static Result pair(Files& files, int32_t (&output)[2], bool stream) {
+    static Result pair(Files& files, bool stream, std::optional<uint32_t> pipeFlags = {}) {
         auto a = std::make_shared<GuestSocket>(1);
         auto b = std::make_shared<GuestSocket>(1);
         a->peer = b;
         b->peer = a;
         a->localStream = b->localStream = stream;
         a->connected = b->connected = true;
-        auto first = files.addSocket(a);
+        if (pipeFlags) {
+            a->pipeEnd = PipeEnd::read;
+            b->pipeEnd = PipeEnd::write;
+        }
+        auto first = files.addSocket(a, {}, {}, a->pipeEnd, pipeFlags.value_or(0));
         if (first.error) return first;
-        auto second = files.addSocket(b);
+        auto second = files.addSocket(b, {}, {}, b->pipeEnd, pipeFlags.value_or(0));
         if (second.error) {
             files.close(first.value);
             return second;
         }
-        output[0] = int32_t(first.value);
-        output[1] = int32_t(second.value);
-        return {0};
+        return {first.value, false, uint32_t(second.value)};
     }
 
     std::shared_ptr<GuestSocket> statusReceiver() const {
@@ -69,8 +74,10 @@ public:
                 if (dns) return dns->send(bytes, stream, status ? &status->stream : nullptr);
                 auto target = peer.lock();
                 if (!target) return {EPIPE_, true};
-                if (target->full()) return {EAGAIN_, true};
-                auto count = std::min(bytes.size(), 65536 - target->stream.size());
+                auto available = streamCapacity - target->stream.size();
+                if (!available || (pipeEnd == PipeEnd::write && bytes.size() <= atomicPipeWrite &&
+                                   bytes.size() > available)) return {EAGAIN_, true};
+                auto count = std::min(bytes.size(), available);
                 target->stream.insert(target->stream.end(), bytes.begin(), bytes.begin() + count);
                 return {count};
             }
@@ -194,6 +201,11 @@ public:
             short result = packets.empty() && stream.empty() ? 0 : events & input;
             if (dns) return result | (events & output);
             if (localStream && !connected) return 0;
+            if (pipeEnd == PipeEnd::read) return target ? result : result | hangup;
+            if (pipeEnd == PipeEnd::write) {
+                if (!target) return failed;
+                return streamCapacity - target->stream.size() >= atomicPipeWrite ? events & output : 0;
+            }
             if (!target) return result | hangup;
             if (!target->full()) result |= events & output;
             return result;
@@ -395,7 +407,7 @@ class Network {
             unsigned ready = 0;
             std::map<GuestSocket*, short> observed;
             for (auto& e : entries) {
-                if (auto socket = p.files.socket(e.fd)) observed[socket.get()] |= e.events;
+                if (auto socket = p.files.stream(e.fd)) observed[socket.get()] |= e.events;
             }
             for (auto& [socket, events] : observed) events = socket->ready(events);
             for (size_t i = 0; i < entries.size(); ++i) {
@@ -404,7 +416,7 @@ class Network {
                 if (e.fd < 0) continue;
                 if (!p.files.contains(e.fd) || p.files.generation(e.fd) != original[i])
                     e.returned = 32; // POLLNVAL, including reuse while the guest slept
-                else if (auto socket = p.files.socket(e.fd))
+                else if (auto socket = p.files.stream(e.fd))
                     e.returned = observed.at(socket.get()) & (e.events | 8 | 16);
                 else if (auto session = p.files.necp(e.fd))
                     e.returned = session->unread() ? e.events & (1 | 0x40) : 0;
@@ -485,12 +497,14 @@ class Network {
             unsigned ready = 0;
             for (auto& [fd, events, generation] : watches) {
                 if (!p.files.contains(fd) || p.files.generation(fd) != generation) return Result{EBADF_, true};
-                auto socket = p.files.socket(fd);
+                auto socket = p.files.stream(fd);
                 auto session = p.files.necp(fd);
                 auto queue = p.files.queue(fd);
                 auto observed = socket ? socket->ready(events) : session ? int(session->unread()) :
                                 queue ? int(queue->readable(p)) : 5;
                 if (observed & (8 | 16)) observed |= 5;
+                if (auto end = p.files.pipeEnd(fd); end != PipeEnd::none)
+                    observed &= end == PipeEnd::read ? 1 : 4;
                 for (size_t i = 0; i < 3; ++i) {
                     if (!(observed & events & bits[i])) continue;
                     outputs[i][fd/32] |= 1u << (fd%32);
@@ -542,6 +556,7 @@ public:
                     uint32_t flags = 0, uint64_t header = 0, const uint64_t* guard = nullptr,
                     std::shared_ptr<GuestSocket> status = {}) {
         using namespace idroid::darwin;
+        if (!p.files.allowed(fd, writing)) return {EBADF_, true};
         if (writing) {
             auto valid = p.files.checkGuard(fd, true, guard);
             if (valid.error) return valid;
@@ -555,20 +570,24 @@ public:
             if (v.length > INT64_MAX - total) return {EINVAL_, true};
             total += v.length;
         }
-        if (auto s = p.files.socket(fd); s->udp) {
+        auto s = p.files.stream(fd);
+        if (!s) return {ENOTSOCK_, true};
+        if (s->udp) {
             if (!s->connected) return {57, true}; // ENOTCONN
             if (writing && total > (s->family == 2 ? 65507u : 65527u)) return {40, true};
         } else if (s->family == 1) {
-            if (total > 65536 && writing) return {40, true}; // EMSGSIZE
+            if (s->pipeEnd == PipeEnd::none && total > 65536 && writing) return {40, true}; // EMSGSIZE
+            if (!total && s->pipeEnd != PipeEnd::none) return {0};
         } else if (!total) return {0};
         int count = int(std::min<uint64_t>(total, 65536));
         bool immediate = p.files.nonblocking(fd) || (flags & dontWait);
         return defer(p.current, [&p, fd, generation = p.files.generation(fd), writing, flags, header,
                                  immediate, count, vectors = std::move(vectors), status = std::move(status),
                                  bytes = std::vector<char>{}]() mutable -> std::optional<Result> {
-            auto socket = p.files.socket(fd);
+            auto socket = p.files.stream(fd);
             if (!socket || p.files.generation(fd) != generation) return Result{EBADF_, true};
-            if (!(immediate && socket->udp) && (!bytes.empty() || socket->udp) &&
+            if (socket->pipeEnd == PipeEnd::none && !(immediate && socket->udp) &&
+                (!bytes.empty() || socket->udp) &&
                 !socket->ready(writing ? 4 : 1)) return {};
             if (socket->error) return Result{std::exchange(socket->error, 0), true};
             if (writing && socket->writeClosed) return Result{EPIPE_, true};
@@ -636,6 +655,20 @@ public:
         if (number == B_kevent || number == B_kevent64) return kevent(p, a, number == B_kevent64);
         if (number == B_poll || number == B_poll_nocancel) return poll(p, a[0], a[1], a[2]);
         if (number == B_select || number == B_select_nocancel) return selectSets(p, a);
+        if (number == B_pipe || number == B_pipe2) {
+            auto flags = number == B_pipe2 ? uint32_t(a[1]) : 0u;
+            if (flags & ~(O_NONBLOCK_ | O_CLOEXEC_ | O_CLOFORK_)) return {EINVAL_, true};
+            // iDroid's bsd_fs.cpp and XNU pipe return both guest fds in registers.
+            return GuestSocket::pair(p.files, true, flags);
+        }
+        auto fd = a[0];
+        if (number == B_ioctl && (p.files.pipeEnd(fd) != PipeEnd::none || mode != NetworkMode::off)) {
+            if (!p.files.stream(fd) || uint32_t(a[1]) != 0x8004667e) return {ENOSYS_, true}; // FIONBIO
+            int32_t enabled;
+            if (!p.copyIn(a[2], &enabled, sizeof enabled)) return {EFAULT_, true};
+            std::string path;
+            return p.files.control(fd, 4, enabled ? O_NONBLOCK_ : 0, path);
+        }
         if (mode == NetworkMode::off) return {ENOSYS_, true};
         if (number == B_necp_open) return p.files.addSocket({}, std::make_shared<Necp>());
         if (number == B_necp_client_action) {
@@ -647,9 +680,12 @@ public:
             if (a[0] != 1 || (a[1] != 1 && a[1] != 2) || a[2]) return {EPROTONOSUPPORT_, true};
             int32_t descriptors[2];
             if (!p.accessible(a[3], sizeof descriptors, 2)) return {EFAULT_, true};
-            auto result = GuestSocket::pair(p.files, descriptors, a[1] == 1);
-            if (!result.error) p.memory.write(a[3], descriptors, sizeof descriptors);
-            return result;
+            auto result = GuestSocket::pair(p.files, a[1] == 1);
+            if (result.error) return result;
+            descriptors[0] = int32_t(result.value);
+            descriptors[1] = int32_t(*result.second);
+            p.memory.write(a[3], descriptors, sizeof descriptors);
+            return {0};
         }
         if (number == B_socket) {
             if (a[0] == 1 && a[1] == 1 && !a[2]) {
@@ -668,15 +704,7 @@ public:
             auto result = socket->open();
             return result.error ? result : p.files.addSocket(std::move(socket));
         }
-        auto fd = a[0];
         auto s = p.files.socket(fd);
-        if (number == B_ioctl) {
-            if (!s || uint32_t(a[1]) != 0x8004667e) return {ENOSYS_, true}; // FIONBIO
-            int32_t enabled;
-            if (!p.copyIn(a[2], &enabled, sizeof enabled)) return {EFAULT_, true};
-            std::string path;
-            return p.files.control(fd, 4, enabled ? O_NONBLOCK_ : 0, path);
-        }
         if (!s) return {uint32_t(p.files.contains(fd) ? ENOTSOCK_ : EBADF_), true};
         switch (number) {
         case B_connect: case B_connect_nocancel:
@@ -706,8 +734,15 @@ public:
             } endpoints;
             static_assert(sizeof(Endpoints) == 40);
             if (!p.copyIn(a[1], &endpoints, sizeof endpoints)) return {EFAULT_, true};
-            if (endpoints.interfaceIndex || endpoints.source || endpoints.sourceLength ||
+            if (endpoints.source || endpoints.sourceLength ||
                 a[2] || a[3] || a[4] || a[5] || a[6] || a[7]) return {EOPNOTSUPP_, true};
+            // Darwin lo0 is the only scoped interface this host represents
+            // directly. connect() enforces the loopback destination before
+            // Winsock can choose a route.
+            if (endpoints.interfaceIndex &&
+                (endpoints.interfaceIndex != 1 || mode != NetworkMode::loopback || s->udp))
+                return {EOPNOTSUPP_, true};
+            if (p.ports.trace && endpoints.interfaceIndex) std::fprintf(stderr, " connectx lo0");
             return connect(p, fd, s, endpoints.destination, endpoints.destinationLength);
         }
         case B_getsockname: case B_getpeername:

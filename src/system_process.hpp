@@ -1,5 +1,7 @@
 // A boot session creates only translated ARM64 children from its mounted root.
 #pragma once
+
+#include "spawn_abi.hpp"
 #include "link.hpp"
 #include "boot_signing.hpp"
 #include "session_ipc.hpp"
@@ -17,10 +19,10 @@ struct UnmapOnExit {
 using View = std::unique_ptr<const void, UnmapOnExit>;
 
 struct Startup {
-    uint32_t launchType = 0, crashBehavior = 0;
     uint32_t pid, parent, group, session;
     uint32_t arguments, environment, textBytes, timeout, descriptorCount, signalMask;
     uint32_t bootstrapName = 0, trustBytes = 0;
+    uint32_t applicationChild = 0, networkMode = 0;
     uint64_t instructions, bootstrapInput = 0, bootstrapOutput = 0, executable = 0, trustMapping = 0;
 };
 inline constexpr size_t maxText = 128 * 1024, maxStrings = 1024;
@@ -39,6 +41,22 @@ inline Result executable(const std::filesystem::path& root, std::string_view gue
     return {0};
 }
 
+inline Result applicationExecutable(const std::filesystem::path& bundle, std::string_view guest,
+                                    std::filesystem::path& target) {
+    if (!guest.starts_with(Mounts::app)) return {idroid::darwin::EACCES_, true};
+    return executable(bundle, guest.substr(Mounts::app.size() - 1), target);
+}
+
+inline bool matchesInstalledImage(Bytes image, std::string_view sha256) {
+    std::array<uint8_t, 32> digest{};
+    if (sha256.size() != digest.size() * 2 || BCryptHash(BCRYPT_SHA256_ALG_HANDLE, nullptr, 0,
+        const_cast<PUCHAR>(image.data()), ULONG(image.size()), digest.data(), ULONG(digest.size())) < 0) return false;
+    constexpr std::string_view hex = "0123456789abcdef";
+    for (size_t i = 0; i < digest.size(); ++i)
+        if (sha256[i * 2] != hex[digest[i] >> 4] || sha256[i * 2 + 1] != hex[digest[i] & 15]) return false;
+    return true;
+}
+
 inline Handle duplicate(HANDLE original) {
     HANDLE copy = nullptr;
     if (!original || original == INVALID_HANDLE_VALUE ||
@@ -47,20 +65,67 @@ inline Handle duplicate(HANDLE original) {
     return Handle(copy);
 }
 
+// The private child status distinguishes a normal guest exit, a known
+// guest signal, and a Windows or wrapper failure.
+inline constexpr DWORD guestExitTag = 0x200, guestSignalTag = 0x300, guestCrashTag = 0x400;
+inline constexpr DWORD exitKind(DWORD code) { return code & ~DWORD(255); }
+
+enum class GuestSignal : uint8_t { trap = 5, abort = 6 }; // Darwin signal.h.
+struct SignaledExit : std::runtime_error {
+    GuestSignal signal;
+    bool crash;
+    SignaledExit(GuestSignal signal, bool crash, const std::string& message)
+        : std::runtime_error(message), signal(signal), crash(crash) {}
+    int status() const { return int(crash ? guestCrashTag : guestSignalTag) | int(signal); }
+};
+
+inline bool isCrashingSignal(uint32_t signal) {
+    // XNU kern_exit.c _proc_is_crashing_signal, using Darwin signal values.
+    switch (signal) {
+    case 4: case 5: case 6: case 8: case 10: case 11: case 12:
+        return true;
+    default:
+        return false;
+    }
+}
+
+struct CriticalExit {
+    uint32_t pid, code;
+    bool signaled;
+    std::runtime_error failure() const {
+        return std::runtime_error("guest boot stopped: required child " + std::to_string(pid) +
+            (signaled ? " terminated by guest signal " : " exited with status ") + std::to_string(code));
+    }
+};
+
 struct Child {
     uint32_t pid, group, session;
     Handle process, suspendedThread;
     bool needsBootstrap;
     uint32_t crashBehavior;
     Mounts::Signing signing;
-    std::optional<int> status() const {
+    std::optional<DWORD> exitCode() const noexcept {
         DWORD code;
         if (WaitForSingleObject(process.get(), 0) != WAIT_OBJECT_0 || !GetExitCodeProcess(process.get(), &code))
             return {};
-        if ((code > 255 && (crashBehavior & 1)) || (code && code <= 255 && (crashBehavior & 2)))
-            throw std::runtime_error("critical guest task " + std::to_string(pid) +
-                                     " failed with status " + std::to_string(code));
-        return code <= 255 ? int(code << 8) : 9;
+        return code;
+    }
+    std::optional<CriticalExit> criticalExit(DWORD code) const noexcept {
+        const auto value = uint32_t(code & 255);
+        if ((crashBehavior & spawn_abi::panicOnNonzeroExit) && exitKind(code) == guestExitTag && value)
+            return CriticalExit{pid, value, false};
+        if ((crashBehavior & spawn_abi::panicOnCrash) && exitKind(code) == guestCrashTag)
+            return CriticalExit{pid, value, true};
+        return {};
+    }
+    std::optional<int> status() const {
+        auto code = exitCode();
+        if (!code) return {};
+        if (auto fatal = criticalExit(*code)) throw fatal->failure();
+        const auto kind = exitKind(*code);
+        if (kind == guestExitTag) return int((*code & 255) << 8);
+        if (kind == guestSignalTag || kind == guestCrashTag) return int(*code & 255);
+        return 9; // Report unexpected host termination to the guest as SIGKILL.
     }
 };
 
@@ -110,6 +175,19 @@ public:
         }
         return {0};
     }
+    std::optional<CriticalExit> criticalExit() const noexcept {
+        for (const auto& child : children) {
+            if (!child.crashBehavior) continue;
+            if (auto code = child.exitCode())
+                if (auto fatal = child.criticalExit(*code)) return fatal;
+        }
+        return {};
+    }
+    bool awaitingCriticalExit() const noexcept {
+        return std::ranges::any_of(children, [](const Child& child) {
+            return child.crashBehavior && WaitForSingleObject(child.process.get(), 0) == WAIT_TIMEOUT;
+        });
+    }
     bool liveGroup(uint32_t group, uint32_t session) const {
         return std::ranges::any_of(children, [&](const Child& child) {
             return child.group == group && child.session == session &&
@@ -154,37 +232,70 @@ public:
                   std::string_view guest, Startup state,
                   const std::vector<std::string>& argv, const std::vector<std::string>& env,
                   std::span<const BootDescriptor> descriptors, BootstrapGrant grantBootstrap,
-                  const std::shared_ptr<const codesign::BootTrust>& trust,
-                  bool suspended, bool wantsBootstrap, bool trace) {
+                  const std::shared_ptr<const codesign::BootTrust>& trust, const Mounts* application,
+                  bool suspended, bool wantsBootstrap, const spawn_abi::Policy& policy, bool trace) {
         using namespace idroid::darwin;
         if (full()) return {EAGAIN_, true};
         std::filesystem::path target;
-        if (auto resolved = executable(root, guest, target); resolved.error) return resolved;
+        std::string_view installedHash;
+        if (application) {
+            auto allowed = application->spawnHelpers.find(std::string(guest));
+            if (allowed == application->spawnHelpers.end()) return {EACCES_, true};
+            installedHash = allowed->second;
+            if (auto resolved = applicationExecutable(application->bundle, guest, target); resolved.error) return resolved;
+        } else if (auto resolved = executable(root, guest, target); resolved.error) return resolved;
         inbox::Entry program;
         if (!openMountedImage(target, program)) return {ENOENT_, true};
         Mounts::Signing signing;
         try {
             auto file = readMountedImage(program);
-            auto image = parse(file, LoadMode::dynamic);
-            signing = codesign::bootSigning(image, file, trust.get());
+            if (application && !matchesInstalledImage(file, installedHash)) {
+                if (trace) std::fprintf(stderr, " invalid-installed-helper");
+                return {EACCES_, true};
+            }
+            auto mode = application && root.empty() ? LoadMode::embedded : LoadMode::dynamic;
+            auto image = parse(file, mode);
+            auto checked = codesign::bootSigning(image, file, trust.get());
+            signing = std::move(checked.identity);
             if (image.hasCodeSignature && !(signing.flags & codesign::bootStatusSigned)) {
                 if (trace) std::fprintf(stderr, " invalid-system-image-signature");
                 return {8, true}; // Darwin ENOEXEC.
             }
-            // Limit the early system launch profile to verified platform
-            // tasks on the immutable OS volume. Unknown categories fail closed.
-            bool bootTask = state.launchType == 1 && state.parent == 1 &&
-                (signing.flags & codesign::bootStatusPlatform) &&
-                (signing.trustCategory == 3 || signing.trustCategory == 12);
-            if (signing.hasLaunchConstraint || ((state.launchType || signing.trustCategory) && !bootTask)) {
+            if (policy.systemService()) {
+                // Only a verified System Mode init can request this path.
+                // The pinned image was opened below the read-only guest root.
+                if (!checked.allowsSystemService()) {
+                    if (trace) std::fprintf(stderr, " unsupported-spawn-policy=system-service-image");
+                    return {ENOTSUP_, true};
+                }
+                if (trace) std::fprintf(stderr, " system-service-image-category=%u",
+                                        unsigned(checked.member->constraintCategory));
+            } else if (checked.hasImplicitConstraint() || checked.embedded != codesign::EmbeddedLaunchPolicy::none) {
                 if (trace) std::fprintf(stderr, " unsupported-spawn-policy=image-launch-constraint");
                 return {ENOTSUP_, true};
             }
         } catch (const std::runtime_error&) {
             return {8, true}; // Darwin ENOEXEC.
         }
+        if (policy.processType == spawn_abi::daemonInteractive && wantsBootstrap)
+            return {ENOTSUP_, true};
+        if (auto unsupported = policy.unsupportedBehavior()) {
+            if (trace) std::fprintf(stderr, " unsupported-spawn-policy=%s", unsupported);
+            return {ENOTSUP_, true};
+        }
         std::string strings(guest);
         strings.push_back(0);
+        if (application) {
+            state.applicationChild = 1;
+            state.networkMode = uint32_t(application->network);
+            for (const auto& path : {application->home, application->bundle}) {
+                auto utf8 = path.u8string();
+                strings.append(reinterpret_cast<const char*>(utf8.data()), utf8.size());
+                strings.push_back(0);
+            }
+            strings += application->bundleIdentifier;
+            strings.push_back(0);
+        }
         for (const auto* vector : {&argv, &env}) {
             for (const auto& value : *vector) {
                 strings += value;
@@ -254,8 +365,9 @@ public:
         auto length = GetModuleFileNameW(nullptr, host.data(), DWORD(host.size()));
         if (!length || length >= host.size()) return {EIO_, true};
         host.resize(length);
+        auto rootArgument = root.empty() ? std::wstring{} : (root / L".").wstring();
         auto command = L"iuwp --system-child " + std::to_wstring(uintptr_t(shared.get())) + L" " +
-            std::to_wstring(bytes) + L" \"" + (root / L".").wstring() + (trace ? L"\" 1" : L"\" 0");
+            std::to_wstring(bytes) + L" \"" + rootArgument + (trace ? L"\" 1" : L"\" 0");
         if (!dataRoot.empty()) command += L" \"" + (dataRoot / L".").wstring() + L"\"";
         wchar_t system[MAX_PATH]{};
         length = GetSystemWindowsDirectoryW(system, MAX_PATH);
@@ -277,10 +389,14 @@ public:
                             environment.data(), system, &startup.StartupInfo, &process)) return {EAGAIN_, true};
         Handle thread(process.hThread);
         children.push_back({state.pid, state.group, state.session, Handle(process.hProcess),
-                            suspended ? std::move(thread) : Handle{}, needsBootstrap, state.crashBehavior, std::move(signing)});
+                            suspended ? std::move(thread) : Handle{}, needsBootstrap, policy.crashBehavior,
+                            std::move(signing)});
         ++nextPid;
-        if (trace) std::fprintf(stderr, " pid=%u host-pid=%lu suspended=%d%s", state.pid, process.dwProcessId,
-                                suspended, needsBootstrap ? " bootstrap-pending" : "");
+        if (trace) {
+            std::fprintf(stderr, " pid=%u host-pid=%lu suspended=%d%s", state.pid, process.dwProcessId,
+                         suspended, needsBootstrap ? " bootstrap-pending" : "");
+            if (application) std::fprintf(stderr, " app-parent-host-pid=%lu", GetCurrentProcessId());
+        }
         return {state.pid};
     }
 };

@@ -2,6 +2,8 @@
 
 Application Mode 默认运行单个 IPA，按需启动依赖服务，由 Windows 管理窗口和授权。System Mode 启动原版 launchd，逐步运行原版系统进程树和图形会话。两种模式共用执行、加载、Darwin ABI、进程模型及 Mach IPC。System Mode 验证真实系统行为并将兼容性成果回流。
 
+宿主与客体的权限边界、现有测试及发行前待验收项见[开发预览权限边界](SECURITY_MODEL.md)。
+
 | 层次 | 共用接口 | 现有实现与演进 |
 | --- | --- | --- |
 | Windows 产品层 | 启动、包和容器、窗口身份、文件与输入授权 | `tools/ipa.py`、`src/library`、`src/desktop.cpp`。保留已安装应用的数据目录和快捷方式身份。 |

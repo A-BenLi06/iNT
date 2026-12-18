@@ -12,6 +12,7 @@
 ./test.ps1 -Suite Performance -Sysroot .cache/sysroot -AidokuIpa .cache/aidoku-local/Aidoku-v0.9-4.ipa
 ./test.ps1 -Suite SystemBoot
 ./test.ps1 -Suite Platform
+./test.ps1 -Suite Platform -PortableZip build/iNT-portable-win-x64-firmware.zip -Sysroot .cache/sysroot
 ```
 
 | 套件 | 覆盖与运行条件 |
@@ -19,17 +20,25 @@
 | Quick | T0 IPA 启动选项，需已有 Python 虚拟环境。 |
 | Kernel | T1 Mach-O、Mach、VM、BSD、缓存及路径。 |
 | Framework | T2 原版系统库与持久化，需系统目录及客体构建。 |
-| Applications | T4 完整 Aidoku 回归和 Aidoku/UTM Remote 并行强退检查，分别由 `-AidokuIpa`、`-UtmIpa` 提供固定版本。 |
+| Applications | T4 完整 Aidoku 回归、Aidoku/UTM Remote 并行强退，以及 Calculator 的 Win32 鼠标运算和重启历史。使用 `-AidokuIpa`、`-UtmIpa`、`-CalculatorIpa` 提供各自的固定版本。 |
 | Services | T5 Foundation 自动重连、多服务授权、并行独立剪贴板、临时 SecItem 和离线 trustd。各用例需对应的本地资产，WSM 会话用例要求 x64。 |
 | Performance | T6 默认三轮 Aidoku 首帧，并保留原始指标。窗口交互需要运行下文的专用基准。 |
 | SystemBoot | T8 分支具备 boot 测试时执行客体 PID 1、启动、退出和私有 WSM bootstrap 继承探针。原版 launchd 需要额外记录系统固件与运行日志。 |
 | Platform | T7 双架构 PE 和当前机器适用的运行测试。x64 上只验证 ARM64 的 PE 架构。 |
 | Full | 上述所有套件。它是现有回归的集合，iNT 0.5 对照 [验收状态](IMPLEMENTATION_STATUS.md)逐项核对。 |
 
+给 Platform 套件传入 `-PortableZip` 时，额外核验 ZIP 中每个文件的 SHA-256 和原生组件 PE 架构。在匹配架构的机器上同时提供 `-Sysroot`，会在隔离桌面启动解包后的 Manager，并用包内 Python 导入 TapLamp 和检查首帧。运行验证需要 `build/TapLamp.ipa`，子进程的 PATH 仅含 Windows System32。
+
 查看真实窗口交互时，将下列基准跑在测试脚本创建的独立 Windows 桌面上，保留每轮数据，并分别看客体提交和宿主重绘。不同运行时、应用版本、显示尺寸或缓存条件的样本应分别报告。
 
 ```powershell
 .venv/Scripts/python.exe -B tests/aidoku_benchmark.py .cache/sysroot .cache/aidoku-local/Aidoku-v0.9-4.ipa --window-settings --scroll --reactivate --repeat 3
+```
+
+运行连续两小时验收时，在同一隔离窗口每 10 分钟切换一次 Library 和 Settings，核对选中标签并记录进程提交内存、峰值、句柄数量及画面摘要。最后从窗口正常关闭应用。输出中的 `aidoku-stability` 行可按 JSON 读取。
+
+```powershell
+.venv/Scripts/python.exe -B tests/aidoku_benchmark.py .cache/sysroot .cache/aidoku-local/Aidoku-v0.9-4.ipa --window-settings --stability-seconds 7200 *> build/aidoku-stability.log
 ```
 
 单独复测两款真实应用同桌面运行和强退后存活，可运行 `.venv/Scripts/python.exe -B tests/parallel_apps.py .cache/sysroot <Aidoku IPA> <UTM Remote IPA>`。测试临时安装两个固定公开版本，关闭网络，检查两个窗口的进程身份，在强退 UTM Remote 后验证 Aidoku 设置页并正常关闭。
