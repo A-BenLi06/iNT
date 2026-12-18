@@ -15,8 +15,18 @@
 #define IUWP_PICK_DOCUMENTS 10u
 #define IUWP_PRESENT_LAYERS 11u
 #define IUWP_PRESENT_LIST 12u
+#define IUWP_PRESENT_LIST_EDGES 13u
 // Full-width list viewport [top,bottom) and available pixel travel.
 typedef struct { uint32_t top, bottom, up, down; } IuwpList;
+// Optional BGRA rows immediately above and below the visible list, packed
+// in that order. Both endpoints derive the same sizes from validated bounds.
+static inline uint32_t iuwp_edge_rows(IuwpList list, uint32_t height, int above) {
+    uint32_t limit = (list.bottom - list.top) / 12;
+    uint32_t available = above ? list.top : height - list.bottom;
+    uint32_t travel = above ? list.down : list.up;
+    if (available < limit) limit = available;
+    return travel < limit ? travel : limit;
+}
 #define IUWP_MAX_LAYERS 64u
 #define IUWP_BGRA_PREMULTIPLIED 1u
 
@@ -74,6 +84,9 @@ int iuwp_submit_frame(const void *bgra, unsigned width, unsigned height, unsigne
 int iuwp_submit_layers(const void *bgra, unsigned width, unsigned height, unsigned count);
 
 int iuwp_submit_list(const void *bgra, unsigned width, unsigned height, unsigned count, IuwpList list);
+
+int iuwp_submit_list_edges(const void *bgra, unsigned width, unsigned height, unsigned count,
+                           IuwpList list, const void *edges);
 
 // Nonblocking. Returns 1 for an event, 0 for an empty queue, -1 on error.
 int iuwp_poll_pointer(IuwpPointer *event);

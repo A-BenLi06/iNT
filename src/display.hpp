@@ -1,5 +1,6 @@
 #pragma once
 #include "guest/present.h"
+#include <algorithm>
 #include <atomic>
 #include <cmath>
 #include <cstdint>
@@ -15,6 +16,18 @@ struct Frame {
     std::vector<uint8_t> bgra;
     uint32_t layers = 1;
     IuwpList list{};
+    std::vector<uint8_t> edges{};
+
+    struct EdgeBand { int source, destination, rows; };
+    EdgeBand edgeBand(int shift) const {
+        if (edges.empty() || !shift) return {};
+        int above = int(iuwp_edge_rows(list, height, 1));
+        if (shift > 0) {
+            int rows = std::min(above, shift);
+            return {above - rows, int(list.top) + shift - rows, rows};
+        }
+        return {above, int(list.bottom) + shift, std::min(int(iuwp_edge_rows(list, height, 0)), -shift)};
+    }
 
     // ioswine layer_scene.h texture draws with unit opacity and full UVs.
     // Keep the original stack until a CPU consumer actually needs pixels.

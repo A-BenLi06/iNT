@@ -42,7 +42,10 @@ typedef struct {
 #pragma pack(pop)
 typedef struct { Request base; IuwpList list; } ListRequest;
 _Static_assert(sizeof(ListRequest) == 72 && offsetof(ListRequest, list) == 56, "list ABI");
+typedef struct { ListRequest base; uint64_t edges; } EdgeRequest;
+_Static_assert(sizeof(EdgeRequest) == 80 && offsetof(EdgeRequest, edges) == 72, "list edge ABI");
 typedef union {
+    EdgeRequest edges;
     ListRequest list;
     Request request;
     Reply reply;
@@ -115,6 +118,14 @@ int iuwp_submit_list(const void *bgra, unsigned width, unsigned height, unsigned
     Message message;
     message.list = (ListRequest){{{0}, {0, 1}, (uintptr_t)bgra, width, height, count, IUWP_BGRA_PREMULTIPLIED}, list};
     return exchange(&message, IUWP_PRESENT_LIST, sizeof(ListRequest), sizeof(Reply));
+}
+
+int iuwp_submit_list_edges(const void *bgra, unsigned width, unsigned height, unsigned count,
+                           IuwpList list, const void *edges) {
+    Message message;
+    Request frame = {{0}, {0, 1}, (uintptr_t)bgra, width, height, count, IUWP_BGRA_PREMULTIPLIED};
+    message.edges = (EdgeRequest){{frame, list}, (uintptr_t)edges};
+    return exchange(&message, IUWP_PRESENT_LIST_EDGES, sizeof(EdgeRequest), sizeof(Reply));
 }
 
 static int valid_pointer(IuwpPointer value) {

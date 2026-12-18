@@ -18,12 +18,22 @@ int main(int argc, char **argv) {
             for (unsigned x = 0; x < 320; ++x)
                 rows[0][y][x] = y < 60 || y >= 420 ? 0xff0000ff :
                     y >= 240 && y < 256 ? 0xffff0000 : 0xffffffff;
+        static uint32_t edges[42][320];
+        for (unsigned y = 0; y < 42; ++y)
+            for (unsigned x = 0; x < 320; ++x)
+                edges[y][x] = y < 18 ? 0x80008000 : y < 30 ? 0xffff00ff : 0xff00ffff;
+        IuwpList list = {60,420,24,18};
+        if (iuwp_submit_list_edges(rows, 320, 480, 2, list, 0) != 1 ||
+            iuwp_submit_list_edges(rows, 320, 480, 2, list, (void *)(UINTPTR_MAX - 8)) != 1 ||
+            iuwp_submit_list_edges(rows, 320, 480, 2, (IuwpList){0,480,20,10}, edges) != 4)
+            return 40;
         for (unsigned n = 0; n < 2; ++n) {
             if (n) {
                 for (unsigned y = 295; y < 305; ++y)
                     for (unsigned x = 155; x < 165; ++x) rows[1][y][x] = 0xff00ff00;
             }
-            if (iuwp_submit_list(rows, 320, 480, 2, (IuwpList){60,420,24,0})) return 38;
+            if (n ? iuwp_submit_list(rows, 320, 480, 2, list)
+                  : iuwp_submit_list_edges(rows, 320, 480, 2, list, edges)) return 38;
             IuwpPointer p;
             int status;
             do {

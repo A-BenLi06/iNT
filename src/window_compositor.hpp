@@ -19,6 +19,11 @@ class WindowCompositor {
     } cache[IUWP_MAX_LAYERS];
     uint32_t count = 0;
     size_t uploaded = 0;
+    ID2D1Bitmap* edges = nullptr;
+    void clearEdges() {
+        if (edges) edges->Release();
+        edges = nullptr;
+    }
 
     static void damage(D2D1_RECT_U& rect, const uint8_t* old, const uint8_t* now,
                        uint32_t width, uint32_t height) {
@@ -54,6 +59,7 @@ class WindowCompositor {
     }
 
     void discard() {
+        clearEdges();
         trim(0);
         if (target) target->Release();
         target = nullptr;
@@ -94,6 +100,7 @@ public:
     }
 
     void replace(const Frame& previous, const Frame& next) {
+        clearEdges();
         if (previous.width != next.width || previous.height != next.height) return trim(0);
         trim(next.layers);
         size_t bytes = size_t(next.width) * next.height * 4;
@@ -145,6 +152,16 @@ public:
                 r = {};
             }
         }
+        // Upload the extra texture only when a drag actually exposes it.
+        if (shift && !edges && !frame.edges.empty()) {
+            auto rows = iuwp_edge_rows(frame.list, frame.height, 1) + iuwp_edge_rows(frame.list, frame.height, 0);
+            if (FAILED(target->CreateBitmap(D2D1::SizeU(frame.width, rows), frame.edges.data(),
+                                            frame.width * 4, props, &edges))) {
+                discard();
+                return false;
+            }
+            uploaded += frame.edges.size();
+        }
         target->BeginDraw();
         target->Clear(D2D1::ColorF(D2D1::ColorF::Black));
         target->DrawBitmap(cache[0].bitmap, dst);
@@ -156,6 +173,15 @@ public:
             auto band = D2D1::RectF(dst.left, dst.top + top * scale, dst.right, dst.top + bottom * scale);
             auto gutter = D2D1::RectF(0, top, 1, top + 1);
             target->DrawBitmap(cache[0].bitmap, band, 1, D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR, gutter);
+            if (edges) {
+                auto edge = frame.edgeBand(shift);
+                if (edge.rows) {
+                    float y = float(edge.destination), from = float(edge.source);
+                    auto src = D2D1::RectF(0, from, float(frame.width), from + edge.rows);
+                    auto out = D2D1::RectF(dst.left, dst.top + y * scale, dst.right, dst.top + (y + edge.rows) * scale);
+                    target->DrawBitmap(edges, out, 1, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, src);
+                }
+            }
             float first = top + std::max(0, -shift), last = bottom - std::max(0, shift);
             auto src = D2D1::RectF(0, first, float(frame.width), last);
             band.top = dst.top + (first + shift) * scale;

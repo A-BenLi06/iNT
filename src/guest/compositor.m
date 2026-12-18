@@ -232,7 +232,7 @@ static UIScrollView *findList(UIView *view, UIWindow *window, Rect screen, unsig
     return 0;
 }
 
-IuwpList iuwp_list_bounds(void *win, double scale, unsigned height) {
+IuwpList iuwp_list_bounds(void *win, double scale, unsigned height, void **layer) {
     UIWindow *window = win;
     if ([[window rootViewController] presentedViewController]) return (IuwpList){0};
     unsigned left = 64;
@@ -248,6 +248,7 @@ IuwpList iuwp_list_bounds(void *win, double scale, unsigned height) {
     if (!(size.width == bounds.width && top >= 0 && bottom <= height &&
           bottom - top >= height * .5 && up >= 0 && down >= 0 && up + down >= 1))
         return (IuwpList){0};
+    *layer = [list layer];
     return (IuwpList){(unsigned)(top + .5), (unsigned)bottom,
                       up < height ? (unsigned)up : height, down < height ? (unsigned)down : height};
 }

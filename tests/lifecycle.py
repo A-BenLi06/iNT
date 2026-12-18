@@ -293,6 +293,12 @@ class Lifecycle(unittest.TestCase):
             for y in (30, 450):
                 self.assertEqual(current.getpixel((160, y)), (0, 0, 255))
             self.assertFalse(red(248))
+            self.assertEqual(current.getpixel((160, 402)), (255, 0, 255))
+            self.assertEqual(current.getpixel((160, 414)), (0, 255, 255))
+            # Reverse while still held. The top strip blends over white.
+            app.post(0x200, 1, app.point(.5, .8))
+            app.wait(lambda: red(266), "reverse preview", 5)
+            self.assertEqual(image().getpixel((160, 70)), (127, 255, 127))
             app.post(0x1F)  # WM_CANCELMODE must restore the original texture.
             app.wait(lambda: red(248), "cancel drag preview", 5)
             app.click()

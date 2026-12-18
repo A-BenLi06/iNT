@@ -155,11 +155,14 @@ struct Desktop {
             if (shift) {
                 previewPixels = image.bgra;
                 size_t pitch = size_t(image.width) * 4;
+                auto edge = image.edgeBand(shift);
                 for (int y = int(image.list.top); y < int(image.list.bottom); ++y) {
                     auto row = previewPixels.data() + y * pitch;
                     int src = y - shift;
                     if (src >= int(image.list.top) && src < int(image.list.bottom))
                         std::memcpy(row, pixels + src * pitch, pitch);
+                    else if (y >= edge.destination && y < edge.destination + edge.rows)
+                        std::memcpy(row, image.edges.data() + (edge.source + y - edge.destination) * pitch, pitch);
                     else for (size_t x = 0; x < pitch; x += 4)
                         std::memcpy(row + x, pixels + image.list.top * pitch, 4);
                 }
@@ -424,9 +427,23 @@ struct Desktop {
             if (list.top >= list.bottom || list.bottom > frame.height ||
                 list.up > frame.height || list.down > frame.height)
                 throw std::runtime_error("invalid list geometry");
+            size_t rows = iuwp_edge_rows(list, frame.height, 1) + iuwp_edge_rows(list, frame.height, 0);
+            if (!frame.edges.empty() && frame.edges.size() != rows * frame.width * 4)
+                throw std::runtime_error("invalid list edge data");
             size_t first = size_t(frame.width) * list.top * 4;
             size_t last = size_t(frame.width) * list.bottom * 4;
             if (frame.bgra[first + 3] != 255) frame.list = {};
+            // A list layer can be translucent. Resolve its premultiplied
+            // colors once over the same gutter used by both renderers.
+            for (size_t i = 0; i < frame.edges.size(); i += 4) {
+                unsigned inverse = 255 - frame.edges[i + 3];
+                if (!inverse) continue;
+                for (unsigned c = 0; c < 3; ++c) {
+                    unsigned v = frame.edges[i+c] + (frame.bgra[first+c] * inverse + 127) / 255;
+                    frame.edges[i+c] = uint8_t(std::min(v, 255u));
+                }
+                frame.edges[i+3] = 255;
+            }
             for (uint32_t layer = 1; frame.list.bottom && layer < frame.layers; ++layer) {
                 auto data = frame.bgra.data() + pixels * 4 * layer;
                 if (std::any_of(data + first, data + last, [](uint8_t b) { return b != 0; })) {

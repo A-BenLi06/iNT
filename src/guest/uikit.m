@@ -6,8 +6,9 @@
 #include "picker.h"
 #include "runloop.h"
 
-extern IuwpList iuwp_list_bounds(void *, double, unsigned);
-extern IuwpList (*iuwp_list_hint)(void *, double, unsigned);
+extern _Bool iuwp_capture_edges;
+extern IuwpList iuwp_list_bounds(void *, double, unsigned, void **);
+extern IuwpList (*iuwp_list_hint)(void *, double, unsigned, void **);
 extern int iuwp_compose_windows(_Bool *animating, _Bool preview);
 extern double CACurrentMediaTime(void);
 extern void iuwp_install_scroll_clock(void);
@@ -270,7 +271,10 @@ static void tick(CFRunLoopTimerRef timer, void *context) {
         _Bool sample = interactive && followups && !contact && start < motionUntil;
         // Retry next turn while the scene attaches or a transition starts.
         if (iuwp_frame_marker) frameMarker("compose");
+        // Keep speculative work out of launch and immediate input feedback.
+        iuwp_capture_edges = interactive && !needsFrame && !contact && followups < 2;
         int result = iuwp_compose_windows(sample ? &motion : 0, 0);
+        iuwp_capture_edges = 0;
         if (iuwp_frame_marker) frameMarker(result ? "deferred" : "submitted");
         if (result) return;
         if (needsFrame) TRACE("frame submitted");

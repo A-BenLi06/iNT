@@ -42,6 +42,7 @@ __attribute__((objc_root_class))
 + (void)flush;
 @end
 @interface CALayer : NSObject
+- (CGRect)bounds;
 - (void)renderInContext:(void *)context;
 @end
 @interface UIScreen : NSObject
@@ -176,9 +177,27 @@ typedef void *(*SampleWindow)(void *window);
 typedef void (*PaintWindow)(void *window, void *context);
 // Optional observer installed by the injected bridge. Standalone snapshots
 // do not need to link a clock, logger or any additional frameworks.
-IuwpList (*iuwp_list_hint)(void *, double, unsigned);
+_Bool iuwp_capture_edges;
+IuwpList (*iuwp_list_hint)(void *, double, unsigned, void **);
 void (*iuwp_frame_marker)(const char *);
 #define MARK(phase) do { if (iuwp_frame_marker) iuwp_frame_marker(phase); } while (0)
+// Render only the rows of the list layer hidden by fixed window chrome.
+// The layer's bounds origin follows the scroll offset, unlike the window.
+static _Bool paintRows(CALayer *layer, unsigned char *pixels, unsigned width, unsigned rows,
+                       unsigned y, double scale, void *space) {
+    if (!rows) return 1;
+    void *ctx = CGBitmapContextCreate(pixels, width, rows, 8, width * 4, space,
+        kCGImageAlphaPremultipliedFirst | kCGBitmapByteOrder32Little);
+    if (!ctx) return 0;
+    CGRect b = [layer bounds];
+    CGContextTranslateCTM(ctx, 0, rows);
+    CGContextScaleCTM(ctx, scale, -scale);
+    CGContextTranslateCTM(ctx, -b.origin.x, -b.origin.y - y / scale);
+    [layer renderInContext:ctx];
+    CGContextRelease(ctx);
+    return 1;
+}
+
 static int render(Entry *entries, unsigned count, UIScreen *screen, double scale,
                   SampleWindow sample, PaintWindow paint, _Bool *motion, _Bool deferFirst, _Bool preview) {
     if (!count || !(scale > 0)) return -1;
@@ -248,20 +267,37 @@ retry:
             ctx = 0;
         }
     }
-    CGColorSpaceRelease(space);
     int status = -1;
     if (ctx) {
         CGContextRelease(ctx);
-        MARK("submit");
         IuwpList list = {0};
+        void *layer = 0;
         if (screen && !preview && iuwp_list_hint && (split || count == 1))
-            list = iuwp_list_hint(entries[0].view, scale, height);
-        if (list.up || list.down)
+            list = iuwp_list_hint(entries[0].view, scale, height, &layer);
+        unsigned above = iuwp_edge_rows(list, height, 1), below = iuwp_edge_rows(list, height, 0);
+        size_t extra = (size_t)(above + below) * stride;
+        unsigned char *edges = 0;
+        if (iuwp_capture_edges && layer && extra && extra <= maxFrameBytes - count * bytes) {
+            MARK("edges");
+            edges = calloc(1, extra);
+            if (edges && (!paintRows(layer, edges, width, above, list.top - above, scale, space) ||
+                          !paintRows(layer, edges + above * stride, width, below, list.bottom, scale, space))) {
+                free(edges);
+                edges = 0;
+            }
+        }
+        MARK("submit");
+        if (edges) {
+            status = iuwp_submit_list_edges(pixels, width, height, count, list, edges);
+            free(edges);
+        }
+        if (status && (list.up || list.down))
             status = iuwp_submit_list(pixels, width, height, count, list);
         if (status)
             status = split ? iuwp_submit_layers(pixels, width, height, count)
                            : iuwp_submit_frame(pixels, width, height, stride);
     }
+    CGColorSpaceRelease(space);
     free(pixels);
     if (split && status) { split = 0; goto retry; }
     return status;
