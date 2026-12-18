@@ -3,7 +3,7 @@
 // Adapted from ioswine libsystem_kernel/src/dnssd.c (uds_query/uds_record).
 #pragma once
 #include "files.hpp"
-#include "dns_lookup.hpp"
+#include "dnssd_loopback.hpp"
 #include <deque>
 #include <span>
 #include <string_view>
@@ -25,7 +25,13 @@ class DnsSd {
             : name(host), op(code), protocols(families), lookup(host, families) {}
     };
     std::map<Context, Pending> jobs;
+    struct Subscription {
+        std::string service;
+        std::unique_ptr<LoopbackBrowse> browse;
+    };
+    std::map<Context, Subscription> subscriptions;
     const bool client, trace;
+    const uint16_t browsePort;
     std::vector<uint8_t> frame;
     bool started = false;
 
@@ -63,6 +69,88 @@ class DnsSd {
         // Winsock does not return wire TTLs. Limit the guest cache to a minute.
         put(out, error ? 0 : 60);
     }
+    // Apple mDNSResponder d4658af3, dnssd_ipc.h and dnssd_clientstub.c.
+    static constexpr uint32_t browseRequest = 6, browseReply = 66, cancelRequest = 63;
+    static constexpr std::string_view localDomain = "local.";
+    static void browseRecord(std::deque<char>& out, const Context& id, std::string_view service,
+                             std::string_view name, uint32_t flags, int32_t error = 0) {
+        put(out, 1);
+        put(out, uint32_t(12 + name.size() + service.size() + localDomain.size() + 3));
+        put(out, 0);
+        put(out, browseReply);
+        out.insert(out.end(), id.begin(), id.end());
+        put(out, 0);
+        put(out, flags);
+        put(out, 1); // lo0 in the guest
+        put(out, error);
+        for (auto field : {name, service, localDomain}) {
+            out.insert(out.end(), field.begin(), field.end());
+            out.push_back(0);
+        }
+    }
+
+    int32_t browse(Bytes request) {
+        auto body = request.subspan(header);
+        if (body.size() < 11 || body.front() || get(request, 8)) return badParam;
+        auto values = std::string_view(reinterpret_cast<const char*>(body.data() + 9), body.size() - 9);
+        auto end = values.find('\0');
+        if (end == values.npos || end + 1 == values.size() || values.back()) return badParam;
+        auto domain = values.substr(end + 1, values.size() - end - 2);
+        auto service = values.substr(0, end);
+        if (service.ends_with('.')) service.remove_suffix(1);
+        auto separator = service.find('.');
+        if (!service.starts_with('_') || separator < 2 || separator > 16) return badParam;
+        auto protocol = service.substr(separator + 1);
+        if ((!domain.empty() && domain != localDomain && domain != "local") ||
+            (protocol != "_tcp" && protocol != "_udp")) return unsupported;
+        auto label = service.substr(1, separator - 1);
+        if (label.front() == '-' || label.back() == '-' ||
+            std::any_of(label.begin(), label.end(), [](unsigned char c) {
+                const auto lower = c | 32;
+                return !((lower >= 'a' && lower <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '_');
+            })) return badParam;
+        // Forward only ordinary shared-link requests and the flags used by
+        // Network.framework. No guest flag can expand the authorized link.
+        constexpr uint32_t share = 0x4000, includeAWDL = 0x100000, privateFive = 0x40000000;
+        auto index = get(body, 5);
+        if ((get(body, 1) & ~(share | includeAWDL | privateFive)) || (index != 0 && index != 1) ||
+            !browsePort) return unsupported;
+        auto id = context(request);
+        if (subscriptions.contains(id) || jobs.contains(id)) return -65547; // AlreadyRegistered
+        if (LoopbackBrowse::full()) return -65539; // NoMemory
+        std::string type(service);
+        type.push_back('.');
+        auto link = std::make_unique<LoopbackBrowse>(type + std::string(localDomain), browsePort);
+        if (!link->good()) return -65562; // Transient
+        subscriptions.emplace(id, Subscription{std::move(type), std::move(link)});
+        if (trace) std::fprintf(stderr, " dns=browse loopback");
+        return 0;
+    }
+
+    void pollBrowses(std::deque<char>& out) {
+        // A complete replacement may remove and add up to 16 records each.
+        // Leave room to queue the entire change group and any error reply.
+        for (auto it = subscriptions.begin(); it != subscriptions.end() && out.size() <= 65536 - 8192;) {
+            auto& [id, sub] = *it;
+            auto& link = *sub.browse;
+            if (auto next = link.poll()) {
+                std::vector<std::pair<std::string_view, bool>> changes;
+                for (const auto& [name, ttl] : link.records)
+                    if (!next->contains(name)) changes.emplace_back(name, false);
+                for (const auto& [name, ttl] : *next)
+                    if (!link.records.contains(name)) changes.emplace_back(name, true);
+                for (size_t i = 0; i < changes.size(); ++i)
+                    browseRecord(out, id, sub.service, changes[i].first,
+                                 unsigned(i + 1 < changes.size()) | (changes[i].second ? 2u : 0u));
+                link.records = std::move(*next);
+            }
+            if (link.unreachable()) {
+                browseRecord(out, id, sub.service, {}, 0, -65568); // Timeout
+                it = subscriptions.erase(it);
+            } else ++it;
+        }
+    }
+
     int32_t query(std::deque<char>& out, Bytes request) {
         auto body = request.subspan(header);
         auto op = get(request, 12);
@@ -103,7 +191,7 @@ class DnsSd {
             tail = tail.subspan(8);
         }
         auto id = context(request);
-        if (jobs.contains(id)) return -65547; // duplicate
+        if (jobs.contains(id) || subscriptions.contains(id)) return -65547; // duplicate
         bool local = localhost(name);
         if (!local && client && index != 1 && index != UINT32_MAX && !reserved(name)) {
             // Windows name service does not guarantee a particular egress
@@ -132,7 +220,9 @@ class DnsSd {
         return suffix(name, "invalid") || suffix(name, "onion");
     }
 public:
-    DnsSd(NetworkMode mode, bool verbose) : client(mode == NetworkMode::client), trace(verbose) {}
+    DnsSd(NetworkMode mode, bool verbose)
+        : client(mode == NetworkMode::client), trace(verbose),
+          browsePort(mode == NetworkMode::loopback ? LoopbackBrowse::configuredPort() : 0) {}
     static bool validName(std::string_view name) {
         if (name.empty() || name.size() > 253) return false;
         size_t label = 0;
@@ -151,6 +241,7 @@ public:
         return suffix(name, "localhost");
     }
     void poll(std::deque<char>& out) {
+        pollBrowses(out);
         // Keep groups atomic. 32 records of the longest legal owner fit
         // within 32 * 321 bytes. The guest may be partway through a read.
         for (auto it = jobs.begin(); it != jobs.end() && out.size() <= 65536 - 32 * 321;) {
@@ -183,8 +274,11 @@ public:
                     put(out, 0);
                 } else if (started && status && (op == 15 || op == 8)) {
                     put(*status, query(out, frame));
-                } else if (started && !status && op == 63 && length == header) {
+                } else if (started && status && op == browseRequest) {
+                    put(*status, browse(frame));
+                } else if (started && !status && op == cancelRequest && length == header) {
                     jobs.erase(context(frame));
+                    subscriptions.erase(context(frame));
                 } else {
                     frame.clear();
                     return {EOPNOTSUPP_, true};
