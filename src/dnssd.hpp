@@ -401,7 +401,14 @@ class DnsSd {
                 return unsupported;
             return queryTxt(context(request), name);
         }
-        if (flags & ~((addr ? 0xc001d000u : 0x1d000u) | 0x38082000u)) return unsupported;
+        constexpr uint32_t includeAWDL = 0x100000; // kDNSServiceFlagsIncludeAWDL
+        bool local = localhost(name);
+        auto allowedFlags = (addr ? 0xc001d000u : 0x1d000u) | 0x38082000u;
+        // Network.framework carries IncludeAWDL from Bonjour resolution
+        // to the unicast address request, even for an explicitly scoped
+        // lo0 query. Only the virtual loopback address remains eligible.
+        if (addr && browsePort && index == 1 && local) allowedFlags |= includeAWDL;
+        if (flags & ~allowedFlags) return unsupported;
         if (index && index != 1 && index != UINT32_MAX && !(client && index == 4)) return unsupported;
         if (!validName(name)) return badParam;
         unsigned protocols;
@@ -429,7 +436,6 @@ class DnsSd {
         }
         auto id = context(request);
         if (occupied(id)) return -65547; // duplicate
-        bool local = localhost(name);
         if (!local && client && index != 1 && index != UINT32_MAX && !reserved(name)) {
             // Windows name service does not guarantee a particular egress
             // interface or cost. Never turn a scoped lookup into a global one.
@@ -440,6 +446,9 @@ class DnsSd {
             return 0;
         }
         int32_t error = local && index != 4 ? 0 : noRecord;
+        if (trace && (flags & includeAWDL))
+            std::fprintf(stderr, " dns=loopback addrinfo host=%.*s iface=%u families=%u",
+                         int(name.size()), name.data(), index, protocols);
         if (protocols & 1) addressRecord(out, id, op, name, {1, {127,0,0,1}}, error, 1, protocols & 2);
         if (protocols & 2) {
             DnsLookup::Address loop{28};
