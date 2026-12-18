@@ -1394,3 +1394,7 @@ P0 用已有 Aidoku 启动与窗口日志定位重复目录查找。沿用 Mount
 临时回放 build/aidoku-sample-window.log 的 6565 条 /System/ 路径，统一按只读元数据打开，旧新新旧四轮返回码逐条相同。mutations::open 中 NtCreateFile 调用 24268 降到 8054，耗时依次 1.533、0.329、0.342、1.531 秒，计数仅在本地实验副本。Windows 10 x64 和 ARM64 交叉构建、PE 核对通过，ARM64 未上机。inbox 覆盖缺失后重试、框架替换、硬链接拒绝和重挂载释放，IPA 数据目录链接、包内硬链接和挂载镜像链接三项通过。
 
 同一 UIKit 桥、iOS 27.3 和 Aidoku v0.9-4，tests/aidoku_benchmark.py --compare 先旧后新各一次，干净安装首帧 15.231 → 13.538 秒，RGB 均为 2aa48373ea2ce1b3。未清空 Windows 文件缓存，单轮差异不能证明稳定提速，距 5 秒目标仍有差距。
+
+## 2026-12-18 16:41:08 UTC+08:00
+
+在本地 .git/hooks/post-commit 配置提交后自动推送，用当前完整分支引用更新 origin 同名分支。跳过分离 HEAD，不强推，推送失败时保留本地提交并输出重试命令。用临时裸仓库核对 master 和新建分支的提交哈希。钩子仅在当前仓库生效，不随克隆分发。
