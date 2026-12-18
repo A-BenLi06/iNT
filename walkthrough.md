@@ -1852,3 +1852,9 @@ Windows x64 Unicorn 下本地 DNS、browse、TXT 与新增 Resolve 回归通过�
 - Platform 套件支持显式传入便携 ZIP，复用既有 TapLamp 样例和隔离桌面。检查文件路径、完整清单和 SHA-256，校验可选提取器的对应源码，再在只含 Windows System32 的 PATH 下调用包内 Python 导入样例、检查首帧、打开并关闭解包后的 Manager。
 - Windows 10 x64 上 574 个条目的便携预览通过，项目源码检查点 d93a54c。另验证包内提取器输出的原版 24C69 SystemVersion.plist 与新准备环境逐字节相同。产物和记录位于 build/iNT-portable-win-x64-firmware.zip、build/iNT-portable-win-x64-firmware.qa.json 与 build/test-results/5f839bcd-82be-460b-8788-c79414ad0b28。ARM64 真机仍待验证。
 - 重新构建含主线非零退出和 SRV/TXT 解析的 x64 宿主。13 项 SystemRoot、签名关键子进程的七个模式及 3 项原有和新增回环 DNS 回归通过。WSM 多服务目录以两个独立原版 Foundation 服务验证共享查询和未授权拒绝，使用受控应用探针记录。
+
+## 2026-12-19 01:10:53 UTC+08:00
+
+把系统子进程非零退出策略纳入 tests/cache.py 的 SystemRoot 定向回归。沿用 spawn.c、现有 LLD 工具和临时系统根，针对同一个测试 Mach-O 加入一个 DER 权限槽和一条本地生成的临时静态缓存记录。这些签名材料只供测试使用。现有签名损坏回归复用同一段 Mach-O 加载命令读取逻辑。
+
+Windows x64 上重建 spawn 夹具。具备签名权限的父进程正常回收退出码为 0 的子进程，客体返回 37 时中断正在等待的本次启动。带有签名保护的 false 权限会在创建 Windows 子进程前返回 ENOTSUP。已有非授权 PID 1、损坏签名和普通子进程退出回归仍通过。运行 python -B tests/cache.py SystemRoot.test_boot_spawns_critical_child 可单独重放。主工作区已整合的 Windows 宿主通过全部 14 项 SystemRoot。本次只改测试和记录，未运行 Apple 固件、维护程序或 ARM64 真机。
