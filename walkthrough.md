@@ -1634,3 +1634,9 @@ Windows x64 WPF 发布构建成功。tests/library-network.cs 通过，核对新
 集成 codex/int-layer 的 9e4ed1f。复用 ioswine 6abc931e MIT op20 绘制记录和已有 Mach 显示端口，在宿主核对场景、纹理和已确认代次后只读取变化的窗口纹理。保留 CPU 合成帧和现有 Direct2D 缓存。--guest-env IUWP_RETAINED_WINDOWS=1 选择实验路径。全窗口纹理仍由客体 CoreGraphics 绘制，通用 CALayer 属性、完整 DirectComposition 和 ARM64 实测待完成。
 
 Windows x64 集成重建宿主和签名客体桥，三项隔离桌面测试验证未识别代次及命令拒绝、半透明像素、TapLamp 尺寸变化和旧全帧路径。工作树的 Aidoku 设置及滚动实验首帧两层上传 2,633,280 字节，第二帧一层 1,316,640 字节，第三和第四帧未上传，滚动后可见区域发生变化。试验开启完整跟踪，未作同条件性能、同条件像素或实际刷新率对照。此前独立编译的 ARM64 翻译和原生宿主已通过 PE 架构检查和 x64 回归，ARM64 运行以及此次图形改动的 ARM64 构建均未验证。
+
+## 2026-12-18 23:24:29 UTC+08:00
+
+为已核对 SHA-256 的 Aidoku 0.9-4 和 UTM Remote 5.0.9 (132) 提供可复跑的同桌面验证，复用现有 Win32 隔离桌面、窗口句柄、画面和输入检测。运行前在临时应用库中安装，禁用来宾网络。仅强退本次创建并已核对窗口归属的 UTM Remote 宿主，使用 Aidoku 的原有设置标签像素检查验证后续操作，并等待干净关闭。Applications 套件记录真实样本或缺失条件。
+
+Windows x64 两轮手工和正式脚本均通过。正式用例 Aidoku PID 7712、UTM Remote PID 31048，退出码 23 从被强退的子进程句柄读取，Aidoku 在此前后均存活且正常退出。重新运行现有 TapLamp retained-window 冒烟通过。此用例覆盖两款真实应用并行窗口和基本故障隔离，尚未覆盖 UTM 远程操作、共享服务授权和 ARM64。

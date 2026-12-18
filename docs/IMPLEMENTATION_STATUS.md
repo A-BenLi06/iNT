@@ -12,7 +12,7 @@
 | 通用共享内存和跨任务传输 | 16 MiB OOL、VM_COPY 内存项、Mach 消息辅助向量及强退回收。 | 常见多应用混合负载、架构矩阵。 |
 | 两种模式共用底层 | 共用 CPU 和 Darwin 实现。System Mode 分支已整合先前 WSM 服务。 | 主线 `a0c66c2` 已整合 System Mode，启动 ABI 和 trustd 并发回归通过。需补真实固件与应用联测。 |
 | 五款 IPA 完成主要操作 | Aidoku 0.9-4 上已验证书源、阅读、续读和设置。iSH 494 样本完成离线检查。官方 UTM Remote 已显示原版 SwiftUI 服务器选择页。 | 第二至第五款真实应用。 |
-| 两个不同应用并行 | 两个应用标识运行相同受控测试程序，确认故障独立。 | 两款不同真实 IPA 及其核心操作。 |
+| 两个不同应用并行 | Windows 10 x64 上 Aidoku 与 UTM Remote 同一隔离桌面同时显示，强退 UTM 后 Aidoku 打开设置并正常关闭。 | UTM 核心连接和两款真实应用使用授权共享服务。 |
 | 原版 Objective-C、Swift、UIKit 和 SwiftUI | iOS 27.3 原版运行时和控件通过部分探针及 Aidoku。 | 两种宿主架构和更多实际框架工作流。 |
 | 网络 / 文件 / 偏好 / 数据库 | URLSession、SQLite、持久化和 Aidoku 本机 HTTP 有回归。 | 多应用和发行物复测。 |
 | 正常关闭 / 异常退出 / 重启恢复 | Aidoku 窗口关闭保存及续读，WSM 受控强退回收。 | 真实应用崩溃后的数据和重启恢复。 |
@@ -37,6 +37,6 @@
 | UTM Remote | `com.utmapp.UTM-Remote` | 5.0.9 (132) | Windows 10 x64，Unicorn，iOS 27.3 24C69 | C。已验证服务器选择界面。DNS-SD 浏览、连接和持久化待验收。 |
 | iSH | 见[离线核对脚本](../tests/ish.py) | 494 | 本地 IPA 仅做离线核对 | U。运行需要有效来源与可用样本。 |
 
-UTM Remote 维护者发布的原始 IPA SHA-256 为 `1b0911ebb7675312518c6e592a9d8d478688f893b5d500125ed2d5d434f69c0b`。三次全新安装到首帧为 13.303、17.631 和 15.436 秒，RGB 一致。点按服务器新增控件后出现真实应用的 DNS-SD 错误，连接、配置编辑和并行运行还需要验证。[官方发布](https://github.com/utmapp/UTM/releases/tag/v5.0.9-2)
+UTM Remote 维护者发布的原始 IPA SHA-256 为 `1b0911ebb7675312518c6e592a9d8d478688f893b5d500125ed2d5d434f69c0b`。三次全新安装到首帧为 13.303、17.631 和 15.436 秒，RGB 一致。点按服务器新增控件后出现真实应用的 DNS-SD 错误，连接和配置编辑还需验证。与 Aidoku 的并行窗口和强退已验证。[官方发布](https://github.com/utmapp/UTM/releases/tag/v5.0.9-2)
 
 Aidoku 测试分别使用本地书库和受控本机 HTTP，IPA 摘要由[测试](../tests/aidoku.py)核对。受控客体与 ioswine 探针不计入真实应用数量。新增证据时在此表记录版本、环境、任务覆盖和提交，保留原始日志及指标。

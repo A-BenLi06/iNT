@@ -19,7 +19,7 @@
 | Quick | T0 IPA 启动选项，需已有 Python 虚拟环境。 |
 | Kernel | T1 Mach-O、Mach、VM、BSD、缓存及路径。 |
 | Framework | T2 原版系统库与持久化，需系统目录及客体构建。 |
-| Applications | T4 完整 Aidoku 回归，需可信 IPA，耗时较长。 |
+| Applications | T4 完整 Aidoku 回归和 Aidoku/UTM Remote 并行强退检查，分别由 `-AidokuIpa`、`-UtmIpa` 提供固定版本。 |
 | Services | T5 Foundation 自动重连、并行独立剪贴板和离线 trustd。前三项需要各自的资产，WSM 会话用例要求 x64。 |
 | Performance | T6 默认三轮 Aidoku 首帧，并保留原始指标。窗口交互需要运行下文的专用基准。 |
 | SystemBoot | T8 分支具备 boot 测试时执行客体 PID 1 ABI 探针。原版 launchd 需要额外记录系统固件与运行日志。 |
@@ -31,5 +31,7 @@
 ```powershell
 .venv/Scripts/python.exe -B tests/aidoku_benchmark.py .cache/sysroot .cache/aidoku-local/Aidoku-v0.9-4.ipa --window-settings --scroll --reactivate --repeat 3
 ```
+
+单独复测两款真实应用同桌面运行和强退后存活，可运行 `.venv/Scripts/python.exe -B tests/parallel_apps.py .cache/sysroot <Aidoku IPA> <UTM Remote IPA>`。测试临时安装两个固定公开版本，关闭网络，检查两个窗口的进程身份，在强退 UTM Remote 后验证 Aidoku 设置页并正常关闭。
 
 T3 图形正确性可用 `tests/firmware.py`、`tests/lifecycle.py` 和 `tests/board.py` 按改动选择用例。系统启动、文件隔离和应用数据修改应使用临时目录及现有安全回归。输出保留在本地，固件、IPA 或应用私有数据不进入 Git。

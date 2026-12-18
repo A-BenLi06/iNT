@@ -228,37 +228,48 @@ class Window:
 
 
 @contextmanager
-def desktop_window(command, folder):
+def isolated_desktop():
     name = "iUWP-" + uuid.uuid4().hex
     desktop = user.CreateDesktopW(name, None, None, 0, 0x10000000, None)  # GENERIC_ALL
     if not desktop:
         raise ct.WinError(ct.get_last_error())
-    output, errors = folder / "stdout.log", folder / "stderr.log"
-    # Use the host's per-monitor awareness so input coordinates and printed
-    # pixels both use physical client units on a scaled display.
+    # Input and printed pixels use physical client units on scaled displays.
     previous_dpi = user.SetThreadDpiAwarenessContext(-4)  # PER_MONITOR_AWARE_V2
     try:
         if not previous_dpi:
             raise ct.WinError(ct.get_last_error())
-        process = spawn(command, name, output, errors)
-        try:
-            with errors.open("rb") as trace:
-                yield Window(process, desktop, output, trace, name)
-        except Exception as exc:
-            exc.add_note(output.read_text(encoding="utf-8", errors="replace")[-3000:])
-            with errors.open("rb") as trace:
-                trace.seek(max(0, errors.stat().st_size - 1500))
-                exc.add_note(trace.read().decode(errors="replace"))
-            raise
-        finally:
-            if _winapi.WaitForSingleObject(process.handle, 0):
-                _winapi.TerminateProcess(process.handle, 1)
-                _winapi.WaitForSingleObject(process.handle, 10000)
-            _winapi.CloseHandle(process.handle)
+        yield name, desktop
     finally:
         if previous_dpi:
             user.SetThreadDpiAwarenessContext(previous_dpi)
         user.CloseDesktop(desktop)
+
+
+@contextmanager
+def desktop_window(command, folder, *, desktop=None):
+    if desktop is None:
+        with isolated_desktop() as shared:
+            with desktop_window(command, folder, desktop=shared) as window:
+                yield window
+        return
+
+    name, handle = desktop
+    output, errors = folder / "stdout.log", folder / "stderr.log"
+    process = spawn(command, name, output, errors)
+    try:
+        with errors.open("rb") as trace:
+            yield Window(process, handle, output, trace, name)
+    except Exception as exc:
+        exc.add_note(output.read_text(encoding="utf-8", errors="replace")[-3000:])
+        with errors.open("rb") as trace:
+            trace.seek(max(0, errors.stat().st_size - 1500))
+            exc.add_note(trace.read().decode(errors="replace"))
+        raise
+    finally:
+        if _winapi.WaitForSingleObject(process.handle, 0):
+            _winapi.TerminateProcess(process.handle, 1)
+            _winapi.WaitForSingleObject(process.handle, 10000)
+        _winapi.CloseHandle(process.handle)
 
 
 class Lifecycle(unittest.TestCase):
