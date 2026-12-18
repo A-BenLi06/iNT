@@ -78,7 +78,8 @@ def spawn(command, desktop_name, output, errors):
 
 
 class Window:
-    def __init__(self, process, desktop, output, trace):
+    def __init__(self, process, desktop, output, trace, desktop_name):
+        self.desktop_name = desktop_name
         self.process, self.output, self.trace = process, output, trace
         self.buffer = b""
         self.hwnd = None
@@ -186,6 +187,23 @@ class Window:
             pt = self.point(*(a + (b - a) * i / 10 for a, b in zip(start, end)))
             self.post(0x200 if i < 10 else 0x202, int(i < 10), pt)
 
+    def relaunch(self, command, expected=0):
+        errors = self.output.with_name("again.err")
+        child = spawn(command, self.desktop_name, self.output.with_name("again.out"), errors)
+        try:
+            if _winapi.WaitForSingleObject(child.handle, 5000):
+                _winapi.TerminateProcess(child.handle, 1)
+                _winapi.WaitForSingleObject(child.handle, 10000)
+                raise TimeoutError("second launch")
+            if _winapi.GetExitCodeProcess(child.handle) != expected:
+                raise AssertionError(errors.read_bytes()[-1000:])
+        finally:
+            _winapi.CloseHandle(child.handle)
+        if not expected:
+            self.wait(lambda: not user.IsIconic(self.hwnd), "restore", 5)
+            if not self.owns(self.hwnd) or b"iUWP window reused" not in errors.read_bytes():
+                raise AssertionError("second launch did not reuse the original window")
+
     def minimize(self, value):
         self.post(0x112, 0xF020 if value else 0xF120)  # WM_SYSCOMMAND, SC_MINIMIZE / SC_RESTORE
         self.wait(lambda: bool(user.IsIconic(self.hwnd)) == value, "window visibility", 10)
@@ -216,7 +234,7 @@ def desktop_window(command, folder):
         process = spawn(command, name, output, errors)
         try:
             with errors.open("rb") as trace:
-                yield Window(process, desktop, output, trace)
+                yield Window(process, desktop, output, trace, name)
         except Exception as exc:
             exc.add_note(output.read_text(encoding="utf-8", errors="replace")[-3000:])
             with errors.open("rb") as trace:

@@ -105,8 +105,9 @@ public partial class MainWindow : Window
     private void UpdateLaunch()
     {
         var active = Selection != null && running.Contains(Selection.Data);
-        Launch.IsEnabled = NetworkOnce.IsEnabled = !busy && !active && Selection != null;
-        PasteboardOnce.IsEnabled = Launch.IsEnabled && Selection is { Embedded: false };
+        Launch.IsEnabled = !busy && Selection != null;
+        NetworkOnce.IsEnabled = Launch.IsEnabled && !active;
+        PasteboardOnce.IsEnabled = NetworkOnce.IsEnabled && Selection is { Embedded: false };
         LaunchLabel.Text = Text(active ? "Running" : "OpenApp");
     }
 
@@ -175,7 +176,17 @@ public partial class MainWindow : Window
 
     private async void LaunchClick(object sender, RoutedEventArgs e)
     {
-        if (busy || Selection is not { } app || !running.Add(app.Data)) return;
+        if (busy || Selection is not { } app) return;
+        if (!running.Add(app.Data))
+        {
+            try
+            {
+                if (await LibraryClient.Activate(app.Data))
+                    Status.Text = Text("Reused", app.Name);
+            }
+            catch (Exception error) { ShowError(error); }
+            return;
+        }
         var allowNetwork = NetworkOnce.IsChecked == true;
         var localPasteboard = !app.Embedded && PasteboardOnce.IsChecked == true;
         NetworkOnce.IsChecked = PasteboardOnce.IsChecked = false;
@@ -183,8 +194,8 @@ public partial class MainWindow : Window
         Status.Text = Text("Started", app.Name);
         try
         {
-            await client.Run(app.Identifier, SizeOption, allowNetwork, localPasteboard);
-            Status.Text = Text("Closed", app.Name);
+            var reused = await client.Run(app.Identifier, SizeOption, allowNetwork, localPasteboard);
+            Status.Text = Text(reused ? "Reused" : "Closed", app.Name);
         }
         catch (Exception error) { ShowError(error); }
         finally { running.Remove(app.Data); UpdateLaunch(); }

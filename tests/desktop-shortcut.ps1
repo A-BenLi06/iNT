@@ -18,9 +18,9 @@ try {
     $identifier = 'org.iuwp.test'
     & $tool -Identifier $identifier -Output $file -Library $library -UIKit -Sysroot $sysroot -Display '320x480@2' -HostPath $hostPath
     & $tool -Identifier $identifier -Output $default
-    $expected = '"{0}" --library "{1}" run --window --uikit --sysroot "{2}" --display 320x480@2 --host "{3}" {4}' -f
+    $expected = '"{0}" --library "{1}" run --window --reuse-window --uikit --sysroot "{2}" --display 320x480@2 --host "{3}" {4}' -f
         $launcher, $library, $sysroot, $hostPath, $identifier
-    $defaultArgs = '"{0}" --library "{1}" run --window {2}' -f $launcher, (Join-Path $env:LOCALAPPDATA 'iUWP\Apps'), $identifier
+    $defaultArgs = '"{0}" --library "{1}" run --window --reuse-window {2}' -f $launcher, (Join-Path $env:LOCALAPPDATA 'iUWP\Apps'), $identifier
     foreach ($path in $file, $default) {
         $link = $shell.CreateShortcut($path)
         $arguments = if ($path -eq $file) { $expected } else { $defaultArgs }
@@ -31,7 +31,7 @@ try {
     foreach ($mode in 'off', 'loopback', 'client') {
         & $tool -Identifier $identifier -Output $networkFile -Network $mode
         $arguments = $shell.CreateShortcut($networkFile).Arguments
-        if ($arguments -cne $defaultArgs.Replace('--window', "--window --network $mode")) {
+        if ($arguments -cne $defaultArgs.Replace('--reuse-window', "--reuse-window --network $mode")) {
             throw "Unexpected network arguments $arguments"
         }
         [IO.File]::Delete($networkFile)

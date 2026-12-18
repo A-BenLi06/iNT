@@ -370,7 +370,7 @@ def frame_count(value):
 def run(library, identifier, args, dyld, cache=None, sysroot=None, *, host=None, window=False,
         network=None, display=None, frame=None, trace=False, timeout_ms=None, instruction_limit=None, tap=None,
         uikit=False, auto_uikit=False, type_text=None, keys=(), pick_file=None, guest_env=(), cancel_picker=False,
-        local_pasteboard=False, close_after_frame=False):
+        local_pasteboard=False, close_after_frame=False, reuse_window=False):
     if network is not None and network not in NETWORK_MODES:
         raise ValueError(f"--network must be one of {', '.join(NETWORK_MODES)}")
     home = location(library, identifier)
@@ -399,6 +399,10 @@ def run(library, identifier, args, dyld, cache=None, sysroot=None, *, host=None,
         command.append("--local-pasteboard")
     if window:
         command.append("--window")
+    if reuse_window:
+        if not window:
+            raise ValueError("--reuse-window requires --window")
+        command.append("--reuse-window")
     if trace:
         command.append("--trace")
     for option, value in (("--network", network), ("--display", display), ("--frame", frame),
@@ -489,6 +493,8 @@ def main(argv=None):
     launch = actions.add_parser("run")
     launch.add_argument("--host", type=Path, help="override the native Windows runtime executable")
     launch.add_argument("--window", action="store_true", help="open an interactive desktop window")
+    launch.add_argument("--reuse-window", action="store_true",
+                        help="restore a running window for this installation, keeping its current permissions")
     launch.add_argument("--local-pasteboard", action="store_true",
                         help="provide a private in-process UIPasteboard for this launch")
     launch.add_argument("--network", choices=NETWORK_MODES,
@@ -541,7 +547,7 @@ def main(argv=None):
             option = "--uikit" if cli.uikit else "--auto-uikit"
             launch.error(f"{option} requires --sysroot and either --window or --display with --frame")
         return run(cli.library, cli.identifier, cli.args, cli.dyld, cli.cache, cli.sysroot,
-                   host=cli.host, window=cli.window, network=cli.network, uikit=cli.uikit, auto_uikit=cli.auto_uikit,
+                   host=cli.host, window=cli.window, reuse_window=cli.reuse_window, network=cli.network, uikit=cli.uikit, auto_uikit=cli.auto_uikit,
                    local_pasteboard=cli.local_pasteboard, close_after_frame=cli.close_after_frame,
                    display=cli.display, frame=cli.frame, trace=cli.trace, timeout_ms=cli.timeout_ms,
                    instruction_limit=cli.instruction_limit, tap=cli.steps,

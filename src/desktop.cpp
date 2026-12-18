@@ -23,10 +23,32 @@ namespace {
     throw std::system_error(int(GetLastError()), std::system_category(), operation);
 }
 
+// Use the same volume/file identity scheme as record locks. Two libraries
+// may install the same identifier, and an update replaces the bundle path.
+std::wstring windowKey(const wchar_t* home) {
+    HANDLE dir = CreateFileW(home, FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                             nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+    if (dir == INVALID_HANDLE_VALUE) winError("open application data directory");
+    FILE_ID_INFO id{};
+    bool ok = GetFileInformationByHandleEx(dir, FileIdInfo, &id, sizeof id);
+    DWORD error = GetLastError();
+    CloseHandle(dir);
+    if (!ok) throw std::system_error(int(error), std::system_category(), "identify application data");
+    std::wstring key = L"iUWP.App." + std::to_wstring(id.VolumeSerialNumber) + L".";
+    constexpr wchar_t hex[] = L"0123456789abcdef";
+    for (auto b : id.FileId.Identifier) {
+        key += hex[b >> 4];
+        key += hex[b & 15];
+    }
+    return key;
+}
+
 struct Desktop {
     static constexpr wchar_t className[] = L"iUWP.Desktop";
     HINSTANCE instance = GetModuleHandleW(nullptr);
     HWND window = nullptr;
+    std::wstring key;
+    HANDLE owner = nullptr;
     ATOM registration = 0;
     DPI_AWARENESS_CONTEXT previousDpi = nullptr;
     HANDLE changed = nullptr;
@@ -65,6 +87,10 @@ struct Desktop {
         if (registration) UnregisterClassW(className, instance);
         if (changed) CloseHandle(changed);
         if (previousDpi) SetThreadDpiAwarenessContext(previousDpi);
+        if (owner) {
+            ReleaseMutex(owner);
+            CloseHandle(owner);
+        }
     }
 
     // Both painting and hit testing use the same integer destination rectangle.
@@ -338,6 +364,7 @@ struct Desktop {
                 self->mouse(message, w, l);
                 return 0;
             case WM_CLOSE:
+                if (!self->key.empty()) RemovePropW(hwnd, self->key.c_str());
                 if (self->usesUIKit && !self->image.bgra.empty() && !self->finished) {
                     // The window goes away immediately. Give UIKit a bounded
                     // interval to deliver scene callbacks and finish saving.
@@ -366,6 +393,9 @@ struct Desktop {
                              SWP_NOZORDER | SWP_NOACTIVATE);
                 return 0;
             }
+            case WM_DESTROY:
+                if (!self->key.empty()) RemovePropW(hwnd, self->key.c_str());
+                break;
             case WM_NCDESTROY:
                 SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
                 self->window = nullptr;
@@ -410,6 +440,8 @@ struct Desktop {
         if (!CreateWindowExW(0, className, std::wstring(title).c_str(), style,
                 work.left + (width - w) / 2, work.top + (height - h) / 2, w, h,
                 nullptr, nullptr, instance, this)) winError("create desktop window");
+        if (!key.empty() && !SetPropW(window, key.c_str(), reinterpret_cast<HANDLE>(1)))
+            winError("register application window");
         SetTimer(window, 1, 50, nullptr);
         ShowWindow(window, SW_SHOW);
         UpdateWindow(window);
@@ -550,8 +582,59 @@ struct Desktop {
 };
 } // namespace
 
-int runDesktop(std::wstring_view title, Mounts paths, std::function<int(const Mounts&)> runGuest, bool trace) {
+bool activateDesktop(const wchar_t* home) {
+    auto key = windowKey(home);
+    HWND window = nullptr;
+    while ((window = FindWindowExW(nullptr, window, Desktop::className, nullptr))) {
+        if (!GetPropW(window, key.c_str())) continue;
+        // Class names and window properties alone do not prove ownership.
+        DWORD pid = 0;
+        GetWindowThreadProcessId(window, &pid);
+        HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+        if (!process) continue;
+        wchar_t ours[32768], theirs[32768];
+        DWORD count = 32768;
+        bool queried = QueryFullProcessImageNameW(process, 0, theirs, &count);
+        CloseHandle(process);
+        std::error_code error;
+        DWORD length = GetModuleFileNameW(nullptr, ours, 32768);
+        if (!queried || !length || length >= 32768 ||
+            !std::filesystem::equivalent(ours, theirs, error)) continue;
+        if (IsIconic(window)) ShowWindowAsync(window, SW_RESTORE);
+        auto popup = GetLastActivePopup(window);
+        SetForegroundWindow(popup && IsWindowVisible(popup) ? popup : window);
+        std::fputs("iUWP window reused\n", stderr);
+        return true;
+    }
+    return false;
+}
+
+int runDesktop(std::wstring_view title, Mounts paths, std::function<int(const Mounts&)> runGuest,
+               bool trace, bool reuse) {
     Desktop desktop;
+    if (reuse) {
+        desktop.key = windowKey(paths.home.c_str());
+        // Serialize concurrent first opens and wait for a closing process
+        // to finish writing preferences before another guest can start.
+        HANDLE owner = CreateMutexW(nullptr, FALSE, (L"Local\\" + desktop.key).c_str());
+        if (!owner) winError("create application window mutex");
+        auto until = GetTickCount64() + SceneVisibility::closeTimeoutMs + 2000;
+        for (;;) {
+            DWORD result = WaitForSingleObject(owner, 50);
+            if (result == WAIT_OBJECT_0 || result == WAIT_ABANDONED) {
+                desktop.owner = owner;
+                break;
+            }
+            if (result != WAIT_TIMEOUT || GetTickCount64() >= until) {
+                CloseHandle(owner);
+                throw std::runtime_error("application window is busy on another desktop or closing");
+            }
+            if (activateDesktop(paths.home.c_str())) {
+                CloseHandle(owner);
+                return 0;
+            }
+        }
+    }
     desktop.trace = trace;
     desktop.create(title, paths.display);
     return desktop.run(std::move(paths), std::move(runGuest));

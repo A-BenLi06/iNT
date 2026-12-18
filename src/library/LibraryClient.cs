@@ -2,6 +2,7 @@
 using System.Diagnostics;
 using System.Globalization;
 using System.IO;
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -137,7 +138,7 @@ public sealed class LibraryClient(Folders paths)
         if (child.ExitCode != 0 && !(allowExisting && child.ExitCode == AlreadyInstalled && output.Length > 0))
             throw new InvalidOperationException(string.IsNullOrEmpty(details)
                 ? App.Text("UnexpectedExit", "iUWP", child.ExitCode) : details);
-        return (child.ExitCode, output);
+        return (child.ExitCode, arguments[0] == "run" ? details : output);
     }
 
     public async Task<Catalog> List()
@@ -150,15 +151,29 @@ public sealed class LibraryClient(Folders paths)
         ? Invoke(["install", "--expected-id=" + confirmedId, file])
         : Invoke(["install", "--new-only", file], allowExisting: true);
 
-    public async Task Run(string identifier, string? display, bool allowNetwork = false, bool localPasteboard = false)
+    public static async Task<bool> Activate(string data)
+    {
+        var host = RuntimeInformation.OSArchitecture == System.Runtime.InteropServices.Architecture.Arm64
+            ? "iuwp-arm64.exe" : "iuwp.exe";
+        var start = new ProcessStartInfo(Path.Combine(Root, "build", host)) {
+            UseShellExecute = false, CreateNoWindow = true,
+            ArgumentList = { "--activate-window", data }
+        };
+        using var child = Process.Start(start)!;
+        await child.WaitForExitAsync();
+        return child.ExitCode == 0;
+    }
+
+    public async Task<bool> Run(string identifier, string? display, bool allowNetwork = false, bool localPasteboard = false)
     {
         if (!Directory.Exists(Paths.Sysroot)) throw new DirectoryNotFoundException(App.Text("MissingSystem"));
-        List<string> arguments = ["run", "--window", "--sysroot", Paths.Sysroot, "--auto-uikit"];
+        List<string> arguments = ["run", "--window", "--reuse-window", "--sysroot", Paths.Sysroot, "--auto-uikit"];
         if (!string.IsNullOrEmpty(display)) arguments.AddRange(["--display", display]);
         if (allowNetwork) arguments.AddRange(["--network", "client"]);
         if (localPasteboard) arguments.Add("--local-pasteboard");
         arguments.AddRange(["--", identifier]);
-        await Invoke(arguments.ToArray());
+        var result = await Invoke(arguments.ToArray());
+        return result.Output == "iUWP window reused";
     }
 
     public void Shortcut(string filename, InstalledApp app, string? display)

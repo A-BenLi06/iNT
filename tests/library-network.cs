@@ -112,11 +112,11 @@ static class LibraryNetwork
             var hold = Path.Combine(root, "hold");
             var fail = Path.Combine(root, "fail");
             var runs = Path.Combine(root, "runs");
-            var expected = $"run --window --sysroot {root} --auto-uikit";
+            var expected = $"run --window --reuse-window --sysroot {root} --auto-uikit";
             async Task Finished(string arguments, bool embedded = false)
             {
                 using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
-                while (!launch.IsEnabled) await Task.Delay(10, timeout.Token);
+                while (!network.IsEnabled) await Task.Delay(10, timeout.Token);
                 CheckOptions(true, "after exit", embedded);
                 Check(File.ReadAllLines(runs).Single() == expected + arguments, "unexpected launch arguments");
                 File.Delete(runs);
@@ -126,7 +126,8 @@ static class LibraryNetwork
             list.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice, 0, MouseButton.Left) {
                 RoutedEvent = Control.MouseDoubleClickEvent, Source = list.ItemContainerGenerator.ContainerFromIndex(0)
             });
-            Check(!launch.IsEnabled, "running app");
+            Check(launch.IsEnabled && ((TextBlock)window.FindName("LaunchLabel")).Text == strings[locale]["Running"],
+                  "switch to running app");
             CheckOptions(false, "running app");
             list.SelectedIndex = 1;
             CheckOptions(true, "other app while running");

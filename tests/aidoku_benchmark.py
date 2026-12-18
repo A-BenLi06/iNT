@@ -19,6 +19,8 @@ class Benchmark(InstalledAidoku):
 
         # Use only the bridge clock for guest phases. Polling and PrintWindow
         # can lag the guest, especially on an inactive desktop.
+        if args.reactivate:
+            command.insert(1, "--reuse-window")
         start = time.perf_counter()
         with desktop_window(command, self.work) as app:
             events = []
@@ -71,6 +73,24 @@ class Benchmark(InstalledAidoku):
                       f"input-to-first-submit={(drag_submit-drag_input)/1e6:.3f}s "
                       f"scroll-release-to-submit={(frames[0]-drag_release)/1e6:.3f}s "
                       f"drag-to-third-submit={elapsed:.3f}s changed={changed}", flush=True)
+            if args.reactivate:
+                original_size = app.client_size()
+                app.relaunch([command[0], "--activate-window", self.work], expected=1)
+                for launch in (command, [command[0], "--activate-window", command[command.index("--home") + 1]]):
+                    app.minimize(True)
+                    begin = time.perf_counter()
+                    app.relaunch(launch)
+                    app.wait(lambda: app.client_size() == original_size, "restore client area", 5)
+                    elapsed = time.perf_counter() - begin
+
+                    def settings_visible():
+                        restored = app.client_image().resize(image.size)
+                        return self.pink_pixels(restored, (234, 831, 312, 844)) >= 20
+
+                    app.wait(settings_visible, "restored settings", 5)
+                    visible = time.perf_counter() - begin
+                    self.check_tab(app.client_image().resize(image.size), 3, "restored settings")
+                    print(f"{host.name} {launch[1]} restore={elapsed:.3f}s settings={visible:.3f}s", flush=True)
             app.close()
         delay = (submit - release) / 1e6
         digest = hashlib.sha256(image.tobytes()).hexdigest()
@@ -148,10 +168,13 @@ if __name__ == "__main__":
     mode.add_argument("--tabs", action="store_true", help="Switch tabs three times after launch")
     mode.add_argument("--window-settings", action="store_true",
                       help="Time a Win32 settings tap from UIKit release to the next frame submission")
+    parser.add_argument("--reactivate", action="store_true", help="Measure reopening minimized Settings")
     parser.add_argument("--scroll", action="store_true", help="Drag the Win32 settings list after the tap")
     parser.add_argument("--drag-ms", type=int, default=350, help="Duration of the ten-step scroll gesture")
     parser.add_argument("--repeat", type=int, default=1)
     args = parser.parse_args()
+    if args.reactivate and not args.window_settings:
+        parser.error("--reactivate requires --window-settings")
     if args.scroll and not args.window_settings:
         parser.error("--scroll requires --window-settings")
     if args.drag_ms < 1:

@@ -40,11 +40,17 @@ class Launcher(unittest.TestCase):
         for machine, executable in ((0x8664, "iuwp.exe"), (0xAA64, "iuwp-arm64.exe")):
             with self.subTest(machine=machine), mock.patch.object(launcher, "native_machine", return_value=machine):
                 self.start.reset_mock()
-                options = ["--window", "--display", "320x480@2"]
+                options = ["--window", "--reuse-window", "--display", "320x480@2"]
                 code = launcher.main([*self.cli, *options, self.identifier, "--guest", "two words"])
                 self.assertEqual(code, 42)
                 self.start.assert_called_once_with([BUILD / executable, "--bundle-id", self.identifier,
                                                     *options, *self.paths, "--guest", "two words"])
+
+    def test_reuse_requires_window(self):
+        with mock.patch.object(sys, "stderr", io.StringIO()) as errors:
+            self.assertEqual(launcher.main([*self.cli, "--reuse-window", self.identifier]), 125)
+        self.assertIn("--reuse-window requires --window", errors.getvalue())
+        self.start.assert_not_called()
 
     def test_network_modes(self):
         for mode in ("off", "loopback", "client"):

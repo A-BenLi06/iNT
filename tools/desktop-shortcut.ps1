@@ -31,6 +31,7 @@ $arguments = @(
     Get-ShortcutArgumentPath $Library
     'run'
     '--window'
+    '--reuse-window'
     if ($Network) { '--network'; $Network }
     if ($UIKit) { '--uikit' }
     if ($Sysroot) { '--sysroot'; Get-ShortcutArgumentPath $Sysroot }
