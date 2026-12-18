@@ -2248,3 +2248,15 @@ Windows 10 x64 重建宿主和两个 ARM64 夹具。25 项 SystemRoot 通过，�
 用 Windows 10 x64、e8190bc 宿主、24C69 和临时库安装经过摘要核对的原版 Calculator 1.1.1（3）。通过现有脚本生成 Unicode 快捷方式，Shell 读取已安装应用的 AppUserModelID。实际在独立桌面启动，三次 Shell 唤回均恢复同一 HWND、Windows PID 29508 和数字区域。窗口可见中位数 1.933 秒，数字区域读回 2.032 秒。直接调用现有宿主激活入口的对应中位数是 0.107 和 0.213 秒。宿主正常退出。单独尝试在父进程切换工作线程桌面时，Shell 启动落到默认桌面，已按本次临时库和映像路径核对并正常关闭该测试进程。成功对照继续使用显式指定独立桌面的 Windows 子进程。
 
 采用区域像素对照，避免首次 UIKit 过渡帧参与相等判定。日志为 build/shell-link-e8190bc/verification-repeated.log，SHA-256 为 705e51e28cd5c4ebce8a1a5d88f045e1ec9a9d5804510ad4a5a12f5404e9b988。实际开始菜单、Manager 生成的快捷方式和 1 秒 Shell 阶段目标仍待验收。
+
+## 2026-12-19 07:42:25 UTC+08:00
+
+- 系统启动专用 WSM 内核在创建任务时绑定宿主分配的 Darwin PID 及现有客体 UID/GID。消息入队即保存该身份，在私有管道和宿主接收队列中一直保留到客体的 Mach 审计尾部。WSM 任务号仍用于路由、端口权和普通应用会话，TCP 消息格式保持原样。私有引导使用新版 DLL 入口，客体消息体和普通连接都不能登记启动身份。
+- Windows x64 宿主及 WSM bridge 构建成功。7 项 WSM 定向测试通过，含发送者退出后接收排队消息、普通任务不带启动身份。现有 bootipc 的 task bootstrap 和 guarded registered slot 两项通过。原宿主同一 registered-slot 探针以状态 19 退出，传输编号 101；新宿主验证 101→Darwin PID 2、102→PID 3、两次回复均为 100→PID 1，消息体的 PID 不能改变审计值。
+- 本轮未复跑原版固件和 ARM64。审计登录会话与 exec 后的 PID 版本仍沿用兼容层的简化值，角色权限继续由现有端口权和进程策略决定。
+
+## 2026-12-19 07:47:53 UTC+08:00 合入私有启动通道的 Darwin 审计身份
+
+合入 9ef64a2。私有 WSM 使用宿主分配的客体 PID 和当前客体 UID/GID 绑定任务，并在消息入队时快照。在相同 24C69 固件、独立 guest /var 和禁网下，Windows 10 x64 候选的原版 xpcproxy 请求分别报告审计 PID 8 和 9，原版 launchd 回复报告 PID 1。接收方同时保留可诊断的 WSM task 100。代理在本轮 20 亿指令预算内没有出现对照构建的旧 libxpc 断点，完成常驻服务登记仍未见证据。启动到达相同 SpringBoard 请求，仍拒绝未实现的凭据与资源属性。宿主返回 125。日志为 build/boot-audit-9ef64a2/startup.stderr.log，SHA-256 为 2d8ad10569bddc156fd587e198ce4307f023470528aebc9e9021a7e9502d86bb。
+
+在主线合并树重新构建匹配的 WSM DLL 与两个翻译宿主。七项 Rust 定向测试、15 项 SystemBoot ABI 和两项 WSM 启动测试通过。由普通 TCP 会话承载的两个原版 Foundation 命名服务通过客户共享和限权校验，受限查询返回 113。测试报告为 build/test-results/cfd1b2a8-c654-4012-be31-223246f1bbcc/results.json，服务日志为 build/boot-audit-9ef64a2/merged/catalog.log。ARM64 PE 为 0xaa64，未运行真机。当前审计会话和 exec 后的 PID 版本仍是临时语义，普通应用授权不依赖这条私有启动通道。

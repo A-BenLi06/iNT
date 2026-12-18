@@ -52,6 +52,7 @@ git -C $root apply --whitespace=error --directory=.cache/wsm-phase3/client "$sou
 git -C $root apply --whitespace=error --directory=.cache/wsm-phase3/client "$source/private.patch"
 git -C $root apply --whitespace=error --directory=.cache/wsm-phase3/client "$source/catalog.patch"
 git -C $root apply --whitespace=error --directory=.cache/wsm-phase3/client "$source/boot.patch"
+git -C $root apply --whitespace=error --directory=.cache/wsm-phase3/client "$source/boot-audit.patch"
 $env:CARGO_TARGET_DIR = "$dir/bin"
 cargo test --locked --lib --release -- maximum_protection restart_tests managed_endpoints managed_catalog invalid_token boot_bootstrap
 cargo build --locked --release

@@ -5,7 +5,7 @@
 | 验收项 | 现有证据 | 仍需验证或实现 |
 | --- | --- | --- |
 | launchd 启动真实客体子进程 | Windows 10 x64 主线 `f4ab28b` 使用同版原版 iOS 27.3（24C69）固件和独立数据卷，实际启动 fsck 和两个 mount 工作进程。第二个 mount 在同一客体 PID 执行 apfs_boot_util 成功。随后完成 cc_fips_test、dirs_cleaner 和 launchd_cache_loader，创建 `user/501`。启动检查通过 SpringBoard 请求检查点。 | 原版 SpringBoard 进程和图形会话，Windows 11 x64 与 Windows ARM64 实机。 |
-| 系统启动链中的真实系统服务 | 原版 launchd_cache_loader 经跨任务 Mach 内存项读取并验证 2,775,895 字节启动配置后退出 0。Windows x64 主线复测中，原版 xpcproxy 从 Mach 注册槽取得发送权，通过 WSM 向原版 launchd 发送请求并收到回复。应用模式的原版 trustd 已有独立进程和证书请求回复。 | xpcproxy 在收到回复后停止，审计令牌仍使用 WSM 会话任务号。直接 SpringBoard 已通过 `0x460c` 标志校验，当前拒绝未实现的凭据与资源属性。原版常驻服务登记与请求回复仍待验收。 |
+| 系统启动链中的真实系统服务 | 原版 launchd_cache_loader 经跨任务 Mach 内存项读取并验证 2,775,895 字节启动配置后退出 0。Windows x64 上，原版 xpcproxy 和 launchd 经私有 WSM 注册端口权收发消息。实际请求显示客体 PID 8/9，原版 launchd 的回复显示客体 PID 1。应用模式的原版 trustd 已有独立进程和证书请求回复。 | 本轮执行预算内未出现此前代理的 libxpc 断点，仍待验证原版常驻服务完成登记。直接 SpringBoard 已通过 `0x460c` 标志校验，当前拒绝未实现的凭据与资源属性。 |
 | 多进程 Mach IPC | Windows x64 上标准 Mach、Foundation XPC、一次性回复权和任务身份。合入系统启动后再次验证同一 WSM 会话的两个独立 Foundation 服务，两个客户端共用已授权服务，向受限服务的查找被拒绝。System Mode 受控进程以私有 WSM 通道继承 bootstrap 端口权。 | 真实应用授权路径。 |
 | 服务自动启动、重连与回收 | 单服务 WSM 会话可按需启动、强退替代和原代理重连。剪贴板双客户端测试覆盖强退和六个句柄退出。多服务目录可独立按需启动并按客户端授权。 | 应用库持久授权、服务依赖及真实应用联测。 |
 | 多应用权限与数据隔离 | 私有数据目录、服务会话入口、文件身份与重解析点回归。 | 越权、撤销、崩溃、更新和 OS 沙箱完整验收。 |

@@ -30,6 +30,17 @@ static unsigned registered(unsigned task, unsigned reply) {
     return m[7];
 }
 
+enum { audit_trailer = 3u << 24 };
+
+static int boot_audit(const unsigned *message, unsigned pid) {
+    if (message[1] != 28) return 0;
+    const unsigned *trailer = message + 28 / sizeof(unsigned);
+    return trailer[0] == 0 && trailer[1] == 52 &&
+           !trailer[3] && !trailer[4] && trailer[5] == ~0u &&
+           !trailer[6] && !trailer[7] && !trailer[8] && !trailer[9] &&
+           trailer[10] == pid && !trailer[11];
+}
+
 int main(int argc, char **args, char **env) {
     const unsigned task = call(-28, 0, 0, 0, 0, 0, 0);
     const unsigned reply = call(-26, 0, 0, 0, 0, 0, 0);
@@ -45,9 +56,11 @@ int main(int argc, char **args, char **env) {
         unsigned type = 0;
         if (!current || call(-76, task, current, (word)&type, 0, 0, 0) || type != (1u << 16) ||
             call(39, 0, 0, 0, 0, 0, 0) != 1) return 2;
-        unsigned request[32] = {0x1513, 28, current, reply, 0, 780, pid};
-        if (call(-31, (word)request, 0x103, 28, sizeof request, reply, 3000) ||
+        // A process ID in the Mach body must never select the sender.
+        unsigned request[32] = {0x1513, 28, current, reply, 0, 780, 1};
+        if (call(-31, (word)request, audit_trailer | 0x103, 28, sizeof request, reply, 3000) ||
             request[5] != 781 || request[6] != pid + 80) return 3;
+        if (!boot_audit(request, 1)) return 18;
         if (call(-18, task, current, 0, 0, 0, 0)) return 4;
         if (via_slot) {
             if (!set_registered(task, reply, 0) || registered(task, reply)) return 14;
@@ -72,8 +85,9 @@ int main(int argc, char **args, char **env) {
         if (call(244, (word)&child, (word)"/sbin/boot-ipc-child", 0, (word)argv, 0, 0) ||
             child != expected) return 6;
         unsigned request[32] = {0};
-        if (call(-31, (word)request, 0x102, 0, sizeof request, receive, 3000) ||
-            request[2] == 0 || request[3] != receive || request[5] != 780 || request[6] != child) return 7;
+        if (call(-31, (word)request, audit_trailer | 0x102, 0, sizeof request, receive, 3000) ||
+            request[2] == 0 || request[3] != receive || request[5] != 780 || request[6] != 1) return 7;
+        if (!boot_audit(request, child)) return 19;
         unsigned response[] = {18, 28, request[2], 0, 0, 781, child + 80};
         if (call(-31, (word)response, 1, 28, 0, 0, 0) ||
             !call(-31, (word)response, 1, 28, 0, 0, 0)) return 8;

@@ -292,12 +292,21 @@ void pollShared() {
         bytes.resize(size);
         auto id = field<uint32_t>(bytes.data() + 20);
         auto sender = session.call(SessionIpc::sender);
-        if (trace) std::fprintf(stderr, " ipc=recv port=%x id=%x size=%u kr=0 sender=%u ", name, id, size, sender);
+        BootAudit audit;
+        if (session.bootSession() && sender) {
+            audit = session.lastBootAudit();
+            if (!audit.pid) throw std::runtime_error("missing audit identity on private boot message");
+        }
+        if (trace)
+            std::fprintf(stderr, " ipc=recv port=%x id=%x size=%u kr=0 sender=%u ", name, id, size, sender);
+        if (trace && audit.pid)
+            std::fprintf(stderr, " audit-pid=%u audit-uid=%u audit-gid=%u ", audit.pid, audit.uid, audit.gid);
         std::memcpy(bytes.data() + 12, &name, 4);
         if (trace && !aux.empty()) std::fprintf(stderr, " ipc=aux size=%zu ", aux.size());
         Envelope e{std::move(bytes), std::move(aux), 0, true};
         e.sender = Sender::session;
         e.senderTask = sender;
+        e.bootAudit = audit;
         if (e.bytes[0] && e.bytes[0] != 18)
             throw std::runtime_error("unsupported session reply disposition");
         auto n = descriptors(e);
