@@ -424,11 +424,18 @@ struct Desktop {
         if (!accepted || phase == IUWP_POINTER_UP) ReleaseCapture();
     }
 
+    bool composing = false;
     bool shortcut(WPARAM vk, LPARAM flags) {
         if (finished || image.bgra.empty() || GetFocus() != window) return false;
         auto down = [](int key) { return (GetKeyState(key) & 0x8000) != 0; };
         auto key = clipboard::shortcutKey(vk, down(VK_CONTROL), down(VK_MENU), down(VK_SHIFT), localPasteboard);
         if (!key) return false;
+        if (key >= IUWP_KEY_LEFT) {
+            if (!usesUIKit || composing || down(VK_LWIN) || down(VK_RWIN)) return false;
+            highSurrogate = 0;
+            if (key == IUWP_KEY_FORWARD_DELETE && (flags & (1u << 30))) return true;
+            return pointers.pushKey(key);
+        }
         highSurrogate = 0;
         if (flags & (1u << 30)) return true; // Don't repeat a destructive edit.
         if (key == IUWP_KEY_SELECT_ALL) return pointers.pushKey(key);
@@ -515,6 +522,8 @@ struct Desktop {
                 if (!(l & PRF_CHECKVISIBLE) || IsWindowVisible(hwnd))
                     self->printClient(reinterpret_cast<HDC>(w));
                 return 0;
+            case WM_IME_STARTCOMPOSITION: self->composing = true; break;
+            case WM_IME_ENDCOMPOSITION: self->composing = false; break;
             case WM_KEYDOWN:
                 if (self->shortcut(w, l)) return 0;
                 break;
@@ -546,6 +555,7 @@ struct Desktop {
                 }
                 [[fallthrough]];
             case WM_KILLFOCUS:
+                self->composing = false;
                 ++self->focusSession;
                 [[fallthrough]];
             case WM_CANCELMODE:

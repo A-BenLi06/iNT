@@ -223,10 +223,14 @@ Start-Process ./build/ControlProbe.lnk
 .venv/Scripts/python.exe tools/ipa.py --library .cache/desktop-apps run --uikit --window --sysroot .cache/sysroot --display 360x780 org.ioswine.fixture.editprobe
 ```
 
-键盘事件与点击按顺序送到 UIKit 主线程，当前取得焦点的控件处理文字、退格、回车和 Esc。Windows 输入法负责选词，提交后才把文字送入应用。暂不支持在 UIKit 控件内预览输入法组合文本。
+键盘事件与点击按顺序送到 UIKit 主线程，当前取得焦点的控件处理文字、退格、回车和 Esc。Windows 输入法负责选词，提交后才把文字送入应用。收到输入法开始组合消息后，窗口会把方向键、Home、End 和 Delete 留给输入法，直到组合结束。暂不支持在 UIKit 控件内预览输入法组合文本。
 
 | Windows 快捷键 | UIKit 文本控件中的行为 |
 | --- | --- |
+| ← / → | 在 UIKit 文本框中移动光标，有选区时收起选区。 |
+| Home / End | 移至整段文本开头或末尾，多行文本也按整个文档处理。Ctrl+Home 和 Ctrl+End 同样有效。 |
+| Shift + 方向键（左、右）、Home 或 End | 从原来的光标位置扩展或缩小选区。 |
+| Delete | 删除选中的文字或光标后的一个组合字符。只读控件不执行删除。 |
 | Ctrl+A | 全选当前控件的文字。可选择的只读文本框也支持单击后全选。 |
 | Ctrl+C | 把当前选区复制为 Windows 纯文本。 |
 | Ctrl+X | Windows 接受选区内容后，才在可编辑控件中删除该选区。 |
@@ -246,7 +250,7 @@ Start-Process ./build/ControlProbe.lnk
 
 运行库在应用激活后，从主线程收集可见窗口，借助 UIKit 和 QuartzCore 呈现内容，投递单指输入。目前采用 CPU 绘制，空闲时降低刷新频率。尚未支持通用的远程 Core Animation 合成或多点触摸。需要跟踪加载与触摸时，可附加 `--trace`。
 
-如需无窗口测试，用 `--frame` 保存首帧。加上 `--tap` 后，运行库在抬起事件后的下一轮主循环提交画面，让 UIKit 先处理延迟回调。`--tap`、`--swipe`、`--wait-frames`、`--type-text` 和 `--key` 可重复使用，按命令行顺序执行。可以先点击输入框、输入服务器地址，再点击确认并等候下一帧。`--key` 支持 `select-all`、`copy`、`cut`、`paste`、`backspace`、`enter` 和 `escape`。无窗口模式的剪贴板仅在本次进程内有效，初始内容为空。命令行参数可见，请勿输入隐私内容。
+如需无窗口测试，用 `--frame` 保存首帧。加上 `--tap` 后，运行库在抬起事件后的下一轮主循环提交画面，让 UIKit 先处理延迟回调。`--tap`、`--swipe`、`--wait-frames`、`--type-text` 和 `--key` 可重复使用，按命令行顺序执行。可以先点击输入框、输入服务器地址，再点击确认并等候下一帧。`--key` 支持 `select-all`、`copy`、`cut`、`paste`、`backspace`、`delete`、`enter` 和 `escape`。移动光标可用 `left`、`right`、`home` 和 `end`，加上 `shift-` 前缀可调整选区，例如 `--key shift-left`。无窗口模式的剪贴板仅在本次进程内有效，初始内容为空。命令行参数可见，请勿输入隐私内容。
 
 ```powershell
 .venv/Scripts/python.exe tools/ipa.py --library .cache/desktop-apps run --uikit --sysroot .cache/sysroot --display 360x780 --frame build/edit.bmp --tap 0.2,0.4 --type-text Mango --key select-all --key cut --key paste --instruction-limit 2200000000 org.ioswine.fixture.editprobe

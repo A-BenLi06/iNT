@@ -156,7 +156,7 @@ int iuwp_poll_input(IuwpInput *event) {
     if (!event || exchange(&message, IUWP_POLL_INPUT, sizeof(Header), sizeof(InputReply))) return -1;
     IuwpInput value = message.input.event;
     if (!value.key && !value.pointer.phase) return 0;
-    if (value.key > IUWP_KEY_WHEEL ||
+    if (value.key > IUWP_KEY_FORWARD_DELETE ||
         (value.key == IUWP_KEY_WHEEL && !(value.wheel >= -1 && value.wheel <= 1)) || (value.key && value.pointer.phase) ||
         !valid_pointer(value.pointer) || value.length > sizeof(value.text) / sizeof(value.text[0]) ||
         ((value.key == IUWP_KEY_TEXT) != (value.length != 0))) return -1;

@@ -17,7 +17,15 @@
 namespace iuwp {
 namespace clipboard {
 inline uint32_t shortcutKey(WPARAM vk, bool control, bool alt, bool shift, bool localPasteboard) {
-    if (!control || alt) return 0;
+    if (alt) return 0;
+    if (!control) {
+        if (vk == VK_LEFT) return shift ? IUWP_KEY_SELECT_LEFT : IUWP_KEY_LEFT;
+        if (vk == VK_RIGHT) return shift ? IUWP_KEY_SELECT_RIGHT : IUWP_KEY_RIGHT;
+        if (vk == VK_DELETE && !shift) return IUWP_KEY_FORWARD_DELETE;
+    }
+    if (vk == VK_HOME) return shift ? IUWP_KEY_SELECT_HOME : IUWP_KEY_HOME;
+    if (vk == VK_END) return shift ? IUWP_KEY_SELECT_END : IUWP_KEY_END;
+    if (!control) return 0;
     if (shift) {
         if (localPasteboard && vk == 'C') return IUWP_KEY_EXPORT_BOARD;
         if (localPasteboard && vk == 'V') return IUWP_KEY_IMPORT_BOARD;

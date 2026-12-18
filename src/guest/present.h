@@ -61,6 +61,15 @@ typedef struct {
 // Wheel events use pointer.x/y for the cursor and a signed fraction of
 // the viewport height for the content offset. Positive scrolls down.
 #define IUWP_KEY_WHEEL 11u
+#define IUWP_KEY_LEFT 12u
+#define IUWP_KEY_RIGHT 13u
+#define IUWP_KEY_HOME 14u
+#define IUWP_KEY_END 15u
+#define IUWP_KEY_SELECT_LEFT 16u
+#define IUWP_KEY_SELECT_RIGHT 17u
+#define IUWP_KEY_SELECT_HOME 18u
+#define IUWP_KEY_SELECT_END 19u
+#define IUWP_KEY_FORWARD_DELETE 20u
 
 #define IUWP_CLIPBOARD_UNITS 16384u
 #define IUWP_DOCUMENT_PATH 1024u

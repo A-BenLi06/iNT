@@ -109,6 +109,15 @@ static uint32_t editingKey(std::wstring_view name) {
     if (name == L"paste") return IUWP_KEY_PASTE;
     if (name == L"export-pasteboard") return IUWP_KEY_EXPORT_BOARD;
     if (name == L"import-pasteboard") return IUWP_KEY_IMPORT_BOARD;
+    if (name == L"left") return IUWP_KEY_LEFT;
+    if (name == L"right") return IUWP_KEY_RIGHT;
+    if (name == L"home") return IUWP_KEY_HOME;
+    if (name == L"end") return IUWP_KEY_END;
+    if (name == L"shift-left") return IUWP_KEY_SELECT_LEFT;
+    if (name == L"shift-right") return IUWP_KEY_SELECT_RIGHT;
+    if (name == L"shift-home") return IUWP_KEY_SELECT_HOME;
+    if (name == L"shift-end") return IUWP_KEY_SELECT_END;
+    if (name == L"delete") return IUWP_KEY_FORWARD_DELETE;
     if (name == L"backspace") return IUWP_KEY_DELETE;
     if (name == L"enter") return IUWP_KEY_RETURN;
     if (name == L"escape") return IUWP_KEY_ESCAPE;
@@ -263,7 +272,7 @@ int wmain(int argc, wchar_t** argv) {
         if (arg == L"--key" && first + 1 < argc) {
             auto key = editingKey(argv[first + 1]);
             if (!key) {
-                std::fprintf(stderr, "expected --key select-all, copy, cut, paste, export-pasteboard, import-pasteboard, backspace, enter or escape\n");
+                std::fprintf(stderr, "expected --key select-all, copy, cut, paste, export-pasteboard, import-pasteboard, backspace, delete, enter, escape, left, right, home, end, shift-left, shift-right, shift-home or shift-end\n");
                 return 125;
             }
             editing = true;

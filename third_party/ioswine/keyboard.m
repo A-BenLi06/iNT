@@ -20,6 +20,7 @@ typedef struct { unsigned long location, length; } NSRange;
 @interface NSString : NSObject
 + (instancetype)stringWithCharacters:(const uint16_t *)characters length:(unsigned long)length;
 - (unsigned long)length;
+- (NSRange)rangeOfComposedCharacterSequenceAtIndex:(unsigned long)index;
 - (void)getCharacters:(uint16_t *)characters range:(NSRange)range;
 @end
 // SDK-free declarations from ioswine's PasteboardProbe. Resolve the class
@@ -28,7 +29,15 @@ typedef struct { unsigned long location, length; } NSRange;
 + (instancetype)generalPasteboard;
 @property(nonatomic, copy) NSString *string;
 @end
+extern id objc_getAssociatedObject(id, const void *);
+extern void objc_setAssociatedObject(id, const void *, id, unsigned long);
+@interface NSValue : NSObject
++ (instancetype)valueWithRange:(NSRange)range;
+- (NSRange)rangeValue;
+@end
 @interface UITextRange : NSObject
+- (id)start;
+- (id)end;
 - (_Bool)isEmpty;
 @end
 @interface UIView : NSObject
@@ -48,6 +57,15 @@ typedef struct { unsigned long location, length; } NSRange;
 - (_Bool)canPerformAction:(SEL)action withSender:(id)sender;
 - (void)selectAll:(id)sender;
 - (UITextRange *)selectedTextRange;
+- (UITextRange *)markedTextRange;
+- (void)setSelectedTextRange:(UITextRange *)range;
+- (id)beginningOfDocument;
+- (id)endOfDocument;
+- (long)offsetFromPosition:(id)start toPosition:(id)end;
+- (UITextRange *)textRangeFromPosition:(id)start toPosition:(id)end;
+- (id)positionFromPosition:(id)position inDirection:(long)direction offset:(long)offset;
+- (id)positionFromPosition:(id)position offset:(long)offset;
+- (NSString *)text;
 - (NSString *)textInRange:(UITextRange *)range;
 - (void)insertText:(NSString *)text;
 - (void)deleteBackward;
@@ -94,6 +112,78 @@ static _Bool selectAll(UIView *target) {
     if (![target respondsToSelector:@selector(selectAll:)] ||
         ([target respondsToSelector:@selector(isSelectable)] && ![target isSelectable])) return 0;
     [target selectAll:0];
+    return 1;
+}
+
+// UIKit orders range endpoints in document order. Remember when Shift
+// moved the leading endpoint, without retaining the responder or its text.
+static char leadingSelection;
+static NSRange offsets(UIView *target, UITextRange *range) {
+    return (NSRange){[target offsetFromPosition:[target beginningOfDocument] toPosition:[range start]],
+                     [target offsetFromPosition:[range start] toPosition:[range end]]};
+}
+
+static _Bool navigate(UIView *target, unsigned key) {
+    if (!([target isKindOfClass:objc_getClass("UITextField")] ||
+          [target isKindOfClass:objc_getClass("UITextView")]) ||
+        ([target respondsToSelector:@selector(isSelectable)] && ![target isSelectable]) ||
+        [target markedTextRange]) return 0;
+    UITextRange *range = [target selectedTextRange];
+    if (!range) return 0;
+    enum { layoutRight = 2, layoutLeft = 3 };
+    if (key == IUWP_KEY_FORWARD_DELETE) {
+        if ([target respondsToSelector:@selector(isEditable)] && ![target isEditable]) return 0;
+        if ([range isEmpty]) {
+            // Delete in storage order, including RTL runs. UIKit's
+            // characterRangeByExtendingPosition can split surrogate pairs.
+            id caret = [range end];
+            NSRange wanted = offsets(target, range);
+            NSString *text = [target text];
+            if (wanted.location >= [text length]) return 0;
+            NSRange unit = [text rangeOfComposedCharacterSequenceAtIndex:wanted.location];
+            if (unit.location != wanted.location || !unit.length) return 0;
+            wanted.length = unit.length;
+            id next = [target positionFromPosition:caret offset:unit.length];
+            if (!next) return 0;
+            range = [target textRangeFromPosition:caret toPosition:next];
+            if (!range || [range isEmpty]) return 0;
+            // Never backspace if the field or its delegate refused the selection.
+            [target setSelectedTextRange:range];
+            UITextRange *actual = [target selectedTextRange];
+            if (!actual || [actual isEmpty] || ![target isFirstResponder]) return 0;
+            NSRange got = offsets(target, actual);
+            if (got.location != wanted.location || got.length != wanted.length) return 0;
+        }
+        [target deleteBackward];
+        return 1;
+    }
+
+    _Bool extend = key >= IUWP_KEY_SELECT_LEFT;
+    if (extend) key -= IUWP_KEY_SELECT_LEFT - IUWP_KEY_LEFT;
+    _Bool previous = key == IUWP_KEY_LEFT || key == IUWP_KEY_HOME;
+    _Bool leading = 0;
+    NSValue *saved = objc_getAssociatedObject(target, &leadingSelection);
+    if (extend && saved && ![range isEmpty]) {
+        NSRange last = [saved rangeValue], current = offsets(target, range);
+        leading = last.location == current.location && last.length == current.length;
+    }
+    id anchor = leading ? [range end] : [range start];
+    id cursor = leading ? [range start] : [range end];
+    if (key == IUWP_KEY_HOME) cursor = [target beginningOfDocument];
+    else if (key == IUWP_KEY_END) cursor = [target endOfDocument];
+    else if (!extend && ![range isEmpty]) cursor = previous ? [range start] : [range end];
+    else {
+        cursor = [target positionFromPosition:cursor inDirection:previous ? layoutLeft : layoutRight offset:1];
+    }
+    if (!cursor) return 0;
+    if (!extend) anchor = cursor;
+    leading = [target offsetFromPosition:anchor toPosition:cursor] < 0;
+    UITextRange *next = [target textRangeFromPosition:leading ? cursor : anchor
+                                         toPosition:leading ? anchor : cursor];
+    if (!next) return 0;
+    id marker = leading ? [objc_getClass("NSValue") valueWithRange:offsets(target, next)] : 0;
+    objc_setAssociatedObject(target, &leadingSelection, marker, 1);
+    [target setSelectedTextRange:next];
     return 1;
 }
 
@@ -164,6 +254,10 @@ _Bool iuwp_deliver_key(void *keyWindow, const IuwpInput *event) {
     unsigned remaining = 2048;
     if (!target) target = firstResponder(window, 32, &remaining);
     if ([target respondsToSelector:@selector(isEnabled)] && ![target isEnabled]) return 0;
+    if (event->key >= IUWP_KEY_LEFT && event->key <= IUWP_KEY_FORWARD_DELETE)
+        return navigate(target, event->key);
+    if (target && event->key != IUWP_KEY_COPY && objc_getAssociatedObject(target, &leadingSelection))
+        objc_setAssociatedObject(target, &leadingSelection, 0, 1);
     if (event->key == IUWP_KEY_SELECT_ALL) return selectAll(target);
     if (event->key == IUWP_KEY_COPY) return copySelection(target, 0);
     if (![target respondsToSelector:@selector(insertText:)] ||

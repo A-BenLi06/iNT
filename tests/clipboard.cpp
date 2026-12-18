@@ -9,6 +9,14 @@ using namespace std::literals;
 static int conversion() {
     using namespace clipboard;
     for (bool enabled : {true, false}) {
+        CHECK(shortcutKey(VK_LEFT, false, false, false, enabled) == IUWP_KEY_LEFT);
+        CHECK(shortcutKey(VK_RIGHT, false, false, true, enabled) == IUWP_KEY_SELECT_RIGHT);
+        CHECK(shortcutKey(VK_HOME, true, false, true, enabled) == IUWP_KEY_SELECT_HOME);
+        CHECK(shortcutKey(VK_END, false, false, false, enabled) == IUWP_KEY_END);
+        CHECK(shortcutKey(VK_DELETE, false, false, false, enabled) == IUWP_KEY_FORWARD_DELETE);
+        CHECK(!shortcutKey(VK_DELETE, false, false, true, enabled));
+        CHECK(!shortcutKey(VK_LEFT, true, false, false, enabled));
+        CHECK(!shortcutKey(VK_RIGHT, false, true, false, enabled));
         CHECK(shortcutKey('A', true, false, false, enabled) == IUWP_KEY_SELECT_ALL);
         CHECK(shortcutKey('C', true, false, false, enabled) == IUWP_KEY_COPY);
         CHECK(shortcutKey('X', true, false, false, enabled) == IUWP_KEY_CUT);

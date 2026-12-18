@@ -174,7 +174,8 @@ public:
             return false;
         const auto available = capacity - count - active.has_value();
         if (key != IUWP_KEY_TEXT) {
-            if (!available || !text.empty() || key < IUWP_KEY_DELETE || key > IUWP_KEY_IMPORT_BOARD) return false;
+            if (!available || !text.empty() || key < IUWP_KEY_DELETE || key == IUWP_KEY_WHEEL ||
+                key > IUWP_KEY_FORWARD_DELETE) return false;
             auto& entry = append();
             entry.key = key;
             entry.clipboard = std::move(clipboard);

@@ -469,10 +469,18 @@ class Lifecycle(unittest.TestCase):
                 app.post(0x102, unit, 1)
             app.marker(b"frame submitted")
             app.marker(b"idle frame submitted after input")
+            # Move in the real window, delete the last letter forward, and
+            # insert it again. The field must recover the exact fixture.
+            app.post(0x100, 0x25, 1)  # WM_KEYDOWN, VK_LEFT
+            app.post(0x100, 0x2E, 1)  # VK_DELETE
+            app.post(0x102, ord("o"), 1)
+            app.marker(b"frame submitted")
+            app.marker(b"idle frame submitted after input")
             output = app.close()
         edits = [line.split("textLength=")[1] for line in output.splitlines()
                  if line.startswith("EditProbe: edit field=destination ")]
-        self.assertEqual(edits[-3:], ["5 matchesFixture=1", "7 matchesFixture=0",
+        self.assertEqual(edits[-5:], ["5 matchesFixture=1", "7 matchesFixture=0",
+                                     "5 matchesFixture=1", "4 matchesFixture=0",
                                      "5 matchesFixture=1"], output)
 
     def test_modal_motion(self):

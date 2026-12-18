@@ -144,6 +144,20 @@ class Firmware(unittest.TestCase):
         self.assertEqual(edits, [value, empty, value, empty, value])
         self.assertEqual(stdout.count(b"selection field=destination start=0 length=5 "), 2)
 
+    def test_keyboard_navigation(self):
+        # Remove the prefix, delete one whole emoji, then select the other
+        # and reverse Shift movement. Delete at the end must have no effect.
+        stdout, _ = self.edit_destination("中Ma🙂🙂ngo", [
+            "home", "delete", "right", "right", "delete", "shift-right", "shift-right",
+            "shift-left", "delete", "end", "delete", "shift-left", "shift-left",
+            "shift-right", "shift-home", "shift-end", "right", "left"], "EditProbe-nav.png")
+        edits = re.findall(rb"edit field=destination start=(\d+) length=0 textLength=(\d+) matchesFixture=(\d)", stdout)
+        self.assertEqual(edits, [(b"10", b"10", b"0"), (b"0", b"9", b"0"),
+                                 (b"2", b"7", b"0"), (b"2", b"5", b"1")])
+        selections = re.findall(rb"selection field=destination start=(\d+) length=(\d+) textLength=5 ", stdout)
+        self.assertEqual(selections[-6:], [(b"4", b"1"), (b"3", b"2"), (b"4", b"1"),
+                                          (b"0", b"5"), (b"5", b"0"), (b"4", b"0")])
+
     def test_interleaved_edit(self):
         self.interleaved_edit("EditProbe-ordered.png")
 
@@ -189,7 +203,7 @@ class Firmware(unittest.TestCase):
         self.assertGreater(sum(count for count, (r, g, b) in colors if r > 200 and g > 160 and b < 100), 30)
         self.assertGreater(sum(count for count, (r, g, b) in colors if r > 175 and g < 120 and b < 110), 30)
 
-    def check_protected_field(self, point):
+    def check_protected_field(self, point, *extra):
         with tempfile.TemporaryDirectory() as tmp:
             cli = [sys.executable, ROOT / "tools/ipa.py", "--library", Path(tmp) / "apps"]
             install = subprocess.run([*cli, "install", BUILD / "EditProbe.ipa"], capture_output=True, check=True)
@@ -197,7 +211,7 @@ class Firmware(unittest.TestCase):
             p = subprocess.run([*cli, "run", "--uikit", "--trace", "--sysroot", SYSROOT, "--display", "360x780",
                                 "--instruction-limit", "2200000000", "--frame", frame, "--tap", point,
                                 "--key", "select-all", "--key", "copy", "--key", "cut", "--key", "paste",
-                                install.stdout.strip().decode("ascii")], capture_output=True, timeout=190)
+                                *extra, install.stdout.strip().decode("ascii")], capture_output=True, timeout=190)
             self.assertEqual(p.returncode, 0, p.stderr[-1000:])
             return p
 
@@ -211,7 +225,9 @@ class Firmware(unittest.TestCase):
         self.assertIn(b" mig=5 ndr=", p.stderr)
 
     def test_readonly_field_shortcuts(self):
-        p = self.check_protected_field("0.25,0.123")
+        p = self.check_protected_field("0.25,0.123", "--key", "delete", "--key", "home",
+                                       "--key", "shift-right", "--key", "delete")
+        self.assertIn(b"selection field=readonly start=0 length=1 textLength=10 matchesFixture=1", p.stdout)
         self.assertIn(b"selection field=readonly start=0 length=10 textLength=10 matchesFixture=1", p.stdout)
         self.assertNotIn(b"edit field=readonly", p.stdout)
         # Copy transfers once. Cut must not copy again and Paste must not

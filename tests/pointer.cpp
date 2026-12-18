@@ -100,6 +100,10 @@ int main() {
 
     PointerQueue q;
     CHECK(!q.poll() && !q.contact());
+    CHECK(!q.pushKey(IUWP_KEY_WHEEL) && !q.pushKey(IUWP_KEY_FORWARD_DELETE + 1));
+    CHECK(q.pushKey(IUWP_KEY_SELECT_LEFT) && q.pushKey(IUWP_KEY_FORWARD_DELETE));
+    CHECK(matches(q.pollInput(), IUWP_KEY_SELECT_LEFT));
+    CHECK(matches(q.pollInput(), IUWP_KEY_FORWARD_DELETE));
     CHECK(!q.wheel(*point, 0) && !q.wheel(*point, std::numeric_limits<float>::infinity()));
     WheelBatch batch{};
     CHECK(q.wheel(*point, .125f, &batch));

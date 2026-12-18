@@ -1300,3 +1300,9 @@ P0 复用固定版 Unicorn i386 后端已有的 x64 SIB 编码器。A64 数据�
 P0/P2 Win32 窗口直接接收主触点与笔尖的 WM_POINTER 消息，复用现有 ioswine 单指事件、列表预览和队列。按 Microsoft Learn 的 WM_POINTERUPDATE 与 GetPointerInfoHistory 说明，接收窗口完整处理此指针流，避免同一次操作重复生成鼠标手势。屏幕坐标转入客体视口，忽略黑边按下，捕获中越界时夹到边缘。每次最多读取最新 64 个点，按从旧到新在一次加锁中提交，保留首尾各两点及时间差，读取失败时回退到消息坐标。鼠标和原生触点分开编号，第二根手指与无关捕获变化不会打断已有手势。捕获丢失或系统取消按 CANCEL 处理，不触发 UP。
 
 Windows 10 x64 与 ARM64 翻译宿主构建成功，核对 PE 和 GetPointerInfoHistory 导入。Windows 拒绝用 PostMessage 模拟 WM_POINTER（错误 1002），未向系统注入触摸。改用 tests/pointer.cpp 的合成历史和消息参数验证主触点、负坐标、越界、90 条历史截断、样本次序和时间差、其他指针干扰、捕获丢失、取消和 ID 复用。隔离桌面 Lifecycle.test_list_preview、test_live_drag、test_print_client 通过，覆盖鼠标预览、拖动和真实 UIKit 控件点击。尚未用物理触屏、笔或 ARM64 实机验收，不支持多点或笔压。
+
+## 2026-12-18 15:28:46 UTC+08:00
+
+P2 桌面键盘编辑。复用 ioswine 键盘桥在主线程查找当前焦点及 EditProbe，扩展原 160 字节消息与 --key 脚本，保留滚轮和剪贴板授权校验。UITextField、UITextView 支持左右方向、Home/End 和 Shift 伸缩选区，按控件记录向前选区的数值范围。Home/End 按文档首尾处理。Windows 收到输入法组合开始消息后暂停派发这些键及 Delete，组合结束或焦点离开时清除状态。客体处于 markedTextRange 时也跳过。Delete 不自动重复，拒绝改动只读控件。实测 characterRangeByExtendingPosition 在文末和连续表情处返回意外范围，最终按 NSString 的组合字符边界建立 UIKit 选区，删除前核对焦点和实际选区，文末直接返回。
+
+Windows x64 和 ARM64 翻译宿主构建并检查 PE，重建客体桥。x64 iOS 27.3 的 EditProbe 输入中Ma🙂🙂ngo，验证删除中文、整枚表情和选区后精确恢复 Mango，检查文末 Delete 无动作、反向缩选和首尾移动。只读控件可选不可删，密码控件原有剪贴板保护通过。隔离 Win32 窗口的 Lifecycle.test_window_typing 实测左移、Delete、补字后恢复原文。输入队列、快捷键、内存剪贴板及两个启动脚本用例通过。私有窗口站不可用（183），跳过 Windows 剪贴板往返，未接触用户剪贴板。ARM64、真实中文输入法候选窗和双向混排未实机验证。
