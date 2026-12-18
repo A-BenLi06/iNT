@@ -1918,3 +1918,9 @@ Application Mode 复用 System Mode 的 Windows 子进程启动、Job、客体 P
 Windows x64 重建及全部 14 项 SystemRoot 通过，包括原有 WSM bootstrap 和签名退出策略。应用库的 25 项启动器回归和同安装助手测试通过。真实安装探针检查同一数据目录的往返、准确的客体 PPID、网络关闭、客体退出码 37 及 reap 后 ECHILD。拒绝了另一已安装应用的实际 Windows 路径、嵌套 .appex、系统守护程序、遍历、启动后添加的助手和篡改摘要的助手。使用原版 iOS 27.3 24C69 dyld 和共享缓存复测签名的受控应用。应用 Windows PID 34568，助手 Windows PID 34588，客体子 PID 2，wait4 正常收集退出。日志在 build/app-spawn-original-24C69.log，未执行系统守护程序。
 
 现有路径只覆盖受信安装的直接子进程、默认 /Data 工作目录及原有合成文件描述符继承。未验收递归启动、嵌套 App 扩展、子进程的 WSM/XPC、剪贴板、共享 Keychain、第三方 IPA 中的实际助手和 Windows ARM64 真机。
+
+## 2026-12-19 01:42:43 UTC+08:00 · Aidoku 连续运行验收入口
+
+复用已核对原版 IPA 摘要的 Aidoku 窗口基准。可选持续运行同一个隔离 Win32 客体，按指定间隔切换 Library 和 Settings，等待客体提交并核对实际读回的选中标签。每次记录累计时间、Windows PID、提交内存、峰值、句柄数与 RGB SHA-256，完成后正常关闭应用。默认基准行为继续使用原有短流程。
+
+Windows 10 x64、原版 iOS 27.3 24C69 和现有便携宿主通过短程验证。相同 PID 先后显示 Settings、Library、Settings，句柄数三次均为 529，返回 Settings 的完整图像摘要一致，窗口正常退出。独立的两小时运行需统计实际持续时间及资源趋势。同步更新三轮冷启动及交互验收表，采用便携宿主的实测读回数据。

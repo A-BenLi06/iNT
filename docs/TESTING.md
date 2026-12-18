@@ -35,6 +35,12 @@
 .venv/Scripts/python.exe -B tests/aidoku_benchmark.py .cache/sysroot .cache/aidoku-local/Aidoku-v0.9-4.ipa --window-settings --scroll --reactivate --repeat 3
 ```
 
+运行连续两小时验收时，在同一隔离窗口每 10 分钟切换一次 Library 和 Settings，核对选中标签并记录进程提交内存、峰值、句柄数量及画面摘要。最后从窗口正常关闭应用。输出中的 `aidoku-stability` 行可按 JSON 读取。
+
+```powershell
+.venv/Scripts/python.exe -B tests/aidoku_benchmark.py .cache/sysroot .cache/aidoku-local/Aidoku-v0.9-4.ipa --window-settings --stability-seconds 7200 *> build/aidoku-stability.log
+```
+
 单独复测两款真实应用同桌面运行和强退后存活，可运行 `.venv/Scripts/python.exe -B tests/parallel_apps.py .cache/sysroot <Aidoku IPA> <UTM Remote IPA>`。测试临时安装两个固定公开版本，关闭网络，检查两个窗口的进程身份，在强退 UTM Remote 后验证 Aidoku 设置页并正常关闭。
 
 T3 图形正确性可用 `tests/firmware.py`、`tests/lifecycle.py` 和 `tests/board.py` 按改动选择用例。系统启动、文件隔离和应用数据修改应使用临时目录及现有安全回归。输出保留在本地，固件、IPA 或应用私有数据不进入 Git。

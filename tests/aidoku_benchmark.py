@@ -2,6 +2,7 @@
 import argparse
 from collections import Counter
 import hashlib
+import json
 import os
 from pathlib import Path
 from statistics import median
@@ -120,7 +121,7 @@ def report_translation(host, log, *, profile_dispatch=False):
                   f"loop-misses={misses} link-attempts={links}", flush=True)
 
 
-def peak_commit_mib(handle):
+def memory_counters(handle):
     import ctypes as ct
     from ctypes import wintypes as wt
 
@@ -134,7 +135,11 @@ def peak_commit_mib(handle):
     counters.cb = ct.sizeof(counters)
     if not ct.windll.kernel32.K32GetProcessMemoryInfo(wt.HANDLE(handle), ct.byref(counters), counters.cb):
         raise ct.WinError()
-    return counters.peak_commit / (1024 * 1024)
+    return counters
+
+
+def peak_commit_mib(handle):
+    return memory_counters(handle).peak_commit / (1024 * 1024)
 
 
 def wheel_shift(before, after):
@@ -152,6 +157,44 @@ def wheel_shift(before, after):
 
 
 class Benchmark(InstalledAidoku):
+    def check_stability(self, app, reached, events):
+        import _winapi
+        import ctypes as ct
+        from ctypes import wintypes as wt
+
+        handle_count = ct.WinDLL("kernel32", use_last_error=True).GetProcessHandleCount
+        handle_count.argtypes = [wt.HANDLE, ct.POINTER(wt.DWORD)]
+        handle_count.restype = wt.BOOL
+        start = time.monotonic()
+        deadline = start + args.stability_seconds
+        tab = 3
+        for sample_at in range(0, args.stability_seconds + args.stability_interval, args.stability_interval):
+            target = min(start + sample_at, deadline)
+            delay_ms = max(0, int((target - time.monotonic()) * 1000 + .999))
+            if _winapi.WaitForSingleObject(app.process.handle, delay_ms) != _winapi.WAIT_TIMEOUT:
+                self.fail("Aidoku exited during the stability run")
+            if sample_at:
+                tab, x = (0, .1) if tab == 3 else (3, .7)
+                reached(b"submitted")  # Consume any idle frames before posting input.
+                events.clear()
+                app.click(x, .966)
+                app.wait(lambda: reached(b"released"), "stability input", 60)
+                released = next(t for phase, t in events if phase == b"released")
+                app.wait(lambda: reached(b"submitted", 3, released), "stability frame", 90)
+            image = app.client_image().resize((390, 844))
+            self.check_tab(image, tab, f"stability sample at {sample_at}s")
+            memory = memory_counters(app.process.handle)
+            handles = wt.DWORD()
+            if not handle_count(app.process.handle, ct.byref(handles)):
+                raise ct.WinError(ct.get_last_error())
+            print("aidoku-stability " + json.dumps({
+                "seconds": round(time.monotonic() - start, 3), "pid": app.process.pid, "tab": tab,
+                "commitBytes": memory.commit, "peakCommitBytes": memory.peak_commit,
+                "handles": handles.value, "rgbSha256": hashlib.sha256(image.tobytes()).hexdigest(),
+            }), flush=True)
+            if target == deadline:
+                return
+
     def window_settings(self, host, command):
         from lifecycle import desktop_window
 
@@ -398,6 +441,8 @@ class Benchmark(InstalledAidoku):
                     visible = time.perf_counter() - begin
                     self.check_tab(app.client_image().resize(image.size), 3, "restored settings")
                     print(f"{host.name} {launch[1]} restore={elapsed:.3f}s settings={visible:.3f}s", flush=True)
+            if args.stability_seconds:
+                self.check_stability(app, reached, events)
             app.close()
             if args.direct_composition:
                 paints, uploaded = 0, 0
@@ -513,8 +558,16 @@ if __name__ == "__main__":
     parser.add_argument("--direct-composition", action="store_true",
                         help="Verify the retained UIKit textures and traced DirectComposition path")
     parser.add_argument("--drag-ms", type=int, default=350, help="Duration of the ten-step scroll gesture")
+    parser.add_argument("--stability-seconds", type=int, default=0,
+                        help="Keep one Aidoku window alive and verify alternating tabs")
+    parser.add_argument("--stability-interval", type=int, default=600,
+                        help="Seconds between stability samples, with an extra sample at the deadline")
     parser.add_argument("--repeat", type=int, default=1)
     args = parser.parse_args()
+    if not 0 <= args.stability_seconds <= 86400 or not 1 <= args.stability_interval <= 86400:
+        parser.error("stability duration and interval must be within one day")
+    if args.stability_seconds and not args.window_settings:
+        parser.error("--stability-seconds requires --window-settings")
     if args.direct_composition and not args.window_settings:
         parser.error("--direct-composition requires --window-settings")
     if args.profile_translation:
