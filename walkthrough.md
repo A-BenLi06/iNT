@@ -1877,3 +1877,9 @@ Windows x64 两版链接成功。通过既有运行边界、故障、可执行�
 
 - 便携预览新增 -Architecture arm64。复用 x64 打包步骤，选择对应的 Unicorn Windows 宿主、.NET/WPF、CPython 和 Pillow，按官方固定版本与哈希获取所需文件。ARM64 Manager 位于 build/Library-arm64。打包前核对原生 PE，指定 -IncludeFirmware 时额外验证相同架构的提取器与对应源码归档。
 - 在 Windows 10 x64 上交叉生成 ARM64 基础包和带提取器的包。带提取器的归档通过 572 个文件摘要与 14 项 ARM64 原生 PE 检查，包含官方 ARM64 Python 和 Pillow、自包含 .NET/WPF、应用宿主及原生 iuwp-firmware。使用静态模式保存证据，ARM64 真机执行仍需验收。
+
+## 2026-12-19 01:19:06 UTC+08:00
+
+为 tools/build-firmware.ps1 增加 -Architecture arm64。沿用 Go 1.26.12、Zig 0.14.1、AEA 及原有模块和许可核对。Windows x64 可用 aarch64-windows-gnu 交叉构建。可执行文件、对应源码和分发清单放入 build/arm64。清单沿用 schema 1，平台为 win-arm64。默认 x64 继续使用原有 build 路径和 win-x64 清单。发布构建产物前核对 PE 架构和 Go 构建标记。[Go 1.26 链接器](https://go.dev/doc/go1.26#linker) · [Zig 0.14 平台支持](https://ziglang.org/download/0.14.0/release-notes.html)
+
+Windows 10 x64 上复用缓存完成两架构构建。ARM64 提取器和两组测试程序均识别为 PE 0xAA64。提取器记录 windows/arm64、CGO_ENABLED=1，与 x64 的 19 个实际链接模块及 Windows Kernel32/UCRT 导入一致。可执行文件 SHA-256 为 fa050cbd5e80129ac9e5b953c823a248b83fdca753f8705938a1db73ec417e27，对应源码归档 SHA-256 为 660c51e5820097d030d77aee8243acd6259fb52cd94e9c07c7e86db28db782b7。默认 x64 的两组 Go 测试、PE 0x8664、分发归档校验和提取器帮助命令均通过。ARM64 测试程序已链接，原生执行及固件提取尚待 Windows ARM64 真机验证。本轮未修改便携包入口。

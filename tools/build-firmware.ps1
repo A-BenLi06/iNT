@@ -3,7 +3,8 @@
 param(
     [string]$CacheDirectory = "$PSScriptRoot/../.cache",
     [string]$ZigPath = "$PSScriptRoot/../.venv/Lib/site-packages/ziglang/zig.exe",
-    [switch]$PrepareDistribution
+    [switch]$PrepareDistribution,
+    [ValidateSet('x64', 'arm64')][string]$Architecture = 'x64'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -13,6 +14,12 @@ $zig = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($
 $goVersion = '1.26.12'
 $zigVersion = '0.14.1'
 $rev = 'a64df1cec9600a74c423cf9f0f61a056b09be953'
+$Architecture = $Architecture.ToLowerInvariant()
+$arm64 = $Architecture -eq 'arm64'
+$goArch = $arm64 ? 'arm64' : 'amd64'
+$zigTarget = $arm64 ? 'aarch64-windows-gnu' : 'x86_64-windows-gnu'
+$buildDirectory = $arm64 ? 'build/arm64' : 'build'
+$machine = $arm64 ? [Reflection.PortableExecutable.Machine]::Arm64 : [Reflection.PortableExecutable.Machine]::Amd64
 
 function Get-VerifiedInput([string]$name, [string]$url, [string]$sha) {
     $file = Join-Path $cache $name
@@ -30,7 +37,33 @@ function Get-VerifiedInput([string]$name, [string]$url, [string]$sha) {
     $file
 }
 
-function Export-FirmwareSource([string]$exe, [string]$source, [string]$archive) {
+function Assert-FirmwareMachine([string]$exe) {
+    $stream = [IO.File]::OpenRead($exe)
+    try {
+        $pe = [Reflection.PortableExecutable.PEReader]::new($stream)
+        try {
+            if ($null -eq $pe.PEHeaders.PEHeader -or $pe.PEHeaders.CoffHeader.Machine -ne $machine) {
+                throw "Unexpected PE machine in $exe for win-$Architecture"
+            }
+        } finally { $pe.Dispose() }
+    } finally { $stream.Dispose() }
+}
+
+function Get-FirmwareBuildInfo([string]$exe) {
+    Assert-FirmwareMachine $exe
+    $listing = & go version -m $exe
+    if ($listing[0] -notmatch "\sgo$([regex]::Escape($goVersion))$" -or
+        !($listing -match '^\s+path\s+idroid/tools/fwprep$') -or
+        !($listing -match '^\s+build\s+GOOS=windows$') -or
+        !($listing -match "^\s+build\s+GOARCH=$goArch$") -or
+        !($listing -match '^\s+build\s+CGO_ENABLED=1$') -or
+        ($listing -match '^\s+=>\s')) {
+        throw 'Unexpected Go toolchain, module or target in firmware extractor'
+    }
+    $listing
+}
+
+function Export-FirmwareSource([string]$exe, [string]$source, [string]$archive, [string[]]$listing) {
     # Review changes to the actual linked versions before adding them here.
     $audit = @{
         'github.com/VividCortex/ewma@v1.2.0' = @('MIT', 'LICENSE')
@@ -53,16 +86,6 @@ function Export-FirmwareSource([string]$exe, [string]$source, [string]$archive) 
         'golang.org/x/sync@v0.25.0' = @('BSD-3-Clause', 'LICENSE', 'PATENTS')
         'golang.org/x/sys@v0.50.0' = @('BSD-3-Clause', 'LICENSE', 'PATENTS')
     }
-    $listing = & go version -m $exe
-    if ($listing[0] -notmatch "\sgo$([regex]::Escape($goVersion))$" -or
-        !($listing -match '^\s+path\s+idroid/tools/fwprep$') -or
-        !($listing -match '^\s+build\s+GOOS=windows$') -or
-        !($listing -match '^\s+build\s+GOARCH=amd64$') -or
-        !($listing -match '^\s+build\s+CGO_ENABLED=1$') -or
-        ($listing -match '^\s+=>\s')) {
-        throw 'Unexpected Go toolchain, module or target in firmware extractor'
-    }
-
     $notices = (New-Item -ItemType Directory -Path "$source/licenses").FullName
     $modules = @(
         foreach ($line in $listing -match '^\s+dep\s') {
@@ -114,10 +137,11 @@ function Export-FirmwareSource([string]$exe, [string]$source, [string]$archive) 
         'Run these commands in this directory in PowerShell 7.'
         ''
         '$env:GOOS = "windows"'
-        '$env:GOARCH = "amd64"'
+        ('$env:GOARCH = "{0}"' -f $goArch)
+        if ($arm64) { '$env:GOARM64 = "v8.0"' }
         '$env:CGO_ENABLED = "1"'
-        '$env:CC = "zig.exe cc -target x86_64-windows-gnu"'
-        '$env:CXX = "zig.exe c++ -target x86_64-windows-gnu"'
+        ('$env:CC = "zig.exe cc -target {0}"' -f $zigTarget)
+        ('$env:CXX = "zig.exe c++ -target {0}"' -f $zigTarget)
         'go build -mod=vendor -buildvcs=false -trimpath -o iuwp-firmware.exe .'
         ''
         "Go standard library source: https://github.com/golang/go/tree/go$goVersion/src"
@@ -127,7 +151,7 @@ function Export-FirmwareSource([string]$exe, [string]$source, [string]$archive) 
 
     [ordered]@{
         schema = 1
-        platform = 'win-x64'
+        platform = "win-$Architecture"
         binarySha256 = (Get-FileHash -LiteralPath $exe).Hash.ToLowerInvariant()
         sourceSha256 = (Get-FileHash -LiteralPath $archive).Hash.ToLowerInvariant()
         goVersion = $goVersion
@@ -139,7 +163,7 @@ function Export-FirmwareSource([string]$exe, [string]$source, [string]$archive) 
 
 Push-Location "$PSScriptRoot/.."
 $old = @{}
-foreach ($name in 'PATH','GOPATH','GOMODCACHE','GOCACHE','CGO_ENABLED','CC','CXX','GOTOOLCHAIN','GOOS','GOARCH','GOAMD64','GOFLAGS','GOWORK') {
+foreach ($name in 'PATH','GOPATH','GOMODCACHE','GOCACHE','CGO_ENABLED','CC','CXX','GOTOOLCHAIN','GOOS','GOARCH','GOAMD64','GOARM64','GOFLAGS','GOWORK') {
     $old[$name] = [Environment]::GetEnvironmentVariable($name)
 }
 try {
@@ -148,7 +172,7 @@ try {
         ./build.ps1
     }
     if ((& $zig version) -ne $zigVersion) { throw "Expected Zig $zigVersion" }
-    $build = (New-Item -ItemType Directory -Force -Path build).FullName
+    $build = (New-Item -ItemType Directory -Force -Path $buildDirectory).FullName
     $goArchive = "go$goVersion.windows-amd64.zip"
     $zip = Get-VerifiedInput $goArchive "https://go.dev/dl/$goArchive" '9c7ccefaccc9865cc5493fb02f6eddc053d45acbc6e86f30ab6c400613d7fcf4'
     if (!(Test-Path -LiteralPath "$cache/go/bin/go.exe")) { tar.exe -xf $zip -C $cache }
@@ -158,12 +182,13 @@ try {
     $env:GOMODCACHE = Join-Path $env:GOPATH 'pkg/mod'
     $env:GOCACHE = Join-Path $cache 'gocache'
     $env:CGO_ENABLED = '1'
-    $env:CC = 'zig.exe cc -target x86_64-windows-gnu'
-    $env:CXX = 'zig.exe c++ -target x86_64-windows-gnu'
+    $env:CC = "zig.exe cc -target $zigTarget"
+    $env:CXX = "zig.exe c++ -target $zigTarget"
     $env:GOTOOLCHAIN = 'local'
     $env:GOOS = 'windows'
-    $env:GOARCH = 'amd64'
+    $env:GOARCH = $goArch
     $env:GOAMD64 = 'v1'
+    $env:GOARM64 = 'v8.0'
     $env:GOFLAGS = ''
     $env:GOWORK = 'off'
 
@@ -186,11 +211,21 @@ try {
         $archive = "$stage/firmware-source.zip"
         Push-Location -LiteralPath $source
         try {
-            & go test -mod=readonly -p 5 . ./aea
+            if ($arm64 -and [Runtime.InteropServices.RuntimeInformation]::OSArchitecture -ne 'Arm64') {
+                $testOutput = (New-Item -ItemType Directory -Path "$stage/cross-tests").FullName
+                & go test -c -mod=readonly -p 5 -o $testOutput . ./aea
+                foreach ($name in 'fwprep.test.exe', 'aea.test.exe') {
+                    Assert-FirmwareMachine "$testOutput/$name"
+                }
+                Write-Host 'Cross-compiled both firmware test suites. Runtime tests require Windows ARM64.'
+            } else {
+                & go test -mod=readonly -p 5 . ./aea
+            }
             & go build -mod=readonly -buildvcs=false -trimpath -p 5 -o $exe .
+            $listing = Get-FirmwareBuildInfo $exe
             if ($PrepareDistribution) {
                 Copy-Item -LiteralPath "$stage/LICENSE" -Destination "$source/LICENSE"
-                $manifest = Export-FirmwareSource $exe $source $archive
+                $manifest = Export-FirmwareSource $exe $source $archive $listing
                 $manifest | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath "$stage/firmware-distribution.json" -Encoding utf8
             }
         } finally { Pop-Location }
