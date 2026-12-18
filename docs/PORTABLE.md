@@ -1,19 +1,21 @@
-# iNT Windows x64 便携预览
+# iNT Windows 便携预览
 
-将 ZIP 解压到一个固定目录，打开 `build/Library/iUWP.Library.exe`。在「目录设置」中选择已准备的 iOS 系统目录，然后导入可信的未加密 IPA。固件提取器随 firmware 版 ZIP 提供，可在目录设置中选择「从 IPSW 准备…」。Windows 用户目录下的 `%LOCALAPPDATA%\iUWP` 配置及应用库默认路径沿用开发版。已有快捷方式继续指向原位置。移动解压目录后，可在新位置打开 iNT Manager 并重新创建快捷方式。
+将对应架构的 ZIP 解压到一个固定目录。x64 打开 `build/Library/iUWP.Library.exe`，ARM64 打开 `build/Library-arm64/iUWP.Library.exe`。在「目录设置」中选择已准备的 iOS 系统目录，然后导入可信的未加密 IPA。firmware 版 ZIP 随附对应架构的提取器，可在目录设置中选择「从 IPSW 准备…」。Windows 用户目录下的 `%LOCALAPPDATA%\iUWP` 配置及应用库默认路径沿用开发版。已有快捷方式继续指向原位置。移动解压目录后，可在新位置打开 iNT Manager 并重新创建快捷方式。
 
-包内附带自包含的 .NET 10 Windows Desktop Runtime、CPython 和 Pillow。Windows x64 应用模式包含 Windows 宿主、UIKit 桥和应用内剪贴板组件。固件、IPA、用户数据、构建工具、测试资产和独立进程剪贴板组件均由包之外提供。开发预览只运行可信应用。
+包内附带自包含的 .NET 10 Windows Desktop Runtime、CPython 和 Pillow。x64 与 ARM64 应用模式包含对应的 Windows 宿主、UIKit 桥和应用内剪贴板组件。固件、IPA、用户数据、构建工具、测试资产和独立进程剪贴板组件均由包之外提供。开发预览只运行可信应用。
 
 ## 在开发环境打包
 
-从 iNT 源码目录执行以下命令。`-RuntimeBuild` 可指定已有的 `build` 目录，其中包含 `iuwp.exe`、`Runtime` 桥和 `x64` 下的 Unicorn 许可文本。`-Output` 可指定输出路径。
+从 iNT 源码目录执行下面的命令。`-RuntimeBuild` 可指定已有的 `build` 目录。目录包含对应架构的宿主、`Runtime` 桥和 `x64` 或 `arm64` 下的 Unicorn 许可文本。`-Output` 可指定输出路径。
 
 ```powershell
 ./build.ps1 -Library
 ./tools/package-portable.ps1
+./build.ps1 -Library -Arm64
+./tools/package-portable.ps1 -Architecture arm64
 ```
 
-默认输出为 `build/iNT-portable-win-x64.zip`。脚本通过 `dotnet publish` 使用固定版本 10.0.16 的 x64 .NET 和 WPF 运行时，通过对应上游 SHA-256 校验 CPython ZIP 和 Pillow wheel。下载和 NuGet 缓存放在 `build/portable-input`，重复打包会重新核对两个 Python 归档。打包清单 `package.json` 记录构建用 SDK、打包源码状态和包内文件 SHA-256。预编译宿主与桥的精确版本由其文件 SHA-256 标识。
+默认输出为 `build/iNT-portable-win-x64.zip` 或 `build/iNT-portable-win-arm64.zip`。脚本通过 `dotnet publish` 使用固定版本 10.0.16 的 .NET 和 WPF 运行时，通过上游 SHA-256 校验对应架构的 CPython ZIP 和 Pillow wheel。发布前核对宿主、Manager、CPython、Pillow 原生模块及 .NET/WPF 原生库的 PE 架构。下载和 NuGet 缓存在 `build/portable-input`。打包清单 `package.json` 记录架构、构建用 SDK、打包源码状态和包内文件 SHA-256。
 
 ### 可选固件提取器
 
@@ -22,9 +24,11 @@
 ```powershell
 ./tools/build-firmware.ps1 -PrepareDistribution
 ./tools/package-portable.ps1 -IncludeFirmware
+./tools/build-firmware.ps1 -Architecture arm64 -PrepareDistribution
+./tools/package-portable.ps1 -Architecture arm64 -IncludeFirmware
 ```
 
-默认输出为 `build/iNT-portable-win-x64-firmware.zip`。ZIP 包含 `build/iuwp-firmware.exe`，以及与该二进制绑定的 `source/firmware-source.zip`。源码包提供适配器、Go 模块源码、AEA、所用 Zig 运行时源码、许可证和重建说明。打包时验证两份 SHA-256，`package.json` 记录工具链、上游版本和 `go version -m` 确认的实际链接模块。固件和 IPA 由用户提供，Go 和 Zig 仅用于重建。[Go 许可](https://go.dev/LICENSE) · [iDroid 源码](https://github.com/tiann/iDroid/tree/a64df1cec9600a74c423cf9f0f61a056b09be953/tools/fwprep/aea) · [lzfse-cgo](https://github.com/blacktop/lzfse-cgo/tree/v1.3.0) · [MinGW-w64 许可](https://github.com/ziglang/zig/blob/0.14.1/lib/libc/mingw/COPYING)
+默认输出为 `build/iNT-portable-win-x64-firmware.zip` 或 `build/iNT-portable-win-arm64-firmware.zip`。ZIP 包含 `build/iuwp-firmware.exe`，以及与该二进制绑定的 `source/firmware-source.zip`。ARM64 提取器的构建输入位于 `build/arm64`，x64 位于 `build`。源码包提供适配器、Go 模块源码、AEA、所用 Zig 运行时源码、许可证和重建说明。打包时验证两份 SHA-256，`package.json` 记录工具链、上游版本和 `go version -m` 确认的实际链接模块。固件和 IPA 由用户提供，Go 和 Zig 仅用于重建。[Go 许可](https://go.dev/LICENSE) · [iDroid 源码](https://github.com/tiann/iDroid/tree/a64df1cec9600a74c423cf9f0f61a056b09be953/tools/fwprep/aea) · [lzfse-cgo](https://github.com/blacktop/lzfse-cgo/tree/v1.3.0) · [MinGW-w64 许可](https://github.com/ziglang/zig/blob/0.14.1/lib/libc/mingw/COPYING)
 
 ### 包内运行时来源
 
@@ -33,4 +37,4 @@
 - [Pillow 13.0.0 wheel](https://pypi.org/project/pillow/13.0.0/#files)。Pillow 和随 wheel 提供的第三方许可位于 `python/packages/pillow-13.0.0.dist-info`。
 - [Unicorn 2.1.4](https://github.com/unicorn-engine/unicorn/tree/8028ec436f2d9376525352dd38ed9ed6b9f6be10)，项目构建脚本将它静态链接到桌面宿主。Unicorn 补丁在源码目录 `tools/unicorn`，iDroid 和 ioswine 来源见项目源码的 `third_party`。
 
-发布范围限于本地便携预览。Windows 11 和 ARM64 运行包仍需分别验证。
+可用 `./test.ps1 -Suite Platform -PortableZip <ZIP>` 检查归档文件和原生组件 PE。传入 `-Sysroot <目录>` 后，匹配架构的机器会再运行包内 TapLamp 和 Manager。Windows 10 x64 已完成运行复测，Windows 11 与 ARM64 真机仍待验收。

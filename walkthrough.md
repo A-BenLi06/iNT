@@ -1872,3 +1872,8 @@ Windows x64 Unicorn 通过现有本地 DNS、browse/TXT 与 Resolve 定向回归
 Windows x64 两版链接成功。通过既有运行边界、故障、可执行重映射、线程退役、工作队列和共享缓存撤销执行回归七项，以及 ARM64e 调用与认证返回检查。最初的线程退役测试用了本地旧 semawait 夹具，两版均复现空输出。用当前夹具复测通过。原版和候选在只读写入、取消映射访问和错误 SVC 的跟踪中分别报告同一故障 PC 0x1000006b0、0x100000748、0x10000095c。
 
 同版 Aidoku、iOS 固件和 UIKit 桥的无插桩 A/B 通过设置页完整 RGB 比对。首帧为 15.651 和 13.940 秒，抬手到提交为 15.374 和 13.103 秒。另一应用运行与该轮重叠，端到端效果待重复测量。原始记录在 build/entry-pc-runtime.log 和 build/aidoku-entry-pc-ab.log。ARM64 真机待验证。
+
+## 2026-12-19 01:21:52 UTC+08:00
+
+- 便携预览新增 -Architecture arm64。复用 x64 打包步骤，选择对应的 Unicorn Windows 宿主、.NET/WPF、CPython 和 Pillow，按官方固定版本与哈希获取所需文件。ARM64 Manager 位于 build/Library-arm64。打包前核对原生 PE，指定 -IncludeFirmware 时额外验证相同架构的提取器与对应源码归档。
+- 在 Windows 10 x64 上交叉生成 ARM64 基础包和带提取器的包。带提取器的归档通过 572 个文件摘要与 14 项 ARM64 原生 PE 检查，包含官方 ARM64 Python 和 Pillow、自包含 .NET/WPF、应用宿主及原生 iuwp-firmware。使用静态模式保存证据，ARM64 真机执行仍需验收。
