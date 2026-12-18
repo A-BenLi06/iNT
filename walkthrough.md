@@ -2138,3 +2138,11 @@ Windows 10 x64 上，以 88d62b6 对应的缓存预算宿主（SHA-256 fe5329601
 将合入的真实系统启动 ABI 纳入 test.ps1 的 SystemBoot 入口，沿用已有测试，显式列出签名客体、原子替换、独立数据卷、注册段、嵌套 PID 与 Jetsam 所需的夹具。标准入口实跑 13 项 boot-abi 和 1 项 WSM bootstrap 均通过，报告为 build/test-results/ebfdc13a-ea4d-42ce-93c6-dd52dddd6d09/results.json。
 
 重建含应用助手卷身份修复的 Windows x64 和 Windows ARM64 宿主。ARM64 翻译版与实验原生版 PE 头均为 0xaa64，实际执行待真机。用项目现有 24C69 固件的独立副本加同版原版 fsck/mount，创建新的隔离系统数据卷并禁网。主线原版 launchd 创建系统域，实际启动 fsck 客体 PID 2（Windows 29888）和首个 mount 客体 PID 3（Windows 23600），均退出 0。第二个 mount 客体 PID 4（Windows 22568）尝试替换为本地精简系统缺少的 apfs_boot_util，收到 ENOENT 后退出 66。宿主按已验证的关键进程策略回收并返回 125。日志为 build/merged-launchd-tasks-1916850/stderr.log。user/501 的后续原版证据仍来自完整用户态分支。
+
+## 2026-12-19 07:03:38 UTC+08:00 · 在 DirectComposition 内移动列表预览
+
+原来任何预览位移都让 Windows 隐藏 DirectComposition 视觉树。现在复用已上传的第一层窗口纹理，分别裁剪固定上下区域和可移动列表。边缘表面沿用 UIKit 已提交且经宿主处理的像素，完整时可只更新裁剪和平移。部分恢复行、未提供边缘以及设备故障沿用现有位图路径。窗口缩放取消当前预览，使用新视口继续后续手势。合成设备重建时由原有重试路径重建视觉和边缘表面。
+
+Windows x64 构建、四个现有及扩展的定向合成验证通过。320×480 合成图案向下使用 53,760 B 的真实边缘数据，反向与缩放后重新拖动均复用纹理，读取的固定栏、阴影混合与边缘颜色符合原参考。ARM64 桌面翻译单元交叉编译通过。没有物理 ARM64 运行或设备故障注入证据。
+
+Windows 10 x64 Intel HD Graphics P530、原版 Aidoku 0.9-4 与 24C69 的双向滚轮分别提交 8、9 次 DirectComposition 预览事务，首末跨度分别为 116.623、133.183 毫秒，后续 15 次平移的上载量均为 0 B。客体各方向分别只提交 2 帧，到稳定为 0.900、0.936 秒。直接执行更新后的正式基准，1.607 秒拖动期间读取到 3 次客体提交，以及 1 次 DirectComposition 预览事务和 51,480 B 边缘上载。设置页 RGB 保持已知摘要，滚动位移及反向回到原位置通过。事务速率不等同于客体或物理显示刷新。完整数据及日志摘要见 docs/PERFORMANCE.md。

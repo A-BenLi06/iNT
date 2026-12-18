@@ -215,3 +215,17 @@ Windows 10 x64、原版 Aidoku 0.9-4、iOS 27.3 24C69、与 7816d72 便携包一
 每轮使用新安装的应用容器。UIKit 报告动作完成后采集三个 4 秒区间的 Windows 进程 CPU。四轮设置页与各自无输入结束后的完整 RGB 都匹配既有摘要。原等待的首帧中位数 14.050 秒，候选 13.944 秒，两种顺序的变化方向不同。抬手至提交中位数从 12.172 秒升至 12.583 秒。空闲样本有约 0.29 秒的 CPU 差值，其中一轮还少一次合成。候选没有满足减少真实交互延迟的目的，保留原有调度路径。
 
 候选通过已有 Mach 端口与定时器、工作队列、工作时间窗、初始线程退休、执行预算、通信页时钟和 TLS 回归。原始记录在本工作树 `build/aidoku-host-deadline-abba.log`，SHA-256 为 `de13391de0a603e6ffc5efb86facf5c465d3b22eff1b21056f9a6baac7d097df`。
+
+### DirectComposition 的鼠标滚轮与拖动预览
+
+Windows 10 22H2 x64、Intel HD Graphics P530、iOS 27.3 24C69、原版 Aidoku 0.9-4 和 390×844 隔离窗口。试验从已上传的窗口纹理裁出固定栏及移动带，并使用 UIKit 随帧发送的真实边缘行。首次需要边缘表面时上传一次；同一份纹理后续位移只提交 DirectComposition 裁剪与坐标。边缘行不全时沿用已有位图路径。
+
+| 真实窗口操作 | 宿主 DirectComposition 预览事务 | 首末预览事务之间 | 宿主事务节奏 | UIKit 客体提交 |
+| --- | ---: | ---: | ---: | ---: |
+| 向下滚轮 | 8 | 116.623 ms | 60.0 次/秒 | 从客体取出输入到稳定共 2 次，0.900 s |
+| 向上滚轮 | 9 | 133.183 ms | 60.1 次/秒 | 从客体取出输入到稳定共 2 次，0.936 s |
+| 1.606 s 的直线拖动 | 1 | 单次事务 | 整段 0.62 次/秒 | 投递鼠标抬手前观察到 3 次，约 1.87 次/秒 |
+
+滚轮节奏按首末两次事务之间的间隔计算。向下首笔上传 51,480 B，向上首笔上传 81,120 B，随后的 15 笔变换上传量均为零。直线拖动的首笔到达 -33 像素边界，之后同一偏移无需重复提交。设置页完整 RGB 摘要仍为 `e8644945aac7fcf95cc4452e1a47eb2031efce019d0b2517c4f9ad25ee71c0b8`，滚轮前进、倒退及直线拖动均通过画面对照。宿主统计来自实际成功的 DirectComposition Commit 调用，像素参考读自 PrintWindow。物理屏幕显示节奏和客体 30 FPS 尚待验收。
+
+复测可运行 `tests/aidoku_benchmark.py <系统目录> <官方 Aidoku IPA> --window-settings --direct-composition --scroll --drag-ms 1600`，也可将拖动参数换成 `--wheel`。独立工作树原始滚轮跟踪 `build/dcomp-aidoku-dcomp-wheel.log` 的 SHA-256 为 `ec5160ca7c2f0a6092ffec5a65e589a8d6dea0cf3077eb4c193bc7288597ffdd`，原始拖动跟踪 `build/dcomp-aidoku-dcomp-scroll.log` 的 SHA-256 为 `3f0d5cab4dde1c40856fe5929647edc41123136fe0128a8bf541caa36ee78cf`。
