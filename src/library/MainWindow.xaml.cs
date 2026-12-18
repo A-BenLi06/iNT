@@ -212,14 +212,26 @@ public partial class MainWindow : Window
         catch (Exception error) { ShowError(error); }
     }
 
+    private void StartMenuClick(object sender, RoutedEventArgs e)
+    {
+        if (Selection is not { } app) return;
+        try
+        {
+            var programs = Environment.GetFolderPath(Environment.SpecialFolder.Programs,
+                Environment.SpecialFolderOption.Create);
+            var path = client.AddToStartMenu(programs, app, SizeOption);
+            Status.Text = Text("ShortcutSaved", path);
+        }
+        catch (Exception error) { ShowError(error); }
+    }
+
     private void ShortcutClick(object sender, RoutedEventArgs e)
     {
         if (Selection is not { } app) return;
-        var stem = string.Concat(app.Name.Split(Path.GetInvalidFileNameChars())).Trim().TrimEnd('.');
         var dialog = new SaveFileDialog {
             Title = Text("Shortcut"), Filter = Text("LinkFile") + " (*.lnk)|*.lnk",
             DefaultExt = ".lnk", AddExtension = true, DereferenceLinks = false, OverwritePrompt = false,
-            FileName = string.IsNullOrWhiteSpace(stem) ? app.Identifier : stem
+            FileName = LibraryClient.ShortcutStem(app)
         };
         try
         {

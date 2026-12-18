@@ -71,7 +71,7 @@
           </ListBox>
         </Grid>
       </Border>
-      <Grid Grid.Column="1" Margin="36,0">
+      <Grid Grid.Column="1" Margin="26,0">
         <StackPanel x:Name="Details" Visibility="Collapsed" VerticalAlignment="Center">
           <StackPanel.Resources>
             <Style x:Key="DetailRule" TargetType="Border" BasedOn="{StaticResource Rule}">
@@ -94,12 +94,8 @@
                 <TextBlock Name="LaunchLabel" Text="{StaticResource OpenApp}"/>
               </StackPanel>
             </Button>
-            <Button Margin="10,0,0,0" Click="ShortcutClick" AutomationProperties.Name="{StaticResource Shortcut}">
-              <StackPanel Orientation="Horizontal">
-                <TextBlock Style="{StaticResource Glyph}" Text="&#xE8A7;" Margin="0,0,9,0"/>
-                <TextBlock Text="{StaticResource Shortcut}"/>
-              </StackPanel>
-            </Button>
+            <Button Margin="8,0,0,0" Padding="9,5" Click="StartMenuClick" Content="{StaticResource StartMenu}"/>
+            <Button Margin="8,0,0,0" Padding="9,5" Click="ShortcutClick" Content="{StaticResource Shortcut}"/>
           </StackPanel>
           <Border Style="{StaticResource DetailRule}">
             <Grid>

@@ -176,6 +176,35 @@ public sealed class LibraryClient(Folders paths)
         return result.Output == "iUWP window reused";
     }
 
+    public static string ShortcutStem(InstalledApp app)
+    {
+        var name = string.Concat(app.Name.Split(Path.GetInvalidFileNameChars())).Trim().TrimEnd('.');
+        if (string.IsNullOrWhiteSpace(name))
+            name = string.Concat(app.Identifier.Split(Path.GetInvalidFileNameChars())).Trim().TrimEnd('.');
+        if (string.IsNullOrWhiteSpace(name)) name = "iUWP";
+        if (name.Length > 96) name = name[..(char.IsHighSurrogate(name[95]) ? 95 : 96)];
+        // Windows treats device names as reserved even with an extension.
+        if (System.Text.RegularExpressions.Regex.IsMatch(name.Split('.')[0].TrimEnd(),
+            @"^(CON|PRN|AUX|NUL|COM[1-9¹²³]|LPT[1-9¹²³])$",
+            System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant))
+            name = "_" + name;
+        return name;
+    }
+
+    public string AddToStartMenu(string programs, InstalledApp app, string? display)
+    {
+        if (!Path.IsPathFullyQualified(programs) || !Directory.Exists(programs))
+            throw new DirectoryNotFoundException(App.Text("MissingPrograms"));
+        var folder = Path.Combine(programs, "iUWP");
+        Directory.CreateDirectory(folder);
+        if (File.GetAttributes(folder).HasFlag(FileAttributes.ReparsePoint))
+            throw new IOException(App.Text("MissingPrograms"));
+        var path = Path.Combine(folder, ShortcutStem(app) + ".lnk");
+        if (File.Exists(path)) throw new IOException(App.Text("ShortcutExists", path));
+        Shortcut(path, app, display);
+        return path;
+    }
+
     public void Shortcut(string filename, InstalledApp app, string? display)
     {
         // Paths and identifiers cannot contain quotes. Escape trailing slashes

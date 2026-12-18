@@ -74,6 +74,22 @@ static class LibraryNetwork
             var details = (StackPanel)window.FindName("Details");
             foreach (var id in new[] { "org.first", "org.second", "org.embedded" })
                 list.Items.Add(new InstalledApp(id, id, "1", "1", null, id == "org.embedded", Path.Combine(root, id)));
+            var item = (InstalledApp)list.Items[0];
+            var programs = Directory.CreateDirectory(Path.Combine(root, locale)).FullName;
+            var shortcut = client.AddToStartMenu(programs, item with { Name = "小/阅读器" }, "360x480");
+            Check(shortcut == Path.Combine(programs, "iUWP", "小阅读器.lnk"), "Start menu path");
+            dynamic shell = Activator.CreateInstance(Type.GetTypeFromProgID("WScript.Shell", true)!)!;
+            dynamic link = shell.CreateShortcut(shortcut);
+            string args = link.Arguments;
+            Check(args.EndsWith("\"--open\" \"org.first\" \"--display\" \"360x480\"") &&
+                  !args.Contains("--network") && !args.Contains("--local-pasteboard"), "Start menu arguments");
+            Check(LibraryClient.ShortcutStem(item with { Name = "CON.txt" }) == "_CON.txt", "device name");
+            try
+            {
+                client.AddToStartMenu(programs, item with { Name = "小阅读器" }, null);
+                throw new InvalidOperationException("overwrote Start menu entry");
+            }
+            catch (IOException) { }
             void CheckOptions(bool enabled, string stage, bool embedded = false)
             {
                 Check(network.IsEnabled == enabled && network.IsChecked == false, $"network at {stage}");
@@ -128,6 +144,10 @@ static class LibraryNetwork
             });
             Check(launch.IsEnabled && ((TextBlock)window.FindName("LaunchLabel")).Text == strings[locale]["Running"],
                   "switch to running app");
+            var buttons = (StackPanel)launch.Parent;
+            buttons.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+            Check(buttons.DesiredSize.Width <= window.MinWidth - 300 - 52 - 16,
+                  $"action row too wide at minimum size ({locale}, {buttons.DesiredSize.Width})");
             CheckOptions(false, "running app");
             list.SelectedIndex = 1;
             CheckOptions(true, "other app while running");
