@@ -40,7 +40,10 @@ typedef struct {
     uint32_t length, capacity;
 } DocumentRequest;
 #pragma pack(pop)
+typedef struct { Request base; IuwpList list; } ListRequest;
+_Static_assert(sizeof(ListRequest) == 72 && offsetof(ListRequest, list) == 56, "list ABI");
 typedef union {
+    ListRequest list;
     Request request;
     Reply reply;
     PointerReply pointer;
@@ -106,6 +109,12 @@ int iuwp_submit_layers(const void *bgra, unsigned width, unsigned height, unsign
     Message message;
     message.request = (Request){{0}, {0, 1}, (uintptr_t)bgra, width, height, count, IUWP_BGRA_PREMULTIPLIED};
     return exchange(&message, IUWP_PRESENT_LAYERS, sizeof(Request), sizeof(Reply));
+}
+
+int iuwp_submit_list(const void *bgra, unsigned width, unsigned height, unsigned count, IuwpList list) {
+    Message message;
+    message.list = (ListRequest){{{0}, {0, 1}, (uintptr_t)bgra, width, height, count, IUWP_BGRA_PREMULTIPLIED}, list};
+    return exchange(&message, IUWP_PRESENT_LIST, sizeof(ListRequest), sizeof(Reply));
 }
 
 static int valid_pointer(IuwpPointer value) {

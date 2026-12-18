@@ -2,6 +2,7 @@
 // Adapted from ioswine libsystem_kernel/src/{snapshot,ca_layer_capture}.c
 // (MIT, Copyright (c) 2026 ioswine contributors, third_party/ioswine/LICENSE).
 // The bitmap renderer has no render server for live backdrop filters.
+#include "present.h"
 extern Class objc_getClass(const char *);
 extern Class object_getClass(id);
 extern void *class_getInstanceMethod(Class, SEL);
@@ -47,6 +48,21 @@ __attribute__((objc_root_class))
 - (CALayer *)layer;
 - (_Bool)isHidden;
 - (double)alpha;
+@end
+typedef struct { double width, height; } Size;
+typedef struct { double top, left, bottom, right; } Insets;
+@interface UIView (ListGeometry)
+- (Rect)bounds;
+- (Rect)convertRect:(Rect)rect toView:(UIView *)view;
+- (_Bool)isUserInteractionEnabled;
+@end
+@interface UIScrollView : UIView
+- (Size)contentSize;
+- (Insets)adjustedContentInset;
+- (_Bool)isScrollEnabled;
+- (_Bool)isPagingEnabled;
+- (_Bool)isDecelerating;
+- (_Bool)isDragging;
 @end
 @interface UITabBarAppearance : NSObject
 - (id)backgroundEffect;
@@ -191,6 +207,49 @@ static UIAlertController *alertForWindow(void *window) {
         top = next;
     }
     return [top isKindOfClass:objc_getClass("UIAlertController")] ? (UIAlertController *)top : 0;
+}
+
+// Follow visible, full-width containers only. Stop at the first scroll
+// container rather than descending into reusable cells or nested scrollers.
+static UIScrollView *findList(UIView *view, UIWindow *window, Rect screen, unsigned depth, unsigned *left) {
+    if (!view || !*left || depth >= 24) return 0;
+    --*left;
+    if ([view isHidden] || [view alpha] != 1 || ![view isUserInteractionEnabled]) return 0;
+    Rect bounds = [view bounds];
+    if (bounds.width != screen.width || bounds.height != screen.height) return 0;
+    Rect box = [view convertRect:bounds toView:window];
+    if (box.x != 0 || box.y != 0 || box.width != screen.width || box.height != screen.height) return 0;
+    if ([view isKindOfClass:objc_getClass("UIScrollView")]) {
+        if ([view isKindOfClass:objc_getClass("UICollectionView")] ||
+            [view isKindOfClass:objc_getClass("UITableView")]) return (UIScrollView *)view;
+        return 0;
+    }
+    NSArray *children = [view subviews];
+    for (unsigned long i = [children count]; i && *left; --i) {
+        UIScrollView *list = findList([children objectAtIndex:i-1], window, screen, depth+1, left);
+        if (list) return list;
+    }
+    return 0;
+}
+
+IuwpList iuwp_list_bounds(void *win, double scale, unsigned height) {
+    UIWindow *window = win;
+    if ([[window rootViewController] presentedViewController]) return (IuwpList){0};
+    unsigned left = 64;
+    UIScrollView *list = findList(window, window, [window bounds], 0, &left);
+    if (!list || ![list isScrollEnabled] || [list isPagingEnabled] ||
+        [list isDecelerating] || [list isDragging]) return (IuwpList){0};
+    Insets inset = [list adjustedContentInset];
+    Rect bounds = [list bounds];
+    Size size = [list contentSize];
+    double top = inset.top * scale, bottom = height - inset.bottom * scale;
+    double up = (size.height + inset.bottom - bounds.height - bounds.y) * scale;
+    double down = (bounds.y + inset.top) * scale;
+    if (!(size.width == bounds.width && top >= 0 && bottom <= height &&
+          bottom - top >= height * .5 && up >= 0 && down >= 0 && up + down >= 1))
+        return (IuwpList){0};
+    return (IuwpList){(unsigned)(top + .5), (unsigned)bottom,
+                      up < height ? (unsigned)up : height, down < height ? (unsigned)down : height};
 }
 
 static void *sampleWindow(void *window) {

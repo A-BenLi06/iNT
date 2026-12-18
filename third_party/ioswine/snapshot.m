@@ -1,6 +1,7 @@
 // MIT, Copyright (c) 2026 ioswine contributors. See LICENSE.
 // CPU window collection and rendering adapted from libsystem_kernel/src/snapshot.c,
 // revision 6abc931e37d9c687ef03eb7d73f2ecf081ef236a. Runs on the guest main thread.
+#include "../../src/guest/present.h"
 typedef unsigned long size_t;
 typedef struct { double x, y; } CGPoint;
 typedef struct { double width, height; } CGSize;
@@ -175,6 +176,7 @@ typedef void *(*SampleWindow)(void *window);
 typedef void (*PaintWindow)(void *window, void *context);
 // Optional observer installed by the injected bridge. Standalone snapshots
 // do not need to link a clock, logger or any additional frameworks.
+IuwpList (*iuwp_list_hint)(void *, double, unsigned);
 void (*iuwp_frame_marker)(const char *);
 #define MARK(phase) do { if (iuwp_frame_marker) iuwp_frame_marker(phase); } while (0)
 static int render(Entry *entries, unsigned count, UIScreen *screen, double scale,
@@ -251,8 +253,14 @@ retry:
     if (ctx) {
         CGContextRelease(ctx);
         MARK("submit");
-        status = split ? iuwp_submit_layers(pixels, width, height, count)
-                       : iuwp_submit_frame(pixels, width, height, stride);
+        IuwpList list = {0};
+        if (screen && !preview && iuwp_list_hint && (split || count == 1))
+            list = iuwp_list_hint(entries[0].view, scale, height);
+        if (list.up || list.down)
+            status = iuwp_submit_list(pixels, width, height, count, list);
+        if (status)
+            status = split ? iuwp_submit_layers(pixels, width, height, count)
+                           : iuwp_submit_frame(pixels, width, height, stride);
     }
     free(pixels);
     if (split && status) { split = 0; goto retry; }

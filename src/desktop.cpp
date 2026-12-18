@@ -79,6 +79,44 @@ struct Desktop {
         return {x, y, x + w, y + h};
     }
 
+    // Only the HWND thread moves cached pixels. UIKit receives the original
+    // pointer history and the next submitted frame always wins.
+    std::optional<PointerPosition> listStart;
+    int shift = 0;
+    void endPreview() {
+        listStart.reset();
+        if (shift) {
+            shift = 0;
+            KillTimer(window, 2);
+            InvalidateRect(window, nullptr, FALSE);
+        }
+    }
+    void preview(unsigned phase, PointerPosition point) {
+        const auto& list = image.list;
+        if (phase == IUWP_POINTER_DOWN) {
+            endPreview();
+            float y = point.y * image.height;
+            if (y >= list.top && y < list.bottom && point.x > .08f && point.x < .92f)
+                listStart = point;
+            return;
+        }
+        if (!listStart) return;
+        int dy = std::lround((point.y - listStart->y) * image.height);
+        int dx = std::lround((point.x - listStart->x) * image.width);
+        if (std::abs(dx) > 8 && std::abs(dx) >= std::abs(dy)) return endPreview();
+        int limit = int(list.bottom - list.top) / 12;
+        int delta = std::clamp(dy, -std::min(limit, int(list.up)), std::min(limit, int(list.down)));
+        if (std::abs(dy) < 10) delta = 0;
+        if (shift != delta) {
+            shift = delta;
+            InvalidateRect(window, nullptr, FALSE);
+        }
+        if (phase == IUWP_POINTER_UP) {
+            listStart.reset();
+            if (shift && !SetTimer(window, 2, 1200, nullptr)) endPreview();
+        }
+    }
+
     void drawClient(HDC dc, const RECT& area) {
         compositor.flatten(image);
         if (image.bgra.empty()) {
@@ -110,9 +148,26 @@ struct Desktop {
             info.bmiHeader.biCompression = BI_RGB;
             SetStretchBltMode(dc, HALFTONE);
             SetBrushOrgEx(dc, 0, 0, nullptr);
+            // For GDI and PrintWindow, translate just the clipped band in
+            // a temporary copy. Never feed a preview back into the cache.
+            const auto* pixels = image.bgra.data();
+            std::vector<uint8_t> previewPixels;
+            if (shift) {
+                previewPixels = image.bgra;
+                size_t pitch = size_t(image.width) * 4;
+                for (int y = int(image.list.top); y < int(image.list.bottom); ++y) {
+                    auto row = previewPixels.data() + y * pitch;
+                    int src = y - shift;
+                    if (src >= int(image.list.top) && src < int(image.list.bottom))
+                        std::memcpy(row, pixels + src * pitch, pitch);
+                    else for (size_t x = 0; x < pitch; x += 4)
+                        std::memcpy(row + x, pixels + image.list.top * pitch, 4);
+                }
+                pixels = previewPixels.data();
+            }
             // Premultiplied RGB is already composited over black.
             StretchDIBits(dc, r.left, r.top, r.right - r.left, r.bottom - r.top,
-                          0, 0, int(image.width), int(image.height), image.bgra.data(),
+                          0, 0, int(image.width), int(image.height), pixels,
                           &info, DIB_RGB_COLORS, SRCCOPY);
             ExcludeClipRect(dc, r.left, r.top, r.right, r.bottom);
         }
@@ -122,7 +177,8 @@ struct Desktop {
     void paint() {
         PAINTSTRUCT ps{};
         HDC dc = BeginPaint(window, &ps);
-        bool hardware = dc && compositor.paint(window, dc, viewport(), image);
+        bool hardware = dc && compositor.paint(window, dc, viewport(), image, shift);
+        if (trace && shift) std::fprintf(stderr, "desktop list preview shift=%d\n", shift);
         if (trace && !image.bgra.empty())
             std::fprintf(stderr, "desktop paint %ux%u layers=%u backend=%s upload=%zu\n",
                          image.width, image.height, image.layers, hardware ? "d2d" : "cpu",
@@ -145,7 +201,10 @@ struct Desktop {
 
     void cancelContact() {
         highSurrogate = 0;
-        if (auto id = pointers.contact()) pointers.push(IUWP_POINTER_CANCEL, *id);
+        if (auto id = pointers.contact()) {
+            endPreview();
+            pointers.push(IUWP_POINTER_CANCEL, *id);
+        }
         if (GetCapture() == window) ReleaseCapture();
     }
 
@@ -166,7 +225,9 @@ struct Desktop {
             if (GetCapture() != window) return;
         }
         auto phase = press ? IUWP_POINTER_DOWN : message == WM_LBUTTONUP ? IUWP_POINTER_UP : IUWP_POINTER_MOVE;
-        if (!pointers.push(phase, 1, *p) || phase == IUWP_POINTER_UP) ReleaseCapture();
+        bool accepted = pointers.push(phase, 1, *p);
+        if (accepted) preview(phase, *p);
+        if (!accepted || phase == IUWP_POINTER_UP) ReleaseCapture();
     }
 
     bool shortcut(WPARAM vk, LPARAM flags) {
@@ -251,6 +312,7 @@ struct Desktop {
             switch (message) {
             case WM_ERASEBKGND: return 1;
             case WM_TIMER:
+                if (w == 2) self->endPreview();
                 if (self->image.bgra.empty()) InvalidateRect(hwnd, nullptr, FALSE);
                 return 0;
             case WM_PAINT: self->paint(); return 0;
@@ -283,10 +345,14 @@ struct Desktop {
             case WM_KILLFOCUS:
                 ++self->focusSession;
                 [[fallthrough]];
-            case WM_CAPTURECHANGED: case WM_CANCELMODE:
+            case WM_CANCELMODE:
+                self->endPreview();
+                [[fallthrough]];
+            case WM_CAPTURECHANGED:
                 self->cancelContact();
                 break;
             case WM_SIZE:
+                self->endPreview();
                 self->cancelContact();
                 self->scene.show(w != SIZE_MINIMIZED);
                 InvalidateRect(hwnd, nullptr, FALSE);
@@ -351,6 +417,24 @@ struct Desktop {
         if (!pixels || !frame.layers || frame.layers > IUWP_MAX_LAYERS ||
             pixels > UINT32_MAX / 4 / frame.layers || frame.bgra.size() != pixels * 4 * frame.layers)
             throw std::runtime_error("invalid desktop frame");
+        // The CPU path may flatten the window stack. Do not predict a
+        // translation underneath opaque panels, keyboards or other overlays.
+        if (frame.list.up || frame.list.down) {
+            const auto& list = frame.list;
+            if (list.top >= list.bottom || list.bottom > frame.height ||
+                list.up > frame.height || list.down > frame.height)
+                throw std::runtime_error("invalid list geometry");
+            size_t first = size_t(frame.width) * list.top * 4;
+            size_t last = size_t(frame.width) * list.bottom * 4;
+            if (frame.bgra[first + 3] != 255) frame.list = {};
+            for (uint32_t layer = 1; frame.list.bottom && layer < frame.layers; ++layer) {
+                auto data = frame.bgra.data() + pixels * 4 * layer;
+                if (std::any_of(data + first, data + last, [](uint8_t b) { return b != 0; })) {
+                    frame.list = {};
+                    break;
+                }
+            }
+        }
         {
             std::lock_guard lock(mutex);
             std::swap(pending, frame);
@@ -410,6 +494,7 @@ struct Desktop {
                     // when the aspect ratio changes.
                     if (uint64_t(next.width) * image.height != uint64_t(next.height) * image.width)
                         cancelContact();
+                    endPreview();
                     compositor.replace(image, next);
                     image = std::move(next);
                     InvalidateRect(window, nullptr, FALSE);

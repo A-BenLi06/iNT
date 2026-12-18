@@ -14,6 +14,9 @@
 #define IUWP_PICK_PHOTO 9u
 #define IUWP_PICK_DOCUMENTS 10u
 #define IUWP_PRESENT_LAYERS 11u
+#define IUWP_PRESENT_LIST 12u
+// Full-width list viewport [top,bottom) and available pixel travel.
+typedef struct { uint32_t top, bottom, up, down; } IuwpList;
 #define IUWP_MAX_LAYERS 64u
 #define IUWP_BGRA_PREMULTIPLIED 1u
 
@@ -69,6 +72,8 @@ extern "C" {
 int iuwp_submit_frame(const void *bgra, unsigned width, unsigned height, unsigned stride);
 // Consecutive screen-sized, tightly packed textures, back to front.
 int iuwp_submit_layers(const void *bgra, unsigned width, unsigned height, unsigned count);
+
+int iuwp_submit_list(const void *bgra, unsigned width, unsigned height, unsigned count, IuwpList list);
 
 // Nonblocking. Returns 1 for an event, 0 for an empty queue, -1 on error.
 int iuwp_poll_pointer(IuwpPointer *event);

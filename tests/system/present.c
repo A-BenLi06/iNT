@@ -10,6 +10,29 @@ int main(int argc, char **argv) {
         {0xffff0000, 0xff00ff00, 0xff0000ff, 0xdeadbeef},
         {0x80402010, 0xff123456, 0x00000000, 0xcafef00d}
     };
+    if (argc > 1 && argv[1][0] == 'v') {
+        // A red row between fixed blue bars. The second submission places
+        // an overlay on top of the list, disabling speculative scrolling.
+        static uint32_t rows[2][480][320];
+        for (unsigned y = 0; y < 480; ++y)
+            for (unsigned x = 0; x < 320; ++x)
+                rows[0][y][x] = y < 60 || y >= 420 ? 0xff0000ff :
+                    y >= 240 && y < 256 ? 0xffff0000 : 0xffffffff;
+        for (unsigned n = 0; n < 2; ++n) {
+            if (n) {
+                for (unsigned y = 295; y < 305; ++y)
+                    for (unsigned x = 155; x < 165; ++x) rows[1][y][x] = 0xff00ff00;
+            }
+            if (iuwp_submit_list(rows, 320, 480, 2, (IuwpList){60,420,24,0})) return 38;
+            IuwpPointer p;
+            int status;
+            do {
+                status = iuwp_poll_pointer(&p);
+                if (status < 0) return 39;
+            } while (!status || p.phase != IUWP_POINTER_UP);
+        }
+        return 0;
+    }
     if (argc > 1 && argv[1][0] == 'l') {
         static uint32_t layers[] = {0xff0000ff, 0x80402010, 0x80800000, 0, 0, 0x80008000};
         if (iuwp_submit_layers(layers, 2, 1, 3)) return 33;
@@ -17,6 +40,10 @@ int main(int argc, char **argv) {
             iuwp_submit_layers(layers, 2, 1, IUWP_MAX_LAYERS + 1) != 4 ||
             iuwp_submit_layers(layers, 4096, 4096, 2) != 4 ||
             iuwp_submit_layers((void *)(UINTPTR_MAX - 8), 2, 1, 2) != 1) return 34;
+        if (iuwp_submit_list(layers, 2, 1, 3, (IuwpList){1, 1, 1, 0}) != 4 ||
+            iuwp_submit_list(layers, 2, 1, 3, (IuwpList){0, 2, 1, 0}) != 4 ||
+            iuwp_submit_list(layers, 2, 1, 3, (IuwpList){0, 1, UINT32_MAX, 0}) != 4 ||
+            iuwp_submit_list(layers, 2, 1, 3, (IuwpList){0, 1, 0, 2}) != 4) return 37;
         if (argc > 2) {
             // Wait for the desktop to consume the stack before clearing
             // just its last texel. The lower layers must remain intact.

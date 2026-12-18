@@ -202,9 +202,10 @@ public:
             }
             return response(m, 0, std::bit_cast<std::array<uint32_t, 40>>(input));
         }
-        bool layers = m.id == IUWP_PRESENT_LAYERS;
+        bool list = m.id == IUWP_PRESENT_LIST;
+        bool layers = list || m.id == IUWP_PRESENT_LAYERS;
         if (!layers && m.id != IUWP_PRESENT_FRAME) return response(m, badId);
-        if (request.size() != 56 || request[28] != 1) return response(m, badArguments);
+        if (request.size() != (list ? 72u : 56u) || request[28] != 1) return response(m, badArguments);
         uint64_t address = field<uint64_t>(request.data() + 32);
         auto width = field<uint32_t>(request.data() + 40);
         auto height = field<uint32_t>(request.data() + 44);
@@ -223,6 +224,12 @@ public:
         auto span = (uint64_t(height) * count - 1) * stride + row;
         if (!address || address > UINT64_MAX - span) return response(m, 1);
         Frame frame{width, height, std::vector<uint8_t>(row * height * count), count};
+        if (list) {
+            auto hint = field<IuwpList>(request.data() + 56);
+            if (hint.top >= hint.bottom || hint.bottom > height ||
+                hint.up > height || hint.down > height) return response(m, invalidArgument);
+            frame.list = hint;
+        }
         if (stride == row) {
             if (!read(address, frame.bgra.data(), frame.bgra.size())) return response(m, 1);
         } else {

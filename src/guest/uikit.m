@@ -6,6 +6,8 @@
 #include "picker.h"
 #include "runloop.h"
 
+extern IuwpList iuwp_list_bounds(void *, double, unsigned);
+extern IuwpList (*iuwp_list_hint)(void *, double, unsigned);
 extern int iuwp_compose_windows(_Bool *animating, _Bool preview);
 extern double CACurrentMediaTime(void);
 extern void iuwp_install_scroll_clock(void);
@@ -333,6 +335,7 @@ static void observeApplication(void) {
     }
     value = getenv("IUWP_INTERACTIVE");
     interactive = value && !strcmp(value, "1");
+    if (interactive) iuwp_list_hint = iuwp_list_bounds;
     TRACE("loaded");
     @autoreleasepool {
         iuwp_install_scroll_clock();

@@ -110,7 +110,7 @@ public:
     }
     size_t uploadBytes() const { return uploaded; }
 
-    bool paint(HWND window, HDC dc, RECT viewport, const Frame& frame) {
+    bool paint(HWND window, HDC dc, RECT viewport, const Frame& frame, int shift) {
         uploaded = 0;
         RECT client{};
         if (frame.bgra.empty() || !GetClientRect(window, &client) || client.right <= 0 || client.bottom <= 0)
@@ -147,7 +147,22 @@ public:
         }
         target->BeginDraw();
         target->Clear(D2D1::ColorF(D2D1::ColorF::Black));
-        for (uint32_t i = 0; i < count; ++i) target->DrawBitmap(cache[i].bitmap, dst);
+        target->DrawBitmap(cache[0].bitmap, dst);
+        if (shift) {
+            // Restrict the translated source to the list. Use the leading
+            // gutter color while waiting for newly exposed rows from UIKit.
+            float scale = (dst.bottom - dst.top) / frame.height;
+            float top = float(frame.list.top), bottom = float(frame.list.bottom);
+            auto band = D2D1::RectF(dst.left, dst.top + top * scale, dst.right, dst.top + bottom * scale);
+            auto gutter = D2D1::RectF(0, top, 1, top + 1);
+            target->DrawBitmap(cache[0].bitmap, band, 1, D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR, gutter);
+            float first = top + std::max(0, -shift), last = bottom - std::max(0, shift);
+            auto src = D2D1::RectF(0, first, float(frame.width), last);
+            band.top = dst.top + (first + shift) * scale;
+            band.bottom = dst.top + (last + shift) * scale;
+            target->DrawBitmap(cache[0].bitmap, band, 1, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, src);
+        }
+        for (uint32_t i = 1; i < count; ++i) target->DrawBitmap(cache[i].bitmap, dst);
         bool ok = SUCCEEDED(target->EndDraw());
         if (!ok) discard();
         return ok;

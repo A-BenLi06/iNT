@@ -273,6 +273,39 @@ class Lifecycle(unittest.TestCase):
                 self.assertIn(b"layers=3 backend=d2d upload=4\n", output.replace(b"\r\n", b"\n"))
             app.close()
 
+    def test_list_preview(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        cmd = [args.host, "--window", "--trace", "--display", "320x480", "--sysroot", args.sysroot,
+               BUILD / "present", "viewport"]
+        with desktop_window(cmd, root) as app:
+            def image():
+                return app.client_image().resize((320, 480))
+
+            def red(y):
+                r, g, b = image().getpixel((160, y))
+                return r > 240 and max(g, b) < 15
+
+            app.wait(lambda: red(248), "initial list", 20)
+            app.post(0x201, 1, app.point(.5, .7))
+            app.post(0x200, 1, app.point(.5, .3))
+            app.wait(lambda: red(224), "bounded drag preview", 5)
+            current = image()
+            for y in (30, 450):
+                self.assertEqual(current.getpixel((160, y)), (0, 0, 255))
+            self.assertFalse(red(248))
+            app.post(0x1F)  # WM_CANCELMODE must restore the original texture.
+            app.wait(lambda: red(248), "cancel drag preview", 5)
+            app.click()
+            app.wait(lambda: image().getpixel((160, 300))[0] < 200, "overlay", 5)
+            app.post(0x201, 1, app.point(.5, .7))
+            app.post(0x200, 1, app.point(.5, .3))
+            app.post(0x202, 0, app.point(.5, .3))
+            # The HWND stays open after this guest exits with its last frame.
+            app.wait(lambda: b"exit[1] 0 -> 0" in (root / "stderr.log").read_bytes(), "guest exit", 5)
+            self.assertTrue(red(248))
+            self.assertFalse(red(224))
+            app.close()
+
     def test_print_client(self):
         root, _, cmd = self.installed("TapLamp", "320x480")
         with desktop_window(cmd, root) as app:

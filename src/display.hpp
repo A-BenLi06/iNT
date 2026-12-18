@@ -14,6 +14,7 @@ struct Frame {
     uint32_t width, height;
     std::vector<uint8_t> bgra;
     uint32_t layers = 1;
+    IuwpList list{};
 
     // ioswine layer_scene.h texture draws with unit opacity and full UVs.
     // Keep the original stack until a CPU consumer actually needs pixels.
