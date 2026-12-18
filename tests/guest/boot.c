@@ -90,6 +90,11 @@ static int session(long pid) {
 }
 
 static int boot_files(long executable) {
+    unsigned char volume[2168];
+    if (call(347, 0, 0, 2, 0, 0, 0) != 1 ||
+        call(347, (word)volume, sizeof volume - 1, 2, 0, 0, 0) ||
+        call(347, (word)volume, sizeof volume, 2, 0, 0, 0) != 1 ||
+        !equal((char *)volume + 88, "/") || call(347, 1, sizeof volume, 2, 0, 0, 0) != -14) return 64;
     long root = call(5, (word)"/", 0, 0, 0, 0, 0);
     word flags = ~0UL;
     if (root < 0 || call(242, (word)"/", 0x40084a6a, (word)&flags, 0, 0, 0) || flags ||

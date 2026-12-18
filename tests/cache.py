@@ -305,6 +305,13 @@ class SystemRoot(unittest.TestCase):
         for task in set(parents + children):
             self.assertIn(b"sender=" + task + b" ", trace)
 
+    def test_boot_rejects_invalid_static_trust_cache(self):
+        self.install_init()
+        (self.root / "StaticTrustCache").write_bytes(b"invalid cache")
+        p = subprocess.run([HOST, "--boot", "--sysroot", self.root], capture_output=True, timeout=10)
+        self.assertEqual((p.returncode, p.stdout), (125, b""), p.stderr)
+        self.assertIn(b"invalid static trust cache", p.stderr)
+
     def test_boot_requires_system_image(self):
         command = [HOST, "--boot", "--sysroot", self.root]
         p = subprocess.run(command, capture_output=True, timeout=10)

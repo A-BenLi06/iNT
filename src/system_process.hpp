@@ -1,6 +1,7 @@
 // A boot session creates only translated ARM64 children from its mounted root.
 #pragma once
 #include "link.hpp"
+#include "boot_signing.hpp"
 #include "session_ipc.hpp"
 #include <chrono>
 #include <type_traits>
@@ -18,8 +19,8 @@ using View = std::unique_ptr<const void, UnmapOnExit>;
 struct Startup {
     uint32_t pid, parent, group, session;
     uint32_t arguments, environment, textBytes, timeout, descriptorCount, signalMask;
-    uint32_t bootstrapName = 0;
-    uint64_t instructions, bootstrapInput = 0, bootstrapOutput = 0;
+    uint32_t bootstrapName = 0, trustBytes = 0;
+    uint64_t instructions, bootstrapInput = 0, bootstrapOutput = 0, executable = 0, trustMapping = 0;
 };
 inline constexpr size_t maxText = 128 * 1024, maxStrings = 1024;
 inline constexpr auto childIdentity = UINT32_MAX;
@@ -49,6 +50,7 @@ struct Child {
     uint32_t pid, group, session;
     Handle process, suspendedThread;
     bool needsBootstrap;
+    Mounts::Signing signing;
     std::optional<int> status() const {
         DWORD code;
         if (WaitForSingleObject(process.get(), 0) != WAIT_OBJECT_0 || !GetExitCodeProcess(process.get(), &code))
@@ -81,6 +83,10 @@ public:
 
     bool full() const { return children.size() == processLimit - 1 || nextPid > INT32_MAX; }
     bool has(uint32_t pid) { return child(pid) != nullptr; }
+    const Mounts::Signing* signing(uint32_t pid) {
+        auto record = child(pid);
+        return record ? &record->signing : nullptr;
+    }
     std::optional<int> status(uint32_t pid) {
         auto record = child(pid);
         return record ? record->status() : std::nullopt;
@@ -141,6 +147,7 @@ public:
     Result create(const std::filesystem::path& root, std::string_view guest, Startup state,
                   const std::vector<std::string>& argv, const std::vector<std::string>& env,
                   std::span<const BootDescriptor> descriptors, BootstrapEndpoint endpoint,
+                  const std::shared_ptr<const codesign::BootTrust>& trust,
                   bool suspended, bool needsBootstrap, bool trace) {
         using namespace idroid::darwin;
         if (full()) return {EAGAIN_, true};
@@ -148,9 +155,11 @@ public:
         if (auto resolved = executable(root, guest, target); resolved.error) return resolved;
         inbox::Entry program;
         if (!openMountedImage(target, program)) return {ENOENT_, true};
+        Mounts::Signing signing;
         try {
             auto file = readMountedImage(program);
-            parse(file, LoadMode::dynamic);
+            auto image = parse(file, LoadMode::dynamic);
+            signing = codesign::bootSigning(image, file, trust.get());
         } catch (const std::runtime_error&) {
             return {8, true}; // Darwin ENOEXEC.
         }
@@ -170,6 +179,12 @@ public:
         state.environment = uint32_t(env.size());
         state.textBytes = uint32_t(strings.size());
         if (!Files::validBootFiles(descriptors)) return {EINVAL_, true};
+        auto executableHandle = duplicate(program.handle);
+        auto trustHandle = trust ? duplicate(trust->handle()) : Handle{};
+        if (!executableHandle || (trust && !trustHandle)) return {EAGAIN_, true};
+        state.executable = uintptr_t(executableHandle.get());
+        state.trustMapping = uintptr_t(trustHandle.get());
+        state.trustBytes = trust ? uint32_t(trust->size()) : 0;
         auto bootstrapInput = duplicate(endpoint.input.get());
         auto bootstrapOutput = duplicate(endpoint.output.get());
         if (endpoint.name && (!bootstrapInput || !bootstrapOutput)) return {EAGAIN_, true};
@@ -191,7 +206,8 @@ public:
                              FILE_MAP_READ, TRUE, 0)) return {EAGAIN_, true};
         Handle shared(copy);
         auto out = duplicate(GetStdHandle(STD_OUTPUT_HANDLE)), err = duplicate(GetStdHandle(STD_ERROR_HANDLE));
-        std::vector<HANDLE> inherited{shared.get()};
+        std::vector<HANDLE> inherited{shared.get(), executableHandle.get()};
+        if (trustHandle) inherited.push_back(trustHandle.get());
         if (out) inherited.push_back(out.get());
         if (err) inherited.push_back(err.get());
         if (bootstrapInput && bootstrapOutput) {
@@ -237,7 +253,7 @@ public:
                             environment.data(), system, &startup.StartupInfo, &process)) return {EAGAIN_, true};
         Handle thread(process.hThread);
         children.push_back({state.pid, state.group, state.session, Handle(process.hProcess),
-                            suspended ? std::move(thread) : Handle{}, needsBootstrap});
+                            suspended ? std::move(thread) : Handle{}, needsBootstrap, std::move(signing)});
         ++nextPid;
         if (trace) std::fprintf(stderr, " pid=%u host-pid=%lu suspended=%d%s", state.pid, process.dwProcessId,
                                 suspended, needsBootstrap ? " bootstrap-pending" : "");

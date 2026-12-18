@@ -1696,3 +1696,9 @@ Windows x64 重建通过，Network.test_local_dns_service 与 Network.test_local
 分支的 Aidoku 单轮：首帧前 17.679 秒含翻译 4.698 秒，点击到提交 15.610 秒中约 12% 为翻译。松开至合成 14.316 秒中执行与分派占 11.993 秒。结果用于归因，不作为提速、真实上屏或插桩开销证据。Windows x64 主线重建后开启诊断运行执行限制、故障和可执行重映射三项通过。ARM64 翻译宿主交叉构建及 Platform 的 PE 与 x64 运行通过，ARM64 未实机运行。
 
 相同条件下分别启用全帧和增量模式，Aidoku 设置页 390×844 的 329,160 个 RGB 像素完全相同，SHA-256 均为 e8644945aac7fcf95cc4452e1a47eb2031efce019d0b2517c4f9ad25ee71c0b8。原始帧位于本地 build/aidoku-layer-reference-32656。实际滚动帧率和 30% 点击降幅仍待验证。
+
+## 2026-12-18 23:56:52 UTC+08:00
+
+集成 codex/int-boot-signing 的 346d1c9，并复用完整用户态 87d310d 的签名状态查询和只读虚拟挂载实现。Windows 父进程用只读句柄固定已解析的 Mach-O，子进程继承同一文件和缓存映射。核对签名页和可信本地 IM4P 的真实 SHA-256 CodeDirectory 条目后才提供相应签名状态。BootTrust 按数据边界校验 DER 和条目，无独立 Apple 证书链证明，也未实现完整 spawn 启动约束。
+
+Windows x64 主线重建通过，13 项 SystemRoot 验证只读系统，受控父子进程、异常缓存与退出。对 Apple 原版 iPhone14,7 24C69 文件，独立诊断验证 611,616 个已签名字节和 3,854 条缓存中的实际 launchd CDHash。首次实测源文件有另一工作树的硬链接，宿主正确拒绝，改用独立只读普通文件副本复测。真实 launchd 三次 CS_OPS_STATUS 均返回 0x24000003 并建立系统域，256 字节 fsck 启动策略仍返回 ENOTSUP，未放入或执行实际维护程序。远端 87d310d 的进程内翻译路径另有 fsck、mount 证据。

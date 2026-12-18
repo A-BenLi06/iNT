@@ -29,15 +29,18 @@
 namespace iuwp {
 int run(const Image&, Bytes, std::span<const std::string>, const Mounts&);
 
-static int runSystemProcess(Mounts& paths, bool trace, std::span<const std::string> args) {
+static int runSystemProcess(Mounts& paths, bool trace, std::span<const std::string> args,
+                            const inbox::Entry* pinned = nullptr) {
     auto resolved = system_process::executable(paths.sysroot, paths.executableName, paths.executable);
     if (resolved.error) throw std::runtime_error("invalid system executable " + paths.executableName);
     inbox::Entry program;
-    if (!openMountedImage(paths.executable, program))
+    if (!pinned && !openMountedImage(paths.executable, program))
         throw std::runtime_error("cannot load system executable " + paths.executableName);
-    auto file = readMountedImage(program);
+    auto file = readMountedImage(pinned ? *pinned : program);
     auto image = parse(file, LoadMode::dynamic);
     image.trace = trace;
+    if (paths.init) paths.bootTrust = codesign::BootTrust::open(paths.sysroot);
+    if (paths.init || paths.systemPid) paths.signing = codesign::bootSigning(image, file, paths.bootTrust.get());
     prepareSystem(image, file, paths);
     return run(image, file, args, paths);
 }
@@ -59,8 +62,13 @@ static int runSystemChild(int argc, wchar_t** argv) {
         std::memcpy(&state, view.get(), sizeof state);
         auto fileBytes = size_t(state.descriptorCount) * sizeof(BootDescriptor);
         if (state.parent != 1 || state.pid < 2 || state.pid > INT32_MAX || state.arguments > maxStrings || state.environment > maxStrings ||
-            state.descriptorCount > maxBootDescriptors || state.textBytes > maxText ||
+            state.descriptorCount > maxBootDescriptors || state.textBytes > maxText || !state.executable ||
+            bool(state.trustMapping) != bool(state.trustBytes) ||
             length != sizeof state + fileBytes + state.textBytes) return 125;
+        inbox::Entry program;
+        program.handle = reinterpret_cast<HANDLE>(state.executable);
+        if (GetFileType(program.handle) != FILE_TYPE_DISK ||
+            !SetFilePointerEx(program.handle, LARGE_INTEGER{}, nullptr, FILE_BEGIN)) return 125;
         auto payload = static_cast<const char*>(view.get()) + sizeof state;
         auto input = std::string_view(payload + fileBytes, state.textBytes);
         auto next = [&] {
@@ -78,6 +86,8 @@ static int runSystemChild(int argc, wchar_t** argv) {
         paths.systemGroup = state.group;
         paths.systemSession = state.session;
         paths.systemSignalMask = state.signalMask;
+        if (state.trustMapping)
+            paths.bootTrust = codesign::BootTrust::adopt(reinterpret_cast<HANDLE>(state.trustMapping), state.trustBytes);
         paths.systemFiles.resize(state.descriptorCount);
         if (fileBytes) std::memcpy(paths.systemFiles.data(), payload, fileBytes);
         if (state.bootstrapName) {
@@ -100,7 +110,7 @@ static int runSystemChild(int argc, wchar_t** argv) {
         if (!input.empty()) return 125;
         view.reset();
         data.reset();
-        return runSystemProcess(paths, std::wstring_view(argv[5]) == L"1", arguments);
+        return runSystemProcess(paths, std::wstring_view(argv[5]) == L"1", arguments, &program);
     } catch (const std::exception& error) {
         std::fprintf(stderr, "system child: %s\n", error.what());
         return 0x100;
