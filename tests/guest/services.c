@@ -2,6 +2,51 @@
 
 typedef unsigned u32;
 static u32 port;
+static int random_device(const char *name, word *last_inode) {
+    enum { read = 3, write = 4, open = 5, close = 6, dup = 41, readv = 120,
+           stat64 = 338, fstat64 = 339, getentropy = 500, ebadf = 9,
+           efault = 14, eexist = 17, enotdir = 20, einval = 22, erofs = 30 };
+    enum { rdwr = 2, nonblock = 4, creat = 0x200, excl = 0x800, directory = 0x100000 };
+    static unsigned char data[8195], next[32];
+    word path = (word)name;
+    // Probe ARM64 Darwin stat64 mode and inode through both entry points.
+    word info[18] = {0}, opened[18] = {0};
+    if (call(stat64, path, (word)info, 0, 0, 0, 0) ||
+        ((info[0] >> 32) & 0xffff) != 0020444 ||
+        !info[1] || info[1] == *last_inode) return 30;
+    *last_inode = info[1];
+    if (call(open, path, rdwr, 0, 0, 0, 0) != -erofs ||
+        call(open, path, directory, 0, 0, 0, 0) != -enotdir ||
+        call(open, path, creat | excl, 0, 0, 0, 0) != -eexist) return 31;
+    long fd = call(open, path, nonblock, 0, 0, 0, 0);
+    if (fd < 0 || call(fstat64, fd, (word)opened, 0, 0, 0, 0) ||
+        opened[0] != info[0] || opened[1] != info[1]) return 32;
+    data[0] = 0xc3;
+    data[sizeof data - 1] = 0x93;
+    if (call(read, fd, 0, 0, 0, 0, 0) ||
+        call(read, fd, 0, 1, 0, 0, 0) != -efault ||
+        call(write, fd, (word)data, 1, 0, 0, 0) != -ebadf ||
+        call(read, fd, (word)(data + 1), sizeof data - 2, 0, 0, 0) != sizeof data - 2 ||
+        data[0] != 0xc3 || data[sizeof data - 1] != 0x93) return 33;
+    long alias = call(dup, fd, 0, 0, 0, 0, 0);
+    if (alias < 0 || call(close, fd, 0, 0, 0, 0, 0)) return 34;
+    volatile word vectors[4];
+    vectors[0] = (word)next;
+    vectors[1] = 12;
+    vectors[2] = (word)(next + 12);
+    vectors[3] = 20;
+    if (call(readv, alias, (word)vectors, 2, 0, 0, 0) != sizeof next ||
+        call(close, alias, 0, 0, 0, 0, 0)) return 35;
+    unsigned different = 0, varied = 0;
+    for (unsigned j = 0; j < sizeof next; ++j) {
+        different |= next[j] ^ data[j + 1];
+        varied |= next[j] ^ next[0];
+    }
+    if (!different || !varied) return 36;
+    if (call(getentropy, (word)next, sizeof next, 0, 0, 0, 0) ||
+        call(getentropy, (word)data, 257, 0, 0, 0, 0) != -einval) return 37;
+    return 0;
+}
 static long query(u32 *m, u32 dest, u32 id, u32 size, int complex) {
     m[0] = 19 | (21 << 8) | (complex ? 0x80000000 : 0);
     m[1] = size;
@@ -64,5 +109,7 @@ int main(int argc, char **argv) {
     if (call(3, 0, (word)m, 1, 0, 0, 0) || call(6, 1, 0, 0, 0, 0, 0)) return 20;
     if (call(5, (word)"/dev/null", 0x20002, 0, 0, 0, 0) != 1) return 21;
     if (output(1, "discard", 7) != 7 || call(199, 1, 2, 0, 0, 0, 0)) return 22;
-    return 0;
+    word previous = 0;
+    int firstDevice = random_device("/dev/random", &previous);
+    return firstDevice ? firstDevice : random_device("/dev/urandom", &previous);
 }

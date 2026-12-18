@@ -1652,3 +1652,11 @@ Windows x64 集成重建宿主和 ARM64 客体探针，十项 SystemRoot、主�
 从完整用户态分支的 3a330dd 复用 StaticTrustCache 提取，按 IPSW BuildManifest 的设备类别选择组件，检查长度、ZIP 重复项和 SHA-384，再通过原有安全输出路径写原版 IM4P。这项检查只比较组件和清单。提取不修改固件、不写宿主信任库、当前也未把缓存接入运行时信任接口。构建脚本在任一原生命令失败时停止。
 
 Windows 10 x64 上 tools/build-firmware.ps1 的 Go 固件和 aea 两个测试套件通过，构建产物显示新命令选项。原版 24C69 实物提取有远端记录，本工作区只运行单元与构建验证。当前主线 Services 套件的自动 XPC 重连、双客户端剪贴板及离线 trustd 三项也通过。
+
+## 2026-12-18 23:35:10 UTC+08:00
+
+为 Darwin 虚拟文件系统补齐只读 /dev/random 和 /dev/urandom。复用 getentropy 已用的 Windows BCryptGenRandom，两个端点均由同一系统随机源供给并有各自的客体设备身份，不打开 Windows 文件或设备句柄，不接收来宾提交的熵。沿用现有描述符、权限、分段复制和 readv 路径。写入和创建被拒绝。参考 [Apple XNU randomdev.c](https://raw.githubusercontent.com/apple-oss-distributions/xnu/main/bsd/dev/random/randomdev.c) 和 [Microsoft BCryptGenRandom](https://learn.microsoft.com/en-us/windows/win32/api/bcrypt/nf-bcrypt-bcryptgenrandom)。
+
+Windows 10 x64 重建宿主并通过 Runtime.test_services、test_vector_io、test_descriptor_limit、test_commpages_time_and_tls。MAC-O 服务用例覆盖两个字符设备、8 KiB 跨块读和缓冲区边界、空读和无效地址、只读和目录拒绝、标志、复制描述符后 readv 以及原有 getentropy。网络的 UDP、本地 socketpair、经典 kqueue 和网络策略四项通过。未在 ARM64 真机验证，完整系统启动的随机设备描述符继承未覆盖。
+
+使用 [Yattee 官方 2.0.0-beta.278 发布](https://github.com/yattee/yattee/releases/tag/2.0.0-beta.278) 的 iOS IPA 复测。GitHub 发布资产 SHA-256 为 144be06eed90a11b38a8866e9d236a4e4580777dc5b594857d9ade84981f94c1，与实际下载一致。iDroid 检查 ARM64、cryptid=0 和最低 iOS 18.0。主应用和分享扩展的配置文件均于 2027-03-28 13:40:48 UTC 到期，CMS 内容签名已检查，未做证书链验证。临时应用库关闭网络。原先 open /dev/urandom 返回 ENOENT，复测成功打开并关闭探测描述符，GnuTLS 随机源告警消失。csops_audittoken 的状态和 DER 权限查询仍返回 ENOSYS，最终出现 CKException，退出 125，无首帧及播放证据。未修改 IPA 或模拟预配权限。日志为独立工作树 build/yattee-device-18836/trace.txt。

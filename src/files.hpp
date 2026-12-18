@@ -10,6 +10,7 @@
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
+#include <bcrypt.h>
 #include "mutations.hpp"
 #include "volume.hpp"
 #include "flock.hpp"
@@ -26,6 +27,11 @@ class GuestSocket;
 class Necp;
 class LegacyQueue;
 enum class NetworkMode { off, loopback, client };
+
+inline bool randomBytes(void* buffer, ULONG count) {
+    return BCryptGenRandom(nullptr, static_cast<PUCHAR>(buffer), count,
+                           BCRYPT_USE_SYSTEM_PREFERRED_RNG) >= 0;
+}
 
 struct Result {
     uint64_t value;
@@ -145,6 +151,13 @@ class Files {
     static constexpr FileId appDirectory{0, 3}; // device 0 also holds null and console
     static constexpr FileId passwdId{0, 4};
     static constexpr FileId hostsId{0, 5};
+    static constexpr FileId randomId{0, 6};
+    static constexpr FileId urandomId{0, 7};
+    static constexpr std::string_view randomPath = "/dev/random", urandomPath = "/dev/urandom";
+
+    static uint64_t randomInode(std::string_view name) {
+        return name == randomPath ? randomId.second : name == urandomPath ? urandomId.second : 0;
+    }
     static constexpr std::string_view hosts = "127.0.0.1 localhost\n::1 localhost\n";
     // Darwin's file-based account lookup needs a home for the mobile UID.
     // The records live entirely in the guest and never name Windows users.
@@ -204,6 +217,8 @@ public:
         }
         if (hasHome() && !mounts.sysroot.empty()) known[passwdId] = "/etc/passwd";
         if (paths.network != NetworkMode::off) known[hostsId] = "/etc/hosts";
+        known[randomId] = randomPath;
+        known[urandomId] = urandomPath;
         for (auto name : mounts.runtimeLibraries)
             remember(mounts.runtime / name, std::string(Mounts::runtimeRoot) + std::string(name));
         if (standaloneApp()) {
@@ -396,6 +411,17 @@ public:
             if (flags & O_DIRECTORY_) return {ENOTDIR_, true};
             File file{nullptr, readable, false, true, false, name, flags};
             file.contents = localHosts ? hosts : passwd;
+            files.emplace(fd, std::move(file));
+            return {fd};
+        }
+        if (randomInode(path)) {
+            if (flags & O_DIRECTORY_) return {ENOTDIR_, true};
+            if ((flags & O_CREAT_) && (flags & O_EXCL_)) return {EEXIST_, true};
+            if (writable || (flags & O_CREAT_)) return {EROFS_, true};
+            // Both Darwin devices read from the same system random source.
+            // The guest receives neither a Windows handle nor reseed access.
+            File file{nullptr, readable, false, true, 0, name, flags};
+            file.description->nonblocking = (flags & O_NONBLOCK_) != 0;
             files.emplace(fd, std::move(file));
             return {fd};
         }
@@ -811,6 +837,11 @@ public:
                 out.mode = 0040555;
                 out.ino = appDirectory.second;
                 out.nlink = 2;
+            } else if (auto inode = randomInode(files.at(fd).name)) {
+                out.mode = 0020444;
+                out.ino = inode;
+                out.rdev = int32_t(inode);
+                out.nlink = 1;
             } else {
                 out.mode = 0020666;
                 out.ino = console(fd) ? 2 : 1;
@@ -856,7 +887,15 @@ public:
             return {count};
         }
         auto h = file.handle;
-        if (!h) return {writing ? length : 0};
+        if (!h) {
+            if (randomInode(file.name)) {
+                using namespace idroid::darwin;
+                if (!file.readable || writing) return {EBADF_, true};
+                if (length && !randomBytes(data, length)) return {EIO_, true};
+                return {length};
+            }
+            return {writing ? length : 0};
+        }
         DWORD count = 0;
         bool ok = writing ? WriteFile(h, data, length, &count, nullptr) :
                             ReadFile(h, data, length, &count, nullptr);

@@ -20,11 +20,6 @@
 #include <thread>
 
 namespace iuwp {
-inline bool randomBytes(void* buffer, ULONG count) {
-    return BCryptGenRandom(nullptr, static_cast<PUCHAR>(buffer), count,
-                           BCRYPT_USE_SYSTEM_PREFERRED_RNG) >= 0;
-}
-
 // XNU kern_exec.c hashes a per-boot salt, the NUL-terminated session UUID
 // and the executable's 20-byte CodeDirectory hash. One host owns one boot.
 inline std::string executableBootHash(Bytes file) {
