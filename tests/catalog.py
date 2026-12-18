@@ -62,6 +62,54 @@ class Catalog(unittest.TestCase):
         (folder / record["executable"]).write_bytes(image or executable())
         return folder
 
+    def test_private_group(self):
+        identifier, name = "org.example.groups", "group.app.ish.iSH"
+
+        def image(names):
+            xml = plistlib.dumps({"com.apple.security.application-groups": names})
+            slot = struct.pack(">II", 0xfade7171, len(xml) + 8) + xml
+            blob = struct.pack(">5I", 0xfade0cc0, len(slot) + 20, 1, 5, 20) + slot
+            return struct.pack("<12I", 0xfeedfacf, 0x100000c, 0, 2, 1, 16, 0, 0,
+                               0x1d, 16, 48, len(blob)) + blob
+
+        def launch(*args):
+            with mock.patch.object(ipa, "stage_uikit"), mock.patch.object(ipa, "launch_host", return_value=0) as start:
+                self.assertEqual(ipa.main(["--library", str(self.library), "run", "--auto-uikit",
+                                           "--window", "--reuse-window", "--sysroot", "ios", *args, identifier]), 0)
+                return [v for v in start.call_args.args[0] if str(v).startswith("IUWP_PRIVATE_APP_GROUP=")]
+
+        payload = image([name, name, "group.second", "group.", "group..a", "group.bad/../x", 42, "other"])
+        self.package(identifier, {"程序": payload})
+        self.cli("install", self.archive)
+        app, = self.listing()["apps"]
+        self.assertEqual(app["groups"], [name, "group.second"])
+        self.assertIsNone(app["privateGroup"])
+        self.assertEqual(launch(), [])
+        self.cli("private-group", "--name", "group.other", "--", identifier, code=125)
+        self.cli("private-group", "--name", name, "--", identifier)
+        self.assertEqual(self.listing()["apps"][0]["privateGroup"], name)
+        self.assertEqual(launch(), ["IUWP_PRIVATE_APP_GROUP=" + name])
+        override = "IUWP_PRIVATE_APP_GROUP=group.second"
+        self.assertEqual(launch("--guest-env", override), [override])
+        self.cli("install", self.archive)
+        self.assertEqual(launch(), ["IUWP_PRIVATE_APP_GROUP=" + name])
+        self.package(identifier, {"程序": image(["group.second"])})
+        self.cli("install", self.archive)
+        self.assertEqual(launch(), [])
+        self.assertIsNone(self.listing()["apps"][0]["privateGroup"])
+        home = ipa.location(self.library, identifier)
+        marker = home / "data/Documents/keep"
+        marker.write_bytes(b"keep")
+        self.cli("private-group", "--name", "group.second", identifier)
+        self.cli("private-group", "--clear", "--", identifier)
+        self.assertEqual(launch(), [])
+        self.assertEqual(marker.read_bytes(), b"keep")
+        self.assertEqual(ipa.group_hints(payload, 48, len(payload) - 49), [])
+        self.assertEqual(ipa.group_hints(payload[:68], 48, 20), [])
+        (home / "private-group.txt").hardlink_to(marker)
+        self.cli("private-group", "--name", "group.second", identifier, code=125)
+        self.assertEqual(marker.read_bytes(), b"keep")
+
     def test_missing_library(self):
         self.assertEqual(self.listing(), dict(apps=[], issues=[]))
         self.assertFalse(self.library.exists())

@@ -235,7 +235,73 @@ def install(library, path, *, new_only=False, expected_id=None):
         return 0
 
 
-def embedded_display(path):
+def valid_group(name):
+    return (isinstance(name, str) and len(name) <= 127 and ".." not in name
+            and not name.endswith(".") and bool(re.fullmatch(r"group\.[a-zA-Z0-9_.-]+", name)))
+
+
+def group_hints(image, start, size):
+    # XML entitlement slot used by tests/ish.py. These are UI suggestions,
+    # never evidence of trust or permission to share a container.
+    if start < 0 or size < 12 or start + size > len(image):
+        return []
+    magic, length, count = struct.unpack_from(">III", image, start)
+    if magic != 0xfade0cc0 or length > size or count > 128 or 12 + count * 8 > length:
+        return []
+    for i in range(count):
+        kind, at = struct.unpack_from(">II", image, start + 12 + 8 * i)
+        if kind != 5:
+            continue
+        if at < 12 + count * 8 or at + 8 > length:
+            return []
+        tag, n = struct.unpack_from(">II", image, start + at)
+        if tag != 0xfade7171 or not 8 < n <= min(65536, length - at):
+            return []
+        try:
+            fields = plistlib.loads(image[start + at + 8:start + at + n], fmt=plistlib.FMT_XML)
+        except PLIST_ERRORS:
+            return []
+        names = fields.get("com.apple.security.application-groups") if isinstance(fields, dict) else None
+        if isinstance(names, list):
+            return list(dict.fromkeys(name for name in names if valid_group(name)))[:32]
+        return []
+    return []
+
+
+def private_group(home):
+    path = home / "private-group.txt"
+    try:
+        entry = checked(path)
+    except FileNotFoundError:
+        return None
+    if stat.S_ISREG(entry.st_mode) and entry.st_size <= 127:
+        value = path.read_text(encoding="ascii")
+        if valid_group(value):
+            return value
+    raise ValueError("invalid private group setting")
+
+
+def set_private_group(library, identifier, group):
+    check_library(library)
+    home = location(library, identifier)
+    record, folder = installation(home, identifier)
+    current = private_group(home)
+    path = home / "private-group.txt"
+    if group is None:
+        if current:
+            path.unlink()
+        return
+    directory(folder)
+    choices = []
+    if embedded_display(folder / record["executable"], choices) or group not in choices:
+        raise ValueError("group not declared by the installed UIKit app")
+    with tempfile.TemporaryDirectory(dir=home) as temp:
+        staged = Path(temp) / path.name
+        staged.write_text(group, encoding="ascii")
+        staged.replace(path)
+
+
+def embedded_display(path, groups=None):
     # install() extracts a single ARM64 slice. Only a defined N_SECT symbol
     # identifies the embedded presenter, not an import or a string literal.
     if not 32 <= checked(path).st_size <= MAX_IMAGE:
@@ -245,7 +311,7 @@ def embedded_display(path):
         end = 32 + size
         if (magic, cpu) != (upstream.MH_MAGIC_64, upstream.ARM64) or end > len(image) or count > size // 8:
             raise ValueError("invalid ARM64 executable")
-        offset, table = 32, None
+        offset, table, signature = 32, None, None
         for _ in range(count):
             cmd, length = struct.unpack_from("<II", image, offset)
             if length < 8 or offset + length > end:
@@ -254,7 +320,11 @@ def embedded_display(path):
                 if length < 24 or table is not None:
                     raise ValueError("invalid LC_SYMTAB")
                 table = struct.unpack_from("<4I", image, offset + 8)
+            elif cmd == 0x1d and length == 16:  # LC_CODE_SIGNATURE
+                signature = struct.unpack_from("<II", image, offset + 8)
             offset += length
+        if groups is not None and signature:
+            groups.extend(group_hints(image, *signature))
         if table is None:
             return False
         symbols, count, strings, size = table
@@ -354,10 +424,16 @@ def catalog(library, preferred=None):
             if (not isinstance(info, dict) or info.get("CFBundleIdentifier") != record["identifier"]
                     or info.get("CFBundleExecutable") != record["executable"]):
                 raise ValueError("Info.plist does not match installation record")
+            choices = []
+            embedded = embedded_display(folder / record["executable"], choices)
+            options = {}
+            if choices and not embedded:
+                selected = private_group(home)
+                options = dict(groups=choices, privateGroup=selected if selected in choices else None)
             apps.append(dict(identifier=record["identifier"], name=display_name(folder, info, preferred),
                              version=str(info.get("CFBundleShortVersionString", "")),
                              build=str(info.get("CFBundleVersion", "")), data=str(data.resolve(strict=True)),
-                             embedded=embedded_display(folder / record["executable"]), icon=read_icon(folder, info)))
+                             embedded=embedded, icon=read_icon(folder, info), **options))
         except (OSError, *PLIST_ERRORS) as error:
             issues.append(f"{home.name}: {error}")
     apps.sort(key=lambda app: (app["name"].casefold(), app["identifier"]))
@@ -416,11 +492,21 @@ def run(library, identifier, args, dyld, cache=None, sysroot=None, *, host=None,
     home = location(library, identifier)
     check_library(library)
     record, folder = installation(home, identifier)
-    if auto_uikit:
+    guest_env = list(guest_env)
+    group_variable = "IUWP_PRIVATE_APP_GROUP="
+    selected = None
+    if (auto_uikit or uikit) and not any(item.startswith(group_variable) for item in guest_env):
+        selected = private_group(home)
+    choices = [] if selected else None
+    if auto_uikit or selected:
         # Decide using the exact version selected for this launch, even when
         # another instance has installed an update since the library was read.
-        checked(folder)
-        uikit = not embedded_display(folder / record["executable"])
+        directory(folder)
+        embedded = embedded_display(folder / record["executable"], choices)
+        if auto_uikit:
+            uikit = not embedded
+        if not embedded and selected and selected in choices:
+            guest_env.append(group_variable + selected)
     # Accept the original single Path from Python callers, or the ordered
     # list supplied by the command line for one multi-document selection.
     files = pick_file if isinstance(pick_file, (list, tuple)) else (() if pick_file is None else (pick_file,))
@@ -530,6 +616,11 @@ def main(argv=None):
     add.add_argument("ipa", type=Path)
     listing = actions.add_parser("list")
     listing.add_argument("--locale", help="preferred language tag for application names")
+    group = actions.add_parser("private-group", help="select a private container for one installed UIKit app")
+    choice = group.add_mutually_exclusive_group(required=True)
+    choice.add_argument("--name")
+    choice.add_argument("--clear", action="store_true")
+    group.add_argument("identifier")
     launch = actions.add_parser("run")
     launch.add_argument("--host", type=Path, help="override the native Windows runtime executable")
     launch.add_argument("--window", action="store_true", help="open an interactive desktop window")
@@ -577,6 +668,9 @@ def main(argv=None):
     try:
         if cli.action == "install":
             return install(cli.library, cli.ipa, new_only=cli.new_only, expected_id=cli.expected_id)
+        if cli.action == "private-group":
+            set_private_group(cli.library, cli.identifier, cli.name)
+            return 0
         if cli.action == "list":
             print(json.dumps(catalog(cli.library, cli.locale), ensure_ascii=True))
             return 0

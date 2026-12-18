@@ -1,0 +1,17 @@
+<Window x:Class="Iuwp.Library.GroupWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="{StaticResource PrivateGroup}" Style="{StaticResource Shell}" SizeToContent="Height" Width="490"
+        WindowStartupLocation="CenterOwner" ResizeMode="NoResize" ShowInTaskbar="False">
+  <StackPanel Margin="26,22,26,24">
+    <TextBlock Text="{Binding Name}" FontWeight="SemiBold" FontSize="18" TextTrimming="CharacterEllipsis"/>
+    <TextBlock Text="{Binding Identifier}" Style="{StaticResource Label}" TextTrimming="CharacterEllipsis"/>
+    <ComboBox x:Name="Choice" Height="34" Padding="8,2" VerticalContentAlignment="Center" Margin="0,18,0,12"
+              AutomationProperties.Name="{StaticResource PrivateGroup}" ToolTip="{Binding SelectedItem, RelativeSource={RelativeSource Self}}"/>
+    <TextBlock Text="{StaticResource GroupHint}" TextWrapping="Wrap" Style="{StaticResource Label}" FontSize="13"/>
+    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,24,0,0">
+      <Button IsCancel="True" MinWidth="90" Margin="0,0,10,0" Content="{StaticResource Cancel}"/>
+      <Button Style="{StaticResource Primary}" IsDefault="True" Click="Save" MinWidth="90" Content="{StaticResource Save}"/>
+    </StackPanel>
+  </StackPanel>
+</Window>

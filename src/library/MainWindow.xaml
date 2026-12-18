@@ -106,7 +106,12 @@
           <Border Style="{StaticResource DetailRule}">
             <Grid>
               <TextBlock Style="{StaticResource Label}" Text="{StaticResource DisplayMode}"/>
-              <TextBlock Text="{Binding Mode}" HorizontalAlignment="Right" VerticalAlignment="Center"/>
+              <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                <Button Name="GroupSettings" Style="{StaticResource Plain}" Foreground="{StaticResource Accent}"
+                        Click="GroupClick" Margin="0,0,8,0" Content="{StaticResource PrivateGroup}"
+                        ToolTip="{StaticResource GroupHint}" Visibility="Collapsed"/>
+                <TextBlock Text="{Binding Mode}" VerticalAlignment="Center"/>
+              </StackPanel>
             </Grid>
           </Border>
           <Border Style="{StaticResource DetailRule}">

@@ -80,7 +80,8 @@ static class LibraryNetwork
             var pasteboard = (CheckBox)window.FindName("PasteboardOnce");
             var details = (StackPanel)window.FindName("Details");
             foreach (var id in new[] { "org.first", "org.second", "org.embedded" })
-                list.Items.Add(new InstalledApp(id, id, "1", "1", null, id == "org.embedded", Path.Combine(root, id)));
+                list.Items.Add(new InstalledApp(id, id, "1", "1", null, id == "org.embedded", Path.Combine(root, id),
+                    id == "org.first" ? ["group.first", "group.alt"] : null));
             var item = (InstalledApp)list.Items[0];
             item = item with { Data = Path.Combine(item.Data, "data") };
             Directory.CreateDirectory(item.Data);
@@ -130,9 +131,20 @@ static class LibraryNetwork
                   (string)pasteboard.ToolTip == strings[locale]["PasteboardHint"], "localized pasteboard option");
             list.SelectedIndex = 0;
             CheckOptions(true, "initial selection");
+            var groupButton = (Button)window.FindName("GroupSettings");
+            Check(groupButton.Visibility == Visibility.Visible, "declared group choices");
+            var groupDialog = new GroupWindow(item);
+            Check(groupDialog.SelectedGroup == null, "no group selected by default");
+            ((ComboBox)groupDialog.FindName("Choice")).SelectedIndex = 2;
+            Check(groupDialog.SelectedGroup == "group.alt", "group selection");
+            groupDialog.Close();
+            var saved = new GroupWindow(item with { PrivateGroup = "group.first" });
+            Check(saved.SelectedGroup == "group.first", "previously saved group");
+            saved.Close();
             network.IsChecked = pasteboard.IsChecked = true;
             list.SelectedIndex = 1;
             CheckOptions(true, "switched app");
+            Check(groupButton.Visibility == Visibility.Collapsed, "no group choices");
             network.IsChecked = pasteboard.IsChecked = true;
             list.SelectedIndex = -1;
             CheckOptions(false, "deselected");
@@ -154,6 +166,11 @@ static class LibraryNetwork
             var hold = Path.Combine(root, "hold");
             var fail = Path.Combine(root, "fail");
             var runs = Path.Combine(root, "runs");
+            await client.SetPrivateGroup("org.first", "group.alt");
+            await client.SetPrivateGroup("org.first", null);
+            Check(File.ReadAllLines(runs).SequenceEqual(["private-group --name group.alt -- org.first",
+                                                       "private-group --clear -- org.first"]), "group command arguments");
+            File.Delete(runs);
             var expected = $"run --window --reuse-window --sysroot {root} --auto-uikit";
             async Task Finished(string arguments, bool embedded = false)
             {

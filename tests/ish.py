@@ -15,7 +15,7 @@ import sys
 import zipfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from tools.ipa import upstream
+from tools.ipa import group_hints, upstream
 
 
 SHA256 = "74b22a209340c5dc6e94975d8c07e4814ae2299dfe0b62cfa22640090d80f36c"
@@ -122,6 +122,8 @@ def audit(package, sysroot):
         print(f"direct dependencies: {len(required) - len(missing)}/{len(required)} in dyld image index")
         require(not missing, f"not indexed: {sorted(missing)}")
         groups = entitlements["com.apple.security.application-groups"]
+        require(group_hints(image, *struct.unpack_from("<II", signature, 8)) == groups,
+                "application library group choices differ from iSH XML entitlements")
         print("app groups:", ", ".join(groups))
         require(b"loadFileURL:allowingReadAccessToURL:" in image and
                 b"hterm_all.js" in member("term.html") and b"webkit.messageHandlers" in member("term.js"),

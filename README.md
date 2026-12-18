@@ -143,7 +143,9 @@ Windows 10 x64、iOS 27.3、Aidoku v0.9-4 在 390×844 窗口的单次测量如�
 
 启用本地脚本后，可通过 `window.webkit.messageHandlers[name].postMessage(body)` 调用普通的 WKUserContentController 消息处理器。每次脚本执行最多发送 16 条消息。桥对象提供 `name`、`body` 和 `webView`，尚未实现完整 WKScriptMessage、frameInfo、隔离脚本环境或带回复的处理器。
 
-需要私有应用组目录的可信应用可显式指定一个组名，例如 `--guest-env IUWP_PRIVATE_APP_GROUP=group.app.ish.iSH`。客体的 NSFileManager 将该名称映射到当前安装的 `/Data/Library/SharedResources/AppGroups/<组名>`，沿用 ioswine 的目录布局。不同安装使用各自的数据目录，即使组名相同也不会共享数据。同名的 `NSUserDefaults` 偏好由系统 Foundation 写到该安装的 `/Data/Library/Preferences/<组名>.plist`。正常关闭窗口时，UIKit 桥会在原有退出时限内同时检查应用和指定组的偏好是否写完。强制结束进程、超时或存储失败仍可能丢失最近的修改。这项设置不授予系统权限，也不代表 iSH 已能运行。
+可信 UIKit 应用若在主程序签名的 XML 权利声明中列出了应用组，可在应用库详情的「显示方式」旁点击「私有应用组」。默认关闭。选一个组并保存后，下次从应用库、开始菜单或快捷方式启动时生效。更新保留选择，只有当前版本仍声明该名称时才启用。关闭后保留已有文件。这里仅提取候选名称，不验证签名信任，也不提供跨应用共享。
+
+命令行可用 `tools/ipa.py private-group --name 组名 应用标识` 保存选择，或用 `private-group --clear 应用标识` 清除。本次启动也可显式指定一个组名，例如 `--guest-env IUWP_PRIVATE_APP_GROUP=group.app.ish.iSH`。客体的 NSFileManager 将该名称映射到当前安装的 `/Data/Library/SharedResources/AppGroups/<组名>`，沿用 ioswine 的目录布局。不同安装使用各自的数据目录，即使组名相同也不会共享数据。同名的 `NSUserDefaults` 偏好由系统 Foundation 写到该安装的 `/Data/Library/Preferences/<组名>.plist`。正常关闭窗口时，UIKit 桥会在原有退出时限内同时检查应用和指定组的偏好是否写完。强制结束进程、超时或存储失败仍可能丢失最近的修改。这项设置不授予系统权限，也不代表 iSH 已能运行。
 
 ## 从桌面应用库打开 IPA
 

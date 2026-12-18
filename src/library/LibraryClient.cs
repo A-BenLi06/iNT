@@ -58,7 +58,7 @@ public record Folders(string Library, string Sysroot)
 public sealed record Catalog(InstalledApp[] Apps, string[] Issues);
 
 public sealed record InstalledApp(string Identifier, string Name, string Version, string Build,
-    string? Icon, bool Embedded, string Data)
+    string? Icon, bool Embedded, string Data, string[]? Groups = null, string? PrivateGroup = null)
 {
     // WPF uses this for the default accessible name of a list item.
     public override string ToString() => Name;
@@ -150,6 +150,10 @@ public sealed class LibraryClient(Folders paths)
     public Task<(int Code, string Output)> Install(string file, string? confirmedId = null) => confirmedId != null
         ? Invoke(["install", "--expected-id=" + confirmedId, file])
         : Invoke(["install", "--new-only", file], allowExisting: true);
+
+    public Task SetPrivateGroup(string identifier, string? name) =>
+        Invoke(name == null ? ["private-group", "--clear", "--", identifier]
+                            : ["private-group", "--name", name, "--", identifier]);
 
     public static async Task<bool> Activate(string data)
     {

@@ -104,6 +104,8 @@ public partial class MainWindow : Window
         NetworkOnce.IsChecked = PasteboardOnce.IsChecked = false;
         selectionKey = Selection is { } app ? ShortcutIdentity.AppId(app.Data) : "";
         Details.DataContext = Selection;
+        GroupSettings.Visibility = Selection is { Embedded: false, Groups.Length: > 0 }
+            ? Visibility.Visible : Visibility.Collapsed;
         Details.Visibility = Selection == null ? Visibility.Collapsed : Visibility.Visible;
         if (Selection != null && LastId != Selection.Identifier)
         {
@@ -226,6 +228,18 @@ public partial class MainWindow : Window
         }
         catch (Exception error) { ShowError(error); }
         finally { running.Remove(app.Data); UpdateLaunch(); }
+    }
+
+    private async void GroupClick(object sender, RoutedEventArgs e)
+    {
+        if (busy || Selection is not { Embedded: false, Groups.Length: > 0 } app) return;
+        var dialog = new GroupWindow(app) { Owner = this };
+        if (dialog.ShowDialog() != true || dialog.SelectedGroup == app.PrivateGroup) return;
+        await WithLibrary(Text("SavingGroup"), async () => {
+            await client.SetPrivateGroup(app.Identifier, dialog.SelectedGroup);
+            await ReadCatalog(app.Identifier);
+            Status.Text = Text("GroupSaved", app.Name);
+        });
     }
 
     private void DataClick(object sender, RoutedEventArgs e)
