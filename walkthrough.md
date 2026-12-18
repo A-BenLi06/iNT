@@ -1792,3 +1792,9 @@ Windows x64 链接通过。本地直接比较从上游及候选源码提取的�
 Windows x64 下 trust_wire 回归通过，含禁用 NoNetworkAccess 的反向测试。复用 ioswine KeychainProbe 生成临时 RSA-4096 及与 UTM 同格式的 PKCS#12，原版 SecPKCS12Import 返回一项，导出的证书 DER 与本地夹具完全一致，自签名证书仍未通过信任评估。原有临时 Keychain 隔离测试、TLS 证书接受/拒绝和 trustd 失败路径也通过。测试使用同版 24C69 原始固件、禁网和独立应用目录。
 
 官方 UTM Remote 5.0.9-2 IPA（SHA-256 1b0911ebb7675312518c6e592a9d8d478688f893b5d500125ed2d5d434f69c0b）在 Windows x64、Unicorn、显式回环 DNS-SD 夹具上验证。原版应用完成 RSA-4096 生成并经原版 trustd 评估导入链，随后首次抵达 SecItemAdd，返回 -4 并显示在连接编辑器内。采集脚本随后耗尽执行预算。未验证身份持久化、TLS 握手或远程连接。复用同版独立固件目录，普通文件为复制件，保持原有硬链接保护。主工作区证据为 .cache/roadmap-app002/utm-native-import.log 和 utm-native-import.png。
+
+## 2026-12-19 00:52:20 UTC+08:00
+
+根据原版 Aidoku 首帧前的 I/O 诊断，整页读取累计 1.730 秒，slide-start 项仅 37.893 毫秒。共享缓存文件改用同步 Win32 ReadFile 的显式 64 位偏移，省去独立定位。保留文件范围、短读错误、按需分页、页权限和认证链。沿用现有稀疏缓存用例，将数据放到 4 GiB 以上验证偏移高位。
+
+Windows x64 候选链接和全部 14 项 Cache 回归通过。用相同固件、Unicorn 静态库与 UIKit 桥对照，首轮两版各读 10,606 页，主机整页读取总耗时为 1,159.162 和 344.303 毫秒。首个提交后立即截图的摘要不同，原测量在反向顺序前退出。此阶段仅记录实际 I/O 和首次提交观测，稳定画面、反向比较和 ARM64 实机仍待验证。

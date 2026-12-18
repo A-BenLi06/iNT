@@ -2,29 +2,48 @@
 #include "image.hpp"
 #include "trie.hpp"
 #include "../third_party/ioswine/dsc.hpp"
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
 #include <array>
 #include <deque>
 #include <filesystem>
-#include <fstream>
 #include <map>
+#include <memory>
 
 namespace iuwp {
 class SharedCache {
     struct File {
-        std::ifstream input;
+        std::unique_ptr<void, decltype(&CloseHandle)> input{nullptr, CloseHandle};
         uint64_t length;
-        explicit File(const std::filesystem::path& path) : input(path, std::ios::binary | std::ios::ate) {
-            auto size = input.tellg();
-            if (size < 0) throw std::runtime_error("cannot open dyld shared cache file");
-            length = uint64_t(size);
+        explicit File(const std::filesystem::path& path) {
+            auto handle = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                                      nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+            if (handle == INVALID_HANDLE_VALUE) throw std::runtime_error("cannot open dyld shared cache file");
+            input.reset(handle);
+            LARGE_INTEGER size{};
+            if (GetFileType(handle) != FILE_TYPE_DISK || !GetFileSizeEx(handle, &size) || size.QuadPart < 0)
+                throw std::runtime_error("cannot open dyld shared cache file");
+            length = uint64_t(size.QuadPart);
         }
         void bounds(uint64_t pos, uint64_t lengthNeeded) const {
             if (pos > length || lengthNeeded > length - pos)
                 throw std::runtime_error("dyld shared cache range outside file");
         }
-        void read(uint64_t pos, void* dest, size_t count) {
+        void read(uint64_t pos, void* dest, size_t count) const {
             bounds(pos, count);
-            if (!input.seekg(std::streamoff(pos)).read(static_cast<char*>(dest), std::streamsize(count)))
+            if (!count) return;
+            // ReadFile is synchronous on this handle and consumes the explicit
+            // byte offset without a separate seek.
+            OVERLAPPED offset{};
+            offset.Offset = DWORD(pos);
+            offset.OffsetHigh = DWORD(pos >> 32);
+            DWORD read = 0;
+            if (count > MAXDWORD || !ReadFile(input.get(), dest, DWORD(count), &read, &offset) || read != count)
                 throw std::runtime_error("cannot read dyld shared cache file");
         }
         template<class T> T get(uint64_t pos) {
