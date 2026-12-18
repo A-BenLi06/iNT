@@ -2126,3 +2126,9 @@ Windows x64 重建通过。旧宿主在带固件目录的安装助手中错误�
 选择 MIT 原生 SwiftUI 工具 FileManager 1.3.3 (27)。正式 build-27 标签指向 3c0a55f134ee16ed3d4e95fed31600f65cb79fac。官方资产 684484055 为 2,879,453 字节，与发布记录 SHA-256 f2a87e96163ea0b581b15efe54d143d83547c18332cba24a5f8cec81274760d1 一致。主程序为 ARM64、最低 iOS 18、cryptid=0，未嵌入 provisioning，核对已安装主程序和 IPA 原文件逐字节一致。[官方发布](https://github.com/xsxs18-dev/FileManager/releases/tag/build-27)
 
 Windows 10 x64 上，以 88d62b6 对应的缓存预算宿主（SHA-256 fe5329601fd6c93eacd512e1091d652344ad148ad9f5cef9211857e1efe82c46）、Unicorn、原版 iOS 27.3 24C69 和 390×844 隔离窗口运行，禁用网络，使用临时应用容器。PID 20660 通过 Win32 鼠标和 WM_CHAR 创建 iNT Workroom 27/New File.txt，文件内容精确等于 iNT offline file 27，正常关闭。新 PID 17480 在同一应用目录中显示原文件夹、文件列表和编辑器原文，通过真实窗口将文本改为 iNT offline file 27 reopened 并保存，核对关窗后的 28 字节 UTF-8 文件和 SHA-256 97f458502fcce00410a11d0518bc323c6afcb5986b0d818a8d3ff6e48e6639fa，第二进程同样退出 0。截图及原版文件操作轨迹见 .cache/roadmap-filemanager/create 和 reopen。B 级覆盖常用本地文件管理和编辑流程。文件导入、PDF、文件保护、分享和 ARM64 真机仍待验收。[原版文件浏览器](https://github.com/xsxs18-dev/FileManager/blob/build-27/FileManager/Views/FileBrowserView.swift)
+
+## 2026-12-19 06:50:32 UTC+08:00 · 对照普通等待与高精度 Windows 定时器
+
+根据已有 Aidoku 空闲采样，制作两份同源 x64 宿主。候选只改变无就绪线程的普通定时等待。六项现有 Mach、线程、执行预算和时钟回归通过，四轮真实窗口按 A B B A 次序运行并核对了完整设置页 RGB。
+
+设置页抬手至提交在两种顺序下都变慢，首帧变化方向不一致。约 12 秒无输入的进程 CPU 中位数减少 0.29 秒，同时一次采样少一个客体提交。候选未保留。记录逐轮时间、帧数及原始日志摘要供后续避免重复实验。
