@@ -115,7 +115,7 @@ static uint32_t editingKey(std::wstring_view name) {
 
 int wmain(int argc, wchar_t** argv) {
     int first = 1;
-    bool trace = false, window = false;
+    bool trace = false, window = false, localPasteboard = false;
     auto network = iuwp::NetworkMode::off;
     iuwp::Display display;
     std::string bundleIdentifier;
@@ -141,6 +141,7 @@ int wmain(int argc, wchar_t** argv) {
     while (first < argc) {
         auto arg = std::wstring_view(argv[first]);
         if (arg == L"--trace") { trace = true; ++first; continue; }
+        if (arg == L"--local-pasteboard") { localPasteboard = true; ++first; continue; }
         if (arg == L"--network") {
             auto mode = ++first < argc ? std::wstring_view(argv[first++]) : std::wstring_view{};
             if (mode == L"off") network = iuwp::NetworkMode::off;
@@ -330,7 +331,7 @@ int wmain(int argc, wchar_t** argv) {
         return 2;
     }
     if (argc <= first || (framePath && !display.available()) || (!steps.empty() && !framePath)) {
-        std::fprintf(stderr, "usage: iuwp [--trace] [--network off|loopback|client] [--timeout-ms N] [--instruction-limit N] [--window] [--display WIDTHxHEIGHT[@SCALE] [--frame FILE.bmp [--tap X,Y | --swipe X1,Y1,X2,Y2 | --wait-frames N | --wait-picker]... [--type-text TEXT] [--key ACTION]... [--pick-file FILE | --cancel-picker]]] [--guest-env NAME=VALUE]... [--bundle-id ID] [--sysroot <dir>] [--uikit-runtime <dir>] [--dyld <MH_DYLINKER>] [--cache <dyld_shared_cache>] [--home <dir>] <ARM64 Mach-O> [args...]\n");
+        std::fprintf(stderr, "usage: iuwp [--trace] [--local-pasteboard] [--network off|loopback|client] [--timeout-ms N] [--instruction-limit N] [--window] [--display WIDTHxHEIGHT[@SCALE] [--frame FILE.bmp [--tap X,Y | --swipe X1,Y1,X2,Y2 | --wait-frames N | --wait-picker]... [--type-text TEXT] [--key ACTION]... [--pick-file FILE | --cancel-picker]]] [--guest-env NAME=VALUE]... [--bundle-id ID] [--sysroot <dir>] [--uikit-runtime <dir>] [--dyld <MH_DYLINKER>] [--cache <dyld_shared_cache>] [--home <dir>] <ARM64 Mach-O> [args...]\n");
         return 125;
     }
     try {
@@ -352,25 +353,33 @@ int wmain(int argc, wchar_t** argv) {
         auto image = iuwp::parse(bytes, mode);
         image.trace = trace;
         iuwp::Mounts paths;
+        paths.localPasteboard = localPasteboard;
         paths.network = network;
         paths.display = display;
         paths.environment = std::move(environment);
         if (runtime) {
-            if (!sysroot || !home || bundleIdentifier.empty() || (!window && !framePath))
-                throw std::runtime_error("UIKit runtime requires an installed app, a sysroot and a window or frame");
+            if (!sysroot || !home || bundleIdentifier.empty() || (!window && !framePath && !localPasteboard))
+                throw std::runtime_error("runtime requires an installed app, a sysroot and a window, frame or local pasteboard");
             paths.runtime = std::filesystem::canonical(runtime);
-            std::wstring file;
-            if (iuwp::Mounts::resolve(paths.runtime, iuwp::Mounts::uiLibrary, file))
-                throw std::runtime_error("invalid UIKit runtime path");
-            auto library = iuwp::readImage(file);
-            auto sig = iuwp::codesign::signature(library);
-            if (!sig || !iuwp::signedRange(library, sig->dataoff, sig->datasize))
-                throw std::runtime_error("invalid UIKit runtime signature");
-            if (idroid::macho::parse_header(library.data()).filetype != a64::MH_DYLIB)
-                throw std::runtime_error("expected a UIKit runtime dylib");
-            if (iuwp::Mounts::resolve(paths.runtime, iuwp::Mounts::localPlist, file))
-                throw std::runtime_error("invalid UIKit metadata path");
-            paths.localInfo = std::filesystem::is_regular_file(file);
+            if (window || framePath) paths.runtimeLibraries.push_back(iuwp::Mounts::uiLibrary);
+            if (localPasteboard) paths.runtimeLibraries.push_back(iuwp::Mounts::pasteboardLibrary);
+            for (auto name : paths.runtimeLibraries) {
+                std::wstring file;
+                if (iuwp::Mounts::resolve(paths.runtime, name, file))
+                    throw std::runtime_error("invalid UIKit runtime path");
+                auto library = iuwp::readImage(file);
+                auto sig = iuwp::codesign::signature(library);
+                if (!sig || !iuwp::signedRange(library, sig->dataoff, sig->datasize))
+                    throw std::runtime_error("invalid UIKit runtime signature");
+                if (idroid::macho::parse_header(library.data()).filetype != a64::MH_DYLIB)
+                    throw std::runtime_error("expected a UIKit runtime dylib");
+            }
+            if (window || framePath) {
+                std::wstring file;
+                if (iuwp::Mounts::resolve(paths.runtime, iuwp::Mounts::localPlist, file))
+                    throw std::runtime_error("invalid UIKit metadata path");
+                paths.localInfo = std::filesystem::is_regular_file(file);
+            }
         }
         bool done = false;
         size_t pickerReplies = 0;

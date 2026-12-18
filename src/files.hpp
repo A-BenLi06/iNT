@@ -38,7 +38,9 @@ struct Mounts {
     std::filesystem::path bundle;
     std::filesystem::path sysroot;
     std::filesystem::path runtime;
+    std::vector<std::string_view> runtimeLibraries;
     bool localInfo = false;
+    bool localPasteboard = false;
     std::filesystem::path executable, interpreter;
     std::filesystem::path cache;
     std::string cacheName, executableName, bundleIdentifier;
@@ -82,6 +84,7 @@ struct Mounts {
     static constexpr std::string_view data = "/Data/";
     static constexpr std::string_view runtimeRoot = "/Runtime/";
     static constexpr std::string_view uiLibrary = "iUWPUIKit.dylib";
+    static constexpr std::string_view pasteboardLibrary = "iUWPPasteboard.dylib";
     static constexpr std::string_view localPlist = "Application.plist";
 };
 
@@ -174,9 +177,8 @@ public:
         mounts = paths;
         if (hasHome() && !mounts.sysroot.empty()) known[passwdId] = "/etc/passwd";
         if (paths.network != NetworkMode::off) known[hostsId] = "/etc/hosts";
-        if (!mounts.runtime.empty())
-            remember(mounts.runtime / Mounts::uiLibrary,
-                     std::string(Mounts::runtimeRoot) + std::string(Mounts::uiLibrary));
+        for (auto name : mounts.runtimeLibraries)
+            remember(mounts.runtime / name, std::string(Mounts::runtimeRoot) + std::string(name));
         if (mounts.bundle.empty() && !mounts.executable.empty()) {
             known[appDirectory] = "/App";
             executableInode = remember(mounts.executable, mounts.executableName).second;

@@ -91,7 +91,7 @@ public partial class MainWindow : Window
 
     private void Selected(object sender, SelectionChangedEventArgs e)
     {
-        NetworkOnce.IsChecked = false;
+        NetworkOnce.IsChecked = PasteboardOnce.IsChecked = false;
         Details.DataContext = Selection;
         Details.Visibility = Selection == null ? Visibility.Collapsed : Visibility.Visible;
         if (Selection != null && LastId != Selection.Identifier)
@@ -106,6 +106,7 @@ public partial class MainWindow : Window
     {
         var active = Selection != null && running.Contains(Selection.Data);
         Launch.IsEnabled = NetworkOnce.IsEnabled = !busy && !active && Selection != null;
+        PasteboardOnce.IsEnabled = Launch.IsEnabled && Selection is { Embedded: false };
         LaunchLabel.Text = Text(active ? "Running" : "OpenApp");
     }
 
@@ -176,12 +177,13 @@ public partial class MainWindow : Window
     {
         if (busy || Selection is not { } app || !running.Add(app.Data)) return;
         var allowNetwork = NetworkOnce.IsChecked == true;
-        NetworkOnce.IsChecked = false;
+        var localPasteboard = !app.Embedded && PasteboardOnce.IsChecked == true;
+        NetworkOnce.IsChecked = PasteboardOnce.IsChecked = false;
         UpdateLaunch();
         Status.Text = Text("Started", app.Name);
         try
         {
-            await client.Run(app.Identifier, SizeOption, allowNetwork);
+            await client.Run(app.Identifier, SizeOption, allowNetwork, localPasteboard);
             Status.Text = Text("Closed", app.Name);
         }
         catch (Exception error) { ShowError(error); }

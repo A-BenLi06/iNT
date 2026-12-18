@@ -1418,6 +1418,7 @@ public:
             throw std::runtime_error("cannot initialize process identifier");
         executablePath = paths.executableName;
         ports.trace = image.trace;
+        ports.localPasteboard = paths.localPasteboard;
         cache = image.cache;
         loadDynamicRegion(paths);
         ports.kernel = {image.allImages, bool(image.auth), ports.selfPid};
@@ -1468,10 +1469,16 @@ public:
             // manager is absent in the per-application bootstrap namespace.
             constexpr char localKeyboard[] = "FEATUREFLAGS_DISABLED=UIKit/keyboard_oop";
             constexpr char uiPreferences[] = "FEATUREFLAGS_ENABLED=UIKit/UIPreferences";
-            pointers.push_back(push(localKeyboard, sizeof localKeyboard));
-            pointers.push_back(push(uiPreferences, sizeof uiPreferences));
-            auto library = "DYLD_INSERT_LIBRARIES=" + std::string(Mounts::runtimeRoot)
-                         + std::string(Mounts::uiLibrary);
+            std::string library = "DYLD_INSERT_LIBRARIES=";
+            for (auto name : paths.runtimeLibraries) {
+                if (name == Mounts::uiLibrary) {
+                    pointers.push_back(push(localKeyboard, sizeof localKeyboard));
+                    pointers.push_back(push(uiPreferences, sizeof uiPreferences));
+                }
+                if (library.back() != '=') library += ':';
+                library += Mounts::runtimeRoot;
+                library += name;
+            }
             pointers.push_back(push(library.c_str(), library.size() + 1));
             if (paths.interactive) {
                 constexpr char interactive[] = "IUWP_INTERACTIVE=1";

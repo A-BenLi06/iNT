@@ -111,7 +111,7 @@ class Firmware(unittest.TestCase):
             reason = b"Could not determine the location of the base unigrams file, or one was not provided."
             warnings = [b"Lexicon creation for en_US failed: Error Domain=com.apple.Lexicon.ErrorDomain "
                         b'Code=0 "' + reason + b'" UserInfo={NSLocalizedDescription=' + reason + b"}"]
-            if "--tap" in then and "cut" in then:
+            if "--tap" in then and "cut" in then and "--local-pasteboard" not in then:
                 # The delayed UIKit save can run after focus changes. This
                 # guest has no pasteboard daemon. Assert the cut and restored
                 # text separately using the edit delegate's actual callbacks.
@@ -138,11 +138,19 @@ class Firmware(unittest.TestCase):
         self.assertEqual(stdout.count(b"selection field=destination start=0 length=5 "), 2)
 
     def test_interleaved_edit(self):
+        self.interleaved_edit("EditProbe-ordered.png")
+
+    def test_local_pasteboard_edit(self):
+        # Both runtime libraries must load. A delayed save may no longer
+        # report a missing pasteboard server after focus changes.
+        self.interleaved_edit("EditProbe-local.png", "--local-pasteboard")
+
+    def interleaved_edit(self, output, *flags):
         # Preserve the private clipboard across a frame, then tap outside
         # the text field only after UIKit has applied all edits.
         stdout, _ = self.edit_destination(
-            "Man", [], "EditProbe-ordered.png",
-            then=["--wait-frames", "1", "--type-text", "go", "--key", "select-all",
+            "Man", [], output,
+            then=[*flags, "--wait-frames", "1", "--type-text", "go", "--key", "select-all",
                   "--key", "cut", "--wait-frames", "1", "--key", "paste", "--tap", "0.5,0.9"])
         edits = [line.split(b"textLength=")[1] for line in stdout.splitlines()
                  if line.startswith(b"EditProbe: edit field=destination ")]
@@ -478,6 +486,20 @@ class Firmware(unittest.TestCase):
                 self.assertEqual(p.returncode, 125)
                 self.assertIn(error, p.stderr)
                 self.assertFalse((Path(tmp) / "frame.bmp").exists())
+
+    def test_reject_invalid_pasteboard_library(self):
+        name = "iUWPPasteboard.dylib"
+        damaged = bytearray((BUILD / "Runtime" / name).read_bytes())
+        damaged[4096] ^= 1
+        with tempfile.TemporaryDirectory() as tmp:
+            runtime = Path(tmp) / "Runtime"
+            runtime.mkdir()
+            (runtime / name).write_bytes(damaged)
+            p = subprocess.run([HOST, "--sysroot", SYSROOT, "--home", tmp, "--bundle-id", "org.iuwp.test",
+                                "--local-pasteboard", "--uikit-runtime", runtime, BUILD / "system"],
+                               capture_output=True, timeout=10)
+            self.assertEqual(p.returncode, 125)
+            self.assertIn(b"invalid UIKit runtime signature", p.stderr)
 
     def test_installed_view_frame(self):
         self.check_frame("views", "360x540@1.25", (450, 675), "preview.bmp", b"")

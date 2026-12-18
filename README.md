@@ -95,6 +95,7 @@ ARM64 机器使用 `build/Library-arm64/iUWP.Library.exe`。只构建 x64 时可
 1. 在「目录设置」中选应用库和系统目录。默认使用 `%LOCALAPPDATA%\iUWP\Apps` 和项目内的 `.cache/sysroot`。设置保存在 `%LOCALAPPDATA%\iUWP\library.json`。应用库请选择普通目录，避免目录联接和符号链接。
 2. 点击「导入 IPA」或把文件拖到窗口中。也可以把 IPA 路径作为程序参数。导入后选中应用，双击或点击「打开」。按 Ctrl+F 搜索名称或标识，按 F5 刷新。
    应用默认离线。需要联网时，先勾选「仅本次启动允许联网」。这会允许访问局域网和互联网。切换应用或启动时勾选自动清除，启动失败也不会保留。快捷方式不继承这个选项。
+   UIKit 应用还可以勾选「仅本次启动使用应用内剪贴板」。它与联网选项相互独立，同样只对本次启动有效。[应用内剪贴板](#应用内剪贴板)的内容在进程退出时清空。
 3. 在详情中选窗口尺寸，点击「创建快捷方式」。再次导入相同标识的包需要确认，更新后保留数据目录。快捷方式记录库路径、系统目录、应用标识和尺寸，每次打开读取当前版本。
 
 要复用下文的样例库，可执行 `./build/Library/iUWP.Library.exe --library .cache/desktop-apps --sysroot .cache/sysroot`。这两个参数只覆盖本次启动。加上 `--open` 和应用标识可直接启动应用。
@@ -159,7 +160,7 @@ Start-Process ./build/ControlProbe.lnk
 | Ctrl+X | Windows 接受选区内容后，才在可编辑控件中删除该选区。 |
 | Ctrl+V | 把 Windows 纯文本作为一次编辑插入光标位置或替换选区。 |
 
-复制和剪切遵循控件的操作权限，密码框禁止导出。每次快捷键只允许一次对应的传输，窗口失焦、剪贴板被其他应用更新或占用时将取消操作。单次最多传输 16,384 个 UTF-16 代码单元。宿主转换 Windows 与 UIKit 的换行格式。尚未实现通用 `UIPasteboard` 服务、富文本和图片传输。
+复制和剪切遵循控件的操作权限，密码框禁止导出。每次快捷键只允许一次对应的传输，窗口失焦、剪贴板被其他应用更新或占用时将取消操作。单次最多传输 16,384 个 UTF-16 代码单元。宿主转换 Windows 与 UIKit 的换行格式。应用通过 `UIPasteboard` 自行读写的内容可使用下方的[应用内剪贴板](#应用内剪贴板)。
 
 若输入后光标移动但文字缺失，请确认已按下文清单提取同版苹方和 Apple Color Emoji 字体。可单独验证 UIKit 能否把“中”和“文”绘制成不同的字形，以及在剪切和粘贴后能否显示彩色表情。
 
@@ -422,7 +423,7 @@ BackBoard 的 HID 服务使用独立的连接，能接受事件投递管理器�
 
 翻译宿主、`tools/ipa.py run` 和桌面快捷方式默认关闭来宾网络。启动单个应用时可在程序名或应用标识前加 `--network loopback`，仅允许 IPv4 的 127.0.0.0/8 和 IPv6 的 ::1。快捷方式脚本使用 `-Network loopback`。本机其他服务也可能监听这些地址。对需要普通域名解析或其他目标地址的可信应用可显式选 `--network client`，该选项允许访问局域网和公网，来宾查询的名称可能发送给 Windows 配置的解析服务。桌面应用库的「仅本次启动允许联网」对应 `--network client`。
 
-可用 `dotnet run --file tests/library-network.cs --artifacts-path .cache/library-ui` 离线检查中英文界面、选中状态和启动参数。测试使用临时目录和本地启动脚本替身。
+可用 `dotnet run --file tests/library-network.cs --artifacts-path .cache/library-ui` 离线检查中英文界面、联网及应用内剪贴板两个选项的重置行为和启动参数。测试使用临时目录和本地启动脚本替身。
 
 已接入 Darwin TCP 客户端的连接、地址查询、部分套接字选项、阻塞与非阻塞收发、`poll`、`select`、半关闭和 `dup`。等待数据时会让出虚拟 CPU。Network.framework 可通过 NECP 查询路径，再由工作队列报告连接、可读和可写事件。回环接口为 `lo0`。`client` 模式还可向 Windows 查询指定数字 IP 的路由和 MTU，不向来宾列出宿主网卡。
 
@@ -484,6 +485,26 @@ Windows x64 上，iOS 27.3 的 [URLSession 测试](tests/system/urlsession.m)对
 
 精简系统目录未提供 `trustd` 时，宿主复用 ioswine 的请求解析和回包格式，通过 Windows 离线验证证书链、服务端用途和名称，并逐张核对证书来源。这条路径仅支持显式指定的独立根、RSA 或 EC 密钥和精确匹配的 DNS 或 IP 备用名称。不会将 Windows 用户根当作 Apple 公共根。
 
+### 应用内剪贴板
+
+应用需要通过 `UIPasteboard.generalPasteboard` 或命名剪贴板读写文本时，在桌面应用库勾选「仅本次启动使用应用内剪贴板」。这个选项默认关闭。用命令行打开已安装的 EditProbe 时，可以加上 `--local-pasteboard`。
+
+```powershell
+.venv/Scripts/python.exe tools/ipa.py --library .cache/desktop-apps run --uikit --window --local-pasteboard --sysroot .cache/sysroot --display 360x780 org.ioswine.fixture.editprobe
+```
+
+每次启动都从空剪贴板开始。进程退出后内容即消失，其他应用无法读取。Windows 的 Ctrl+C、Ctrl+X 和 Ctrl+V 仍走原来的快捷键通道，两边不会自动同步。当前支持一个通用板、最多 16 个命名板和单项纯文本。服务拒绝超过 256 KiB 的数据、文件、URL 类型、富文本和图片。实际验证覆盖短文本、中文、换行和表情，尚未验证接近大小上限的传输。
+
+服务复用 [ioswine 的数据提供程序](third_party/ioswine/pasted/README.md)。宿主校验并挂载独立的 `iUWPPasteboard.dylib`，来宾的 dyld 加载它。只有启用时才允许在进程内登记 `com.apple.pasteboard.pasted`。原版 Pasteboard.framework 负责调用，服务通过匿名 XPC 连接按需读取文本。
+
+按[下节](#应用内命名-xpc-服务)准备好系统目录和 ioswine 源码后，可以离线验证。第一条使用上游自带的服务，第二条用独立客户端测试 iUWP 的服务，并在同一应用库中启动两次检查通用板隔离。第三条把服务和显示、输入运行库一起加载并检查 UIKit 编辑回调。
+
+```powershell
+.venv/Scripts/python.exe -B tests/pasted.py .cache/sysroot -v
+.venv/Scripts/python.exe -B tests/pasted.py .cache/sysroot --client -v
+.venv/Scripts/python.exe -B tests/firmware.py .cache/sysroot Firmware.test_local_pasteboard_edit
+```
+
 ### 应用内命名 XPC 服务
 
 在 Windows 10 x64 上，Unicorn 和 [WSM/Dynarmic](tools/wsm/README.md) 都已通过 ioswine 的 [NamedListenerProbe](https://github.com/dipa-studio/ioswine/tree/6abc931e37d9c687ef03eb7d73f2ecf081ef236a/tests/apps/NamedListenerProbe)。原版 Foundation 通过 `NSXPCListener` 登记服务，`NSXPCConnection` 用名称查找并调用代理。测试核对监听委托、服务端收到的随机数、客户端收到的回复和调用次数。
@@ -494,7 +515,7 @@ Windows x64 上，iOS 27.3 的 [URLSession 测试](tests/system/urlsession.m)对
 .venv/Scripts/python.exe -B tests/named_listener.py .cache/sysroot -v
 ```
 
-名称仅在当前来宾进程内可见。每个进程可登记 64 个名称，每个最长 127 字节。`com.apple`、其子域及 `org.iuwp.display` 留给系统和宿主。首次领取接收权后服务才可查找，转交接收权期间可继续排队。服务销毁后可以重新登记，旧连接不会匹配新实例。通用跨进程服务发现和启动仍待实现。
+名称仅在当前来宾进程内可见。每个进程可登记 64 个名称，每个最长 127 字节。除显式启用的应用内剪贴板外，`com.apple`、其子域及 `org.iuwp.display` 留给系统和宿主。首次领取接收权后服务才可查找，转交接收权期间可继续排队。服务销毁后可以重新登记，旧连接不会匹配新实例。通用跨进程服务发现和启动仍待实现。
 
 ### Windows ARM64
 
@@ -603,7 +624,7 @@ Unicorn 后端直接映射 Windows 文件视图，用于 SQLite WAL 的共享索
 | Darwin 兼容 | 启动原版 dyld，测试系统调用、线程、虚拟内存和 Mach IPC | x64 上已运行 iOS 27.3 的 libSystem 和 Foundation 样例。已验证[应用内命名 XPC 服务](#应用内命名-xpc-服务)和独立 [trustd 客体](#公网-https-与系统信任根)的异步请求与回复。通用跨进程 Mach IPC 尚未完成。 |
 | 网络 | 由应用发起请求并验证响应与证书错误 | 已验证本机 HTTP、重定向、名称解析、[指定信任根的 HTTPS](#https-与应用指定的信任根)及 [NetProbe 公网请求](#公网-https-与系统信任根)。默认关闭网络。 |
 | 图形和交互 | 应用在独立窗口启动，输入后能看到画面变化和应用回调 | 已用 ioswine 样例验证点击、控件、文本编辑、[弹窗和模态转场](#弹窗和模态转场)。已验证 Win32 鼠标连续翻页。[Aidoku](#用真实-ipa-验证书库设置和阅读) 可保留设置、打开本地 CBZ、滑动翻页、重启续读和点按完成章节。已通过[本机 HTTP 书源](#通过本机-http-读取章节)读取章节。通用远程合成待实现。 |
-| Windows 集成 | 导入一次即可从桌面打开，更新后保留各应用的数据 | 已有应用库、快捷方式和独立数据目录。已验证[文档副本导入](#从-windows-选择文档)及[单张照片选择](#从-windows-选择照片)的客体回调。文本剪贴板已接入，系统剪贴板读写仍待隔离环境验证。 |
+| Windows 集成 | 导入一次即可从桌面打开，更新后保留各应用的数据 | 已有应用库、快捷方式和独立数据目录。已验证[文档副本导入](#从-windows-选择文档)、[单张照片选择](#从-windows-选择照片)和[应用内剪贴板](#应用内剪贴板)。Windows 系统剪贴板读写仍待隔离环境验证。 |
 
 ## 值得验证的原创方向
 

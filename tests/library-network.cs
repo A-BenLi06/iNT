@@ -7,6 +7,7 @@
 using System.IO;
 using System.Text.Json;
 using System.Windows;
+using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Input;
 using Iuwp.Library;
@@ -24,7 +25,7 @@ static class LibraryNetwork
             try
             {
                 await CheckWindow(app, root);
-                Console.WriteLine("Library network checks passed");
+                Console.WriteLine("Library network and pasteboard checks passed");
                 app.Shutdown();
             }
             catch (Exception e) { Console.Error.WriteLine(e); app.Shutdown(1); }
@@ -69,63 +70,90 @@ static class LibraryNetwork
             var list = (ListBox)window.FindName("Apps");
             var launch = (Button)window.FindName("Launch");
             var network = (CheckBox)window.FindName("NetworkOnce");
+            var pasteboard = (CheckBox)window.FindName("PasteboardOnce");
             var details = (StackPanel)window.FindName("Details");
-            foreach (var id in new[] { "org.first", "org.second" })
-                list.Items.Add(new InstalledApp(id, id, "1", "1", null, false, Path.Combine(root, id)));
-            Check(!network.IsEnabled && network.IsChecked == false, "no selection");
+            foreach (var id in new[] { "org.first", "org.second", "org.embedded" })
+                list.Items.Add(new InstalledApp(id, id, "1", "1", null, id == "org.embedded", Path.Combine(root, id)));
+            void CheckOptions(bool enabled, string stage, bool embedded = false)
+            {
+                Check(network.IsEnabled == enabled && network.IsChecked == false, $"network at {stage}");
+                Check(pasteboard.IsEnabled == (enabled && !embedded) && pasteboard.IsChecked == false,
+                      $"pasteboard at {stage}");
+            }
+            CheckOptions(false, "no selection");
             Check((string)network.Content == strings[locale]["AllowNetworkOnce"], "localized label");
+            Check((string)pasteboard.Content == strings[locale]["UsePasteboardOnce"] &&
+                  AutomationProperties.GetName(pasteboard) == strings[locale]["UsePasteboardOnce"] &&
+                  AutomationProperties.GetHelpText(pasteboard) == strings[locale]["PasteboardHint"] &&
+                  (string)pasteboard.ToolTip == strings[locale]["PasteboardHint"], "localized pasteboard option");
             list.SelectedIndex = 0;
-            Check(network.IsEnabled && network.IsChecked == false, "initial selection");
-            network.IsChecked = true;
+            CheckOptions(true, "initial selection");
+            network.IsChecked = pasteboard.IsChecked = true;
             list.SelectedIndex = 1;
-            Check(network.IsChecked == false, "switched app");
-            network.IsChecked = true;
+            CheckOptions(true, "switched app");
+            network.IsChecked = pasteboard.IsChecked = true;
             list.SelectedIndex = -1;
-            Check(!network.IsEnabled && network.IsChecked == false, "deselected");
+            CheckOptions(false, "deselected");
             list.SelectedIndex = 0;
 
             var content = (FrameworkElement)window.Content;
+            pasteboard.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+            var pasteboardWidth = pasteboard.DesiredSize.Width;
             foreach (var size in new[] { new Size(744, 511), new Size(876, 561) })
             {
                 content.Measure(size);
                 content.Arrange(new Rect(size));
                 content.UpdateLayout();
                 Check(details.ActualHeight <= ((Grid)details.Parent).ActualHeight &&
-                      network.ActualWidth > 0 && network.ActualWidth >= network.DesiredSize.Width, "layout");
+                      network.ActualWidth > 0 && network.ActualWidth >= network.DesiredSize.Width &&
+                      pasteboardWidth > 0 && pasteboard.ActualWidth >= pasteboardWidth, $"layout {locale} {size}");
             }
 
             var hold = Path.Combine(root, "hold");
             var fail = Path.Combine(root, "fail");
             var runs = Path.Combine(root, "runs");
             var expected = $"run --window --sysroot {root} --auto-uikit";
-            async Task Finished(string arguments)
+            async Task Finished(string arguments, bool embedded = false)
             {
                 using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
                 while (!launch.IsEnabled) await Task.Delay(10, timeout.Token);
-                Check(network.IsEnabled && network.IsChecked == false, "permission retained after exit");
+                CheckOptions(true, "after exit", embedded);
                 Check(File.ReadAllLines(runs).Single() == expected + arguments, "unexpected launch arguments");
                 File.Delete(runs);
             }
             File.WriteAllText(hold, "");
-            network.IsChecked = true;
+            network.IsChecked = pasteboard.IsChecked = true;
             list.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice, 0, MouseButton.Left) {
                 RoutedEvent = Control.MouseDoubleClickEvent, Source = list.ItemContainerGenerator.ContainerFromIndex(0)
             });
-            Check(!network.IsEnabled && network.IsChecked == false && !launch.IsEnabled, "running app");
+            Check(!launch.IsEnabled, "running app");
+            CheckOptions(false, "running app");
             list.SelectedIndex = 1;
-            Check(network.IsEnabled && network.IsChecked == false, "other app while running");
+            CheckOptions(true, "other app while running");
             list.SelectedIndex = 0;
-            Check(!network.IsEnabled, "returned to running app");
+            CheckOptions(false, "returned to running app");
             File.Delete(hold);
-            await Finished(" --network client -- org.first");
+            await Finished(" --network client --local-pasteboard -- org.first");
             launch.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             await Finished(" -- org.first");
+            pasteboard.IsChecked = true;
+            launch.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            await Finished(" --local-pasteboard -- org.first");
             ((ComboBox)window.FindName("Display")).SelectedIndex = 1;
             File.WriteAllText(fail, "");
+            network.IsChecked = pasteboard.IsChecked = true;
+            launch.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            await Finished(" --display 360x480 --network client --local-pasteboard -- org.first");
+            File.Delete(fail);
+            pasteboard.IsChecked = true;
+            list.SelectedIndex = 2;
+            CheckOptions(true, "built-in presenter", embedded: true);
+            pasteboard.IsChecked = true; // A disabled control must not enable the runtime option.
             network.IsChecked = true;
             launch.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-            await Finished(" --display 360x480 --network client -- org.first");
-            File.Delete(fail);
+            await Finished(" --network client -- org.embedded", embedded: true);
+            list.SelectedIndex = 0;
+            CheckOptions(true, "returned to UIKit");
             await client.Run("org.second", null); // Same default as --open shortcuts.
             await Finished(" -- org.second");
             window.Close();

@@ -162,6 +162,28 @@ class Launcher(unittest.TestCase):
         self.cli.extend(["--host", "test.exe", "--uikit", "--sysroot", "ios"])
         return self.executable.with_name("Info.plist")
 
+    def test_local_pasteboard_opt_in(self):
+        self.prepare_uikit().write_bytes(plistlib.dumps({}))
+        args = [*self.cli, "--local-pasteboard", "--window", self.identifier]
+        with mock.patch("sys.stderr", new_callable=io.StringIO) as errors:
+            self.assertEqual(launcher.main(args), 125)
+            self.assertIn("missing local pasteboard runtime", errors.getvalue())
+            self.start.assert_not_called()
+        service = launcher.ROOT / "build/Runtime/iUWPPasteboard.dylib"
+        service.write_bytes(b"local service")
+        for visual in (True, False):
+            def inspect(command):
+                self.assertIn("--local-pasteboard", command)
+                runtime = command[command.index("--uikit-runtime") + 1]
+                self.assertEqual((runtime / service.name).read_bytes(), b"local service")
+                self.assertEqual((runtime / "iUWPUIKit.dylib").exists(), visual)
+                self.assertEqual((runtime / "Application.plist").exists(), visual)
+                return subprocess.CompletedProcess(command, 0)
+            self.start.side_effect = inspect
+            self.assertEqual(launcher.main(args if visual else [a for a in args if a not in ("--uikit", "--window")]), 0)
+            command = self.start.call_args.args[0]
+            self.assertFalse(command[command.index("--uikit-runtime") + 1].exists())
+
     def test_ordered_keyboard_and_pointer_input(self):
         self.prepare_uikit().write_bytes(plistlib.dumps({}))
         options = ["--display", "390x844", "--frame", "画面.bmp",

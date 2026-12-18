@@ -665,7 +665,8 @@ class Ports {
         }
         // Accept application names in this task only. The guest cannot
         // publish a replacement for a system daemon or the host display.
-        if (key->starts_with("com.apple.") || *key == "com.apple" || *key == IUWP_DISPLAY_SERVICE)
+        bool pasted = localPasteboard && *key == "com.apple.pasteboard.pasted";
+        if ((!pasted && key->starts_with("com.apple.")) || *key == "com.apple" || *key == IUWP_DISPLAY_SERVICE)
             return deliverService(m.local, ioswine::xpc::reply(124), true);
         if (entry != services.end()) return deliverService(m.local, ioswine::xpc::reply(16), true);
         auto port = services.size() < 64 ? create() : 0;
@@ -1221,6 +1222,7 @@ public:
     }
     uint32_t selfPid;
     bool trace = false;
+    bool localPasteboard = false;
     explicit Ports(uint32_t pid) : selfPid(pid) {}
     KernelMessages kernel;
     void enableTrust(const trust::Client& client, trust::Channel* server) {

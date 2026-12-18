@@ -369,7 +369,8 @@ def frame_count(value):
 
 def run(library, identifier, args, dyld, cache=None, sysroot=None, *, host=None, window=False,
         network=None, display=None, frame=None, trace=False, timeout_ms=None, instruction_limit=None, tap=None,
-        uikit=False, auto_uikit=False, type_text=None, keys=(), pick_file=None, guest_env=(), cancel_picker=False):
+        uikit=False, auto_uikit=False, type_text=None, keys=(), pick_file=None, guest_env=(), cancel_picker=False,
+        local_pasteboard=False):
     if network is not None and network not in NETWORK_MODES:
         raise ValueError(f"--network must be one of {', '.join(NETWORK_MODES)}")
     home = location(library, identifier)
@@ -383,6 +384,10 @@ def run(library, identifier, args, dyld, cache=None, sysroot=None, *, host=None,
     if (pick_file is not None or cancel_picker) and (not uikit or not frame or window):
         raise ValueError("--pick-file and --cancel-picker require a UIKit runtime and --frame")
     command = [host or default_host(), "--bundle-id", identifier]
+    if local_pasteboard:
+        if not sysroot or ((window or frame) and not uikit):
+            raise ValueError("--local-pasteboard requires --sysroot and, for window or frame output, --uikit")
+        command.append("--local-pasteboard")
     if window:
         command.append("--window")
     if trace:
@@ -431,10 +436,16 @@ def run(library, identifier, args, dyld, cache=None, sysroot=None, *, host=None,
     if cache:
         command.extend(["--cache", cache])
     tail = ["--home", prepare_data(home), folder / record["executable"], *args]
-    if uikit:
+    if uikit or local_pasteboard:
         with tempfile.TemporaryDirectory(prefix="iuwp-ui-") as tmp:
             runtime = Path(tmp)
-            stage_uikit(folder, runtime)
+            if uikit:
+                stage_uikit(folder, runtime)
+            if local_pasteboard:
+                service = ROOT / "build/Runtime/iUWPPasteboard.dylib"
+                if not service.is_file():
+                    raise ValueError("missing local pasteboard runtime, run ./build.ps1 -Test")
+                shutil.copyfile(service, runtime / service.name)
             return launch_host([*command, "--uikit-runtime", runtime, *tail], identifier, window)
     return launch_host([*command, *tail], identifier, window)
 
@@ -467,6 +478,8 @@ def main(argv=None):
     launch = actions.add_parser("run")
     launch.add_argument("--host", type=Path, help="override the native Windows runtime executable")
     launch.add_argument("--window", action="store_true", help="open an interactive desktop window")
+    launch.add_argument("--local-pasteboard", action="store_true",
+                        help="provide a private in-process UIPasteboard for this launch")
     launch.add_argument("--network", choices=NETWORK_MODES,
                         help="guest TCP access, loopback only or Windows name resolution and general TCP (client), default off")
     presenter = launch.add_mutually_exclusive_group()
@@ -514,6 +527,7 @@ def main(argv=None):
             launch.error(f"{option} requires --sysroot and either --window or --display with --frame")
         return run(cli.library, cli.identifier, cli.args, cli.dyld, cli.cache, cli.sysroot,
                    host=cli.host, window=cli.window, network=cli.network, uikit=cli.uikit, auto_uikit=cli.auto_uikit,
+                   local_pasteboard=cli.local_pasteboard,
                    display=cli.display, frame=cli.frame, trace=cli.trace, timeout_ms=cli.timeout_ms,
                    instruction_limit=cli.instruction_limit, tap=cli.steps,
                    pick_file=cli.pick_file, guest_env=cli.guest_env, cancel_picker=cli.cancel_picker)

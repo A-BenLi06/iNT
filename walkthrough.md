@@ -840,3 +840,13 @@ Windows 10 x64 和 iOS 27.3 实测。6 项 Rust、33 项运行时、19 项网络
 新增端口回归，覆盖回包过小、丢弃、重复登记、在途转交、过期查找、MIG 3240 校验和同名重登。将通知顺序测试加入双架构离线包。两个上游应用共用离线构建脚本，NamedListenerProbe 通过前缀头消除上游 NSDate 声明冲突，保留原始文件。合并构建脚本前后两个 Mach-O 的 SHA-256 分别一致。NetProbe 离线安装通过，未执行公网请求。
 
 ./build.ps1 -Test -Arm64 -Library、tools/wsm/build.ps1 通过。Windows x64 上 Unicorn 和 WSM/Dynarmic 均用 iOS 27.3 原版 Foundation 收到一次委托和一次服务调用，客户端、服务端和回包的随机数一致。两端各通过 5 项离线 trustd 测试，默认宿主通过带系统目录的 19 项网络测试。双后端复测通知、Foundation、线程和 TapLamp，按钮回调与 360×780 RGB 一致。重新打包并解压检查 CRC，在 x64 跑通离线验证及 11 项免固件网络测试。ARM64 仅交叉编译并检查 PE。私有窗口站不可用，系统剪贴板往返跳过。通用跨进程 XPC 发现与服务启动尚未实现。
+
+## 2026-12-18 09:19:47 UTC+08:00
+
+给桌面 UIKit 应用增加单次启用的进程内 UIPasteboard。复用 ioswine 6abc931e 的 guest/pasteboard/provider.m、SDK 之外的声明和链接桩，并按上游 PasteboardProbe 的进程内监听器及 pasted.m 的类型检查实现本地服务。应用只在自己进程中登记 com.apple.pasteboard.pasted。Foundation 通过命名 XPC 找到服务，再通过匿名端口按需取数据。保存端和数据提供方都要求同一来宾 PID。保留一份通用板和最多 16 个命名板，仅支持单项纯文本或清空，拒绝外部文件、URL 表示、富文本、图片及超过 256 KiB 的回包。当前仅实测短文本。没有接入外部剪贴板服务或同步内容到 Windows。
+
+将 iUWPPasteboard.dylib 单独签名。宿主逐个验证本次挂载的运行库，使用来宾 dyld 加载。默认不挂载新服务，应用库中勾选「仅本次启动使用应用内剪贴板」或用 --local-pasteboard 开启。可和允许联网同时使用，切换应用、启动或失败后自动清除勾选，桌面快捷方式保持原样。命令行也可不带窗口单独加载剪贴板库来验证原版客户端。宿主直接执行自带服务的测试时仅开放这一个名称。Windows 键盘快捷键和原有访问限制不变。
+
+PowerShell 7 在 Windows 10 x64 运行 ./build.ps1 -Test -Arm64 -Library 和 WSM 构建均成功。iOS 27.3 上 Unicorn 和 WSM/Dynarmic 同时验证了三条路径。上游自带服务在未启用时返回 1102，开启后通用板和命名板均经过 provider 回调、匹配文本、推进修改计数并完成命名板删除。独立原版客户端通过 iUWP 的新服务完成查询、创建、写入、读回及删除。第三个用例用应用库把同一份 IPA 连续启动两次，每次均从空板开始，中文、换行、表情和替换文本一致。
+
+EditProbe 同时加载显示和剪贴板运行库，交替输入、剪切、粘贴、切换焦点后没有出现服务不可用警告。两个后端及默认关闭模式的最终 PNG SHA-256 一致。默认宿主另通过密码框和只读控件快捷键、损坏签名及缺少服务文件检查。dotnet run --file tests/library-network.cs --artifacts-path .cache/library-ui 通过，检查了两种语言、最小和默认尺寸、自动清除和启动参数，另用离屏渲染复核界面。重新生成 34 项验证包，解压校验 CRC、核对三个宿主和启动脚本并通过 x64 离线测试。Windows ARM64 仅交叉编译及 PE 检查。私有窗口站不可用，系统剪贴板读写仍未实测。

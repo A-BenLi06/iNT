@@ -1,0 +1,169 @@
+"""Check ioswine's in-process pasteboard fixture or run its standalone client against iUWP."""
+import argparse
+from pathlib import Path
+import plistlib
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from zipfile import ZipFile
+
+from ioswine_probe import ROOT, REVISION
+
+sys.path.insert(0, str(ROOT))
+from tools.ipa import default_host
+
+NAME = "PasteboardProbe"
+
+
+def build(repo, output, client=False, *, general=False):
+    """Build the client alone (probe.mk) or the in-process fixture (pasted.mk)."""
+    if client:
+        output = output / "client"
+    app = output / (NAME + ".app")
+    app.mkdir(parents=True, exist_ok=True)
+    exe = app / NAME
+    probe = Path("tests/apps") / NAME
+    paste = Path("guest/pasteboard")
+    kernel = Path("libsystem_kernel/src")
+    if client:
+        sources = [probe / ("local_pasteboard.m" if general else "main.m")]
+        headers = [probe / "PasteboardAPI.h", Path("tests/apps/TapLamp/UIKitAPI.h")]
+        stubs = [probe / "UIKit.tbd", probe / "Foundation.tbd", probe / "libobjc.tbd",
+                 Path("tests/apps/TapLamp/CoreFoundation.tbd"), probe / "libSystem.tbd"]
+    else:
+        sources = [probe / "pasted/probe.m", probe / "pasted/service.m", paste / "provider.m",
+                   paste / "bridge_adapter.c", kernel / "pasteboard_bridge.c"]
+        headers = [probe / "pasted/service.h", paste / "PastedAPI.h", paste / "provider.h",
+                   paste / "bridge_adapter.h", kernel / "pasteboard_bridge.h"]
+        stubs = [paste / "stubs" / (lib + ".tbd") for lib in
+                 ("CoreFoundation", "Foundation", "Pasteboard", "libSystem", "libobjc")]
+        stubs.append(probe / "UIKit.tbd")
+    with tempfile.TemporaryDirectory(prefix="iuwp-pasted-src-") as folder:
+        work = Path(folder)
+        for path in (*sources, *headers, *stubs, probe / "Info.plist"):
+            dest = work / path
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            if general and path == sources[0]:
+                shutil.copyfile(ROOT / "tests/system/local_pasteboard.m", dest)
+            else:
+                dest.write_bytes(subprocess.check_output(["git", "-C", repo, "--no-lazy-fetch", "show",
+                                                          f"{REVISION}:{path.as_posix()}"]))
+
+        zig = ROOT / ".venv/Lib/site-packages/ziglang"
+        objects = []
+        for source in sources:
+            flags = ["-fobjc-arc"] if source.suffix == ".m" else []
+            if source.name == "pasteboard_bridge.c":
+                flags.append("-DPASTEBOARD_BRIDGE_GUEST_DARWIN")
+            obj = source.stem + ".o"
+            subprocess.run([zig / "zig.exe", "clang", "-target", "arm64-apple-ios17.0", "-ffreestanding",
+                            "-nostdlib", "-fno-stack-protector", "-fblocks", "-O2", "-Itests", "-isystem",
+                            zig / "lib/include", "-Wall", "-Wextra", "-Werror", "-I", kernel, "-I", paste,
+                            *flags, "-c", source, "-o", obj], cwd=work, check=True)
+            objects.append(obj)
+        lld = shutil.which("ld64.lld")
+        link = [lld] if lld else [ROOT / ".cache/rust-lld.exe", "-flavor", "darwin"]
+        subprocess.run([*link, "-arch", "arm64", "-platform_version", "ios", "17.0", "17.0",
+                        "-fixup_chains", "-e", "_main", "-o", exe, *objects, *stubs],
+                       cwd=work, check=True)
+        shutil.copyfile(work / probe / "Info.plist", app / "Info.plist")
+    return exe
+
+
+class Pasteboard(unittest.TestCase):
+    def launch(self, program, *flags, code=0):
+        run = subprocess.run([options.host.resolve(), "--sysroot", options.sysroot.resolve(), "--network", "off",
+                              "--timeout-ms", "90000", "--instruction-limit", "1000000000",
+                              *flags, program.resolve()], capture_output=True, timeout=105)
+        self.assertEqual(run.returncode, code, (run.stdout, run.stderr[-1500:]))
+        return run.stdout.decode().splitlines()
+
+    def test_fixture(self):
+        with tempfile.TemporaryDirectory(prefix="iuwp-pasted-app-") as folder:
+            program = build(options.ioswine, Path(folder))
+            flags = ["--guest-env", "IOSWINE_PASTED_PROBE=1"]
+            self.assertEqual(self.launch(program, *flags, code=2), [
+                "PasteboardPasted: listener lookup failed status=1102",
+                "PasteboardPasted: framework hello failed",
+                "PasteboardPasted: result=2"])
+            output = self.launch(program, *flags, "--local-pasteboard")
+
+        lines = [s.removeprefix("PasteboardPasted: ") for s in output]
+        self.assertNotIn("clipboard bridge opt-in enabled", lines)
+        self.assertEqual(lines[:3], ["listener published; framework hello", "same-process peer accepted",
+                                     "framework hello returned from fixture"])
+        # UIKit can satisfy reads from cache. Require a successful provider
+        # callback for each board after its nonempty save, before its public read.
+        events = iter(lines)
+        for board in (0, 1):
+            self.assertIn(f"save board={board} items=1 endpoint=1", events, lines)
+            self.assertIn(f"load board={board}", events, lines)
+            self.assertEqual(next(events, None), "provider bytesAccepted=1 error=0", lines)
+            self.assertIn(f"public read board={board} saved=1 exact=1 countAdvanced=1", events, lines)
+        for event in ("deleted named", "lookup board=0 create=0 found=0",
+                      "named=1 general=1 namedDeleted=1", "localGeneral", "localGeneralMetadata=1 error=0"):
+            self.assertIn(event, events, lines)
+        self.assertEqual(list(events), ["result=0"])
+
+    def test_client(self):
+        with tempfile.TemporaryDirectory(prefix="iuwp-pasteboard-client-") as folder:
+            program = build(options.ioswine, Path(folder), client=True)
+            home = (Path(folder) / "home").resolve()
+            home.mkdir()
+            info = plistlib.loads((program.parent / "Info.plist").read_bytes())
+            flags = ["--local-pasteboard", "--uikit-runtime", options.runtime.resolve(),
+                     "--home", home, "--bundle-id", info["CFBundleIdentifier"]]
+            # The unmodified client has a separate mode for checking service
+            # registration, without asking UIKit to create a board.
+            lookup = ["--guest-env", "IOSWINE_PASTEBOARD_SERVICE_ONLY=1"]
+            self.assertIn("PasteboardProbe: bootstrapStatus=1102 hasPort=0",
+                          self.launch(program, *lookup, code=2))
+            self.assertIn("PasteboardProbe: bootstrapStatus=0 hasPort=1",
+                          self.launch(program, *flags, *lookup))
+            output = self.launch(program, *flags)
+
+        lines = [s.removeprefix("PasteboardProbe: ") for s in output]
+        for event in ("existedBefore=0 begin named lookup create=1", "boardExists=1",
+                      "setReturned=1 begin string", "getReturned=1 stringPresent=1 matchesFixture=1"):
+            self.assertIn(event, lines)
+        self.assertTrue(any(s.startswith("after=") and s.endswith(" advanced=1") for s in lines), lines)
+        self.assertEqual(lines[-3:], ["removeReturned=1 begin named lookup create=0", "removed=1", "result=0"])
+
+    def test_general(self):
+        with tempfile.TemporaryDirectory(prefix="iuwp-general-") as folder:
+            work = Path(folder)
+            program = build(options.ioswine, work, client=True, general=True)
+            info = program.parent / "Info.plist"
+            identifier = plistlib.loads(info.read_bytes())["CFBundleIdentifier"]
+            ipa = work / "General.ipa"
+            with ZipFile(ipa, "x") as package:
+                for file in (program, info):
+                    package.write(file, f"Payload/{program.parent.name}/{file.name}")
+            cli = [sys.executable, "-B", ROOT / "tools/ipa.py", "--library", work / "apps"]
+            subprocess.run([*cli, "install", ipa], capture_output=True, check=True, timeout=20)
+            for launch in range(2):
+                run = subprocess.run([*cli, "run", "--host", options.host.resolve(), "--network", "off",
+                                      "--sysroot", options.sysroot.resolve(), "--timeout-ms", "60000",
+                                      "--local-pasteboard", identifier], capture_output=True, timeout=75)
+                self.assertEqual(run.returncode, 0, (launch, run.stdout, run.stderr[-1200:]))
+                self.assertEqual(run.stdout.splitlines(), [b"private general board: empty, Unicode, replacement"])
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser.add_argument("sysroot", type=Path, nargs="?")
+    parser.add_argument("--ioswine", type=Path, default=ROOT / ".cache/ioswine")
+    parser.add_argument("--host", type=Path, default=default_host())
+    parser.add_argument("--client", action="store_true", help="use the independent named-board client")
+    parser.add_argument("--runtime", type=Path, default=ROOT / "build/Runtime", help="UIKit runtime for --client")
+    parser.add_argument("--build-only", action="store_true", help="leave the app in build/ without running it")
+    options, rest = parser.parse_known_args()
+    if options.build_only:
+        print(build(options.ioswine, ROOT / "build", options.client))
+    elif options.sysroot is None:
+        parser.error("supply a local iOS system directory or use --build-only")
+    else:
+        test = ["Pasteboard.test_client", "Pasteboard.test_general"] if options.client else "Pasteboard.test_fixture"
+        unittest.main(defaultTest=test, argv=[sys.argv[0], *rest])
