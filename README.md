@@ -541,7 +541,7 @@ BackBoard 的 HID 服务使用独立的连接，能接受事件投递管理器�
 
 来宾的只读 `/etc/hosts` 提供 `localhost` 的 IPv4、IPv6 记录。进程内的 `/var/run/mDNSResponder` 还会就地解析以 `.localhost` 结尾的名称。`loopback` 不向 Windows 提交查询。只有 `client` 才会为普通名称异步查询 A 和 AAAA 记录。原版 libSystem 通过经典 `kqueue` 和 `kevent` 等待结果，Network.framework 走工作队列。两条路径都可以逐项取消请求。每个宿主最多同时处理 32 个 Windows 查询，单次查询限时 5 秒。
 
-DNS-SD 浏览可显式接到可信的 IPv4 回环提供器。启动应用前设置宿主环境变量 `INT_DNSSD_LOOPBACK_PORT` 为提供器的 UDP 端口，并用 `--network loopback` 启动。来宾环境变量无法配置这个端口。宿主只向 127.0.0.1 上指定端口查询本地服务类型的 PTR 记录，按权威应答报告新增和撤回。取消或关闭描述符时停止查询。运行 `.venv/Scripts/python.exe -B tests/network.py -v Network.test_local_dns_browse_and_cancel` 可复现回环服务的发布、撤回与取消。此路径覆盖 DNS-SD 浏览，服务解析及局域网 Bonjour 发现仍待接入。
+DNS-SD 浏览可显式接到可信的 IPv4 回环提供器。启动应用前设置宿主环境变量 `INT_DNSSD_LOOPBACK_PORT` 为提供器的 UDP 端口，并用 `--network loopback` 启动。来宾环境变量无法配置这个端口。宿主只向 127.0.0.1 上指定端口发送查询，按权威 PTR 应答报告服务新增和撤回。来宾可查询同一连接已发现服务的 TXT 记录，宿主保留二进制值。取消或关闭描述符时停止查询。运行 `.venv/Scripts/python.exe -B tests/network.py -v Network.test_local_dns_browse_and_cancel` 可复现回环服务的发布、撤回与取消。此路径覆盖 DNS-SD 浏览和 TXT 查询，SRV 解析及局域网 Bonjour 发现仍待接入。
 
 当前接受 ASCII 主机名和已编码的国际化域名，不支持服务发现、组播和任意 DNS 记录类型。Windows 返回的地址没有原始 DNS 生存时间，来宾收到的有效期暂定为 60 秒。针对指定出口或要求避开计费网络的查询不会交给无此保证的 Windows 解析接口。以下测试在回环地址创建临时 HTTP 服务，另用本机计算机名核对解析结果，用文档示例地址查询路由。不会向这两类地址发起 TCP 连接。
 

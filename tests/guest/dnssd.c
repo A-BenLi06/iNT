@@ -222,6 +222,47 @@ static int browse_event(int fd, word context, unsigned expected) {
     return 0;
 }
 
+static int txt_submit(int fd, word context, const char *owner) {
+    byte packet[HEADER + 96] = {[3] = 1, [15] = 8, [HEADER + 1] = 0x40,
+                              [HEADER + 2] = 0x10, [HEADER + 3] = 0x40,
+                              [HEADER + 8] = 1}; // lo0
+    __builtin_memcpy(packet + 16, &context, 8);
+    unsigned body = 9;
+    for (unsigned i = 0;; ++i) {
+        CHECK(body < sizeof packet - HEADER - 4);
+        packet[HEADER + body++] = owner[i];
+        if (!owner[i]) break;
+    }
+    packet[HEADER + body++] = 0;
+    packet[HEADER + body++] = 16;
+    packet[HEADER + body++] = 0;
+    packet[HEADER + body++] = 1;
+    return send_status(fd, packet, body);
+}
+
+static int txt_event(int fd, word context, const char *owner) {
+    byte hdr[HEADER], body[136];
+    CHECK(receive(fd, hdr, sizeof hdr));
+    CHECK(be32(hdr) == 1 && be32(hdr + 12) == 68);
+    word actual;
+    __builtin_memcpy(&actual, hdr + 16, 8);
+    unsigned len = be32(hdr + 4);
+    CHECK(actual == context && len >= 22 && len <= sizeof body && receive(fd, body, len));
+    CHECK(be32(body) == 2 && be32(body + 4) == 1 && !be32(body + 8));
+    unsigned off = 12;
+    for (unsigned i = 0;; ++i) {
+        CHECK(off < len && body[off++] == owner[i]);
+        if (!owner[i]) break;
+    }
+    const byte text[] = {14, 'M', 'o', 'd', 'e', 'l', '=', 'T', 'e', 's', 't', 'N', 'o', 'd', 'e',
+                         7, 'B', 'l', 'o', 'b', '=', 0, 255};
+    CHECK(len == off + 10 + sizeof text);
+    CHECK(be16(body + off) == 16 && be16(body + off + 2) == 1 && be16(body + off + 4) == sizeof text);
+    for (unsigned i = 0; i < sizeof text; ++i) CHECK(text[i] == body[off + 6 + i]);
+    CHECK(be32(body + off + 6 + sizeof text) > 0);
+    return 0;
+}
+
 static int browse(int fd, int enabled) {
     word context = 0x1111111101020304ul;
     CHECK(browse_submit(fd, context, "example.org.") == UNSUPPORTED);
@@ -229,11 +270,21 @@ static int browse(int fd, int enabled) {
         CHECK(browse_submit(fd, context, "") == UNSUPPORTED);
         return 0;
     }
+    const char owner[] = "iNT\\032Loopback\\032Probe._int_probe._tcp.local.";
+    word metadata = 0x2222222201020304ul;
+    CHECK(txt_submit(fd, metadata, owner) == NO_RECORD);
     for (unsigned i = 0; i < 2; ++i) {
         CHECK(!browse_submit(fd, context, ""));
         CHECK(browse_submit(fd, context, "local.") == -65547);
         int result = browse_event(fd, context, 2);
-        if (!result) result = browse_event(fd, context, 0);
+        if (result) return result;
+        CHECK(txt_submit(fd, metadata, "unknown._int_probe._tcp.local.") == NO_RECORD);
+        CHECK(!txt_submit(fd, metadata, owner));
+        CHECK(txt_submit(fd, metadata, owner) == -65547);
+        result = txt_event(fd, metadata, owner);
+        if (result) return result;
+        CHECK(!cancel(fd, metadata));
+        result = browse_event(fd, context, 0);
         if (result) return result;
         CHECK(!cancel(fd, context));
     }

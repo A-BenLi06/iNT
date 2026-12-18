@@ -1588,3 +1588,11 @@ Roadmap 2.0 APP-002。核对 Apple mDNSResponder d4658af3f5f291311c6aee4210aa6d3
 连接 127.0.0.1 上的明确 UDP 端口，复用 Windows DNS 问答编解码 API。查询只接受配套事务与问题的权威应答。根据实际 PTR 集合或 TTL 报告新增和撤回，提供器失联后报告超时。复用现有状态描述符和 socket 就绪轮询。取消或关闭连接即回收 UDP 套接字。Network.test_local_dns_browse_and_cancel 用同机临时 TCP 监听及真实 PTR 数据验证新增、撤回、同上下文重复拒绝和取消后复用。还验证未配置提供器或选择 client 时不会查询该提供器。Network.test_local_dns_service 通过，Windows x64 重建默认宿主通过。
 
 用官方原始 UTM Remote 5.0.9（132）及 iOS 27.3 24C69 做抓帧。权威提供器确实没有发布服务时，加号打开原版手动连接编辑器，Host 字段接受并显示 127.0.0.1，不点击 Connect。回环提供器有 PTR 记录时，实际应用接受浏览后仍有第二条 DNS-SD 请求返回 Unsupported，发现列表行未验收。结果保存在 .cache/roadmap-app002/utm-local-editor-type.png 和 utm-live-editor.png。未验证 UTM 连接、配置持久化、服务解析、局域网发现或 Windows ARM64。
+
+## 2026-12-18 23:41:58 UTC+08:00
+
+Roadmap 2.0 APP-002。核对 UTM v5.0.9-2 锁定的 SwiftConnect c193f74b804e50deae2f5c036b50c96d66b71fe0。它用 NWBrowser.bonjourWithTXTRecord。原始 IPA 收到 PTR 结果后实际发出 DNSServiceQueryRecord op 8、TXT 类型 16、接口 1 和 0x40104000 标志，与 Apple mDNSResponder d4658af3 的查记录消息一致。复用现有回环提供器、Windows DNS 编解码、来宾状态回复描述符和记录回调。只查询同一连接尚有效的浏览结果。解析 Apple 转义的实例名，并保留真实 TXT RDATA 中的二进制字节。取消、浏览项撤回或超时会清理订阅。
+
+Windows x64 默认宿主重新构建通过。Network.test_local_dns_browse_and_cancel 覆盖对未知实例拒绝、真实 TXT 回读（含 NUL 和 0xff）、取消、重新订阅和 PTR 撤回。Network.test_local_dns_service 通过。原始 UTM Remote 5.0.9（132）在 iOS 27.3 24C69 显示 iNT Loopback Probe 行，提供器收到实际 PTR 和 TXT 查询。抓帧位于 .cache/roadmap-app002/utm-final-txt-browse.png，临时提供器只发布真实本机监听的信息。
+
+点击该行后打开真实连接表单并自动尝试连接，日志多次查询 com.apple.securityd，界面返回 NSOSStatusErrorDomain -25291，未到 SRV 解析或 TCP 连接。上游 UTMRemoteKeyManager.swift 在建立连接前先查询 kSecClassIdentity，必要时从 PKCS#12 导入并保存身份。ioswine 6abc931e 的 secitem.c 和 KeychainProbe 可作为下一步兼容参考。未访问实际 UTM 服务，未验证身份凭据、SRV 解析、TLS、配置持久化或远程桌面。
