@@ -55,12 +55,23 @@ tar.exe -xf "$dir/src.tar" -C $dir
 Copy-Item "$source/phase3.hpp" "$dir/src/"
 $file = "$dir/src/process.hpp"
 $code = Get-Content $file -Raw
+if ($code.Split('friend class Ports;', [System.StringSplitOptions]::None).Count -ne 2) { throw 'Unexpected Process layout' }
+Set-Content $file ($code.Replace('friend class Ports;', 'friend class Ports; friend class Phase3;')) -Encoding utf8
+$file = "$dir/src/ports.hpp"
+$code = (Get-Content $file -Raw).Replace("`r`n", "`n")
+$anchor = "if (m.options & 1)`n            if (auto code = send(guest, m,"
+$dispatch = @"
+if (auto result = phase3.message(guest, m, uint32_t(a[packed ? 7 : 5]), [this] { return newName(); }))
+            return *result;
+        $anchor
+"@
 foreach ($pair in @(
-    @('#include "image.hpp"', "#include `"phase3.hpp`"`n#include `"image.hpp`""),
-    @('class Process {', "class Process {`n    friend class ::Phase3;`n    Phase3 phase3;"),
-    @('if (number < 0) return {ports.trap', "if (number == -20001) return {phase3.call(*this, a)};`n        if (number < 0) return {ports.trap")
+    @('#include "kernel/ipc_types.h"', "#include `"phase3.hpp`""),
+    @('class Ports {', "class Ports {`n    Phase3 phase3;"),
+    @('case M_mach_msg_trap:', "case 20001: return phase3.control(a, [this] { return newName(); });`n        case M_mach_msg_trap:"),
+    @($anchor, $dispatch)
 )) {
-    if ($code.Split([string]$pair[0], [System.StringSplitOptions]::None).Count -ne 2) { throw "Unexpected Process layout: $($pair[0])" }
+    if ($code.Split([string]$pair[0], [System.StringSplitOptions]::None).Count -ne 2) { throw "Unexpected Ports layout: $($pair[0])" }
     $code = $code.Replace($pair[0], $pair[1])
 }
 Set-Content $file $code -Encoding utf8

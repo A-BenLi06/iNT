@@ -40,11 +40,11 @@ pub unsafe extern "C" fn phase3_close(task: *mut Task) {
 }
 
 /// # Safety
-/// The Process owns this handle exclusively. The host provides a 36-byte
-/// scratch buffer, never a guest pointer. Only fixed inline RPCs are accepted.
+/// # Safety
+/// The host owns this task exclusively until phase3_close.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn phase3_call(task: &mut Task, op: u32, port: u32, data: &mut [u8; 36]) -> u32 {
-    let Task(client, vm) = task;
+pub unsafe extern "C" fn phase3_control(task: &mut Task, op: u32, port: u32) -> u32 {
+    let client = &mut task.0;
     match op {
         1 => client.allocate(1).unwrap_or(0),
         2 => client.publish(SERVICE, port),
@@ -58,16 +58,28 @@ pub unsafe extern "C" fn phase3_call(task: &mut Task, op: u32, port: u32, data: 
             }
             0
         }
-        4 => {
+        _ => INVALID,
+    }
+}
+
+/// # Safety
+/// Caller supplies an exclusive task and a 36-byte host scratch buffer.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn phase3_message(
+    task: &mut Task, port: u32, options: u64, timeout: u32, data: &mut [u8; 36],
+) -> u32 {
+    let Task(client, vm) = task;
+    match options & 3 {
+        1 => {
             let bits = u32::from_le_bytes(data[..4].try_into().unwrap());
             if !matches!(bits, 0x1513 | 18) || data[4..8] != 28u32.to_le_bytes()
                 || !vm.guest_write_bytes(BUF, &data[..28]) {
                 return INVALID;
             }
-            client.mach_msg(vm, BUF, 28, 0, 0, 0, 0x11, 0)
+            client.mach_msg(vm, BUF, 28, 0, 0, 0, options, timeout)
         }
-        5 => {
-            let result = client.mach_msg(vm, 0, 0, BUF, 36, port, 0x102, 5000);
+        2 => {
+            let result = client.mach_msg(vm, 0, 0, BUF, 36, port, options, timeout);
             if result != 0 { return result; }
             if !vm.guest_read_bytes(BUF, data) || data[4..8] != 28u32.to_le_bytes() {
                 return INVALID;
