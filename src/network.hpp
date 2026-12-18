@@ -734,8 +734,15 @@ public:
             } endpoints;
             static_assert(sizeof(Endpoints) == 40);
             if (!p.copyIn(a[1], &endpoints, sizeof endpoints)) return {EFAULT_, true};
-            if (endpoints.interfaceIndex || endpoints.source || endpoints.sourceLength ||
+            if (endpoints.source || endpoints.sourceLength ||
                 a[2] || a[3] || a[4] || a[5] || a[6] || a[7]) return {EOPNOTSUPP_, true};
+            // Darwin lo0 is the only scoped interface this host represents
+            // directly. connect() enforces the loopback destination before
+            // Winsock can choose a route.
+            if (endpoints.interfaceIndex &&
+                (endpoints.interfaceIndex != 1 || mode != NetworkMode::loopback || s->udp))
+                return {EOPNOTSUPP_, true};
+            if (p.ports.trace && endpoints.interfaceIndex) std::fprintf(stderr, " connectx lo0");
             return connect(p, fd, s, endpoints.destination, endpoints.destinationLength);
         }
         case B_getsockname: case B_getpeername:

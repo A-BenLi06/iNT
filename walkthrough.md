@@ -1768,3 +1768,11 @@ Windows x64 Unicorn 下本地 DNS、browse、TXT 与新增 Resolve 回归通过�
 原版 UTM Resolve 回包后，请求 GetAddrInfo 的 flags 为 0xc010d000、接口为 1、协议为 0。诊断记录显示原路径因附带的 0x00100000 标志而拒绝请求。按 Apple 的 kDNSServiceFlagsIncludeAWDL 仅在明确启用回环提供者、接口为客体 lo0 且目标为 localhost 保留域的情况下识别该附加标志。沿用原有 IPv4 和 IPv6 回环答复，不引入 AWDL 接口或其他 DNS 路径。Apple mDNSResponder d4658af3 参考：https://github.com/apple-oss-distributions/mDNSResponder/blob/d4658af3/mDNSShared/dns_sd.h
 
 Windows x64 Unicorn 通过现有本地 DNS、browse/TXT 与 Resolve 定向回归。测试核对两族回环地址，并拒绝关闭提供者、client 模式和非回环名称上的同一标志。原版 UTM Remote 5.0.9-2 读取 localhost 地址结果并创建 AF_INET/TCP 套接字，随后两次 connectx 返回 EOPNOTSUPP。该次回放未观测到 TCP 或 TLS 握手，未验收远程服务。主工作区证据见 .cache/roadmap-app002/utm-native-addrinfo.log 和 utm-native-loopaddr.log。
+
+## 2026-12-19 01:20:41 +08:00 · 原版 UTM 经 lo0 建立回环 TCP 与 TLS
+
+官方 UTM Remote 5.0.9-2 的两次 connectx 调用均指定客体 lo0（接口 1），无源地址及附加数据，目的分别为 IPv4 与 IPv6 回环。仅在回环网络模式下，为这种普通 TCP 连接复用现有 Winsock 连接、目标校验和非阻塞等待。其他源接口、源地址、附加发送参数及外部网络许可继续由现有路径处理。XNU ABI 参考 https://github.com/apple-oss-distributions/xnu/blob/main/bsd/sys/socket.h
+
+Windows x64 Unicorn 的现有非阻塞 TCP 和新增定向回归通过。验证了 IPv4 与 IPv6 lo0、拒绝其他接口和非回环目的地址，以及使用复制描述符完成数据传输。官方原始 IPA 继续通过此前的身份登记、Bonjour Resolve 和地址解析，真实监听端 127.0.0.1:62605 收到 TCP 和 ClientHello，并协商 TLS 1.3。
+
+同一次测试中，原版 UTM 显示主机尚未受信任，并要求核对指纹后手动确认。证书评估请求经现有桥接记录为 decode=4，表示存在未知字段；该改动未调整证书策略。夹具是普通 TLS 服务，未确认主机信任，未验收 UTM RPC、互认证或虚拟机控制。脚本在停留于确认界面时达到执行预算。证据位于主工作区 .cache/roadmap-app002/utm-native-connectx.log、utm-native-tls.log、utm-native-tls-listener.log 和 utm-native-tls.png。

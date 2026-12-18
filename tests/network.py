@@ -198,6 +198,13 @@ class Network(unittest.TestCase):
                 with self.subTest(ipv6=ipv6, mode=mode):
                     self.http("internet", ipv6, mode, b"internet ok\n")
 
+    def test_scoped_loopback_connectx(self):
+        for ipv6, scope in ((False, "4s"), (True, "6s")):
+            with self.subTest(scope=scope), server(HTTP, RESPONSE, ipv6) as port:
+                result = self.guest("internet", port, scope)
+                self.assertEqual(result.stdout, b"internet ok\n")
+                self.assertIn(b"connectx lo0", result.stderr)
+
     def test_connected_udp(self):
         for family, address, argument in ((socket.AF_INET, "127.0.0.1", "4u"), (socket.AF_INET6, "::1", "6u")):
             with self.subTest(address=address), socket.socket(family, socket.SOCK_DGRAM) as server:
