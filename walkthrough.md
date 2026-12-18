@@ -1206,3 +1206,7 @@ P3 文件隔离。在临时安装的 /App/title.txt 放入指向安装目录以�
 P1 连接式 UDP 客户端。参考 ioswine libsystem_kernel/src/bsd_sock.c 的 default_socket_proto，复用已有 iDroid Darwin Socket 翻译、Winsock 非阻塞句柄、调度器和 NECP 地址策略。只允许向已通过 connect 或 connectx 检查的对端收发。区分零字节数据报和 TCP EOF，按整包接收再处理短缓冲区、MSG_PEEK 与 MSG_TRUNC，超长发送直接报错。保留默认离线和回环地址限制。
 
 在 .cache/p1 独立编译双架构宿主及现有 ARM64 internet、netcheck 和 socketpair 样例。Windows x64 定向运行 tests/network.py 五项测试通过，涵盖 IPv4/IPv6 UDP、禁网与回环限制、TCP 非阻塞收发、半关闭与进程内唤醒。未向外部地址收发数据，未在 ARM64 实机验证。暂未支持未连接逐包寻址、接收来源地址和监听。真实应用仍只有 Aidoku 本地样本，未将样例计入五款真实应用验收。
+
+## 2026-12-18 14:37:09 UTC+08:00
+
+补齐 README 中连接式 UDP 的功能范围、回环验证和仍未实现的功能，修正旧版仅 TCP 的表述。与 38f2636 的实测范围核对，未改运行时。

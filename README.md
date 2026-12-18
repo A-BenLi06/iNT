@@ -496,7 +496,7 @@ BackBoard 的 HID 服务使用独立的连接，能接受事件投递管理器�
 
 先执行 `./build.ps1 -Test` 和 `pwsh -NoProfile -File tools/wsm/build.ps1`。之后给 `tools/ipa.py run` 添加 `--host .cache/wsm-probe/probe.exe` 即可单次试用。使用本机系统目录复测时执行 `.venv/Scripts/python.exe -B tools/wsm/compare.py --sysroot .cache/sysroot --uikit`。
 
-### TCP 客户端
+### TCP 与连接式 UDP 客户端
 
 翻译宿主、`tools/ipa.py run` 和桌面快捷方式默认关闭来宾网络。启动单个应用时可在程序名或应用标识前加 `--network loopback`，仅允许 IPv4 的 127.0.0.0/8 和 IPv6 的 ::1。快捷方式脚本使用 `-Network loopback`。本机其他服务也可能监听这些地址。对需要普通域名解析或其他目标地址的可信应用可显式选 `--network client`，该选项允许访问局域网和公网，来宾查询的名称可能发送给 Windows 配置的解析服务。桌面应用库的「仅本次启动允许联网」对应 `--network client`。
 
@@ -517,7 +517,7 @@ BackBoard 的 HID 服务使用独立的连接，能接受事件投递管理器�
 
 `Network.test_urlsession_redirect` 检查同一个任务从数字地址收到 HTTP 302 后，能否自行解析 `localhost`、连接第二个端口并读完分块编码的 JSON。`Firmware.test_installed_urlsession` 将测试程序封装成 IPA，验证安装后通过 `localhost` 请求 JSON。`Firmware.test_installed_stream` 验证默认启动时禁用网络，指定 `--network loopback` 的一次启动可以读取 JSON，下次普通启动恢复禁用。
 
-目前已验证本机 HTTP、Aidoku 两种本机书源、通过 Windows 解析计算机名、部分 Network.framework 接口和一次公网 HTTPS 请求。尚未支持 UDP 和监听服务。实验性原生宿主不能启用网络。
+目前已验证本机 HTTP、Aidoku 两种本机书源、通过 Windows 解析计算机名、部分 Network.framework 接口和一次公网 HTTPS 请求。连接式 UDP 客户端沿用相同联网权限。IPv4 与 IPv6 回环已验证空数据报、分散读写、短读截断、非阻塞读取和 MSG_PEEK。暂不支持未连接的逐包寻址、接收端返回来源地址、组播服务和监听服务。实验性原生宿主不能启用网络。
 
 ### 公网 HTTPS 与系统信任根
 
@@ -607,7 +607,7 @@ Windows x64 上，iOS 27.3 的 [URLSession 测试](tests/system/urlsession.m)对
 
 ### 双架构离线验证
 
-在完成 `./build.ps1 -Test -Arm64` 的构建机上运行下面的命令，生成 `build/iUWP-desktop-check.zip`。它包含测试宿主、十七个自编译的 ARM64 Mach-O 程序、一个 ARM64e 测试模板及配套动态库、验证脚本和第三方说明。验证无需 IPA 或 Apple 固件。解压后可另行运行 `python tests/network.py` 做 TCP 回环、进程内套接字对、NECP、经典事件队列和 DNS-SD 测试。
+在完成 `./build.ps1 -Test -Arm64` 的构建机上运行下面的命令，生成 `build/iUWP-desktop-check.zip`。它包含测试宿主、十七个自编译的 ARM64 Mach-O 程序、一个 ARM64e 测试模板及配套动态库、验证脚本和第三方说明。验证无需 IPA 或 Apple 固件。解压后可另行运行 `python tests/network.py` 做 TCP 和 UDP 回环、进程内套接字对、NECP、经典事件队列和 DNS-SD 测试。
 
 ```powershell
 .venv/Scripts/python.exe tests/arm64.py --pack
