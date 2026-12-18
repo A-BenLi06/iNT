@@ -18,6 +18,9 @@ from arm64 import check_pe
 from lifecycle import BUILD, enum_proc, isolated_desktop, launcher, spawn, user
 
 
+TAPLAMP = "org.ioswine.fixture.taplamp"
+
+
 def unpack(archive, destination):
     with zipfile.ZipFile(archive) as payload:
         manifest = json.loads(payload.read("package.json"))
@@ -47,9 +50,11 @@ def unpack(archive, destination):
     return manifest
 
 
-def check_manager(manager, library, sysroot, logs):
+def check_manager_import(manager, library, sysroot, logs):
     user.GetWindowTextW.argtypes = [wt.HWND, wt.LPWSTR, ct.c_int]
-    command = [manager, "--library", library, "--sysroot", sysroot]
+    command = [manager, "--library", library, "--sysroot", sysroot, BUILD / "TapLamp.ipa"]
+    home = launcher.location(library, TAPLAMP)
+    record = home / "current.json"
     with isolated_desktop() as (name, desktop):
         process = spawn(command, name, logs / "manager.log", logs / "manager.err")
         try:
@@ -61,15 +66,18 @@ def check_manager(manager, library, sysroot, logs):
                 if user.GetWindowThreadProcessId(hwnd, ct.byref(pid)) and pid.value == process.pid:
                     title = ct.create_unicode_buffer(256)
                     user.GetWindowTextW(hwnd, title, len(title))
-                    if title.value.startswith("iNT"):
+                    if title.value.startswith("iNT ·"):
                         windows.append(hwnd)
                 return True
 
-            deadline = time.monotonic() + 20
-            while not windows and time.monotonic() < deadline:
+            deadline = time.monotonic() + 40
+            while (not windows or not record.is_file()) and time.monotonic() < deadline:
                 if _winapi.WaitForSingleObject(process.handle, 100) == 0:
                     break
-                user.EnumDesktopWindows(desktop, find, 0)
+                if not windows:
+                    user.EnumDesktopWindows(desktop, find, 0)
+            if not record.is_file():
+                raise RuntimeError("portable iNT Manager did not import the selected IPA")
             if not windows or not user.PostMessageW(windows[0], 0x10, 0, 0):  # WM_CLOSE
                 raise RuntimeError("portable iNT Manager window did not open")
             if _winapi.WaitForSingleObject(process.handle, 10000) or _winapi.GetExitCodeProcess(process.handle):
@@ -79,6 +87,7 @@ def check_manager(manager, library, sysroot, logs):
                 _winapi.TerminateProcess(process.handle, 1)
                 _winapi.WaitForSingleObject(process.handle, 10000)
             _winapi.CloseHandle(process.handle)
+    launcher.installation(home, TAPLAMP)
 
 
 def main():
@@ -107,17 +116,17 @@ def main():
             return
         sysroot = args.sysroot.resolve(strict=True)
         os.environ["PATH"] = str(Path(os.environ["SystemRoot"]) / "System32")
+        check_manager_import(manager, library, sysroot, root)
         command = [package / "python/python.exe", "-B", package / "tools/ipa.py", "--library", library]
-        subprocess.run([*command, "install", BUILD / "TapLamp.ipa"], cwd=root, check=True, timeout=30)
         subprocess.run([*command, "run", "--uikit", "--sysroot", sysroot, "--display", "360x540",
-                        "--frame", bitmap, "--close-after-frame", "org.ioswine.fixture.taplamp"],
+                        "--frame", bitmap, "--close-after-frame", TAPLAMP],
                        cwd=root, check=True, timeout=70)
         with Image.open(bitmap) as frame:
             if frame.size != (360, 540) or frame.getpixel((180, 270))[:3] != (0, 0, 255):
                 raise RuntimeError("unexpected portable TapLamp frame")
-        check_manager(manager, library, sysroot, root)
     print(json.dumps({**report, "runtimeValidated": True, "firstFrame": True,
-                      "managerLaunched": True, "pathRestrictedToSystem32": True}))
+                      "managerLaunched": True, "managerImportedIpa": True,
+                      "pathRestrictedToSystem32": True}))
 
 
 if __name__ == "__main__":
