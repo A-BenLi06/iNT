@@ -4,7 +4,7 @@
 #include <cstdlib>
 #include <thread>
 
-extern "C" void iuwp_set_budget_counter(uc_engine*, uint32_t*, uint64_t, uint64_t);
+extern "C" uint32_t* iuwp_attach_budget(uc_engine*, uint32_t, uint64_t, uint64_t);
 
 namespace iuwp {
 namespace {
@@ -152,20 +152,21 @@ class Engine final : public Memory {
     // flag. TCG adds one block and its instruction count before execution.
     // The counter lives on the engine, never in guest memory or a saved CPU.
     static constexpr uint32_t exhausted = 0x7fff7fff;
-    uint32_t counter = exhausted, seed = exhausted;
+    uint32_t* counter = nullptr;
+    uint32_t seed = exhausted;
 
     void finishBatch(uint32_t pending = 0) noexcept {
         // Without an inline charge (e.g. a generic multi-hook callback)
         // the caller accounts for the current block in the usual way.
-        if (counter == seed) return;
+        if (*counter == seed) return;
         // On overflow the last block has not run. Let countBlock decide
         // whether to execute it, rotate threads or stop at the current PC.
-        auto used = counter - seed - pending;
+        auto used = *counter - seed - pending;
         auto instructions = used & 0xffff;
         remainingInstructions -= instructions;
         if (quantumLeft) quantumLeft -= instructions;
         blocksUntilClockCheck -= used >> 16;
-        counter = seed = exhausted;
+        *counter = seed = exhausted;
     }
 
     void startBatch() noexcept {
@@ -175,7 +176,7 @@ class Engine final : public Memory {
         // The last instruction in a quantum triggers rotation *before*
         // entering its block, whereas the process budget allows equality.
         if (quantumLeft) available = std::min(available, quantumLeft - 1);
-        counter = seed = exhausted - (blocksUntilClockCheck << 16) - uint32_t(available);
+        *counter = seed = exhausted - (blocksUntilClockCheck << 16) - uint32_t(available);
     }
 
     std::map<uint64_t, std::string_view> imageStarts;
@@ -444,7 +445,7 @@ public:
         check(uc_hook_add(uc, &hook, UC_HOOK_INTR, reinterpret_cast<void*>(onInterrupt), this, 1, 0));
         using namespace std::chrono;
         bool system = image.viaDyld && cache;
-        iuwp_set_budget_counter(uc, &counter, cache ? cache->base() : 0, cache ? cache->end() : 0);
+        counter = iuwp_attach_budget(uc, seed, cache ? cache->base() : 0, cache ? cache->end() : 0);
         uc_hook budget;
         auto setting = std::getenv("IUWP_PROFILE_GUEST");
         bool profile = setting && std::string_view(setting) == "1";
