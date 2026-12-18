@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import plistlib
+import re
 import struct
 import subprocess
 import sys
@@ -425,6 +426,43 @@ class Installation(unittest.TestCase):
         if reason:
             self.assertIn(reason, result.stderr)
         return result.stdout
+
+    def test_installed_app_spawns_own_helper(self):
+        identifier = "org.iuwp.spawn"
+        probe = (BUILD / "spawn").read_bytes()
+        package(self.ipa, identifier=identifier, image=probe)
+        with zipfile.ZipFile(self.ipa, "a", zipfile.ZIP_DEFLATED) as archive:
+            archive.writestr("Payload/Counter.app/Helpers/app-child", probe)
+            archive.writestr("Payload/Counter.app/PlugIns/Other.appex/other", probe)
+        self.invoke("install", self.ipa)
+        home = launcher.location(self.library, identifier)
+        record, bundle = launcher.installation(home, identifier)
+        self.assertEqual(set(record["spawn_helpers"]), {"Helpers/app-child"})
+        (bundle / "after-install").write_bytes(probe)
+        other_id = "org.iuwp.other-spawn"
+        other_ipa = self.ipa.with_name("other.ipa")
+        package(other_ipa, identifier=other_id, image=probe)
+        self.invoke("install", other_ipa)
+        other_record, other_bundle = launcher.installation(launcher.location(self.library, other_id), other_id)
+        other_executable = other_bundle / other_record["executable"]
+
+        def launch(mode):
+            return subprocess.run([sys.executable, ROOT / "tools/ipa.py", "--library", self.library,
+                                   "run", "--trace", "--network", "off", identifier, mode, other_executable],
+                                  capture_output=True, timeout=15)
+
+        good = launch("--app-parent")
+        self.assertEqual(good.returncode, 0, good.stderr)
+        pids = re.findall(rb" pid=(\d+) host-pid=(\d+) suspended=0 app-parent-host-pid=(\d+)", good.stderr)
+        self.assertEqual(len(pids), 1, good.stderr)
+        self.assertNotEqual(pids[0][1], pids[0][2])
+        self.assertEqual((home / "data/tmp/spawn-reply").read_bytes(), b"b")
+        helper = bundle / "Helpers/app-child"
+        helper.write_bytes(helper.read_bytes() + b"x")
+        denied = launch("--app-tamper")
+        self.assertEqual(denied.returncode, 0, denied.stderr)
+        self.assertIn(b"invalid-installed-helper", denied.stderr)
+        self.assertNotIn(b" host-pid=", denied.stderr)
 
     def test_data_directories(self):
         identifier = "org.iuwp.upgrade"

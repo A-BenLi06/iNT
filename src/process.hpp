@@ -112,6 +112,7 @@ class Process {
     size_t current = 0;
     std::unique_ptr<system_process::Table> children;
     std::filesystem::path processRoot;
+    const Mounts* application = nullptr;
     std::shared_ptr<const codesign::BootTrust> processTrust;
     std::optional<Mounts::Signing> processSigning;
     uint64_t childInstructions = 0;
@@ -594,8 +595,8 @@ class Process {
         }
         if (attr.flags & abi::setSignalMask)
             state.signalMask = attr.signalMask & ~((1u << 8) | (1u << 16));
-        // The guest currently has no signal dispositions to inherit, and PID 1's
-        // real and effective identities are both root.
+        // The guest has no inherited signal dispositions. Each supported
+        // parent has matching real and effective user and group IDs.
         suspended = (attr.flags & abi::startSuspended) != 0;
         closeUnlisted = (attr.flags & abi::closeUnlisted) != 0;
         panicOnNonzero = panic;
@@ -605,7 +606,7 @@ class Process {
     Result spawnFiles(spawn_abi::Block block, bool closeUnlisted, std::vector<BootDescriptor>& output) {
         using namespace idroid::darwin;
         namespace abi = spawn_abi;
-        if (!files.spawnAtRoot()) return {ENOTSUP_, true};
+        if (!files.spawnAtDefaultDirectory()) return {ENOTSUP_, true};
         auto table = files.spawnFiles();
         if (block.size) {
             abi::ActionHeader header{};
@@ -711,9 +712,18 @@ class Process {
         size_t remaining = system_process::maxText - path.size() - 1;
         if (auto result = spawnStrings(a[3], args, remaining); result.error) return result;
         if (auto result = spawnStrings(a[4], env, remaining); result.error) return result;
+        if (application) {
+            for (std::string_view entry : env) {
+                auto name = entry.substr(0, entry.find('='));
+                if (name.starts_with("DYLD_") || name.starts_with("LD_") || name.starts_with("IUWP_") ||
+                    name.starts_with("__XPC") || name == "HOME" || name == "TMPDIR" || name == "CFFIXED_USER_HOME")
+                    return {EACCES_, true};
+            }
+        }
         auto child = children->create(processRoot, path, state, args, env, descriptors,
-                                      [this] { return ports.copyChildBootstrap(); }, processTrust,
-                                      suspended, ports.kernel.bootstrapPort != 0, panicOnNonzero, ports.trace);
+                                      [this] { return ports.copyChildBootstrap(); }, processTrust, application,
+                                      suspended, !application && ports.kernel.bootstrapPort != 0,
+                                      panicOnNonzero, ports.trace);
         if (child.error) return child;
         const auto pid = uint32_t(child.value);
         if (a[0]) memory.write(a[0], &pid, sizeof pid);
@@ -1740,9 +1750,10 @@ public:
         ports.configurePasteboard(paths.localPasteboard, paths.isolatedPasteboard);
         cache = image.cache;
         loadDynamicRegion(paths);
-        if (paths.init) {
-            ports.selfPid = 1;
-            if (memory.supportsChildWait()) children = std::make_unique<system_process::Table>();
+        if (paths.init) ports.selfPid = 1;
+        if (memory.supportsChildWait() && (paths.init || !paths.spawnHelpers.empty())) {
+            children = std::make_unique<system_process::Table>();
+            if (!paths.init) application = &paths;
             processRoot = paths.sysroot;
             processTrust = paths.bootTrust;
             childInstructions = paths.instructionLimit;
@@ -1753,12 +1764,14 @@ public:
         groupId = paths.init ? 0 : paths.systemParent ? paths.systemGroup : 1;
         ports.kernel = {image.allImages, bool(image.auth), ports.selfPid};
         if (paths.init || paths.systemParent) {
-            ports.kernel.uid = ports.kernel.gid = 0;
+            if (!paths.applicationChild) ports.kernel.uid = ports.kernel.gid = 0;
             processSigning = paths.signing;
             ports.kernel.parentPid = paths.systemParent;
             threads[0].signalMask = paths.systemSignalMask;
-            ports.kernel.bootstrapPort = 0;
-            if (paths.systemBootstrap) ports.adoptChildBootstrap(std::move(*paths.systemBootstrap));
+            if (!paths.applicationChild) {
+                ports.kernel.bootstrapPort = 0;
+                if (paths.systemBootstrap) ports.adoptChildBootstrap(std::move(*paths.systemBootstrap));
+            }
         }
         // A system application holds framework resources while allocating
         // its own arenas. Keep the per-image and per-request limits separate.

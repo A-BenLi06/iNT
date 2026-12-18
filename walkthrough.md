@@ -1910,3 +1910,11 @@ trust_wire 核对实际的 op8、op113、错误类型和重复操作字段。使
 复测主线 7816d72 的已打包 Windows x64 宿主。核对便携 ZIP 清单中的宿主及 UIKit 桥摘要后，沿用原版 Aidoku 0.9-4、iOS 27.3 24C69 和 390×844 隔离窗口，错开其他运行任务。仅运行现有设置页基准三轮。沿用桥接标记计量客体阶段，并用现有 PrintWindow 捕捉 Windows 客户区内容，分别计时。
 
 三轮设置页 RGB 摘要完全相同。首次观察到客体提交和首次 Windows 内容读回的中位数分别为 13.671 和 13.839 秒。客体抬手到提交中位数 12.300 秒，Windows 投递抬手到读回设置页中位数 13.749 秒。以 Windows 读回口径计算，启动和设置点击距 0.5 目标分别差 5.839 和 13.449 秒。DWM 实际上屏尚待独立测量。逐轮数据在 docs/PERFORMANCE.md，原始记录在本地 build/aidoku-packaged-7816d72-window.log。
+
+## 2026-12-19 01:37:35 UTC+08:00
+
+Application Mode 复用 System Mode 的 Windows 子进程启动、Job、客体 PID、wait4 和退出回收。安装器将同一包内的薄 ARM64 MH_EXECUTE 助手摘要绑定到安装版本，通过宿主启动参数发放给该版本。最多登记 16 个直接助手。子进程从核对摘要及签名策略的只读句柄加载，沿用该安装的 /App、/Data、Bundle ID、普通应用 UID/GID 及网络模式。外部宿主路径、跨容器路径、未登记文件、嵌套 Bundle、系统守护程序路径及覆盖动态加载器或服务授权的变量均被拒绝。现有只读及防链接机制照常执行。Apple 的原版 XPC 服务由 launchd 管理，本次实现对应直接调用 posix_spawn 的包内助手。[Apple 包内助手](https://developer.apple.com/documentation/xcode/embedding-a-helper-tool-in-a-sandboxed-app) · [Apple XPC 生命周期](https://developer.apple.com/documentation/xpc)
+
+Windows x64 重建及全部 14 项 SystemRoot 通过，包括原有 WSM bootstrap 和签名退出策略。应用库的 25 项启动器回归和同安装助手测试通过。真实安装探针检查同一数据目录的往返、准确的客体 PPID、网络关闭、客体退出码 37 及 reap 后 ECHILD。拒绝了另一已安装应用的实际 Windows 路径、嵌套 .appex、系统守护程序、遍历、启动后添加的助手和篡改摘要的助手。使用原版 iOS 27.3 24C69 dyld 和共享缓存复测签名的受控应用。应用 Windows PID 34568，助手 Windows PID 34588，客体子 PID 2，wait4 正常收集退出。日志在 build/app-spawn-original-24C69.log，未执行系统守护程序。
+
+现有路径只覆盖受信安装的直接子进程、默认 /Data 工作目录及原有合成文件描述符继承。未验收递归启动、嵌套 App 扩展、子进程的 WSM/XPC、剪贴板、共享 Keychain、第三方 IPA 中的实际助手和 Windows ARM64 真机。
