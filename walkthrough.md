@@ -1724,3 +1724,8 @@ Windows x64 主线重建与 SystemBoot 两组通过。原版 24C69 在普通文�
 ## 2026-12-19 00:14:08 UTC+08:00
 
 验证 SpeedyNote 1.6.3 的维护者发布 IPA，SHA-256 6902b1bbb55ffe455bdb8fe588b67e65103e5beaaf5e93a39d67ebf67528498d，原生 ARM64、未加密、无嵌入预配文件。Windows x64 使用临时应用库、禁网和原版 24C69 框架。初试因精简系统缺 SystemVersion.plist，Qt 将版本识别为 -1。补入同版 Apple 原始版本文件与 UTF-8 LC_CTYPE 后，成功通过版本与 locale 检查，之后仍在 0x2d13ea890 的 ARM64 BRK 处退出 125，没有首帧。更新机器可读记录，保留 build/speedynote-locale.log。未修改 IPA、伪造系统版本或验收编辑/持久化。
+
+## 2026-12-19 00:25:17 UTC+08:00
+
+- 在有应用数据目录的 UIKit 窗口注册 Windows OLE 文件拖放。Unicode 文件列表走既有的安全暂存机制，复制成功后才给出 COPY 效果，并在标题短暂显示结果。文件进入可编辑的 Documents/Inbox，UIKit 文件选择器继续使用只读的 tmp/Inbox。窗口销毁时注销 OLE 目标。单次复制继续采用原来的 16 个文件、1 GiB 上限。
+- Windows 10 x64 通过宿主构建、原 Inbox 安全回归、隔离桌面 Shell 拖放对象和文件选择器测试、正式宿主 PhotoPickerProbe 后台测试与 Quick 套件。拖放用 Windows Shell 生成 CF_HDROP，验证 Unicode、保留源文件、可编辑副本、拒绝目录和仅允许复制。当前验证未操作物理 Explorer 手势或 Windows ARM64；应用拖出、UIKit 放置回调和授权分享仍待实现。大型批次在 OLE 回调内同步复制。

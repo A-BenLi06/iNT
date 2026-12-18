@@ -135,7 +135,8 @@ inline bool photoHeader(HANDLE source, int64_t size) {
     return (jpeg || bytes == png) && SetFilePointerEx(source, {}, nullptr, FILE_BEGIN);
 }
 
-inline bool copy(HANDLE source, HANDLE output, int64_t size, const std::function<bool()>& cancelled) {
+inline bool copy(HANDLE source, HANDLE output, int64_t size, bool readOnly,
+                 const std::function<bool()>& cancelled) {
     std::array<unsigned char, 65536> buffer;
     while (size > 0) {
         if (cancelled && cancelled()) return false;
@@ -150,15 +151,18 @@ inline bool copy(HANDLE source, HANDLE output, int64_t size, const std::function
         !GetFileInformationByHandleEx(output, FileStandardInfo, &info, sizeof info) || info.NumberOfLinks != 1)
         return false;
     if (cancelled && cancelled()) return false;
+    if (!readOnly) return true;
     FILE_BASIC_INFO basic{};
     basic.FileAttributes = FILE_ATTRIBUTE_READONLY;
     return SetFileInformationByHandle(output, FileBasicInfo, &basic, sizeof basic);
 }
 } // namespace inbox
 
+enum class DocumentInbox { Temporary, Documents };
+
 inline std::vector<std::string> importDocuments(const std::filesystem::path& home,
         const std::vector<std::filesystem::path>& files, const std::function<bool()>& cancelled = {},
-        bool photo = false) {
+        bool photo = false, DocumentInbox destination = DocumentInbox::Temporary) {
     if (files.empty() || files.size() > IUWP_DOCUMENT_COUNT || (photo && files.size() != 1) ||
         home.relative_path().empty()) return {};
     struct Document {
@@ -169,10 +173,12 @@ inline std::vector<std::string> importDocuments(const std::filesystem::path& hom
     // Pin and check every source, including the combined size, before
     // creating anything in the app's directory. Copy from those same handles.
     std::deque<inbox::Entry> chain;
-    inbox::Entry tmp, box;
+    inbox::Entry folder, box;
     std::deque<Document> documents;
     std::vector<std::string> guest;
     int64_t remaining = inbox::maxBytes;
+    bool temporary = destination == DocumentInbox::Temporary;
+    std::string prefix = temporary ? "/Data/tmp/Inbox/" : "/Data/Documents/Inbox/";
     for (const auto& file : files) {
         auto& doc = documents.emplace_back();
         doc.leaf = file.filename().native();
@@ -194,20 +200,20 @@ inline std::vector<std::string> importDocuments(const std::filesystem::path& hom
         std::string request(17, 'r');
         for (size_t i = 16; i; --i, id >>= 4) request[i] = "0123456789abcdef"[id & 15];
         doc.request.assign(request.begin(), request.end());
-        guest.emplace_back("/Data/tmp/Inbox/" + request + "/" + std::string(utf8, length));
+        guest.emplace_back(prefix + request + "/" + std::string(utf8, length));
     }
     // Each leaf gets its own folder so duplicate names stay unchanged. Keep
     // all outputs exclusively open until the entire selection succeeds.
-    if (!tmp.ensureDirectory(inbox::directory(chain, home), L"tmp") ||
-        !box.ensureDirectory(tmp.handle, L"Inbox")) return {};
+    if (!folder.ensureDirectory(inbox::directory(chain, home), temporary ? L"tmp" : L"Documents") ||
+        !box.ensureDirectory(folder.handle, L"Inbox")) return {};
     for (auto& doc : documents) {
         if (!doc.folder.open(box.handle, doc.request, true, FILE_CREATE) ||
             !doc.output.open(doc.folder.handle, doc.leaf, false, FILE_CREATE) ||
-            !inbox::copy(doc.source.handle, doc.output.handle, doc.size, cancelled)) return {};
+            !inbox::copy(doc.source.handle, doc.output.handle, doc.size, temporary, cancelled)) return {};
     }
     if (cancelled && cancelled()) return {};
     for (auto& doc : documents) doc.output.rollback = doc.folder.rollback = false;
-    box.rollback = tmp.rollback = false;
+    box.rollback = folder.rollback = false;
     return guest;
 }
 

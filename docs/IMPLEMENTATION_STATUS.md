@@ -25,7 +25,7 @@
 | 开始菜单及任务栏 | 现有快捷方式和 AppUserModelID。 | 不同 DPI 和安装/升级后的 Windows Shell 验收。 |
 | 鼠标 / 键盘 / 触摸 / 中文输入 | 现有输入桥和文本探针。 | 真机触摸和中文 IME 组合文本。 |
 | 系统剪贴板 | UIKit 文本往返和一次性授权已测。 | 实际 Windows 剪贴板和窗口焦点。 |
-| 拖放及选择 | UIKit 文件、照片选择有定向探针。 | Windows 文件拖放和授权分享。 |
+| 拖放及选择 | UIKit 文件、照片选择有定向探针。UIKit 窗口接收 Windows OLE 文件拖放并复制到应用私有的 `Documents/Inbox`。隔离桌面以真实 Windows Shell 数据对象验证 Unicode 文件、可编辑副本、仅复制和整组拒绝目录。 | 资源管理器交互式拖放、应用拖出及授权分享、UIKit 放置回调。 |
 | 用户故障诊断 | 启动器错误及命令行跟踪。 | 图形化故障定位和发行包验证。 |
 | Windows 10 x64 / Windows 11 x64 / ARM64 | Windows 10 x64 已验证解压自包含便携预览，并在隔离 PATH 下导入、启动和关闭样例。ARM64 已交叉构建。 | Windows 11、ARM64 真机、DPI/尺寸和无开发工具的独立机器。 |
 

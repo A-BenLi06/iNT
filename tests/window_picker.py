@@ -85,14 +85,18 @@ def choose(app, path=None, *, last=False):
 
 
 class WindowPicker(unittest.TestCase):
-    def test_shell(self):
-        root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+    def build_fixture(self, root):
         exe = root / "picker.exe"
         zig = ROOT / ".venv/Lib/site-packages/ziglang/zig.exe"
         target = "aarch64-windows-gnu" if HOST.name == "iuwp-arm64.exe" else "x86_64-windows-gnu"
         subprocess.run([zig, "c++", "-target", target, "-std=c++20", "-O1", "-municode",
                         ROOT / "tests/window_picker.cpp", "-lbcrypt", "-lntdll", "-luser32", "-lole32",
-                        "-luuid", "-o", exe], check=True)
+                        "-lshell32", "-luuid", "-o", exe], check=True)
+        return exe
+
+    def test_shell(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        exe = self.build_fixture(root)
         home = root / "应用 数据"
         home.mkdir()
         png = root / "测试 照片.PNG"
@@ -122,6 +126,33 @@ class WindowPicker(unittest.TestCase):
             self.assertEqual(guest, "/Data/" + copy.relative_to(home).as_posix())
             self.assertEqual(copy.read_bytes(), source.read_bytes())
         self.assertEqual(png.read_bytes(), pixel)
+
+    def test_drop(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        exe = self.build_fixture(root)
+        home, other = root / "应用 数据", root / "other"
+        home.mkdir()
+        other.mkdir()
+        first, second = root / "1 文档.txt", root / "2 文档.txt"
+        first.write_bytes(b"first text")
+        second.write_bytes(b"second text")
+        with desktop_window([exe, "--drop", home, first, second], root) as app:
+            self.assertEqual(_winapi.WaitForSingleObject(app.process.handle, 10000), 0)
+            self.assertEqual(_winapi.GetExitCodeProcess(app.process.handle), 0)
+            result = app.output.read_text(encoding="utf-8").splitlines()
+        files = list((home / "Documents/Inbox").glob("*/*"))
+        self.assertEqual(len(files), 2)
+        self.assertEqual(len(result), 2)
+        self.assertFalse((home / "tmp").exists())
+        self.assertFalse(list(other.iterdir()))
+        for source, guest in zip((first, second), result):
+            contents = source.read_bytes()
+            copy = home / guest.removeprefix("/Data/")
+            self.assertIn(copy, files)
+            self.assertEqual(copy.name, source.name)
+            self.assertEqual(copy.read_bytes(), contents)
+            copy.write_bytes(b"edited copy")
+            self.assertEqual(source.read_bytes(), contents)
 
     def test_background(self):
         # A noninteractive desktop has no foreground window. The production

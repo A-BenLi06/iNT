@@ -64,6 +64,7 @@ try {
         'System Mode boot tests are available on the System Mode development branch.'
     }
     Invoke-RegressionCase Quick launcher @('-m', 'unittest', 'discover', '-s', 'tests', '-p', 'ipa.py', '-k', 'Launcher')
+    Invoke-RegressionCase Quick window-drop @('-m', 'unittest', 'discover', '-s', 'tests', '-p', 'window_picker.py', '-k', 'test_drop')
     Invoke-RegressionCase Kernel runtime @('tests/runtime.py') @($hostFile, 'build/hello', 'build/memory')
     Invoke-RegressionCase Kernel cache @('tests/cache.py') @($hostFile)
     Invoke-RegressionCase Framework frameworks @('tests/frameworks.py', $Sysroot) @($hostFile, "$Sysroot/usr/lib/dyld") $systemMissing
