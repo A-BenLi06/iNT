@@ -197,11 +197,14 @@ fn supervise(kernel: &Kernel, name: &str, mut command: Command, legacy: bool) ->
         attempts += 1;
         let start = Instant::now();
         let mut child = command.spawn()?;
-        if legacy {
-            eprintln!("service-start pid={}", child.id());
+        // Assemble the record before writing. Guest traces from the other
+        // worker processes can share the redirected stderr handle.
+        let started = if legacy {
+            format!("service-start pid={}\n", child.id())
         } else {
-            eprintln!("service-start pid={} name={name}", child.id());
-        }
+            format!("service-start pid={} name={name}\n", child.id())
+        };
+        let _ = io::stderr().lock().write_all(started.as_bytes());
         let status = loop {
             match child.try_wait() {
                 Ok(Some(status)) => break status,

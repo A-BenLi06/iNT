@@ -22,6 +22,10 @@ pwsh -NoProfile -File tools/wsm/phase3/build.ps1 -RuntimeOnly -OutputDirectory b
 
 `private.patch` 让 WSM 875f781 的会话帧支持继承的管道句柄。`trust.rs` 在工作进程内创建独立的 WSM Kernel，服务任务登记 com.apple.trustd。应用侧的 Client 通过管道接入另一个任务。此会话没有 TCP 监听端口，不读取 WSM_SESSION。桥使用 COPY_SEND 和 MAKE_SEND_ONCE 发出请求，服务以 MOVE_SEND_ONCE 回复。两端检查消息类型、接收端口和发送任务。应用中的异步队列保留客体原始回复权和截止时间。当前只中转原有 ioswine 信任桥支持的内联 op 8，未将客体的完整引导端口空间跨应用共享。
 
+### System Mode 启动端口权
+
+`phase3_boot_root` 创建独立于应用和命名服务目录的 WSM 内核。可信 Windows 宿主可调用 `phase3_boot_copy_send` 把已持有的普通发送权复制到新任务，随 Windows 进程启动传递专用管道和新任务自己的端口名。`phase3_boot_attach` 校验该任务确实持有发送权。没有复制接收权，也没有接受任意任务编号作为目标。Windows 启动器通过显式句柄列表传递管道，在客体 dyld 启动前安装 `TASK_BOOTSTRAP_PORT`。x64 的 `tests/cache.py SystemRoot` 以两个独立 Windows 子进程通过标准 Mach 陷入验证查询、请求、一次性回复和退出。需同时更新宿主和 DLL。此通道目前报告 WSM 任务身份，真实固件服务所需的 Darwin 审计凭据映射尚待验证。
+
 完整验证需要先完成[实验宿主构建](../README.md)。
 
 ```powershell

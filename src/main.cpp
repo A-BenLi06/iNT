@@ -59,7 +59,7 @@ static int runSystemChild(int argc, wchar_t** argv) {
         std::memcpy(&state, view.get(), sizeof state);
         auto fileBytes = size_t(state.descriptorCount) * sizeof(BootDescriptor);
         if (state.parent != 1 || state.pid < 2 || state.pid > INT32_MAX || state.arguments > maxStrings || state.environment > maxStrings ||
-            state.descriptorCount > maxBootDescriptors || state.reserved || state.textBytes > maxText ||
+            state.descriptorCount > maxBootDescriptors || state.textBytes > maxText ||
             length != sizeof state + fileBytes + state.textBytes) return 125;
         auto payload = static_cast<const char*>(view.get()) + sizeof state;
         auto input = std::string_view(payload + fileBytes, state.textBytes);
@@ -80,6 +80,18 @@ static int runSystemChild(int argc, wchar_t** argv) {
         paths.systemSignalMask = state.signalMask;
         paths.systemFiles.resize(state.descriptorCount);
         if (fileBytes) std::memcpy(paths.systemFiles.data(), payload, fileBytes);
+        if (state.bootstrapName) {
+            if (!state.bootstrapInput || !state.bootstrapOutput || state.bootstrapInput == state.bootstrapOutput)
+                return 125;
+            IpcHandle input(reinterpret_cast<HANDLE>(state.bootstrapInput));
+            IpcHandle output(reinterpret_cast<HANDLE>(state.bootstrapOutput));
+            if (GetFileType(input.get()) != FILE_TYPE_PIPE || GetFileType(output.get()) != FILE_TYPE_PIPE)
+                return 125;
+            paths.systemBootstrap = std::make_shared<BootstrapEndpoint>(
+                BootstrapEndpoint{std::move(input), std::move(output), state.bootstrapName});
+        } else if (state.bootstrapInput || state.bootstrapOutput) {
+            return 125;
+        }
         paths.timeoutMs = state.timeout;
         paths.instructionLimit = state.instructions;
         std::vector<std::string> arguments;

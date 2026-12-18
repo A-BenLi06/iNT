@@ -2,11 +2,9 @@
 //! A dedicated two-task WSM kernel lives in the trustd worker. Only the
 //! app-side relay owns the other end of the two inherited pipes.
 use super::{BUF, Client, Task, staging};
-use crate::ipc::{Kernel, Reply, Request};
-use crate::session::{read_frame, write_frame};
-use std::fs::File;
-use std::io;
-use std::os::windows::io::{FromRawHandle, RawHandle};
+use crate::ipc::Kernel;
+use crate::private::Pipe;
+use std::os::windows::io::RawHandle;
 use std::sync::Arc;
 
 const NAME: &str = "com.apple.trustd";
@@ -14,24 +12,6 @@ const MAX: u32 = 65536;
 const HEADER: u32 = 24;
 const REQUEST: u32 = 0x40000000;
 const REPLY: u32 = 0x20000000;
-
-pub(crate) struct Pipe(File, File);
-impl Pipe {
-    pub(crate) fn call(&mut self, request: Request) -> io::Result<Reply> {
-        write_frame(&mut self.1, &request)?;
-        read_frame(&mut self.0)
-    }
-
-    fn serve(mut self, kernel: Arc<Kernel>) {
-        let task = kernel.attach();
-        while let Ok(request) = read_frame(&mut self.0) {
-            if write_frame(&mut self.1, &kernel.dispatch(task, request)).is_err() {
-                break;
-            }
-        }
-        kernel.detach(task);
-    }
-}
 
 pub struct Route {
     task: Task,
@@ -98,7 +78,7 @@ impl Route {
 /// Takes ownership of distinct valid pipe handles, including on failure.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn phase3_trust_open(input: RawHandle, output: RawHandle, worker: u32) -> *mut Route {
-    let pipe = unsafe { Pipe(File::from_raw_handle(input), File::from_raw_handle(output)) };
+    let pipe = unsafe { Pipe::from_handles(input, output) };
     Route::open(pipe, worker != 0).map_or(std::ptr::null_mut(), |r| Box::into_raw(Box::new(r)))
 }
 

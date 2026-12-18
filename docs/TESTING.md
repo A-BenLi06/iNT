@@ -22,7 +22,7 @@
 | Applications | T4 完整 Aidoku 回归和 Aidoku/UTM Remote 并行强退检查，分别由 `-AidokuIpa`、`-UtmIpa` 提供固定版本。 |
 | Services | T5 Foundation 自动重连、多服务授权、并行独立剪贴板和离线 trustd。各用例需对应的本地资产，WSM 会话用例要求 x64。 |
 | Performance | T6 默认三轮 Aidoku 首帧，并保留原始指标。窗口交互需要运行下文的专用基准。 |
-| SystemBoot | T8 分支具备 boot 测试时执行客体 PID 1 ABI 探针。原版 launchd 需要额外记录系统固件与运行日志。 |
+| SystemBoot | T8 分支具备 boot 测试时执行客体 PID 1、启动、退出和私有 WSM bootstrap 继承探针。原版 launchd 需要额外记录系统固件与运行日志。 |
 | Platform | T7 双架构 PE 和当前机器适用的运行测试。x64 上只验证 ARM64 的 PE 架构。 |
 | Full | 上述所有套件。它是现有回归的集合，iNT 0.5 对照 [验收状态](IMPLEMENTATION_STATUS.md)逐项核对。 |
 

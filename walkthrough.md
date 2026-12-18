@@ -1676,3 +1676,9 @@ Windows x64 宿主和 WPF 应用库重建通过，应用库网络/剪贴板与�
 集成 codex/int-random-device 的 8273601。/dev/random 和 /dev/urandom 为合成只读设备，复用原有 Windows CSPRNG 与 getentropy，保留文件描述符和字符设备身份语义，拒绝写入和重新播种，不映射 Windows 设备路径。应用无需新增网络或主机访问权限。
 
 隔离 Windows x64 工作树通过四项 Runtime 和四项 Network 用例。维护者发布的 Yattee 2.0.0 beta.278 原始 IPA 通过发布摘要、ARM64 未加密检查及本地签名有效期检查。禁网复测可打开 /dev/urandom，GnuTLS RNG 失败消失，之后 CloudKit 仍因缺少凭证状态和服务在首帧前异常退出。未实现媒体流程或云授权。将使用主线联合构建再次验证相关 ABI。
+
+## 2026-12-18 23:42:54 UTC+08:00
+
+集成 codex/int-bootstrap 的 8e41244 与 aba0ed3。System Mode 仍用独立 Windows 子进程。父客体已经持有的 bootstrap 发送权由 WSM 复制给经继承管道认证的唯一子任务，子客体用标准 TASK_BOOTSTRAP_PORT 获得自己的名字，发送标准 Mach 请求并接收一次性回复。保持多服务目录的显式命名授权，与只读系统挂载共存。复用进程句柄生命周期与原始端口权，未授予新的来宾平台身份。
+
+Windows x64 重建后，六项 Rust、十二项 SystemRoot、SystemBoot 两项、现有随机设备和数据操作以及 Services 四项通过。首次 Services 的目录样例已完成两次 XPC 回包，测试只捕捉到一条启动日志。协调器改为将每条启动记录组装后一次写入，随后目录独立复跑和完整 Services 复跑均通过。原版 24C69 launchd 已用 Apple IPSW 的原始文件在只读目录实际重跑。UUID ED03D231-C47D-3F71-BEC8-D9A7D8A6E2BC，完成系统域创建，首个 /sbin/fsck 请求的属性为 256 字节、动作 3128 字节，当前返回 ENOTSUP。真实 fsck 文件未放入系统根，未执行维护工具。真实启动仍待补验证的 ABI、平台校验和系统服务。

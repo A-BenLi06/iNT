@@ -3,6 +3,8 @@ pub mod ipc;
 pub mod session;
 pub mod shared;
 pub mod vm;
+mod boot;
+mod private;
 mod trust;
 
 use ipc::Client;

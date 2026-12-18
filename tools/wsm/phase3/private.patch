@@ -2,12 +2,12 @@
 +++ b/ipc.rs
 @@ -75,2 +75,3 @@
      Remote(Connection),
-+    Private(crate::trust::Pipe),
++    Private(crate::private::Pipe),
  }
 @@ -94,3 +95,7 @@
  impl Client {
 -    fn local(k: Arc<Kernel>) -> Self {
-+    pub(crate) fn private(mut pipe: crate::trust::Pipe) -> Option<Self> {
++    pub(crate) fn private(mut pipe: crate::private::Pipe) -> Option<Self> {
 +        let Reply::Value(Ok(pid)) = pipe.call(Request::Pid).ok()? else { return None };
 +        Some(Self { service: Service::Private(pipe), pid, last_sender: 0 })
 +    }

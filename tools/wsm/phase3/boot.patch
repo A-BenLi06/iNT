@@ -1,0 +1,43 @@
+--- a/ipc/kernel.rs
++++ b/ipc/kernel.rs
+@@ -690,2 +690,28 @@
+     }
++    // Host-only bootstrap delegation. The caller must own a genuine send
++    // right and the destination is always a new task in the same private kernel.
++    pub(crate) fn bootstrap_child(&self, parent: Id, send: u32) -> Kr<(Id, u32)> {
++        let transfer = {
++            let mut state = self.state.lock().unwrap();
++            if state.stopped || !state.tasks.contains_key(&parent) {
++                return Err(INVALID_RIGHT);
++            }
++            let transfer = state.space(parent).take(send, 19)?; // MACH_MSG_TYPE_COPY_SEND
++            let port = state.ports.get(&transfer.id).ok_or(INVALID_RIGHT)?;
++            if port.kernel_owner.is_some() {
++                return Err(INVALID_RIGHT);
++            }
++            transfer
++        };
++        let child = self.attach();
++        let mut state = self.state.lock().unwrap();
++        if !state.ports.contains_key(&transfer.id) || state.stopped {
++            drop(state);
++            self.detach(child);
++            return Err(INVALID_RIGHT);
++        }
++        let name = state.space(child).grant(transfer);
++        Ok((child, name))
++    }
++
+     pub(crate) fn dispatch(&self, t: Id, req: Request) -> Reply {
+--- a/ipc.rs
++++ b/ipc.rs
+@@ -107,2 +107,9 @@
+     }
++    pub(crate) fn local_task(&self) -> Option<(Arc<Kernel>, u64)> {
++        match &self.service {
++            Service::Local(kernel, task) => Some((kernel.clone(), *task)),
++            _ => None,
++        }
++    }
++
+     pub fn from_env() -> Result<Self, String> {

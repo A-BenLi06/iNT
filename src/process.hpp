@@ -685,18 +685,19 @@ class Process {
                 }
             }
         }
-        // A stopped child has not started dyld. Keep it stopped until its
-        // parent can grant the real bootstrap right through a shared session.
-        const bool needsBootstrap = ports.kernel.bootstrapPort != 0;
-        if (needsBootstrap && !suspended) return {ENOTSUP_, true};
         std::vector<BootDescriptor> descriptors;
         if (auto result = spawnFiles(desc.actions, closeUnlisted, descriptors); result.error) return result;
         std::vector<std::string> args, env;
         size_t remaining = system_process::maxText - path.size() - 1;
         if (auto result = spawnStrings(a[3], args, remaining); result.error) return result;
         if (auto result = spawnStrings(a[4], env, remaining); result.error) return result;
+        auto bootstrap = ports.kernel.bootstrapPort ? ports.copyChildBootstrap() : BootstrapEndpoint{};
+        // A stopped child can exist without a viable bootstrap route. A
+        // running child must receive the actual send right before dyld starts.
+        const bool needsBootstrap = ports.kernel.bootstrapPort && !bootstrap.name;
+        if (needsBootstrap && !suspended) return {ENOTSUP_, true};
         auto child = children->create(processRoot, path, state, args, env, descriptors,
-                                      suspended, needsBootstrap, ports.trace);
+                                      std::move(bootstrap), suspended, needsBootstrap, ports.trace);
         if (child.error) return child;
         const auto pid = uint32_t(child.value);
         if (a[0]) memory.write(a[0], &pid, sizeof pid);
@@ -1731,6 +1732,7 @@ public:
             ports.kernel.parentPid = paths.systemParent;
             threads[0].signalMask = paths.systemSignalMask;
             ports.kernel.bootstrapPort = 0;
+            if (paths.systemBootstrap) ports.adoptChildBootstrap(std::move(*paths.systemBootstrap));
         }
         // A system application holds framework resources while allocating
         // its own arenas. Keep the per-image and per-request limits separate.

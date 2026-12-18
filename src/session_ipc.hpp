@@ -10,6 +10,16 @@
 #include <vector>
 
 namespace iuwp {
+struct CloseIpcHandle {
+    void operator()(HANDLE h) const { CloseHandle(h); }
+};
+using IpcHandle = std::unique_ptr<void, CloseIpcHandle>;
+
+struct BootstrapEndpoint {
+    IpcHandle input, output;
+    uint32_t name = 0;
+};
+
 // Optional WSM IPC client. Only the private session launcher supplies both
 // environment settings. Do not search PATH or an application bundle for code.
 class SessionIpc {
@@ -27,6 +37,30 @@ class SessionIpc {
                !name.starts_with("com.apple.") &&
                name.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-_") ==
                    std::string_view::npos;
+    }
+    uint32_t (*bootCopy)(void*, uint32_t, HANDLE, HANDLE) = nullptr;
+
+    static HMODULE loadBridge() {
+        return LoadLibraryExW(L"iuwp_phase3.dll", nullptr,
+                              LOAD_LIBRARY_SEARCH_APPLICATION_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
+    }
+    // A private dispatcher may need to detach after its parent task object
+    // closes. Retain one DLL reference until this Windows process exits.
+    static HMODULE bootBridge() {
+#if defined(__x86_64__) || defined(_M_X64)
+        static HMODULE bridge = loadBridge();
+        return bridge;
+#else
+        return nullptr;
+#endif
+    }
+    bool bind(HMODULE dll) {
+        close = std::bit_cast<decltype(close)>(GetProcAddress(dll, "phase3_close"));
+        control = std::bit_cast<decltype(control)>(GetProcAddress(dll, "phase3_v2_control"));
+        message = std::bit_cast<decltype(message)>(GetProcAddress(dll, "phase3_v3_message"));
+        section = std::bit_cast<decltype(section)>(GetProcAddress(dll, "phase3_section"));
+        releaseSection = std::bit_cast<decltype(releaseSection)>(GetProcAddress(dll, "phase3_release_section"));
+        return close && control && message && section && releaseSection;
     }
 public:
     std::string service;
@@ -64,20 +98,45 @@ public:
     }
     bool connect() {
         if (task || module || !hasServices()) return task && !lost();
-        auto dll = LoadLibraryExW(L"iuwp_phase3.dll", nullptr,
-                             LOAD_LIBRARY_SEARCH_APPLICATION_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
+        auto dll = loadBridge();
         if (!dll) return false;
         module = std::shared_ptr<void>(dll, FreeLibrary);
         auto open = std::bit_cast<void*(*)()>(GetProcAddress(dll, "phase3_open"));
-        close = std::bit_cast<decltype(close)>(GetProcAddress(dll, "phase3_close"));
-        control = std::bit_cast<decltype(control)>(GetProcAddress(dll, "phase3_v2_control"));
-        message = std::bit_cast<decltype(message)>(GetProcAddress(dll, "phase3_v3_message"));
-        section = std::bit_cast<decltype(section)>(GetProcAddress(dll, "phase3_section"));
-        releaseSection = std::bit_cast<decltype(releaseSection)>(GetProcAddress(dll, "phase3_release_section"));
         named = std::bit_cast<decltype(named)>(GetProcAddress(dll, "phase3_named_service"));
         if (!extraServices.empty() && !named) return false;
-        if (open && close && control && message && section && releaseSection) task = open();
+        if (open && bind(dll)) task = open();
         return task != nullptr;
+    }
+    bool bootRoot() {
+        if (task) return bootCopy && !lost();
+        auto dll = bootBridge();
+        if (module || hasServices() || !dll) return false;
+        auto root = std::bit_cast<void*(*)()>(GetProcAddress(dll, "phase3_boot_root"));
+        bootCopy = std::bit_cast<decltype(bootCopy)>(GetProcAddress(dll, "phase3_boot_copy_send"));
+        if (!root || !bootCopy || !bind(dll)) return false;
+        module = std::shared_ptr<void>(dll, [](void*) {});
+        task = root();
+        return task != nullptr;
+    }
+    bool bootChild(BootstrapEndpoint endpoint) {
+        auto dll = bootBridge();
+        if (task || module || hasServices() || !dll) return false;
+        auto attach = std::bit_cast<void*(*)(HANDLE, HANDLE, uint32_t)>(GetProcAddress(dll, "phase3_boot_attach"));
+        if (!attach || !bind(dll)) return false;
+        module = std::shared_ptr<void>(dll, [](void*) {});
+        task = attach(endpoint.input.release(), endpoint.output.release(), endpoint.name);
+        return task != nullptr;
+    }
+    BootstrapEndpoint copyBootstrap(uint32_t name) {
+        if (!bootCopy || !task) return {};
+        HANDLE input, output;
+        if (!CreatePipe(&input, &output, nullptr, 0)) return {};
+        IpcHandle parentInput(input), childOutput(output);
+        if (!CreatePipe(&input, &output, nullptr, 0)) return {};
+        IpcHandle childInput(input), parentOutput(output);
+        auto childName = bootCopy(task, name, parentInput.release(), parentOutput.release());
+        if (!childName) return {};
+        return {std::move(childInput), std::move(childOutput), childName};
     }
     enum Action : uint32_t { allocate = 1, publish, lookup, destroy, insert, release, type, limit, pid, senders, sender, checkIn, disconnected, generation };
     bool lost() { return task && call(disconnected) == 1; }
