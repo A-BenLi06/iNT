@@ -40,8 +40,11 @@ struct Mounts {
     struct Device { std::string name; uint32_t flags; };
     std::map<unsigned, Device> devices;
     bool closeDefault = false;
+    struct Signing { uint32_t flags = 0; std::string identifier; };
+    Signing signing;
+    std::shared_ptr<const std::vector<uint8_t>> trustCache;
     using Start = std::function<int()>;
-    std::function<Start(Mounts, std::vector<std::string>)> prepareChild;
+    std::function<Start(Mounts, std::vector<std::string>, Signing&)> prepareChild;
     trust::Client systemTrust;
     trust::Channel* trustServer = nullptr;
     std::filesystem::path home;

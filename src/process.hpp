@@ -1522,6 +1522,7 @@ public:
         loadDynamicRegion(paths);
         if (paths.init) ports.selfPid = 1;
         if (paths.init) bootMounts = paths;
+        if (paths.init || paths.childPid) signing = paths.signing;
         if (paths.childPid) ports.selfPid = paths.childPid;
         sessionId = groupId = paths.init ? 0 : 1;
         if (paths.childPid) {
@@ -1705,6 +1706,28 @@ public:
             a.back() = 0;
         }
         switch (number) {
+        case B_csops: {
+            if (!signing) return {ENOSYS_, true};
+            auto pid = uint32_t(a[0]);
+            auto info = &*signing;
+            if (pid && pid != ports.selfPid) {
+                if (!hasChild(pid)) return {ESRCH_, true};
+                info = &children.at(pid).signing;
+            }
+            if (a[1] == 0) { // CS_OPS_STATUS
+                if (a[3] < 4) return {EINVAL_, true};
+                if (ports.trace) std::fprintf(stderr, " flags=%x", info->flags);
+                return copyOut(a[2], &info->flags, 4) ? Result{0} : Result{EFAULT_, true};
+            }
+            if (a[1] != 11) return {ENOTSUP_, true}; // CS_OPS_IDENTITY
+            if (info->identifier.empty()) return {ENOENT_, true};
+            uint32_t length = uint32_t(info->identifier.size()) + 9;
+            uint32_t header[] = {0, _byteswap_ulong(length)};
+            if (a[3] < sizeof header) return {ERANGE_, true};
+            if (!copyOut(a[2], header, sizeof header)) return {EFAULT_, true};
+            if (a[3] < length) return {ERANGE_, true};
+            return copyOut(a[2] + 8, info->identifier.c_str(), length - 8) ? Result{0} : Result{EFAULT_, true};
+        }
         case B_posix_spawn: return spawnChild(a);
         case B_kill: case B_pid_resume: return signalChild(uint32_t(a[0]), number == B_kill ? int32_t(a[1]) : 19);
         case B_wait4: case B_wait4_nocancel: {
@@ -1788,6 +1811,22 @@ public:
             if (std::string_view(info.f_mntonname) != "/") return {ENOTSUP_, true};
             uint64_t flags = 0;
             return copyOut(a[2], &flags, sizeof flags) ? Result{0} : Result{EFAULT_, true};
+        }
+        case B_getfsstat64: {
+            // Boot guests have one directory-backed mount. Report the same
+            // provider, flags and capacity as statfs64("/") to getmntinfo.
+            if (!signing) return {ENOSYS_, true};
+            if (a[2] > 2) return {EINVAL_, true};
+            if (!a[0]) return {1};
+            if (int32_t(a[1]) < 0) return {EINVAL_, true};
+            if (uint32_t(a[1]) < sizeof(VolumeInfo)) return {0};
+            auto fd = files.open("/", O_DIRECTORY_, true);
+            if (fd.error) return fd;
+            VolumeInfo info{};
+            auto status = files.volume(fd.value, ports.kernel.uid, info);
+            files.close(fd.value);
+            if (status.error) return status;
+            return copyOut(a[0], &info, sizeof info) ? Result{1} : Result{EFAULT_, true};
         }
         case B_statfs64: case B_fstatfs64: {
             auto fd = number == B_statfs64 ? openFile(a[0], 0, true) : Result{a[0]};

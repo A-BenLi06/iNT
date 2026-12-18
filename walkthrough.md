@@ -1590,3 +1590,9 @@ Windows x64 passed 33 cache and 40 IPA tests, and 38 runtime tests on rerun afte
 ## 2026-12-18 23:23:30 UTC+08:00
 
 Added bounded extraction of the compressed StaticTrustCache component selected by device class. The SHA-384 digest must match the BuildManifest before writing the IM4P. This checks consistency with the supplied firmware and does not authenticate the manifest. Both Go suites passed, including invalid digest, duplicate entry, device mismatch and oversized member tests. Extracted and verified the d27ap component for iOS 27.3 24C69.
+
+## 2026-12-18 23:42:57 UTC+08:00
+
+Validated executable pages before matching SHA-256 CodeDirectory hashes against the supplied version 2 static trust cache. The cache is read once per boot. CS_OPS_STATUS and CS_OPS_IDENTITY use the same image loaded into each task. Missing cache membership grants no platform flag. Added getfsstat64 for the single read-only system mount using the existing statfs64 provider.
+
+On Windows x64 all 38 runtime, 40 IPA and 34 cache tests passed, including unsigned images, malformed trust cache, mount sizing and invalid pointer cases. The opt-in probe with iOS 27.3 24C69 observed launchd starting PID 2 fsck and PID 3 mount. fsck explicitly skipped the OS container check and exited zero. mount read the mount table, searched for mount_ntfs and exited 71 on unsupported fork. launchd panicked and the host exited 125. Nested process creation, writable guest data and a complete service tree are still missing. The local trust cache does not establish an independent Apple signature chain.

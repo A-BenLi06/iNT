@@ -90,6 +90,11 @@ static int session(long pid) {
 }
 
 static int boot_files(long executable) {
+    unsigned char volume[2168];
+    if (call(347, 0, 0, 2, 0, 0, 0) != 1 ||
+        call(347, (word)volume, sizeof volume - 1, 2, 0, 0, 0) ||
+        call(347, (word)volume, sizeof volume, 2, 0, 0, 0) != 1 ||
+        !equal((char *)volume + 88, "/") || call(347, 1, sizeof volume, 2, 0, 0, 0) != -14) return 64;
     long root = call(5, (word)"/", 0, 0, 0, 0, 0);
     word flags = ~0UL;
     if (root < 0 || call(242, (word)"/", 0x40084a6a, (word)&flags, 0, 0, 0) || flags ||
@@ -188,6 +193,14 @@ int main(int argc, char **argv, char **envp, char **apple) {
         audit[5] != 3505 || audit[8] || audit[9] != 8 || audit[15] != pid) return 4;
     for (int i = 11; i <= 14; ++i)
         if (audit[i] != uid) return 5;
+    if (init || probe) {
+        // Both test images are unsigned. CS_OPS_STATUS must overwrite all flags.
+        unsigned flags = ~0u;
+        if (call(169, pid, 0, (word)&flags, sizeof flags, 0, 0) || flags) return 60;
+        if (call(169, pid + 1, 0, (word)&flags, sizeof flags, 0, 0) != -3) return 61;
+        if (call(169, pid, 0, 1, sizeof flags, 0, 0) != -14) return 62;
+        if (call(169, pid, 0, (word)&flags, sizeof flags - 1, 0, 0) != -22) return 63;
+    }
     if (probe) {
         // POSIX permits argv[0] to differ from the actual executable path.
         if (init || !envp[0] || !equal(envp[0], "PROBE=guest value") || envp[1] ||

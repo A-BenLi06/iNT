@@ -28,7 +28,10 @@
 namespace iuwp {
 int run(const Image&, Bytes, std::span<const std::string>, const Mounts&);
 
-static Mounts::Start prepareSystemProcess(Mounts paths, bool trace, std::vector<std::string> args) {
+#include "boot_signing.inc"
+
+static Mounts::Start prepareSystemProcess(Mounts paths, bool trace, std::vector<std::string> args,
+                                         Mounts::Signing* signing = nullptr) {
     // Resolve the guest path relative to the same root that dyld will see.
     std::u8string name(paths.executableName.begin(), paths.executableName.end());
     paths.executable = paths.sysroot / fs::path(name).relative_path();
@@ -36,6 +39,9 @@ static Mounts::Start prepareSystemProcess(Mounts paths, bool trace, std::vector<
     if (!openMountedImage(paths.executable, program))
         throw std::runtime_error("cannot load system executable " + paths.executableName);
     auto file = readMountedImage(program);
+    if (paths.init) paths.trustCache = readBootTrustCache(paths.sysroot);
+    if (paths.init || paths.childPid) paths.signing = bootSigning(file, paths.trustCache);
+    if (signing) *signing = paths.signing;
     auto image = parse(file, LoadMode::dynamic);
     image.trace = trace;
     prepareSystem(image, file, paths);
@@ -414,8 +420,9 @@ int wmain(int argc, wchar_t** argv) {
         if (boot) {
             paths.init = true;
 #ifndef IUWP_NATIVE_BACKEND
-            paths.prepareChild = [trace](iuwp::Mounts child, std::vector<std::string> args) {
-                return iuwp::prepareSystemProcess(std::move(child), trace, std::move(args));
+            paths.prepareChild = [trace](iuwp::Mounts child, std::vector<std::string> args,
+                                         iuwp::Mounts::Signing& signing) {
+                return iuwp::prepareSystemProcess(std::move(child), trace, std::move(args), &signing);
             };
 #endif
             paths.executableName = "/sbin/launchd";

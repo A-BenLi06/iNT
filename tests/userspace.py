@@ -1,4 +1,4 @@
-"""Check early iOS userspace startup through launchd's first fsck spawn request."""
+"""Check early iOS userspace startup through the first mount task."""
 import argparse
 from pathlib import Path
 import re
@@ -39,7 +39,12 @@ def check_startup(trace, identifiers):
         ("task bootstrap port", r"mig=3410 .* kr=0 -> 0\b"),
         ("system domain", r"com\.apple\.xpc\.launchd\|.*\(system\) <Notice>: created\b"),
         ("host special port", r"mig=413 .* kr=0 -> 0\b"),
-        ("fsck spawn request", r"posix_spawn\[244\].* path=/sbin/fsck(?=\s|$)"),
+        ("suspended fsck", r"posix_spawn\[244\].* path=/sbin/fsck .* pid=\d+ suspended=1 -> 0\b"),
+        ("child signing identity", r"csops\[169\] [0-9a-f]+ b .* -> 0\b"),
+        ("fsck exit", r"exit\[1\] 0 -> 0\b"),
+        ("mount phase", r"\(mount-phase-1\) <Notice>: Doing boot task"),
+        ("suspended mount", r"posix_spawn\[244\].* path=/sbin/mount .* pid=\d+ suspended=1 -> 0\b"),
+        ("mount table read", r"getfsstat64\[347\] [1-9a-f][0-9a-f]* .* -> [1-9a-f]"),
     ]
     lines = iter(trace.splitlines())
     for label, pattern in milestones:
@@ -48,8 +53,8 @@ def check_startup(trace, identifiers):
         if line is None:
             raise ValueError(f"Missing startup evidence for {label}")
         print(f"Observed {label}")
-    if " -> " in line:
-        print(f"posix_spawn(/sbin/fsck) returned {line.rsplit(' -> ', 1)[1]}")
+    if "Skipping fsck on OS container" in trace:
+        print("The guest skipped the OS container check.")
 
 
 def main():

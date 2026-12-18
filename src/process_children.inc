@@ -5,6 +5,7 @@ struct Child {
     Mounts::Start start;
     std::future<int> running;
     std::optional<int> status;
+    Mounts::Signing signing;
 
     ~Child() { stop->store(true); }
     bool resume() {
@@ -19,6 +20,7 @@ struct Child {
     }
 };
 std::optional<Mounts> bootMounts;
+std::optional<Mounts::Signing> signing;
 std::map<uint32_t, Child> children;
 std::map<size_t, Args> childWaits;
 uint32_t nextPid = 2;
@@ -125,6 +127,7 @@ Result spawnChild(const Args& a) {
     if (a[0] && !accessible(a[0], 4, 2)) return {EFAULT_, true};
     Mounts child;
     child.sysroot = bootMounts->sysroot;
+    child.trustCache = bootMounts->trustCache;
     child.timeoutMs = bootMounts->timeoutMs;
     child.instructionLimit = bootMounts->instructionLimit;
     child.network = network.mode;
@@ -168,7 +171,7 @@ Result spawnChild(const Args& a) {
     auto& slot = children[nextPid];
     child.cancelled = [stop=slot.stop] { return stop->load(); };
     try {
-        slot.start = bootMounts->prepareChild(std::move(child), std::move(args));
+        slot.start = bootMounts->prepareChild(std::move(child), std::move(args), slot.signing);
     } catch (const std::exception& e) {
         if (ports.trace) std::fprintf(stderr, " child load failed: %s", e.what());
         children.erase(nextPid);
