@@ -33,6 +33,10 @@ public:
         auto memory = field<uint64_t>(page.data() + 0x038);
         auto boot = field<uint64_t>(page.data() + 0x0a0);
         add("kern.ostype", "Darwin", 1, 1);
+        // No ExclaveOS coprocessor or specialized boot environment is
+        // present on this host. See iDroid kernel/bsd_sysctl.cpp.
+        add("kern.exclaves_status", int32_t{0xff}); // EXCLAVES_STATUS_NOT_SUPPORTED
+        add("hw.osenvironment", "");
         add("kern.hostname", "localhost", 1, 10);
         add("kern.bootargs", ""); // The host supplies no kernel command line.
         add("kern.maxproc", processLimit, 1, 6);

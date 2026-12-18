@@ -42,7 +42,66 @@ static int runSystemProcess(Mounts& paths, bool trace, std::span<const std::stri
     if (paths.init) paths.bootTrust = codesign::BootTrust::open(paths.sysroot);
     if (paths.init || paths.systemPid) paths.signing = codesign::bootSigning(image, file, paths.bootTrust.get());
     prepareSystem(image, file, paths);
-    return run(image, file, args, paths);
+    if (!paths.systemPid) return run(image, file, args, paths);
+    // Prepare the next address space before stopping the old engine. The
+    // Windows worker, job membership and guest process identity survive exec.
+    struct Replacement {
+        Mounts::Exec request;
+        Image image;
+        std::vector<uint8_t> bytes;
+        Mounts mounts;
+    };
+    std::optional<Replacement> pending;
+    paths.execBudget = std::make_shared<Mounts::ExecutionBudget>();
+    auto replace = [&](Mounts::Exec request) -> Result {
+        using namespace idroid::darwin;
+        Replacement next{};
+        auto& target = next.mounts;
+        target = paths;
+        target.replaceImage = {};
+        target.executableName = request.path;
+        auto resolved = system_process::executable(paths.sysroot, request.path, target.executable);
+        if (resolved.error) return resolved;
+        inbox::Entry input;
+        if (!openMountedImage(target.executable, input)) return {ENOENT_, true};
+        try {
+            next.bytes = readMountedImage(input);
+            next.image = parse(next.bytes, LoadMode::dynamic);
+            next.image.trace = trace;
+            target.signing = codesign::bootSigning(next.image, next.bytes, paths.bootTrust.get());
+            if (next.image.hasCodeSignature && !(target.signing.flags & codesign::bootStatusSigned))
+                return {8, true};
+            if (target.signing.hasLaunchConstraint) return {ENOTSUP_, true};
+            if (paths.signing.flags & codesign::bootStatusPlatform) {
+                if (!(target.signing.flags & codesign::bootStatusPlatform)) return {EACCES_, true};
+            }
+            if (target.signing.trustCategory && target.signing.trustCategory != 2)
+                return {ENOTSUP_, true};
+            target.interpreter.clear();
+            prepareSystem(next.image, next.bytes, target);
+        } catch (const std::runtime_error&) {
+            return {8, true};
+        }
+        target.environment = std::move(request.env);
+        target.systemFiles = std::move(request.files);
+        target.systemSignalMask = request.signalMask;
+        next.request = std::move(request);
+        pending.emplace(std::move(next));
+        return {0};
+    };
+    std::vector<std::string> replacementArgs;
+    for (;;) {
+        paths.replaceImage = replace;
+        int result = run(image, file, args, paths);
+        paths.replaceImage = {};
+        if (!pending) return result;
+        paths = std::move(pending->mounts);
+        file = std::move(pending->bytes);
+        image = std::move(pending->image);
+        replacementArgs = std::move(pending->request.args);
+        args = replacementArgs;
+        pending.reset();
+    }
 }
 
 static int runSystemProcess(Mounts& paths, bool trace) {

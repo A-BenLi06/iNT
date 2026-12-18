@@ -1,4 +1,4 @@
-"""Check early iOS userspace startup through the first mount task."""
+"""Check iOS userspace startup through data volume initialization."""
 import argparse
 from pathlib import Path
 import re
@@ -46,6 +46,9 @@ def check_startup(trace, identifiers):
         ("suspended mount", r"posix_spawn\[244\].* path=/sbin/mount .* pid=\d+ host-pid=\d+ suspended=1 -> 0\b"),
         ("first mount exit", r"exit\[1\] 0 -> 0\b"),
         ("second mount phase", r"\(mount-phase-2\) <Notice>: Doing boot task"),
+        ("mount image replacement", r"execve\[59\].* path=/System/Library/Filesystems/apfs\.fs/apfs_boot_util -> 0\b"),
+        ("second mount exit", r"exit\[1\] 0 -> 0\b"),
+        ("data volume initialization", r"\(init-with-data-volume\) <Notice>: Doing boot task"),
     ]
     lines = iter(trace.splitlines())
     for label, pattern in milestones:

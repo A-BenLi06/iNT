@@ -329,6 +329,16 @@ class SystemRoot(unittest.TestCase):
             self.assertEqual(p.returncode, 0, p.stderr)
             self.assertIn(b"invalid-system-image-signature -> errno 8", p.stderr)
 
+    def test_boot_child_execve(self):
+        folder = self.root / "sbin"
+        folder.mkdir()
+        probe = (BUILD / "spawn").read_bytes()
+        for name in ("launchd", "spawn-child", "replacement"):
+            (folder / name).write_bytes(probe)
+        p = subprocess.run([HOST, "--boot", "--sysroot", self.root, "--guest-env", "EXEC_PROBE=parent",
+                            "--timeout-ms", "10000"], capture_output=True, timeout=15)
+        self.assertEqual((p.returncode, p.stdout, p.stderr), (0, b"exec child\n", b""))
+
     def test_boot_inherits_bootstrap_send_right(self):
         if not HOST.resolve().with_name("iuwp_phase3.dll").is_file():
             self.skipTest("build the matching x64 WSM IPC bridge to test cross-process bootstrap")

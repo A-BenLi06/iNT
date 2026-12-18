@@ -116,6 +116,7 @@ class Process {
     std::optional<Mounts::Signing> processSigning;
     uint64_t childInstructions = 0;
     uint32_t childTimeout = 0;
+    std::function<Result(Mounts::Exec)> replaceImage;
     std::filesystem::path systemData;
     struct ThreadState {
         uint64_t tsd = 0, qos = 0, stack = 0;
@@ -727,6 +728,22 @@ class Process {
         const auto pid = uint32_t(child.value);
         if (a[0]) memory.write(a[0], &pid, sizeof pid);
         return {0};
+    }
+
+    Result execve(const Args& a) {
+        using namespace idroid::darwin;
+        if (!replaceImage || ports.kernel.bootstrapPort) return {ENOTSUP_, true};
+        Mounts::Exec next{};
+        if (auto read = copyPath(a[0], next.path); read.error) return read;
+        size_t remaining = system_process::maxText - next.path.size() - 1;
+        if (auto read = spawnStrings(a[1], next.args, remaining); read.error) return read;
+        if (next.args.empty()) return {EINVAL_, true};
+        if (auto read = spawnStrings(a[2], next.env, remaining); read.error) return read;
+        if (auto result = spawnFiles({}, false, next.files); result.error) return result;
+        next.signalMask = threads[current].signalMask;
+        auto result = replaceImage(std::move(next));
+        if (!result.error) exited = true;
+        return result;
     }
 
     bool hasChild(uint32_t pid) { return children && children->has(pid); }
@@ -1732,6 +1749,7 @@ public:
 
     void load(const Image& image, Bytes file, std::span<const std::string> args, const Mounts& paths = {}) {
         files.mount(paths);
+        replaceImage = paths.replaceImage;
         network.mode = paths.network;
         uniqueInfo.uuid = image.uuid;
         if (!randomBytes(&uniqueInfo.unique, sizeof uniqueInfo.unique))
@@ -1964,6 +1982,7 @@ public:
             return copyOut(a[2] + sizeof header, signing->identifier.c_str(), signing->identifier.size() + 1)
                 ? Result{0} : Result{EFAULT_, true};
         }
+        case B_execve: return execve(a);
         case B_posix_spawn: return spawn(a);
         case B_kill: case B_pid_resume: return signalChild(a, number == B_pid_resume);
         case B_wait4: case B_wait4_nocancel:

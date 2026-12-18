@@ -50,6 +50,18 @@ struct Mounts {
     bool init = false;
     uint32_t systemPid = 0, systemParent = 0, systemGroup = 0, systemSession = 0, systemSignalMask = 0;
     std::vector<BootDescriptor> systemFiles;
+    struct Exec {
+        std::string path;
+        std::vector<std::string> args, env;
+        std::vector<BootDescriptor> files;
+        uint32_t signalMask;
+    };
+    std::function<Result(Exec)> replaceImage;
+    struct ExecutionBudget {
+        std::chrono::steady_clock::time_point deadline{};
+        uint64_t remaining = 0;
+    };
+    std::shared_ptr<ExecutionBudget> execBudget;
     std::shared_ptr<BootstrapEndpoint> systemBootstrap;
     struct Signing {
         uint32_t flags = 0;

@@ -523,6 +523,11 @@ public:
         if (paths.timeoutMs) deadline = steady_clock::now() + milliseconds(paths.timeoutMs);
         if (paths.interactive) remainingInstructions = UINT64_MAX;
         if (paths.instructionLimit) remainingInstructions = paths.instructionLimit;
+        if (paths.execBudget && paths.execBudget->deadline != steady_clock::time_point{}) {
+            deadline = paths.execBudget->deadline;
+            remainingInstructions = paths.execBudget->remaining;
+            if (!remainingInstructions) throw std::runtime_error("guest exceeded execution budget");
+        }
         for (size_t i = 0; i <= image.initializers.size(); ++i) {
             set(UC_ARM64_REG_SP, process.sp);
             if (!image.viaDyld) {
@@ -556,7 +561,10 @@ public:
             }
             if (trace && system) std::fprintf(stderr, "cache_pages=%zu instructions_left=%llu\n",
                 slots.size(), (unsigned long long)remainingInstructions);
-            if (process.exited) return process.status;
+            if (process.exited) {
+                if (paths.execBudget) *paths.execBudget = {deadline, remainingInstructions};
+                return process.status;
+            }
             if (current || reg(UC_ARM64_REG_PC) != returnPC)
                 throw std::runtime_error("guest exceeded execution budget or stopped unexpectedly");
         }

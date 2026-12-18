@@ -104,6 +104,37 @@ static int suspended_child(char *const *args) {
     return 0;
 }
 
+static int exec_probe(long pid, int argc, char **argv, char **envp, char **apple) {
+    if (pid == 1) {
+        unsigned child, status;
+        char *args[] = {"before", 0};
+        char *env[] = {"EXEC_PROBE=before", 0};
+        if (spawn(&child, "/sbin/spawn-child", 0, args, env) || child != 2) return 31;
+        if (call(7, child, (word)&status, 0, 0, 0, 0) != child) return 32;
+        if (status != (43 << 8)) return status >> 8 ? status >> 8 : 42;
+        if (call(7, -1, (word)&status, 1, 0, 0, 0) != -10) return 33;
+        return 0;
+    }
+    if (pid != 2 || call(39, 0, 0, 0, 0, 0, 0) != 1 || envp[1]) return 34;
+    if (same(envp[0], "EXEC_PROBE=before")) {
+        char *args[] = {"custom argv0", "new argument", 0};
+        char *env[] = {"EXEC_PROBE=after", 0};
+        if (argc != 1 || !same(argv[0], "before") ||
+            !same(*apple, "executable_path=/sbin/spawn-child")) return 35;
+        if (call(5, (word)"/dev/null", 1, 0, 0, 0, 0) != 3 ||
+            call(5, (word)"/dev/null", 1 | 0x1000000, 0, 0, 0, 0) != 4) return 36;
+        // A failed replacement must leave even the close-on-exec descriptor open.
+        if (call(59, (word)"/sbin/missing", (word)args, (word)env, 0, 0, 0) != -2 ||
+            output(4, "before", 6) != 6) return 37;
+        call(59, (word)"/sbin/replacement", (word)args, (word)env, 0, 0, 0);
+        return 38;
+    }
+    if (!same(envp[0], "EXEC_PROBE=after") || argc != 2 || !same(argv[0], "custom argv0") ||
+        !same(argv[1], "new argument") || !same(*apple, "executable_path=/sbin/replacement")) return 39;
+    if (output(3, "after", 5) != 5 || output(4, "closed", 6) != -9) return 40;
+    return output(1, "exec child\n", 11) == 11 ? 43 : 41;
+}
+
 int main(int argc, char **argv, char **envp, char **apple) {
     const long pid = call(20, 0, 0, 0, 0, 0, 0);
     unsigned flags = ~0u;
@@ -111,6 +142,8 @@ int main(int argc, char **argv, char **envp, char **apple) {
     int mib[] = {1, 6}, maxproc = 0;
     word bytes = sizeof maxproc;
     if (call(202, (word)mib, 2, (word)&maxproc, (word)&bytes, 0, 0) || maxproc != 9) return 22;
+    if (envp[0] && (same(envp[0], "EXEC_PROBE=parent") || same(envp[0], "EXEC_PROBE=before") ||
+                    same(envp[0], "EXEC_PROBE=after"))) return exec_probe(pid, argc, argv, envp, apple);
     if (pid != 1) {
         if (call(39, 0, 0, 0, 0, 0, 0) != 1 || argc != 2 ||
             !same(argv[0], "custom-argv0") || !same(argv[1], "characters \" \\") ||
