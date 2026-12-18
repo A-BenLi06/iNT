@@ -4,12 +4,12 @@
 
 | 验收项 | 现有证据 | 仍需验证或实现 |
 | --- | --- | --- |
-| launchd 启动真实客体子进程 | 完整用户态分支 `41c0775` 的原版 iOS 27.3 launchd 已实际启动 fsck、mount、apfs_boot_util、cc_fips_test、dirs_cleaner 和 launchd_cache_loader。通过原版配置签名检查后创建 user/501。 | 主线合入与复测。原版 UserEventAgent-System 请求带 Jetsam 和 coalition 属性的 xpcproxy，现阶段在此停止。 |
+| launchd 启动真实客体子进程 | 完整用户态分支 `41c0775` 的原版 iOS 27.3 launchd 已实际启动 fsck、mount、apfs_boot_util、cc_fips_test、dirs_cleaner 和 launchd_cache_loader。通过原版配置签名检查后创建 user/501。主线合入这些实现，并将类别 2 系统 exec 与已核验固件配置绑定。 | 原版 UserEventAgent-System 请求带 Jetsam 和 coalition 属性的 xpcproxy，现阶段在此停止。整合后的原版全链待用完整固件根复测。 |
 | 系统启动链中的真实系统服务 | 完整用户态的原版 launchd_cache_loader 经跨任务 Mach 内存项读取并验证原版启动配置。应用模式的原版 trustd 已有独立进程和证书请求回复。 | 由原版 launchd 启动的常驻服务登记、按名称发现和业务请求回复。 |
 | 多进程 Mach IPC | Windows x64 上标准 Mach、Foundation XPC、一次性回复权和任务身份。WSM 目录验证同会话两个 Foundation 服务及查询权限拒绝。System Mode 受控进程以私有 WSM 通道继承 bootstrap 权利并完成标准 Mach 请求及一次性回复。 | 真实应用授权路径。 |
 | 服务自动启动、重连与回收 | 单服务 WSM 会话可按需启动、强退替代和原代理重连。剪贴板双客户端测试覆盖强退和六个句柄退出。多服务目录可独立按需启动并按客户端授权。 | 应用库持久授权、服务依赖及真实应用联测。 |
 | 多应用权限与数据隔离 | 私有数据目录、服务会话入口、文件身份与重解析点回归。 | 越权、撤销、崩溃、更新和 OS 沙箱完整验收。 |
-| 通用共享内存和跨任务传输 | 16 MiB OOL、VM_COPY 内存项、Mach 消息辅助向量及强退回收。 | 常见多应用混合负载、架构矩阵。 |
+| 通用共享内存和跨任务传输 | 16 MiB OOL、VM_COPY 内存项、Mach 消息辅助向量及强退回收。System Mode 的原版配置加载器通过受限注册端口收到实时共享段。 | 常见多应用混合负载、更多注册端口动作及架构矩阵。 |
 | 两种模式共用底层 | 共用 CPU、Darwin、Windows Job 和客体 PID/等待实现。受控安装应用使用原版 dyld，从同一版本 Bundle 启动独立 Windows 助手进程，并共享该应用私有数据、继承禁网设置。 | 实际第三方应用助手及跨进程 XPC 权限。需补原版系统服务和真实应用的共同底层联测。 |
 | 五款 IPA 完成主要操作 | Aidoku 0.9-4 验证书源和续读，Calculator 1.1.1 验证鼠标运算和重启历史，BlindRSS 0.1.16 验证回环订阅和重启后的已读状态，OpenNotes 0.1.0 验证创建、增页和重启持久化。 | 第五款核心流程待验收。UTM Remote 已完成回环 TLS，远端操作待验证。 |
 | 两个不同应用并行 | Windows 10 x64 上 Aidoku 与 UTM Remote 同一隔离桌面同时显示，强退 UTM 后 Aidoku 打开设置并正常关闭。 | UTM 核心连接和两款真实应用使用授权共享服务。 |

@@ -32,6 +32,12 @@ static void unexpected_worker(void) {
     __builtin_trap();
 }
 
+static long register_worker(void) {
+    word registration[7] = {56, 0, 0, 64, 16};
+    return call(366, (word)unexpected_worker, (word)unexpected_worker, 16384,
+                (word)registration, sizeof registration, 0);
+}
+
 struct file_action {
     int kind, fd;
     union {
@@ -88,9 +94,7 @@ static int suspended_child(char *const *args) {
         call(169, pid, 0, 1, sizeof flags, 0, 0) != -14 ||
         call(169, pid, 0, (word)&flags, sizeof flags - 1, 0, 0) != -22) return 23;
 
-    word registration[7] = {56, 0, 0, 64, 16};
-    if (call(366, (word)unexpected_worker, (word)unexpected_worker, 16384,
-             (word)registration, sizeof registration, 0) < 0) return 13;
+    if (register_worker() < 0) return 13;
     enum { add = 1, enable = 4, disable = 8, oneshot = 16, clear = 32, eof = 0x8000 };
     const unsigned exit_status = 0x84000000;
     struct proc_event watch = {pid, -5, add | disable, 0, 123, exit_status, 0, -1, {0}};
@@ -107,20 +111,154 @@ static int suspended_child(char *const *args) {
     return 0;
 }
 
-static int critical_child(char *mode) {
+static int registered_memory(long pid) {
+    enum { page = 16384, masked_rw = 0x43, vm_share = 0x400000, rpc = 19 | (21 << 8) };
+    unsigned task = call(-28, 0, 0, 0, 0, 0, 0), reply = call(-26, 0, 0, 0, 0, 0, 0);
+    if (pid != 1) {
+        unsigned lookup[32] = {rpc, 24, task, reply, 0, 3404};
+        if (call(-31, (word)lookup, 3, 24, sizeof lookup, reply, 0) || lookup[5] != 3504 ||
+            lookup[6] != 3 || !lookup[7] || lookup[9] != (17 << 16) || lookup[10] || lookup[13]) return 71;
+        // mach_vm_map with copy=false must refer to the parent's backing page.
+        unsigned map[32] = {0x80000000u | rpc, 100, task, reply, 0, 4811, 1, lookup[7], 0, 19 << 16,
+                            0, 1, 0, 0, page, 0, 0, 0, 1, 0, 0, 0, masked_rw, masked_rw, 2};
+        if (call(-31, (word)map, 3, 100, sizeof map, reply, 0) || map[5] != 4911 || map[8]) return 72;
+        word address = map[9] | ((word)map[10] << 32);
+        volatile unsigned *data = (volatile unsigned *)address;
+        if (!address || address % page || data[0] != 0x12345678) return 73;
+        data[1] = 0x87654321;
+        return 0;
+    }
+
+    word source = 0;
+    if (call(-10, task, (word)&source, page, 1, 0, 0) || !source || source % page) return 74;
+    volatile unsigned *data = (volatile unsigned *)source;
+    data[0] = 0x12345678;
+    data[1] = 0;
+    unsigned entry[32] = {0x80000000u | rpc, 68, task, reply, 0, 4817, 1, 0, 0, 19 << 16,
+                          0, 1, page, 0, (unsigned)source, (unsigned)(source >> 32), vm_share | masked_rw};
+    if (call(-31, (word)entry, 3, 68, sizeof entry, reply, 0) || entry[5] != 4917 ||
+        entry[6] != 1 || !entry[7] || entry[12] != page) return 75;
+    unsigned actions[8] = {2, 1, 4, 0, entry[7], 0, 0, 0};
+    word attrs[32] = {0};
+    attrs[0xc8 / sizeof(word)] = (word)actions;
+    word desc[18] = {sizeof attrs, (word)attrs, 0, 0, sizeof actions, (word)actions};
+    char *args[] = {"spawn-child", 0}, *env[] = {"SPAWN_MEMORY=1", 0};
+    unsigned child, status;
+    attrs[0xc8 / sizeof(word)] = 0;
+    if (spawn(&child, "/sbin/spawn-child", desc, args, env) != -22) return 80;
+    attrs[0xc8 / sizeof(word)] = (word)actions;
+    actions[4] = task;
+    if (spawn(&child, "/sbin/spawn-child", desc, args, env) != -45) return 81;
+    actions[4] = entry[7];
+    if (spawn(&child, "/sbin/spawn-child", desc, args, env)) return 76;
+    if (call(7, child, (word)&status, 0, 0, 0, 0) != child) return 77;
+    if (status) return status >> 8 ? status >> 8 : 78;
+    if (data[1] != 0x87654321) return 79;
+    return 0;
+}
+
+static int nested_child(char *role, unsigned expected_pid, unsigned expected_exit) {
+    char *args[] = {"spawn-child", role, 0};
+    char *env[] = {"SPAWN_TREE=1", 0};
+    unsigned child, status;
+    if (spawn(&child, "/sbin/spawn-child", 0, args, env) || child != expected_pid) return 60;
+    if (call(7, child, (word)&status, 0, 0, 0, 0) != child) return 61;
+    if (status != (expected_exit << 8)) return status >> 8 ? status >> 8 : 62;
+    if (call(7, child, (word)&status, 1, 0, 0, 0) != -10) return 63;
+    return 0;
+}
+
+static int spawn_tree(long pid, int argc, char **argv) {
+    long parent = call(39, 0, 0, 0, 0, 0, 0);
+    if (call(24, 0, 0, 0, 0, 0, 0) || call(47, 0, 0, 0, 0, 0, 0)) return 64;
+    if (argc == 1) {
+        if (pid != 1 || parent) return 65;
+        int error = nested_child("child", 2, 37);
+        // PID 3 was allocated by the child, so init must advance past it.
+        return error ? error : nested_child("sibling", 4, 39);
+    }
+    if (argc != 2) return 66;
+    if (same(argv[1], "child")) {
+        if (pid != 2 || parent != 1) return 67;
+        int error = nested_child("grandchild", 3, 38);
+        return error ? error : 37;
+    }
+    if (same(argv[1], "grandchild")) {
+        if (pid != 3 || parent != 2) return 68;
+        long fd = call(5, (word)"/var/spawn-tree", 0x601, 0600, 0, 0, 0);
+        unsigned record[] = {pid, parent};
+        if (fd < 0 || output(fd, record, sizeof record) != sizeof record ||
+            call(6, fd, 0, 0, 0, 0, 0)) return 69;
+        return 38;
+    }
+    if (!same(argv[1], "sibling") || pid != 4 || parent != 1) return 70;
+    return 39;
+}
+
+static int exec_probe(long pid, int argc, char **argv, char **envp, char **apple) {
+    enum { append = 0x8, cloexec = 0x1000000, clofork = 0x8000000 };
+    if (pid == 1) {
+        unsigned child, status;
+        char *args[] = {"before", 0};
+        char *env[] = {"EXEC_PROBE=before", 0};
+        // The child's first open should reuse this descriptor after spawn.
+        if (call(5, (word)"/dev/null", 1 | clofork, 0, 0, 0, 0) != 3 ||
+            spawn(&child, "/sbin/spawn-child", 0, args, env) || child != 2) return 31;
+        if (call(7, child, (word)&status, 0, 0, 0, 0) != child) return 32;
+        if (status != (43 << 8)) return status >> 8 ? status >> 8 : 42;
+        if (call(7, -1, (word)&status, 1, 0, 0, 0) != -10) return 33;
+        return 0;
+    }
+    if (pid != 2 || call(39, 0, 0, 0, 0, 0, 0) != 1 || envp[1]) return 34;
+    if (same(envp[0], "EXEC_PROBE=before")) {
+        char *args[] = {"custom argv0", "new argument", 0};
+        char *env[] = {"EXEC_PROBE=after", 0};
+        if (argc != 1 || !same(argv[0], "before") ||
+            !same(*apple, "executable_path=/sbin/spawn-child")) return 35;
+        unsigned mask = 1u << 1;
+        if (call(147, 0, 0, 0, 0, 0, 0) != pid || call(50, (word)"operator", 0, 0, 0, 0, 0) ||
+            call(48, 3, (word)&mask, 0, 0, 0, 0)) return 44;
+        if (call(5, (word)"/dev/null", 1 | append | clofork, 0, 0, 0, 0) != 3 ||
+            call(5, (word)"/dev/null", 1 | cloexec, 0, 0, 0, 0) != 4) return 36;
+        // A failed replacement must leave even the close-on-exec descriptor open.
+        if (call(59, (word)"/sbin/missing", (word)args, (word)env, 0, 0, 0) != -2 ||
+            output(4, "before", 6) != 6) return 37;
+        call(59, (word)"/sbin/replacement", (word)args, (word)env, 0, 0, 0);
+        return 38;
+    }
+    if (!same(envp[0], "EXEC_PROBE=after") || argc != 2 || !same(argv[0], "custom argv0") ||
+        !same(argv[1], "new argument") || !same(*apple, "executable_path=/sbin/replacement")) return 39;
+    if (output(3, "after", 5) != 5 || output(4, "closed", 6) != -9 ||
+        call(92, 3, 3, 0, 0, 0, 0) != (1 | append)) return 40;
+    char login[32];
+    unsigned mask = 0;
+    if (call(81, 0, 0, 0, 0, 0, 0) != pid || call(310, 0, 0, 0, 0, 0, 0) != pid ||
+        call(49, (word)login, sizeof login, 0, 0, 0, 0) || !same(login, "operator") ||
+        call(48, 0, 0, (word)&mask, 0, 0, 0) || mask != (1u << 1)) return 45;
+    return output(1, "exec child\n", 11) == 11 ? 43 : 41;
+}
+
+static int critical_child(char *mode, unsigned expected, unsigned policy) {
     unsigned attrs[64] = {0}, child = 0, status = ~0u;
-    attrs[37] = 2; // POSIX_SPAWN_PANIC_ON_NON_ZERO_EXIT.
+    attrs[37] = policy;
     word desc[18] = {sizeof attrs, (word)attrs};
     const char *path = "/sbin/spawn-child";
     char *args[] = {"spawn-child", mode, 0};
     long result = spawn(&child, path, desc, args, 0);
     if (result == -45 && !child) return 0; // Verified separately by the host test.
     if (result || child != 2) return 32;
-    if (same(mode, "critical-nonzero")) {
+    if ((policy & 2 && same(mode, "critical-nonzero")) || (policy & 1 && same(mode, "critical-trap"))) {
         call(111, 0, 0, 0, 0, 0, 0); // Wait without reaping in the parent.
         return 33;
     }
-    if (call(7, child, (word)&status, 0, 0, 0, 0) != child || status) return 34;
+    if (expected && register_worker() < 0) return 35;
+    enum { add = 1, enable = 4, disable = 8 };
+    struct proc_event watch = {child, -5, add | disable, 0, 0, 0x84000000, 0, 0, {0}};
+    struct proc_event event;
+    if (expected && poll_exit(&watch, &event)) return 35;
+    if (call(7, child, (word)&status, 0, 0, 0, 0) != child || status != expected) return 34;
+    watch.flags = enable;
+    if (expected && (poll_exit(&watch, &event) != 1 || event.ident != child || event.data != expected)) return 36;
     output(1, "reaped child\n", 13);
     return 0;
 }
@@ -166,19 +304,40 @@ int main(int argc, char **argv, char **envp, char **apple) {
     if (argc == 3 && same(argv[1], "--app-tamper")) return app_parent(1, argv[2]);
     const long pid = call(20, 0, 0, 0, 0, 0, 0);
     if (pid == 1) {
+        unsigned policy = 2;
         for (char **entry = envp; *entry; ++entry) {
-            if (same(*entry, "SPAWN_CRITICAL=zero")) return critical_child("critical-zero");
-            if (same(*entry, "SPAWN_CRITICAL=nonzero")) return critical_child("critical-nonzero");
+            if (same(*entry, "SPAWN_POLICY=1")) policy = 1;
+            if (same(*entry, "SPAWN_POLICY=3")) policy = 3;
+            if (same(*entry, "SPAWN_POLICY=4")) policy = 4;
+        }
+        for (char **entry = envp; *entry; ++entry) {
+            if (same(*entry, "SPAWN_CRITICAL=zero")) return critical_child("critical-zero", 0, policy);
+            if (same(*entry, "SPAWN_CRITICAL=nonzero")) return critical_child("critical-nonzero", 37 << 8, policy);
+            if (same(*entry, "SPAWN_CRITICAL=trap")) return critical_child("critical-trap", 5, policy);
+            if (same(*entry, "SPAWN_CRITICAL=abort")) return critical_child("critical-abort", 6, policy);
+            if (same(*entry, "SPAWN_CRITICAL=signal-term")) return critical_child("critical-signal-term", 6, policy);
+            if (same(*entry, "SPAWN_CRITICAL=error")) return critical_child("critical-error", 9, policy);
         }
     } else if (argc == 2) {
         if (same(argv[1], "critical-zero")) return 0;
         if (same(argv[1], "critical-nonzero")) return 37;
+        if (same(argv[1], "critical-trap")) __builtin_trap();
+        if (same(argv[1], "critical-abort")) return call(521, 1, 42, 0, 0, (word)"spawn probe", 0);
+        if (same(argv[1], "critical-signal-term")) return call(521, 2, 15, 0, 0, (word)"signal reason", 1);
+        if (same(argv[1], "critical-error")) {
+            __asm__ volatile("svc #0");
+            return 0;
+        }
     }
     unsigned flags = ~0u;
     if (call(169, 0, 0, (word)&flags, sizeof flags, 0, 0) || flags) return 24;
     int mib[] = {1, 6}, maxproc = 0;
     word bytes = sizeof maxproc;
     if (call(202, (word)mib, 2, (word)&maxproc, (word)&bytes, 0, 0) || maxproc != 9) return 22;
+    if (envp[0] && same(envp[0], "SPAWN_MEMORY=1")) return registered_memory(pid);
+    if (envp[0] && same(envp[0], "SPAWN_TREE=1")) return spawn_tree(pid, argc, argv);
+    if (envp[0] && (same(envp[0], "EXEC_PROBE=parent") || same(envp[0], "EXEC_PROBE=before") ||
+                    same(envp[0], "EXEC_PROBE=after"))) return exec_probe(pid, argc, argv, envp, apple);
     if (pid != 1) {
         if (call(39, 0, 0, 0, 0, 0, 0) != 1 || argc != 2 ||
             !same(argv[0], "custom-argv0") || !same(argv[1], "characters \" \\") ||

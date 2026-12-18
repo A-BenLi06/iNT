@@ -235,7 +235,7 @@ def macho_commands(image):
         offset += size
 
 
-def critical_spawn_fixture(image, entitled):
+def critical_spawn_fixture(image, entitled, category=0):
     """Extend only the LLD-signed spawn fixture with a synthetic DER entitlement."""
     def der(tag, value):
         return bytes((tag, len(value))) + value
@@ -272,7 +272,7 @@ def critical_spawn_fixture(image, entitled):
         digest = hashes + index * 32
         cd[digest:digest + 32] = sha256(prefix[index * page:(index + 1) * page]).digest()
     blob = struct.pack(">7I", 0xfade0cc0, blob_size, 2, 0, 28, 7, 28 + len(cd))
-    cache = struct.pack("<I16sI", 2, bytes(16), 1) + sha256(cd).digest()[:20] + bytes((2, 0, 0, 0))
+    cache = struct.pack("<I16sI", 2, bytes(16), 1) + sha256(cd).digest()[:20] + bytes((2, 0, category, 0))
     trust = der(0x30, der(0x16, b"IM4P") + der(0x16, b"trst") + der(0x16, b"1") + der(4, cache))
     return prefix + blob + cd + entitlement, trust
 
@@ -324,6 +324,46 @@ class SystemRoot(unittest.TestCase):
         self.assertEqual(p.returncode, 0, p.stderr)
         self.assertGreater(struct.unpack("<q", p.stdout)[0], 1)
 
+    def test_boot_jetsam_profile(self):
+        self.install_init()
+        folder = self.root / "System/Library/LaunchDaemons"
+        folder.mkdir(parents=True)
+        for suffix, expected in [("NonUI", b""), ("X42", b"X42\0"), ("Y33", b"")]:
+            (folder / f"com.apple.jetsamproperties.{suffix}.plist").touch()
+            p = subprocess.run([HOST, "--boot", "--sysroot", self.root], capture_output=True, timeout=10)
+            self.assertEqual((p.returncode, p.stdout), (0, expected + struct.pack("<q", 1)), p.stderr)
+
+    def test_boot_system_data(self):
+        self.install_init()
+        data = self.root.parent / "可写数据"
+        data.mkdir()
+        original = self.root / "private/var/probe"
+        original.parent.mkdir(parents=True)
+        original.write_bytes(b"firmware")
+        p = subprocess.run([HOST, "--boot", "--sysroot", self.root, "--system-data", data],
+                           capture_output=True, timeout=10)
+        self.assertEqual((p.returncode, p.stdout), (0, b"data" + struct.pack("<q", 1)), p.stderr)
+        self.assertEqual((data / "probe").read_bytes(), b"data")
+        self.assertEqual(original.read_bytes(), b"firmware")
+
+    def test_system_data_requires_separate_boot_directory(self):
+        image = self.install_init()
+        folder = self.root.parent / "data"
+        folder.mkdir()
+        missing = self.root.parent / "missing"
+        regular = self.root.parent / "regular"
+        regular.write_bytes(b"not a directory")
+        for path in (missing, regular, self.root, self.root.parent, self.root / "sbin"):
+            with self.subTest(path=path):
+                command = [HOST, "--boot", "--sysroot", self.root, "--system-data", path]
+                p = subprocess.run(command, capture_output=True, timeout=10)
+                self.assertEqual((p.returncode, p.stdout), (125, b""), p.stderr)
+        self.assertFalse(missing.exists())
+        p = subprocess.run([HOST, "--sysroot", self.root, "--system-data", folder, image],
+                           capture_output=True, timeout=10)
+        self.assertEqual((p.returncode, p.stdout), (125, b""), p.stderr)
+        self.assertIn(b"--boot", p.stderr)
+
     def test_boot_spawns_and_waits_for_child(self):
         image = self.root / "sbin/launchd"
         image.parent.mkdir()
@@ -365,21 +405,83 @@ class SystemRoot(unittest.TestCase):
                        check=True, capture_output=True, timeout=15)
         raw = linked.read_bytes()
         cases = (
-            ("zero", True, 0, True, b"reaped child\n"),
-            ("nonzero", True, 125, True, b"guest boot stopped: required child 2 exited with status 37"),
-            ("nonzero", False, 0, False, b"unsupported-spawn-policy=crash-entitlement"),
+            (2, "zero", True, 0, True, b""),
+            (2, "trap", True, 0, True, b"unexpected ARM64 exception 7"),
+            (2, "abort", True, 0, True, b"guest abort (namespace 1, code 42) spawn probe"),
+            (1, "nonzero", True, 0, True, b""),
+            (1, "trap", True, 125, True, b"required child 2 terminated by guest signal 5"),
+            (1, "signal-term", True, 0, True, b"guest abort (namespace 2, code 15)"),
+            (3, "error", True, 0, True, b"expected Darwin svc #0x80"),
+            (3, "abort", True, 125, True, b"required child 2 terminated by guest signal 6"),
+            (3, "nonzero", True, 125, True, b"required child 2 exited with status 37"),
+            (3, "trap", False, 0, False, b"unsupported-spawn-policy=crash-entitlement"),
+            (4, "zero", True, 0, False, b"unsupported-spawn-policy=crash-policy"),
         )
-        for mode, entitled, status, spawned, marker in cases:
-            with self.subTest(mode=mode, entitled=entitled):
+        for policy, mode, entitled, status, spawned, marker in cases:
+            with self.subTest(policy=policy, mode=mode, entitled=entitled):
                 init, trust = critical_spawn_fixture(raw, entitled)
                 image.write_bytes(init)
                 (self.root / "StaticTrustCache").write_bytes(trust)
                 p = subprocess.run([HOST, "--boot", "--sysroot", self.root, "--network", "off",
-                                    "--trace", "--timeout-ms", "6000", "--guest-env", f"SPAWN_CRITICAL={mode}"],
+                                    "--trace", "--timeout-ms", "6000", "--guest-env", f"SPAWN_CRITICAL={mode}",
+                                    "--guest-env", f"SPAWN_POLICY={policy}"],
                                    capture_output=True, timeout=10)
                 self.assertEqual(p.returncode, status, p.stderr)
                 self.assertEqual(b"host-pid=" in p.stderr, spawned, p.stderr)
-                self.assertIn(marker, p.stdout if mode == "zero" else p.stderr)
+                self.assertIn(marker, p.stderr)
+                self.assertEqual(p.stdout, b"reaped child\n" if spawned and status == 0 else b"")
+
+    def test_boot_registered_memory(self):
+        folder = self.root / "sbin"
+        folder.mkdir()
+        probe = (BUILD / "spawn").read_bytes()
+        for name in ("launchd", "spawn-child"):
+            (folder / name).write_bytes(probe)
+        p = subprocess.run([HOST, "--boot", "--sysroot", self.root, "--guest-env", "SPAWN_MEMORY=1",
+                            "--timeout-ms", "10000"], capture_output=True, timeout=15)
+        self.assertEqual((p.returncode, p.stdout, p.stderr), (0, b"", b""))
+
+    def test_boot_nested_spawn(self):
+        folder = self.root / "sbin"
+        folder.mkdir()
+        probe = (BUILD / "spawn").read_bytes()
+        for name in ("launchd", "spawn-child"):
+            (folder / name).write_bytes(probe)
+        data = self.root.parent / "data"
+        data.mkdir()
+        p = subprocess.run([HOST, "--boot", "--sysroot", self.root, "--system-data", data,
+                            "--guest-env", "SPAWN_TREE=1", "--timeout-ms", "10000"],
+                           capture_output=True, timeout=15)
+        self.assertEqual((p.returncode, p.stdout, p.stderr), (0, b"", b""))
+        self.assertEqual((data / "spawn-tree").read_bytes(), struct.pack("<II", 3, 2))
+
+    def test_boot_child_execve(self):
+        folder = self.root / "sbin"
+        folder.mkdir()
+        probe = (BUILD / "spawn").read_bytes()
+        for name in ("launchd", "spawn-child", "replacement"):
+            (folder / name).write_bytes(probe)
+        p = subprocess.run([HOST, "--boot", "--sysroot", self.root, "--guest-env", "EXEC_PROBE=parent",
+                            "--timeout-ms", "10000"], capture_output=True, timeout=15)
+        self.assertEqual((p.returncode, p.stdout, p.stderr), (0, b"exec child\n", b""))
+
+    def test_boot_rejects_unrecognized_exec_constraint_profile(self):
+        folder = self.root / "sbin"
+        folder.mkdir()
+        probe = (BUILD / "spawn").read_bytes()
+        for name in ("launchd", "spawn-child"):
+            (folder / name).write_bytes(probe)
+        linked = self.root.parent / "ad-hoc-replacement"
+        subprocess.run([*linker(), "-arch", "arm64", "-platform_version", "ios", "17.0", "17.0",
+                        "-adhoc_codesign", "-e", "_main", "-o", linked, BUILD / "spawn.o"],
+                       check=True, capture_output=True, timeout=15)
+        replacement, trust = critical_spawn_fixture(linked.read_bytes(), False, category=2)
+        (folder / "replacement").write_bytes(replacement)
+        (self.root / "StaticTrustCache").write_bytes(trust)
+        p = subprocess.run([HOST, "--boot", "--sysroot", self.root, "--guest-env", "EXEC_PROBE=parent",
+                            "--trace", "--timeout-ms", "10000"], capture_output=True, timeout=15)
+        self.assertEqual((p.returncode, p.stdout), (38, b""), p.stderr)
+        self.assertRegex(p.stderr, rb"execve\[59\].* path=/sbin/replacement -> errno 2d")
 
     def test_boot_inherits_bootstrap_send_right(self):
         if not HOST.resolve().with_name("iuwp_phase3.dll").is_file():

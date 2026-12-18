@@ -61,11 +61,95 @@ static int runSystemProcess(Mounts& paths, bool trace, std::span<const std::stri
         }
     }
     prepareSystem(image, file, paths);
-    return run(image, file, args, paths);
+    if (!paths.systemPid) return run(image, file, args, paths);
+    // Prepare the next address space before stopping the old engine. The
+    // Windows worker, job membership and guest process identity survive exec.
+    struct Replacement {
+        Mounts::Exec request;
+        Image image;
+        std::vector<uint8_t> bytes;
+        Mounts mounts;
+    };
+    std::optional<Replacement> pending;
+    paths.execBudget = std::make_shared<Mounts::ExecutionBudget>();
+    auto replace = [&](Mounts::Exec request) -> Result {
+        using namespace idroid::darwin;
+        Replacement next{};
+        auto& target = next.mounts;
+        target = paths;
+        target.replaceImage = {};
+        target.executableName = request.path;
+        auto resolved = system_process::executable(paths.sysroot, request.path, target.executable);
+        if (resolved.error) return resolved;
+        inbox::Entry input;
+        if (!openMountedImage(target.executable, input)) return {ENOENT_, true};
+        try {
+            next.bytes = readMountedImage(input);
+            next.image = parse(next.bytes, LoadMode::dynamic);
+            next.image.trace = trace;
+            auto checked = codesign::bootSigning(next.image, next.bytes, paths.bootTrust.get());
+            target.signing = std::move(checked.identity);
+            if (next.image.hasCodeSignature && !(target.signing.flags & codesign::bootStatusSigned))
+                return {8, true};
+            if (checked.embedded != codesign::EmbeddedLaunchPolicy::none) return {ENOTSUP_, true};
+            if (paths.signing.flags & codesign::bootStatusPlatform) {
+                if (!(target.signing.flags & codesign::bootStatusPlatform)) return {EACCES_, true};
+            }
+            // Category 2 is qualified by the same firmware policy as launch type 1.
+            // A differently sourced cache can identify platform code without
+            // establishing what its constraint categories require at exec.
+            if (checked.hasImplicitConstraint() && (!checked.matchesSystemCategory(2) ||
+                !paths.bootTrust || !paths.bootTrust->matchesSystemLaunchProfile()))
+                return {ENOTSUP_, true};
+            target.interpreter.clear();
+            prepareSystem(next.image, next.bytes, target);
+        } catch (const std::runtime_error&) {
+            return {8, true};
+        }
+        target.environment = std::move(request.env);
+        target.systemFiles = std::move(request.files);
+        target.systemSignalMask = request.signalMask;
+        target.systemGroup = request.group;
+        target.systemSession = request.session;
+        target.systemLogin = request.login;
+        next.request = std::move(request);
+        pending.emplace(std::move(next));
+        return {0};
+    };
+    std::vector<std::string> replacementArgs;
+    for (;;) {
+        paths.replaceImage = replace;
+        int result = run(image, file, args, paths);
+        paths.replaceImage = {};
+        if (!pending) return result;
+        paths = std::move(pending->mounts);
+        file = std::move(pending->bytes);
+        image = std::move(pending->image);
+        replacementArgs = std::move(pending->request.args);
+        args = replacementArgs;
+        pending.reset();
+    }
 }
 
 static int runSystemProcess(Mounts& paths, bool trace) {
     return runSystemProcess(paths, trace, {&paths.executableName, 1});
+}
+
+static bool overlap(const fs::path& first, const fs::path& second) {
+    auto contains = [](const fs::path& root, fs::path item) {
+        for (;;) {
+            if (fs::equivalent(root, item)) return true;
+            if (item == item.root_path()) return false;
+            item = item.parent_path();
+        }
+    };
+    return contains(first, second) || contains(second, first);
+}
+
+static void mountSystemData(Mounts& paths, const wchar_t* directory) {
+    paths.systemData = fs::canonical(directory);
+    if (!fs::is_directory(paths.systemData) || overlap(paths.systemData, paths.sysroot))
+        throw std::runtime_error("system data must be a directory that does not overlap the system root");
 }
 
 static int runApplicationChild(Mounts& paths, bool trace, std::span<const std::string> args,
@@ -84,7 +168,7 @@ static int runApplicationChild(Mounts& paths, bool trace, std::span<const std::s
 
 static int runSystemChild(int argc, wchar_t** argv) {
     using namespace system_process;
-    if (argc != 6) return 125;
+    if (argc != 6 && argc != 7) return 125;
     try {
         auto length = std::stoul(argv[3]);
         if (length <= sizeof(Startup) || length > maxStartup) return 125;
@@ -100,9 +184,9 @@ static int runSystemChild(int argc, wchar_t** argv) {
             bool(state.trustMapping) != bool(state.trustBytes) ||
             length != sizeof state + fileBytes + state.textBytes) return 125;
         if (state.applicationChild) {
-            if (state.parent <= 1 || state.trustMapping || state.bootstrapName ||
+            if (state.parent <= 1 || state.trustMapping || state.bootstrapName || state.pidMapping ||
                 state.networkMode > uint32_t(NetworkMode::client)) return 125;
-        } else if (state.parent != 1 || state.networkMode) return 125;
+        } else if (!state.parent || state.parent >= state.pid || state.networkMode || !state.pidMapping) return 125;
         inbox::Entry program;
         program.handle = reinterpret_cast<HANDLE>(state.executable);
         if (GetFileType(program.handle) != FILE_TYPE_DISK ||
@@ -117,7 +201,22 @@ static int runSystemChild(int argc, wchar_t** argv) {
             return value;
         };
         Mounts paths;
+        if (state.entryMapping || state.entryLength || state.entryProtection) {
+            if (state.applicationChild || !state.entryMapping) return 125;
+            paths.registeredMemory = SharedEntry::map(IpcHandle(reinterpret_cast<HANDLE>(state.entryMapping)),
+                                                      state.entryLength, state.entryProtection);
+            if (!paths.registeredMemory) return 125;
+        }
+        if (!state.applicationChild) {
+            BOOL inJob = FALSE;
+            if (!IsProcessInJob(GetCurrentProcess(), nullptr, &inJob) || !inJob) return 125;
+            paths.systemChildren = std::make_shared<Table>(Handle(reinterpret_cast<HANDLE>(state.pidMapping)));
+        }
         if (*argv[4]) paths.sysroot = fs::canonical(argv[4]);
+        if (argc == 7) {
+            if (state.applicationChild || paths.sysroot.empty()) return 125;
+            mountSystemData(paths, argv[6]);
+        }
         paths.executableName = next();
         if (state.applicationChild) {
             auto path = [&] {
@@ -165,6 +264,9 @@ static int runSystemChild(int argc, wchar_t** argv) {
         int status = paths.applicationChild ? runApplicationChild(paths, trace, arguments, program) :
             runSystemProcess(paths, trace, arguments, &program);
         return status >= 0 && status <= 255 ? int(guestExitTag) | status : 0x100;
+    } catch (const SignaledExit& error) {
+        std::fprintf(stderr, "system child: %s\n", error.what());
+        return error.status();
     } catch (const std::exception& error) {
         std::fprintf(stderr, "system child: %s\n", error.what());
         return 0x100;
@@ -328,7 +430,7 @@ int wmain(int argc, wchar_t** argv) {
     bool editing = false, transferBoard = false, isolatedPasteboard = false;
     uint64_t instructions = 0;
     uint32_t timeout = 0;
-    const wchar_t *dyld = nullptr, *home = nullptr, *cache = nullptr, *sysroot = nullptr;
+    const wchar_t *dyld = nullptr, *home = nullptr, *cache = nullptr, *sysroot = nullptr, *systemData = nullptr;
     while (first < argc) {
         auto arg = std::wstring_view(argv[first]);
         if (arg == L"--boot" && !boot) { boot = true; ++first; continue; }
@@ -513,12 +615,21 @@ int wmain(int argc, wchar_t** argv) {
             first += 2;
             continue;
         }
+        if (arg == L"--system-data") {
+            if (systemData || ++first == argc || !*argv[first]) return 125;
+            systemData = argv[first++];
+            continue;
+        }
         if (arg != L"--dyld" && arg != L"--home" && arg != L"--cache" && arg != L"--sysroot") break;
         if (++first == argc) break;
         if (arg == L"--dyld") dyld = argv[first++];
         else if (arg == L"--home") home = argv[first++];
         else if (arg == L"--sysroot") sysroot = argv[first++];
         else cache = argv[first++];
+    }
+    if (systemData && !boot) {
+        std::fprintf(stderr, "--system-data requires --boot\n");
+        return 125;
     }
     if (boot && (!sysroot || !*sysroot || first != argc || dyld || cache || home || runtime || !spawnHelpers.empty() ||
                  !bundleIdentifier.empty() || window || reuse || display.available() || framePath ||
@@ -577,6 +688,7 @@ int wmain(int argc, wchar_t** argv) {
         if (sysroot) paths.sysroot = std::filesystem::canonical(sysroot);
         if (boot) {
             paths.init = true;
+            if (systemData) iuwp::mountSystemData(paths, systemData);
             paths.executableName = "/sbin/launchd";
             paths.instructionLimit = instructions;
             paths.timeoutMs = timeout;
@@ -762,14 +874,7 @@ int wmain(int argc, wchar_t** argv) {
             args[0] = paths.executableName;
         }
         if (!paths.home.empty() && !paths.sysroot.empty()) {
-            auto contains = [](const std::filesystem::path& root, std::filesystem::path item) {
-                for (;;) {
-                    if (std::filesystem::equivalent(root, item)) return true;
-                    if (item == item.root_path()) return false;
-                    item = item.parent_path();
-                }
-            };
-            if (contains(paths.home, paths.sysroot) || contains(paths.sysroot, paths.home))
+            if (iuwp::overlap(paths.home, paths.sysroot))
                 throw std::runtime_error("application home and system directory must not overlap");
         }
 #ifndef IUWP_NATIVE_BACKEND

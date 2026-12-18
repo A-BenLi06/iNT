@@ -26,13 +26,47 @@ class Sysctls {
         entries.push_back({name, oid, {bytes, bytes + sizeof value}, std::is_integral_v<T>});
     }
 
+    // A single-target firmware can identify its jetsam profile without a
+    // device tree. Leave the key absent if the directory is ambiguous.
+    void addJetsamProfile(Files& files) {
+        auto dir = files.open("/System/Library/LaunchDaemons", idroid::darwin::O_DIRECTORY_);
+        if (dir.error) return;
+        std::string product;
+        size_t count = 0;
+        auto result = files.bulkEntries(dir.value, count, [&](std::string_view name) {
+            constexpr std::string_view prefix = "com.apple.jetsamproperties.", suffix = ".plist";
+            if (!name.starts_with(prefix)) return true;
+            name.remove_prefix(prefix.size());
+            if (!name.ends_with(suffix)) return true;
+            name.remove_suffix(suffix.size());
+            if (name.empty() || name == "NonUI" || name.size() > 31 ||
+                name.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789") != name.npos)
+                return true;
+            if (!product.empty()) {
+                product.clear();
+                return false;
+            }
+            product = name;
+            return true;
+        });
+        files.close(dir.value);
+        if (result.error || product.empty()) return;
+        product.push_back('\0');
+        entries.push_back({"hw.jetsam_properties_product_type", {0x1000 + uint32_t(entries.size()), 0},
+                           {product.begin(), product.end()}, false});
+    }
+
 public:
-    void configure(Bytes page, bool auth, int32_t processLimit = 1) {
+    void configure(Bytes page, bool auth, int32_t processLimit = 1, Files* system = nullptr) {
         entries.clear();
         auto ncpu = uint32_t(page[0x034]);
         auto memory = field<uint64_t>(page.data() + 0x038);
         auto boot = field<uint64_t>(page.data() + 0x0a0);
         add("kern.ostype", "Darwin", 1, 1);
+        // No ExclaveOS coprocessor or specialized boot environment is
+        // present on this host. See iDroid kernel/bsd_sysctl.cpp.
+        add("kern.exclaves_status", int32_t{0xff}); // EXCLAVES_STATUS_NOT_SUPPORTED
+        add("hw.osenvironment", "");
         add("kern.hostname", "localhost", 1, 10);
         add("kern.bootargs", ""); // The host supplies no kernel command line.
         add("kern.maxproc", processLimit, 1, 6);
@@ -62,6 +96,13 @@ public:
         if (auth) feature(19);
         feature(49);
         add("hw.optional.arm.caps", caps);
+        if (system) {
+            // iDroid kernel/bsd_sysctl.cpp. The virtual device has no
+            // user-selected Lockdown Mode configuration.
+            add("security.mac.lockdown_mode_state_public", int32_t{0});
+            addJetsamProfile(*system);
+            add("hw.mempath", "");
+        }
     }
 
     template<class Guest>
@@ -82,6 +123,7 @@ public:
             if (!guest.copyIn(nameToOid ? a[4] : a[0], buffer.data(), length)) return {EFAULT_, true};
             name = {buffer.data(), size_t(length)};
             while (!name.empty() && !name.back()) name.remove_suffix(1);
+            if (guest.ports.trace) std::fprintf(stderr, " sysctl-name=%.*s", int(name.size()), name.data());
         }
         auto reply = [&](std::span<const uint8_t> data, bool numeric) -> Result {
             if (!a[3]) return a[2] ? Result{EFAULT_, true} : Result{0};
@@ -117,9 +159,10 @@ public:
                 return {uint64_t(err), err != 0};
             }
             if (!a[4] && !a[5]) return reply(entry.data, entry.numeric);
-            // The guest hostname belongs to this kernel instance only.
-            if (entry.name != "kern.hostname" || guest.ports.kernel.uid) return {EPERM_, true};
-            if (a[5] >= 256) return {EINVAL_, true};
+            // launchd publishes its selected memory policy path in the guest.
+            bool path = entry.name == "hw.mempath";
+            if ((!path && entry.name != "kern.hostname") || guest.ports.kernel.uid) return {EPERM_, true};
+            if (a[5] >= (path ? 1024u : 256u)) return {EINVAL_, true};
             std::vector<uint8_t> next(a[5] + 1);
             if (a[5] && !guest.copyIn(a[4], next.data(), a[5])) return {EFAULT_, true};
             next.erase(std::find(next.begin(), next.end(), 0) + 1, next.end());

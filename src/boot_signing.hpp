@@ -2,6 +2,7 @@
 // System Mode identity policy based on the checked firmware path in 87d310d.
 #pragma once
 
+#include "files.hpp"
 #include "link.hpp"
 #include "boot_policy.hpp"
 
@@ -76,12 +77,15 @@ struct BootSigning {
     bool matchesSystemCategory(uint8_t category) const {
         return member && !member->flags && member->constraintCategory == category;
     }
-    bool allowsSystemService() const {
+    bool allowsSystemService(uint32_t parent) const {
         // Code verification and the on-system-volume predicate use the
         // pinned executable on the configured read-only guest root.
-        // Categories 3 and 12 both allow launch type 1.
-        return embedded == EmbeddedLaunchPolicy::none &&
-            (matchesSystemCategory(3) || matchesSystemCategory(12));
+        // The caller checks launch type 1, verified init and the firmware
+        // profile. Category 1 additionally requires an init parent, unlike
+        // categories 3 and 12. All three require platform validation.
+        if (embedded != EmbeddedLaunchPolicy::none || !(identity.flags & bootStatusPlatform)) return false;
+        return (parent == 1 && matchesSystemCategory(1)) ||
+            matchesSystemCategory(3) || matchesSystemCategory(12);
     }
 };
 

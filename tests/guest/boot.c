@@ -89,12 +89,30 @@ static int session(long pid) {
     return 0;
 }
 
+static int boot_volumes(void) {
+    // Darwin statfs64 fields from the two returned mount records.
+    char volume[2][2168];
+    long count = call(347, 0, 0, 2, 0, 0, 0);
+    if ((count != 1 && count != 2) ||
+        call(347, (word)volume, sizeof volume[0] - 1, 2, 0, 0, 0) ||
+        call(347, (word)volume, sizeof volume[0], 2, 0, 0, 0) != 1 ||
+        call(347, (word)volume, sizeof volume, 2, 0, 0, 0) != count ||
+        !equal(volume[0] + 72, "apfs") || !equal(volume[0] + 88, "/") || !(volume[0][64] & 1) ||
+        call(347, 1, sizeof volume, 2, 0, 0, 0) != -14) return 64;
+    if (count == 1) return 0;
+    if (!equal(volume[1] + 72, "apfs") || !equal(volume[1] + 88, "/private/var") ||
+        (volume[1][64] & 1)) return 65;
+    // Write through the short alias and read back through the mount point.
+    long fd = call(5, (word)"/var/probe", 0x201, 0600, 0, 0, 0);
+    if (fd < 0 || output(fd, "data", 4) != 4 || call(6, fd, 0, 0, 0, 0, 0)) return 66;
+    char bytes[5] = {0};
+    fd = call(5, (word)"/private/var/probe", 0, 0, 0, 0, 0);
+    if (fd < 0 || call(3, fd, (word)bytes, 4, 0, 0, 0) != 4 || !equal(bytes, "data") ||
+        call(6, fd, 0, 0, 0, 0, 0) || output(1, bytes, 4) != 4) return 67;
+    return 0;
+}
+
 static int boot_files(long executable) {
-    unsigned char volume[2168];
-    if (call(347, 0, 0, 2, 0, 0, 0) != 1 ||
-        call(347, (word)volume, sizeof volume - 1, 2, 0, 0, 0) ||
-        call(347, (word)volume, sizeof volume, 2, 0, 0, 0) != 1 ||
-        !equal((char *)volume + 88, "/") || call(347, 1, sizeof volume, 2, 0, 0, 0) != -14) return 64;
     long root = call(5, (word)"/", 0, 0, 0, 0, 0);
     word flags = ~0UL;
     if (root < 0 || call(242, (word)"/", 0x40084a6a, (word)&flags, 0, 0, 0) || flags ||
@@ -106,6 +124,40 @@ static int boot_files(long executable) {
     if (console < 0 || call(90, console, console, 0, 0, 0, 0) != console ||
         call(90, console, -1, 0, 0, 0, 0) != -9 || call(90, console, root, 0, 0, 0, 0) != root ||
         call(6, console, 0, 0, 0, 0, 0) || output(root, "console", 7) != 7) return 33;
+    return 0;
+}
+
+static int coalition_lifecycle(void) {
+    word resource = 0, jetsam = 0, limit = 1024, n = sizeof limit;
+    if (call(458, 1, (word)&resource, 0x400, 0, 0, 0) || resource <= 1 ||
+        call(458, 1, (word)&jetsam, 0x410, 0, 0, 0) || !jetsam || jetsam == resource) return 72;
+    if (call(532, 1, (word)&resource, (word)&limit, (word)&n, 0, 0) ||
+        call(532, 1, (word)&jetsam, (word)&limit, (word)&n, 0, 0) != -22 ||
+        call(459, 2, (word)&jetsam, (word)"testname", (word)&n, 0, 0)) return 73;
+    limit = 0;
+    if (call(532, 1, (word)&resource, (word)&limit, (word)&n, 0, 0) != -22 ||
+        call(458, 3, (word)&resource, 0, 0, 0, 0) != -16 ||
+        call(458, 2, (word)&resource, 0, 0, 0, 0) ||
+        call(458, 2, (word)&resource, 0, 0, 0, 0) != -37 ||
+        call(458, 3, (word)&resource, 0, 0, 0, 0) ||
+        call(458, 3, (word)&resource, 0, 0, 0, 0) != -3) return 74;
+    return 0;
+}
+
+static int memory_profile(void) {
+    const char product[] = "hw.jetsam_properties_product_type", key[] = "hw.mempath";
+    const char path[] = "/test/policy";
+    char buf[64];
+    word n = sizeof buf;
+    long found = call(274, (word)product, sizeof product - 1, (word)buf, (word)&n, 0, 0);
+    if (!found) {
+        if (!n || n > sizeof buf || buf[n - 1] || output(1, buf, n) != (long)n) return 68;
+        if (call(274, (word)product, sizeof product - 1, 0, 0, (word)path, sizeof path) != -1) return 69;
+    } else if (found != -2) return 70;
+    n = sizeof buf;
+    if (call(274, (word)key, sizeof key - 1, 0, 0, (word)path, sizeof path - 1) ||
+        call(274, (word)key, sizeof key - 1, (word)buf, (word)&n, 0, 0) ||
+        n != sizeof path || !equal(buf, path)) return 71;
     return 0;
 }
 
@@ -142,6 +194,10 @@ int main(int argc, char **argv, char **envp, char **apple) {
     if (fd < 3 || call(92, fd, 50, (word)path, 0, 0, 0) || !equal(path, argv[0])) return 10;
     if (call(5, (word)path, 1, 0, 0, 0, 0) != -30) return 11;
     if (init && call(5, (word)"/App", 0, 0, 0, 0, 0) != -2) return 12;
+    if (init && (error = memory_profile())) return error;
+    if (init && (error = coalition_lifecycle())) return error;
+    if (init && call(33, (word)path, 1, 0, 0, 0, 0)) return 75;
+    if (init && (error = boot_volumes())) return error;
     if (init && (error = boot_files(fd))) return error;
     return output(1, &pid, sizeof pid) == sizeof pid ? 0 : 13;
 }

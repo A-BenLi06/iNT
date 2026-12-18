@@ -23,6 +23,9 @@ struct Startup {
     uint32_t arguments, environment, textBytes, timeout, descriptorCount, signalMask;
     uint32_t bootstrapName = 0, trustBytes = 0;
     uint32_t applicationChild = 0, networkMode = 0;
+    uint64_t pidMapping = 0;
+    uint64_t entryMapping = 0;
+    uint32_t entryLength = 0, entryProtection = 0;
     uint64_t instructions, bootstrapInput = 0, bootstrapOutput = 0, executable = 0, trustMapping = 0;
 };
 inline constexpr size_t maxText = 128 * 1024, maxStrings = 1024;
@@ -65,23 +68,44 @@ inline Handle duplicate(HANDLE original) {
     return Handle(copy);
 }
 
-// The system child wrapper distinguishes a completed guest from Windows or
-// wrapper failures. The tag is private to this inherited process relationship.
-inline constexpr DWORD guestExitTag = 0x200;
-inline constexpr bool isGuestExit(DWORD code) { return (code & ~DWORD(255)) == guestExitTag; }
+// The private child status distinguishes a normal guest exit, a known
+// guest signal, and a Windows or wrapper failure.
+inline constexpr DWORD guestExitTag = 0x200, guestSignalTag = 0x300, guestCrashTag = 0x400;
+inline constexpr DWORD exitKind(DWORD code) { return code & ~DWORD(255); }
+
+enum class GuestSignal : uint8_t { trap = 5, abort = 6 }; // Darwin signal.h.
+struct SignaledExit : std::runtime_error {
+    GuestSignal signal;
+    bool crash;
+    SignaledExit(GuestSignal signal, bool crash, const std::string& message)
+        : std::runtime_error(message), signal(signal), crash(crash) {}
+    int status() const { return int(crash ? guestCrashTag : guestSignalTag) | int(signal); }
+};
+
+inline bool isCrashingSignal(uint32_t signal) {
+    // XNU kern_exit.c _proc_is_crashing_signal, using Darwin signal values.
+    switch (signal) {
+    case 4: case 5: case 6: case 8: case 10: case 11: case 12:
+        return true;
+    default:
+        return false;
+    }
+}
 
 struct CriticalExit {
     uint32_t pid, code;
+    bool signaled;
     std::runtime_error failure() const {
         return std::runtime_error("guest boot stopped: required child " + std::to_string(pid) +
-                                  " exited with status " + std::to_string(code));
+            (signaled ? " terminated by guest signal " : " exited with status ") + std::to_string(code));
     }
 };
 
 struct Child {
     uint32_t pid, group, session;
     Handle process, suspendedThread;
-    bool needsBootstrap, panicOnNonzero;
+    bool needsBootstrap;
+    uint32_t crashBehavior;
     Mounts::Signing signing;
     std::optional<DWORD> exitCode() const noexcept {
         DWORD code;
@@ -90,22 +114,40 @@ struct Child {
         return code;
     }
     std::optional<CriticalExit> criticalExit(DWORD code) const noexcept {
-        if (panicOnNonzero && isGuestExit(code) && (code & 255))
-            return CriticalExit{pid, uint32_t(code & 255)};
+        const auto value = uint32_t(code & 255);
+        if ((crashBehavior & spawn_abi::panicOnNonzeroExit) && exitKind(code) == guestExitTag && value)
+            return CriticalExit{pid, value, false};
+        if ((crashBehavior & spawn_abi::panicOnCrash) && exitKind(code) == guestCrashTag)
+            return CriticalExit{pid, value, true};
         return {};
     }
     std::optional<int> status() const {
         auto code = exitCode();
         if (!code) return {};
         if (auto fatal = criticalExit(*code)) throw fatal->failure();
-        return isGuestExit(*code) ? int((*code & 255) << 8) : 9;
+        const auto kind = exitKind(*code);
+        if (kind == guestExitTag) return int((*code & 255) << 8);
+        if (kind == guestSignalTag || kind == guestCrashTag) return int(*code & 255);
+        return 9; // Report unexpected host termination to the guest as SIGKILL.
     }
 };
 
 class Table {
     Handle job;
+    Handle pidMapping;
+    View pidView;
     std::vector<Child> children;
-    uint32_t nextPid = 2;
+
+    uint32_t allocatePid() {
+        auto last = static_cast<volatile LONG*>(const_cast<void*>(pidView.get()));
+        LONG current = InterlockedCompareExchange(last, 0, 0);
+        while (current > 0 && current < INT32_MAX) {
+            auto previous = InterlockedCompareExchange(last, current + 1, current);
+            if (previous == current) return uint32_t(current + 1);
+            current = previous;
+        }
+        return 0;
+    }
 
     Child* child(uint32_t pid) {
         auto it = std::ranges::find(children, pid, &Child::pid);
@@ -113,18 +155,26 @@ class Table {
     }
 
 public:
-    static constexpr int32_t processLimit = 9; // Init plus direct children.
-    Table() {
+    static constexpr int32_t processLimit = 9; // Init plus all live descendants.
+    explicit Table(Handle inherited = {}) : pidMapping(std::move(inherited)) {
+        children.reserve(processLimit - 1);
+        const bool nested = bool(pidMapping);
+        if (!nested)
+            pidMapping.reset(CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0, sizeof(LONG), nullptr));
+        pidView.reset(MapViewOfFile(pidMapping.get(), FILE_MAP_WRITE, 0, 0, sizeof(LONG)));
+        if (!pidView) throw std::runtime_error("cannot map guest process counter");
+        if (nested) return;
+        *static_cast<LONG*>(const_cast<void*>(pidView.get())) = 1;
         job.reset(CreateJobObjectW(nullptr, nullptr));
         JOBOBJECT_EXTENDED_LIMIT_INFORMATION config{};
-        config.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        config.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_ACTIVE_PROCESS;
+        config.BasicLimitInformation.ActiveProcessLimit = processLimit - 1;
         if (!job || !SetInformationJobObject(job.get(), JobObjectExtendedLimitInformation,
                                              &config, sizeof config))
             throw std::runtime_error("cannot create system process job");
-        children.reserve(processLimit - 1);
     }
 
-    bool full() const { return children.size() == processLimit - 1 || nextPid > INT32_MAX; }
+    bool full() const { return children.size() == processLimit - 1; }
     bool has(uint32_t pid) { return child(pid) != nullptr; }
     const Mounts::Signing* signing(uint32_t pid) {
         auto record = child(pid);
@@ -150,7 +200,7 @@ public:
     }
     std::optional<CriticalExit> criticalExit() const noexcept {
         for (const auto& child : children) {
-            if (!child.panicOnNonzero) continue;
+            if (!child.crashBehavior) continue;
             if (auto code = child.exitCode())
                 if (auto fatal = child.criticalExit(*code)) return fatal;
         }
@@ -158,7 +208,7 @@ public:
     }
     bool awaitingCriticalExit() const noexcept {
         return std::ranges::any_of(children, [](const Child& child) {
-            return child.panicOnNonzero && WaitForSingleObject(child.process.get(), 0) == WAIT_TIMEOUT;
+            return child.crashBehavior && WaitForSingleObject(child.process.get(), 0) == WAIT_TIMEOUT;
         });
     }
     bool liveGroup(uint32_t group, uint32_t session) const {
@@ -201,11 +251,13 @@ public:
     }
 
     template<class BootstrapGrant>
-    Result create(const std::filesystem::path& root, std::string_view guest, Startup state,
+    Result create(const std::filesystem::path& root, const std::filesystem::path& dataRoot,
+                  std::string_view guest, Startup state,
                   const std::vector<std::string>& argv, const std::vector<std::string>& env,
                   std::span<const BootDescriptor> descriptors, BootstrapGrant grantBootstrap,
                   const std::shared_ptr<const codesign::BootTrust>& trust, const Mounts* application,
-                  bool suspended, bool wantsBootstrap, const spawn_abi::Policy& policy, bool trace) {
+                  bool suspended, bool wantsBootstrap, const spawn_abi::Policy& policy, bool trace,
+                  const std::shared_ptr<SharedEntry>& entry) {
         using namespace idroid::darwin;
         if (full()) return {EAGAIN_, true};
         std::filesystem::path target;
@@ -236,7 +288,7 @@ public:
             if (policy.systemService()) {
                 // Only a verified System Mode init can request this path.
                 // The pinned image was opened below the read-only guest root.
-                if (!checked.allowsSystemService()) {
+                if (!checked.allowsSystemService(state.parent)) {
                     if (trace) std::fprintf(stderr, " unsupported-spawn-policy=system-service-image");
                     return {ENOTSUP_, true};
                 }
@@ -249,11 +301,12 @@ public:
         } catch (const std::runtime_error&) {
             return {8, true}; // Darwin ENOEXEC.
         }
+        if (policy.processType == spawn_abi::daemonInteractive && wantsBootstrap)
+            return {ENOTSUP_, true};
         if (auto unsupported = policy.unsupportedBehavior()) {
             if (trace) std::fprintf(stderr, " unsupported-spawn-policy=%s", unsupported);
             return {ENOTSUP_, true};
         }
-        const bool panicOnNonzero = policy.crashBehavior == spawn_abi::panicOnNonzeroExit;
         std::string strings(guest);
         strings.push_back(0);
         if (application) {
@@ -274,7 +327,8 @@ public:
             }
         }
         if (strings.size() > maxText) return {7, true}; // Darwin E2BIG.
-        state.pid = nextPid;
+        state.pid = allocatePid();
+        if (!state.pid) return {EAGAIN_, true};
         if (state.group == childIdentity) state.group = state.pid;
         if (state.session == childIdentity) state.session = state.pid;
         state.arguments = uint32_t(argv.size());
@@ -285,6 +339,20 @@ public:
         const bool needsBootstrap = wantsBootstrap && !endpoint.name;
         if (needsBootstrap && !suspended) return {ENOTSUP_, true};
         auto executableHandle = duplicate(program.handle);
+        Handle section;
+        if (entry) {
+            HANDLE inheritedEntry = nullptr;
+            DWORD rights = FILE_MAP_READ | ((entry->protection & 2) ? FILE_MAP_WRITE : 0);
+            if (application || !DuplicateHandle(GetCurrentProcess(), entry->section.get(), GetCurrentProcess(),
+                                                &inheritedEntry, rights, TRUE, 0)) return {EAGAIN_, true};
+            section.reset(inheritedEntry);
+            state.entryMapping = uintptr_t(inheritedEntry);
+            state.entryLength = entry->length;
+            state.entryProtection = entry->protection;
+        }
+        auto counter = application ? Handle{} : duplicate(pidMapping.get());
+        if (!application && !counter) return {EAGAIN_, true};
+        state.pidMapping = uintptr_t(counter.get());
         auto trustHandle = trust ? duplicate(trust->handle()) : Handle{};
         if (!executableHandle || (trust && !trustHandle)) return {EAGAIN_, true};
         state.executable = uintptr_t(executableHandle.get());
@@ -312,6 +380,8 @@ public:
         Handle shared(copy);
         auto out = duplicate(GetStdHandle(STD_OUTPUT_HANDLE)), err = duplicate(GetStdHandle(STD_ERROR_HANDLE));
         std::vector<HANDLE> inherited{shared.get(), executableHandle.get()};
+        if (counter) inherited.push_back(counter.get());
+        if (section) inherited.push_back(section.get());
         if (trustHandle) inherited.push_back(trustHandle.get());
         if (out) inherited.push_back(out.get());
         if (err) inherited.push_back(err.get());
@@ -320,17 +390,20 @@ public:
             inherited.push_back(bootstrapOutput.get());
         }
         SIZE_T attrBytes = 0;
-        InitializeProcThreadAttributeList(nullptr, 2, 0, &attrBytes);
+        // Descendants automatically join their parent's Windows Job. Only
+        // the root owns the Job handle so its exit always tears down the tree.
+        DWORD attributeCount = job ? 2 : 1;
+        InitializeProcThreadAttributeList(nullptr, attributeCount, 0, &attrBytes);
         std::vector<uint8_t> storage(attrBytes);
         auto attributes = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(storage.data());
-        if (!InitializeProcThreadAttributeList(attributes, 2, 0, &attrBytes)) return {EAGAIN_, true};
+        if (!InitializeProcThreadAttributeList(attributes, attributeCount, 0, &attrBytes)) return {EAGAIN_, true};
         std::unique_ptr<std::remove_pointer_t<LPPROC_THREAD_ATTRIBUTE_LIST>, decltype(&DeleteProcThreadAttributeList)>
             owned(attributes, DeleteProcThreadAttributeList);
         HANDLE owner = job.get();
         if (!UpdateProcThreadAttribute(attributes, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, inherited.data(),
                                        inherited.size() * sizeof(HANDLE), nullptr, nullptr) ||
-            !UpdateProcThreadAttribute(attributes, 0, PROC_THREAD_ATTRIBUTE_JOB_LIST, &owner,
-                                       sizeof owner, nullptr, nullptr)) return {EAGAIN_, true};
+            (owner && !UpdateProcThreadAttribute(attributes, 0, PROC_THREAD_ATTRIBUTE_JOB_LIST, &owner,
+                                       sizeof owner, nullptr, nullptr))) return {EAGAIN_, true};
 
         std::wstring host(32768, 0);
         auto length = GetModuleFileNameW(nullptr, host.data(), DWORD(host.size()));
@@ -339,6 +412,7 @@ public:
         auto rootArgument = root.empty() ? std::wstring{} : (root / L".").wstring();
         auto command = L"iuwp --system-child " + std::to_wstring(uintptr_t(shared.get())) + L" " +
             std::to_wstring(bytes) + L" \"" + rootArgument + (trace ? L"\" 1" : L"\" 0");
+        if (!dataRoot.empty()) command += L" \"" + (dataRoot / L".").wstring() + L"\"";
         wchar_t system[MAX_PATH]{};
         length = GetSystemWindowsDirectoryW(system, MAX_PATH);
         if (!length || length >= MAX_PATH) return {EIO_, true};
@@ -359,8 +433,8 @@ public:
                             environment.data(), system, &startup.StartupInfo, &process)) return {EAGAIN_, true};
         Handle thread(process.hThread);
         children.push_back({state.pid, state.group, state.session, Handle(process.hProcess),
-                            suspended ? std::move(thread) : Handle{}, needsBootstrap, panicOnNonzero, std::move(signing)});
-        ++nextPid;
+                            suspended ? std::move(thread) : Handle{}, needsBootstrap, policy.crashBehavior,
+                            std::move(signing)});
         if (trace) {
             std::fprintf(stderr, " pid=%u host-pid=%lu suspended=%d%s", state.pid, process.dwProcessId,
                          suspended, needsBootstrap ? " bootstrap-pending" : "");

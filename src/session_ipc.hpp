@@ -15,6 +15,20 @@ struct CloseIpcHandle {
 };
 using IpcHandle = std::unique_ptr<void, CloseIpcHandle>;
 
+struct SharedEntry {
+    IpcHandle section;
+    std::shared_ptr<void> view;
+    uint32_t length, protection;
+
+    static std::shared_ptr<SharedEntry> map(IpcHandle section, uint32_t length, uint32_t protection) {
+        if (!section || !length || length > (64u << 20) || (protection != 1 && protection != 3)) return {};
+        auto data = MapViewOfFile(section.get(), protection & 2 ? FILE_MAP_WRITE : FILE_MAP_READ, 0, 0, length);
+        if (!data) return {};
+        return std::make_shared<SharedEntry>(SharedEntry{
+            std::move(section), {data, UnmapViewOfFile}, length, protection});
+    }
+};
+
 struct BootstrapEndpoint {
     IpcHandle input, output;
     uint32_t name = 0;

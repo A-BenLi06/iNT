@@ -1581,6 +1581,28 @@ Integrated origin/master f64512e. Preserved guest descriptors and upstream WSM m
 
 On Windows x64 all 38 runtime, 33 cache and 40 IPA tests passed. The new ARM64 probe verifies thread-port death, semaphore handoff and ETIMEDOUT. iOS 27.3 24C69 launchd now reaches posix_spawn for /sbin/fsck and reports ENOSYS. The worker logs its own failure after the initial thread exits.
 
+## 2026-12-18 22:25:36 UTC+08:00
+
+把原版 trustd 从应用内翻译线程移到按需启动的同宿主独立 Windows 进程。沿用 ioswine 的内联 op 8 解码、回复校验和原有 Channel 的 16 个请求上限、顺序、超时及本地 Mach 回复权。匿名管道只传带长度的消息体，并在应用端复核回复。启动时限定继承句柄和环境，以 Windows 作业对象回收子进程，超时也会停止服务。服务损坏或中断后拒绝未完成请求，不退回宿主验证。复用完整用户态分支 9c3b4fa 的 runSystemProcess，按系统根和客体路径打开受检文件，避免将扩展路径前缀传入挂载目录遍历器。
+
+Windows x64 重建默认宿主，tests/public_trust.py .cache/trust-launch-24C69 --chain .cache/public-netprobe/public-chain.plist 五项离线回放通过（应用和服务 PID 分离，示例 30892 / 29472）。tests/tls.py 的损坏服务拒绝测试及 trust_ports.exe 通过。精简 .cache/sysroot 不含守护程序，已让测试提前说明。独立服务按应用分配，尚未接入通用 WSM 会话，未验证 Dynarmic、ARM64 或不可信应用沙箱。远端用户态分支已推进到 80cd34b，合并时 configureTrust 保留独立 Worker 和共用 runSystemProcess，ports.hpp 的 localDescriptor 与主线 holdsDestinationSend、memoryReply 需一并保留。本轮未合并分支。
+
+## 2026-12-18 23:15:25 UTC+08:00
+
+Merged c6a899b with its independent trust worker. PID 1 can prepare up to eight direct child images under the read-only sysroot. Each runs in its own translated address space with guest arguments, environment, device open actions, suspension and resume. wait4 and workqueue process watches share the actual child status. General descriptor inheritance and cross-task bootstrap remain incomplete.
+
+Windows x64 passed 33 cache and 40 IPA tests, and 38 runtime tests on rerun after a vnode timing failure. The expanded ARM64 probe verifies child identity, status, a disabled exit watcher re-enabled after reaping, and invalid inputs. The iOS 27.3 24C69 firmware probe confirms creation of suspended PID 2 for /sbin/fsck. The host exits 125 at the platform binary check. This checkpoint does not establish a successful boot.
+
+## 2026-12-18 23:23:30 UTC+08:00
+
+Added bounded extraction of the compressed StaticTrustCache component selected by device class. The SHA-384 digest must match the BuildManifest before writing the IM4P. This checks consistency with the supplied firmware and does not authenticate the manifest. Both Go suites passed, including invalid digest, duplicate entry, device mismatch and oversized member tests. Extracted and verified the d27ap component for iOS 27.3 24C69.
+
+## 2026-12-18 23:42:57 UTC+08:00
+
+Validated executable pages before matching SHA-256 CodeDirectory hashes against the supplied version 2 static trust cache. The cache is read once per boot. CS_OPS_STATUS and CS_OPS_IDENTITY use the same image loaded into each task. Missing cache membership grants no platform flag. Added getfsstat64 for the single read-only system mount using the existing statfs64 provider.
+
+On Windows x64 all 38 runtime, 40 IPA and 34 cache tests passed, including unsigned images, malformed trust cache, mount sizing and invalid pointer cases. The opt-in probe with iOS 27.3 24C69 observed launchd starting PID 2 fsck and PID 3 mount. fsck explicitly skipped the OS container check and exited zero. mount read the mount table, searched for mount_ntfs and exited 71 on unsupported fork. launchd panicked and the host exited 125. Nested process creation, writable guest data and a complete service tree are still missing. The local trust cache does not establish an independent Apple signature chain.
+
 ## 2026-12-18 22:32:03 UTC+08:00
 
 Windows x64 桌面宿主在安装配套 iuwp_phase3.dll 时，复用 teamCreating/wsm 875f781 的 Client、Kernel、会话帧、端口权、消息队列和 VmSpace，通过继承的匿名管道建立每应用独立的双任务会话。工作进程内的服务桥按名称登记 com.apple.trustd，应用桥查询后为各请求生成一次性回复权，核对接收端口、消息类型和发送任务。沿用 ioswine 6abc931e 的内联 op 8 及回复检查和应用本地的原始客体回复权。无需新增 TCP 监听，不连接剪贴板会话。未安装桥时保留独立管道模式，选择 WSM 后出错不切换。
@@ -2026,3 +2048,69 @@ Windows 10 x64 上，本地 7816d72 固件便携包通过新流程，实际创�
 用含 PAC 布局改进、独立常驻缓存额度及诊断的 0d198d8 源码重建 x64/ARM64 原生宿主，使用干净源码 ddfd1dc 打包。运行时源码与打包源码之间仅有测试和文档变化。保留先前包，新增 build/iNT-portable-win-x64-firmware-ddfd1dc.zip 和对应 ARM64 ZIP。沿用已核对源码与二进制绑定的跨架构固件提取器。
 
 两个包通过全内容摘要、原生 PE 和固件源码配对核对。Windows 10 x64 上在带空格和 Unicode 的解包路径使用 System32-only PATH，Manager 实际导入 TapLamp、正常关闭，包内运行时启动同一安装并读回正确蓝色首帧。ARM64 执行及 Windows 11 待真机验证。ZIP 摘要见 docs/PORTABLE.md，本地 QA 与包同名并以 .qa.json 结尾。
+
+## 2026-12-19 01:56:29 UTC+08:00
+
+Merged master fffe029 and replaced the branch-local child runner and signature reader with the shared Windows Job, WSM and verified code paths. Added a restricted launch profile for entitled platform init and the observed interactive boot task categories. Critical child failures stop the guest. Other launch policies remain unsupported. The directory-backed APFS root keeps its read-only flags. Optional --system-data maps an isolated writable directory to /private/var and /var across system processes. This models guest mount semantics without a block device.
+
+Windows x64 passed 38 runtime, 41 IPA and 39 cache tests including WSM bootstrap transfer and data volume isolation. Six WSM runtime tests passed. On 24C69 fsck skipped the OS container check. The first mount completed with exit zero. The second mount called execve for apfs_boot_util and exited 69. The host stopped at 125. Three intermediate programs were absent from this partial sysroot. No SpringBoard or graphical session was reached.
+
+## 2026-12-19 03:13:18 UTC+08:00
+
+Added child execve under the shared Windows worker. The replacement is validated before retiring the current engine. PID, session, signal mask, synthetic descriptors and execution budgets survive replacement. CLOEXEC closes only on success. Bootstrap-bearing tasks and unsupported descriptor types still reject replacement. Reported EXCLAVES_STATUS_NOT_SUPPORTED and the default OS environment following iDroid.
+
+Windows x64 passed 40 cache, 38 runtime and 41 IPA tests. The new ARM64 probe covers failed and successful execve, PID preservation, argv, environment and descriptor behavior. With iOS 27.3 24C69 and a separate writable guest data directory, the original mount executed apfs_boot_util, which opened /private/var and exited zero. Launchd reached init-with-data-volume and then aborted on missing hw.jetsam_properties_product_type. Host exit 125. No complete service tree or graphical session yet.
+
+## 2026-12-19 03:27:09 UTC+08:00
+
+Resolve the unique target profile through guest directory enumeration. Missing and ambiguous profiles leave the product type unset. Guest root can store and query hw.mempath locally. Exec preserves CLOFORK, append mode, group, session, login and signal mask. The firmware test uses an explicit instruction budget because cc_fips_test exceeds the normal application limit.
+
+Windows x64 passed 38 runtime, 41 IPA and 41 cache tests. On iOS 27.3 24C69 launchd opened the D27 profile and started the original cc_fips_test. Corecrypto reported all tests passed and the guest exited zero. The next required program dirs_cleaner failed launch policy validation with ENOTSUP. Host exit 125. The partial sysroot omits optional services. No user session or SpringBoard yet.
+
+## 2026-12-19 03:37:38 UTC+08:00
+
+Integrated master 88d62b6 with the guest exit and crash handling from 75f4e58. Kept system data and child exec separate from application helper privileges. System service launch now uses the shared verified init, firmware profile and target category checks. Interactive early helpers without a bootstrap channel remain supported. Mach importance donation across workers remains unimplemented.
+
+Rebuilt Unicorn and ARM64 probes. Windows x64 passed 39 runtime, 42 IPA and 43 cache tests including entitled crash behavior, app helpers, bootstrap, exec and writable system data. Verified the real 24C69 init, fsck category 3, mount category 12, the APFS helper, Jetsam profile and complete corecrypto self-test. Launchd stops at the unsupported category 1 image for dirs_cleaner. Host exit 125.
+
+## 2026-12-19 03:46:06 UTC+08:00
+
+Give system workers their own child tables and keep them alive across exec. A session-local Interlocked counter assigns guest PIDs across generations. Only the root owns the Windows Job handle. Descendants inherit Job membership and the aggregate active worker limit. Installed app helpers do not receive the PID mapping. Orphan adoption and full bootstrap forwarding remain open.
+
+Windows x64 passed 39 runtime, 42 IPA and 44 cache tests. The new ARM64 test spawns PID 2 then 3, checks parent identity and reaping, writes through the shared guest data mount and then gets PID 4 for a new direct child of init. Real 24C69 verified through the corecrypto self-test. The host still stopped at 125 following the dirs_cleaner policy rejection.
+
+## 2026-12-19 04:06:21 UTC+08:00
+
+The manifest-matched 24C69 kernel policy requires category 1 targets to have a platform validation, authorized system volume, launch type 1 and init parent. Enforce those predicates in the verified firmware service path. Reuse the remap implementation for page-aligned MAP_MEM_VM_SHARE. Local aliases keep their backing after source unmap and port release. Copy mappings get independent snapshots. Live aliases cannot travel through the snapshot-only session channel yet.
+
+Windows x64 passed 39 runtime, 42 IPA and 44 cache tests including alias lifetime and independent writes. On 24C69 the original dirs_cleaner exited zero. Launchd opened its service configuration and received a shared memory entry via MIG 4817. The next required helper launchd_cache_loader requests additional spawn attributes at offset 0xc8. Host exited 125 after launchd reported ENOTSUP. Full boot remains unverified.
+
+## 2026-12-19 04:29:58 UTC+08:00
+
+Added a validated single registered port action for system workers. The Windows handle list carries a section with restricted mapping rights. Child lookup returns a local send right and the registered slot retains its own reference. Nonmatching action pointers and unsupported ports fail before launch. Already aliased source pages and additional port actions cannot be exported yet.
+
+Windows x64 passed 39 runtime, 42 IPA and 45 cache tests. The ARM64 probe verifies a child write is visible in the parent and checks rejected actions. On iOS 27.3 24C69 launchd started the original launchd_cache_loader with a 0x2a8000 shared entry. It read the matching detached configuration signature, then reported Unable to find AMFI and raised SIGABRT. The host correctly stopped with 125. Service startup and SpringBoard remain pending.
+
+## 2026-12-19 05:31:37 UTC+08:00
+
+Implemented the observed IOKit AMFI static trust query for platform workers. F_ADDSIGS checks a detached raw CodeDirectory or supported ad hoc SuperBlob against the mounted cache and all file pages. System aliases resolve to the firmware account database. This does not provide general CMS validation. Added milestones for the loader, early boot completion, user domain and SpringBoard scheduling.
+
+Windows x64 passed 39 runtime, 42 IPA and 45 cache tests. Detached validation accepted the original data and rejected damaged pages, truncated signatures and missing trust. On the partial iOS 27.3 24C69 sysroot, launchd_cache_loader verified 2775895 bytes and exited zero. PID 1 reported Early boot complete, created user/501 and reported SpringBoard spawning. Executable access still returns EACCES for the extracted binary. PID 1 aborts before the SpringBoard spawn syscall. Host exit 125, no graphical session.
+
+## 2026-12-19 06:18:54 UTC+08:00
+
+Recover execute bits on thin ARM64 executables in the extracted read-only system tree. Full signature and policy checks still run at spawn. Expose the unconfigured virtual lockdown state following iDroid. Track resource and jetsam coalition creation, logical write limit settings, thread group names, termination and reaping for PID 1. The ledger stores configuration. Charging and active membership require worker attachment.
+
+Windows x64 passed 39 runtime, 42 IPA and 45 cache tests. The ARM64 boot fixture covers executable access and coalition lifecycle errors. On 24C69 launchd reads the mobile account and imports SpringBoard with a successful X_OK check and direct launch policy. UserEventAgent-System then requests xpcproxy with jetsam priority and coalition attributes. These are still unsupported. PID 1 aborts and the host exits 125. The firmware test now checks the executable and service policy rather than the prior missing-binary fallback.
+
+## 2026-12-19 06:45:55 UTC+08:00 · 约束原版系统工作进程的 exec 策略
+
+系统工作进程的 exec 替换已检查选定映像、签名和隐式约束。将类别 2 的解释与现有 launch type 1 检查统一绑定到 24C69 固定固件配置。用其他静态信任缓存确认的映像身份不足以解释该缓存的启动约束编号。未声明隐式约束的普通替换继续沿用现有路径。
+
+Windows x64 通过普通 exec 和使用非匹配缓存的类别 2 拒绝回归。同源构建的旧版 41c0775 接受同一测试替换，候选返回 ENOTSUP。另通过原有隔离数据卷、嵌套 PID、注册共享段、WSM bootstrap 和关键进程退出回归。审阅时确认 detached 签名路径继续要求只读文件描述符，跨任务内存只继承显式句柄和受限映射权。原版 24C69 长启动链仍使用完整用户态分支实测证据，父进程查询 exec 后客体的签名身份仍需同步。
+
+## 2026-12-19 06:52:15 UTC+08:00 · 合入原版系统用户态启动主链
+
+合入完整用户态 41c0775 和安全复核 16e1610。保留两条分支的开发记录。主线现包含独立客体数据卷、可跨 exec 保留的进程与限额、嵌套子进程、启动配置的实时 Mach 内存项、原版配置的只读签名检查及用户域所需的启动 ABI。固定固件配置的类别 2 资格继续核对实际映像、静态信任缓存和启动约束。既有应用模式及便携包代码保留。
+
+整合后的 Windows 10 x64 宿主和三个改动的 ARM64 客体探针构建通过。20 项 SystemRoot、2 项 Mach/内存项回归，以及另行指定合并宿主的实际应用安装启动通过。WSM bootstrap 继承、受限共享段、嵌套 PID、独立数据卷和有权限的关键退出均参与本次测试。日志位于 build/merged-system-16e1610/combined-regression.log。user/501 和原版启动配置载入使用完整用户态远端的原版日志证据，本机可用的精简固件根不足以复跑该完整序列。当前下一处原版启动阻塞为 xpcproxy 的 Jetsam/coalition。
