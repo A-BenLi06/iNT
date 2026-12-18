@@ -456,7 +456,10 @@ The x64 Unicorn host creates translated system children with guest PIDs separate
 
 ```powershell
 ./build/iuwp-firmware.exe -static-trust-cache -device d27ap -out .cache/StaticTrustCache.im4p $ipsw
+./build/codesign.exe --static-trust .cache/StaticTrustCache.im4p .cache/sysroot/sbin/launchd
 ```
+
+运行 `./build.ps1 -Test` 可构建签名检查工具。它逐页校验 Mach-O 的 SHA-256 摘要，在同版本固件的 v2 静态信任缓存中查找 CDHash，并报告约束类别及标记。
 
 若要使用系统信任根，再从同一份 IPSW 加入 [trustd 和证书资源](tools/firmware/trust.paths)。下例使用 iPhone14,7 的 iOS 27.3 24C69。最后一步仅适用于这一构建，校验可执行文件、服务配置和证书包的本地摘要，并交叉核对 152 个系统根的索引。不会修改 Windows 证书库，也不验证整套系统的 Apple 签名。请使用可信系统目录，并将它和可写的应用数据目录分开，两者不能互相包含。
 

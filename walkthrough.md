@@ -1676,3 +1676,9 @@ Windows x64 宿主和 WPF 应用库重建通过，应用库网络/剪贴板与�
 集成 codex/int-random-device 的 8273601。/dev/random 和 /dev/urandom 为合成只读设备，复用原有 Windows CSPRNG 与 getentropy，保留文件描述符和字符设备身份语义，拒绝写入和重新播种，不映射 Windows 设备路径。应用无需新增网络或主机访问权限。
 
 隔离 Windows x64 工作树通过四项 Runtime 和四项 Network 用例。维护者发布的 Yattee 2.0.0 beta.278 原始 IPA 通过发布摘要、ARM64 未加密检查及本地签名有效期检查。禁网复测可打开 /dev/urandom，GnuTLS RNG 失败消失，之后 CloudKit 仍因缺少凭证状态和服务在首帧前异常退出。未实现媒体流程或云授权。将使用主线联合构建再次验证相关 ABI。
+
+## 2026-12-18 23:44:23 UTC+08:00
+
+在现有 codesign 验证工具增加 StaticTrustCache IM4P 查找。复用 iDroid 来源的 CodeDirectory 解析及现有签名页检查，逐页验证 SHA-256，计算同一 CodeDirectory 的 20 字节 CDHash，只匹配哈希类型相同的 v2 缓存条目。按 Apple 的 Trust Cache 数据格式和 24C69 实际内容检查 DER 长度、头部、排序及保留位。输出原始约束类别和标记，留给后续系统身份检查解释。
+
+复用 3a330dd 的提取校验，从官方 iPhone14,7 27.3 24C69 IPSW 提取 d27ap 静态缓存并通过清单 SHA-384 核对。原版 launchd 的 CDHash 58a4e5324cb043b0ee929f3eb1e2d7b4afa48517 在 3854 条 v2 记录中匹配，标记 0、约束类别 2，覆盖 611616 字节。截断缓存、非零保留字节、修改过签名页和未登记的签名样例均被拒绝。原有签名页破坏回归通过；缓存成员关系不验证独立 Apple 信任链或启动约束。本轮未运行实际 fsck 或 mount。
