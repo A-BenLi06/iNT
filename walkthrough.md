@@ -1944,3 +1944,9 @@ Windows 10 x64、原版 iOS 27.3 24C69 和现有便携宿主通过短程验证�
 BlindRSS 在打开文章时触发原版共享缓存中的 ARM64 BRK。原地址落在 ImagePlayground 的可执行段，距 Mach-O 头 0x4e960。用现有共享缓存索引和 Mach-O 命令解析在异常路径定位实际可执行段，并附上该映像名和相对偏移。无映像匹配或元数据出错时保留原始地址、指令及异常。Manager 继续排空输出，在应用运行出错时保留标准错误最后 2048 字符，使较长的启动日志之后仍能看到退出原因。
 
 Windows x64 构建通过。现有缓存探针在已编译客体库中触发真实 BRK，核对退出码 125、库名及偏移。另通过原有初始化、无效 LINKEDIT 和执行权限撤销三项回归。中英文 Manager 启动测试验证 48 KiB 启动日志后的最终诊断仍完整，日志保留量不超过 2048 字符。
+
+## 2026-12-19 01:48:00 UTC+08:00 · Calculator 的 Win32 鼠标输入与重启回归
+
+在 Applications 增加可选的 calculator-window 用例。复用 parallel_apps 的发布摘要验证和安装流程、lifecycle 的隔离桌面、PrintWindow、鼠标消息与关闭等待。使用 Windows 10 x64、禁网、原版 iOS 27.3 24C69 和 390×844 窗口。以 WM_LBUTTONDOWN/UP 输入 2 + 3 =，客户区显示 5。WM_CLOSE 退出码为 0，核对容器中的原版 UserDefaults 只有一条记录，包含表达式、显示值和精确值。用同一容器打开新的宿主进程，点击 History 后显示 2 + 3 = 5，再由 WM_CLOSE 正常退出。
+
+使用 `./test.ps1 -Suite Applications -Sysroot <系统目录> -CalculatorIpa <官方 IPA>` 单独运行新增用例，实测 46.776 秒通过，两个宿主 PID 分别为 34972、35504。缺 IPA 的独立运行在 JSON 中记为 unavailable。最初的诊断还尝试点击历史条目回填并逐像素对比，超时后未将这一额外行为纳入已验证范围。本次未运行全量套件，未验收 Windows ARM64。主工作区 .cache/roadmap-calculator 中的 calculator-window-result.png、calculator-window-history.png 和 calculator-window-suite.log 保留了证据。

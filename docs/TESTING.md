@@ -20,7 +20,7 @@
 | Quick | T0 IPA 启动选项，需已有 Python 虚拟环境。 |
 | Kernel | T1 Mach-O、Mach、VM、BSD、缓存及路径。 |
 | Framework | T2 原版系统库与持久化，需系统目录及客体构建。 |
-| Applications | T4 完整 Aidoku 回归和 Aidoku/UTM Remote 并行强退检查，分别由 `-AidokuIpa`、`-UtmIpa` 提供固定版本。 |
+| Applications | T4 完整 Aidoku 回归、Aidoku/UTM Remote 并行强退，以及 Calculator 的 Win32 鼠标运算和重启历史。使用 `-AidokuIpa`、`-UtmIpa`、`-CalculatorIpa` 提供各自的固定版本。 |
 | Services | T5 Foundation 自动重连、多服务授权、并行独立剪贴板、临时 SecItem 和离线 trustd。各用例需对应的本地资产，WSM 会话用例要求 x64。 |
 | Performance | T6 默认三轮 Aidoku 首帧，并保留原始指标。窗口交互需要运行下文的专用基准。 |
 | SystemBoot | T8 分支具备 boot 测试时执行客体 PID 1、启动、退出和私有 WSM bootstrap 继承探针。原版 launchd 需要额外记录系统固件与运行日志。 |

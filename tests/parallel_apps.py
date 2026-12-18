@@ -12,9 +12,9 @@ from aidoku import InstalledAidoku
 from ipa import HOST, ROOT, launcher
 from lifecycle import desktop_window, isolated_desktop
 
-def verified_releases():
+def verified_releases(*labels):
     index = json.loads((ROOT / "docs/compatibility.json").read_text(encoding="utf-8"))["apps"]
-    return [(label, index[label]["bundle_id"], index[label]["ipa_sha256"]) for label in ("aidoku", "utm")]
+    return [(label, index[label]["bundle_id"], index[label]["ipa_sha256"]) for label in labels]
 
 
 
@@ -44,7 +44,7 @@ def visible(window):
 def exercise(options):
     with ExitStack() as lifetime:
         work = Path(lifetime.enter_context(tempfile.TemporaryDirectory(prefix="int-parallel-apps-")))
-        fixtures = verified_releases()
+        fixtures = verified_releases("aidoku", "utm")
         commands = [installed_command(options, work, label, identifier, archive, expected)
                     for (label, identifier, expected), archive in zip(fixtures, (options.aidoku, options.utm))]
         desktop = lifetime.enter_context(isolated_desktop())
