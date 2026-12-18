@@ -17,6 +17,8 @@ if ($LASTEXITCODE) { throw 'Cannot determine Zig version' }
 $key = "$Architecture $revision $version $((Get-FileHash -LiteralPath $PSCommandPath).Hash)"
 $hotpaths = "$PSScriptRoot/unicorn/arm64-hotpaths.patch"
 $key += " $((Get-FileHash -LiteralPath $hotpaths).Hash)"
+$translationCost = "$PSScriptRoot/unicorn/translation-cost.patch"
+$key += " $((Get-FileHash -LiteralPath $translationCost).Hash)"
 if ($Architecture -eq 'x64') {
     $simd = "$PSScriptRoot/unicorn/pauth-ssse3.h"
     $key += " $((Get-FileHash -LiteralPath $simd).Hash)"
@@ -74,6 +76,9 @@ try {
     (Get-Content -LiteralPath $hotpaths -Raw).Replace("`r`n", "`n") |
         git -C $repo apply --cached --whitespace=error -
     if ($LASTEXITCODE) { throw 'Cannot adapt Unicorn ARM64 memory lookup and PAC helpers' }
+    (Get-Content -LiteralPath $translationCost -Raw).Replace("`r`n", "`n") |
+        git -C $repo apply --cached --whitespace=error -
+    if ($LASTEXITCODE) { throw 'Cannot instrument Unicorn translation cost' }
     if ($Architecture -eq 'arm64') {
         # Only modify the temporary index. Upstream emits x86 instructions
         # for both Windows hosts, including _WIN64 on ARM64.
