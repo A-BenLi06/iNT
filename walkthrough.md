@@ -1729,3 +1729,8 @@ Windows x64 主线重建与 SystemBoot 两组通过。原版 24C69 在普通文�
 
 - 在有应用数据目录的 UIKit 窗口注册 Windows OLE 文件拖放。Unicode 文件列表走既有的安全暂存机制，复制成功后才给出 COPY 效果，并在标题短暂显示结果。文件进入可编辑的 Documents/Inbox，UIKit 文件选择器继续使用只读的 tmp/Inbox。窗口销毁时注销 OLE 目标。单次复制继续采用原来的 16 个文件、1 GiB 上限。
 - Windows 10 x64 通过宿主构建、原 Inbox 安全回归、隔离桌面 Shell 拖放对象和文件选择器测试、正式宿主 PhotoPickerProbe 后台测试与 Quick 套件。拖放用 Windows Shell 生成 CF_HDROP，验证 Unicode、保留源文件、可编辑副本、拒绝目录和仅允许复制。当前验证未操作物理 Explorer 手势或 Windows ARM64；应用拖出、UIKit 放置回调和授权分享仍待实现。大型批次在 OLE 回调内同步复制。
+
+## 2026-12-19 00:31:21 UTC+08:00
+
+- 增加 iNT Manager 和 ipa.py 的卸载入口。确认后按 Windows 目录句柄原子移走整个安装，保存到同一应用库的独立 .removed 归档。正常启动、安装和私有组设置持有共享目录句柄，正在运行的 Windows 宿主持有自己的句柄。卸载请求独占删除权，运行或更新中的安装会拒绝卸载。归档保留数据、旧版本与重新导入前的目录恢复方式。
+- Windows 10 x64 验证实际 UIKit 窗口在运行时禁止归档，关闭后可以卸载并取回原文件。工具链通过卸载恢复、其他应用继续启动、拒绝目录联接、更新和失败更新回归，Quick 套件通过。iNT Manager 的 win-x64 和 win-arm64 发布均通过 PE 架构检查。GUI 点击确认与 Windows ARM64 真机仍待验证。归档仍占用原有空间，快捷方式由用户管理。

@@ -148,13 +148,17 @@
           <Border Style="{StaticResource DetailRule}" BorderThickness="0,1,0,1">
             <Grid>
               <TextBlock Style="{StaticResource Label}" Text="{StaticResource Data}"/>
-              <Button Style="{StaticResource Plain}" Foreground="{StaticResource Accent}" ToolTip="{Binding Data}"
-                      HorizontalAlignment="Right" Margin="0,0,-8,0" Click="DataClick">
-                <StackPanel Orientation="Horizontal">
-                  <TextBlock Text="{StaticResource Folder}"/>
-                  <TextBlock Style="{StaticResource Glyph}" Text="&#xE8DA;" FontSize="13" Margin="8,0,0,0"/>
-                </StackPanel>
-              </Button>
+              <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,0,-8,0">
+                <Button x:Name="Uninstall" Style="{StaticResource Plain}" Click="UninstallClick"
+                        Content="{StaticResource Uninstall}"/>
+                <Button Style="{StaticResource Plain}" Foreground="{StaticResource Accent}" ToolTip="{Binding Data}"
+                        Click="DataClick">
+                  <StackPanel Orientation="Horizontal">
+                    <TextBlock Text="{StaticResource Folder}"/>
+                    <TextBlock Style="{StaticResource Glyph}" Text="&#xE8DA;" FontSize="13" Margin="8,0,0,0"/>
+                  </StackPanel>
+                </Button>
+              </StackPanel>
             </Grid>
           </Border>
         </StackPanel>

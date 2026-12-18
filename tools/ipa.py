@@ -1,7 +1,8 @@
-"""Install, list and launch unencrypted development IPAs on Windows x64 or ARM64."""
+"""Install, remove, list and launch unencrypted development IPAs on Windows x64 or ARM64."""
 import argparse
-from contextlib import contextmanager
+from contextlib import contextmanager, ExitStack
 import ctypes
+from ctypes import wintypes
 import hashlib
 import json
 import mmap
@@ -102,6 +103,63 @@ def check_library(library, *, create=False):
         directory(path, create=create)
 
 
+@contextmanager
+def hold_installation(home, *, removing=False):
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.CreateFileW.argtypes = (wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD,
+                                  ctypes.c_void_p, wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE)
+    kernel.CreateFileW.restype = wintypes.HANDLE
+    kernel.CloseHandle.argtypes = (wintypes.HANDLE,)
+    kernel.GetFileInformationByHandleEx.argtypes = (wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD)
+    list_and_read_attributes = 0x81
+    delete_access = 0x10000
+    share_read_write = 3
+    open_existing = 3
+    open_directory_no_reparse = 0x02200000
+    access = list_and_read_attributes | (delete_access if removing else 0)
+    handle = kernel.CreateFileW(str(home), access, share_read_write, None, open_existing,
+                               open_directory_no_reparse, None)
+    if handle == wintypes.HANDLE(-1).value:
+        error = ctypes.get_last_error()
+        if error == 32:
+            raise ValueError("close the app or wait for its current library operation to finish")
+        raise ctypes.WinError(error)
+    try:
+        # FILE_ATTRIBUTE_TAG_INFO reports attributes on the opened object.
+        attributes = (wintypes.DWORD * 2)()
+        if not kernel.GetFileInformationByHandleEx(handle, 9, attributes, ctypes.sizeof(attributes)):
+            raise ctypes.WinError(ctypes.get_last_error())
+        if not attributes[0] & stat.FILE_ATTRIBUTE_DIRECTORY or attributes[0] & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+            raise ValueError(f"expected a regular installation directory at {home.name}")
+        yield kernel, handle
+    finally:
+        kernel.CloseHandle(handle)
+
+
+def remove_installation(library, identifier):
+    # Same-volume rename of the leased directory keeps its data recoverable.
+    library = Path(os.path.abspath(library))
+    check_library(library)
+    home = location(library, identifier)
+    archive = library / f".removed-{home.name}-{uuid.uuid4().hex}"
+    with hold_installation(home, removing=True) as (kernel, handle):
+        installation(home, identifier)
+
+        class RenameInfo(ctypes.Structure):
+            _fields_ = [("flags", wintypes.DWORD), ("root", wintypes.HANDLE),
+                        ("length", wintypes.DWORD), ("filename", wintypes.WCHAR * 1)]
+
+        target = str(archive).encode("utf-16-le")
+        offset = RenameInfo.filename.offset
+        buffer = ctypes.create_string_buffer(offset + len(target) + ctypes.sizeof(wintypes.WCHAR))
+        RenameInfo.from_buffer(buffer).length = len(target)
+        ctypes.memmove(ctypes.addressof(buffer) + offset, target, len(target))
+        kernel.SetFileInformationByHandle.argtypes = (wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD)
+        if not kernel.SetFileInformationByHandle(handle, 3, buffer, len(buffer)):  # FileRenameInfo
+            raise ctypes.WinError(ctypes.get_last_error())
+    return archive
+
+
 def prepare_data(home):
     """Fill missing container directories on install and on older apps' first launch."""
     # Matches ioswine tools/qrun. Preserve the existing home across updates.
@@ -167,10 +225,11 @@ def install(library, path, *, new_only=False, expected_id=None):
         check_library(library, create=True)
         directory(home, create=True)
         current = home / "current.json"
-        if new_only and os.path.lexists(current):
-            print(bundle)
-            return ALREADY_INSTALLED
-        with tempfile.TemporaryDirectory(dir=home) as tmp:
+        with hold_installation(home), ExitStack() as stack:
+            if new_only and os.path.lexists(current):
+                print(bundle)
+                return ALREADY_INSTALLED
+            tmp = stack.enter_context(tempfile.TemporaryDirectory(dir=home))
             stage = Path(tmp) / "bundle"
             stage.mkdir()
             used = set()
@@ -285,21 +344,22 @@ def private_group(home):
 def set_private_group(library, identifier, group):
     check_library(library)
     home = location(library, identifier)
-    record, folder = installation(home, identifier)
-    current = private_group(home)
-    path = home / "private-group.txt"
-    if group is None:
-        if current:
-            path.unlink()
-        return
-    directory(folder)
-    choices = []
-    if embedded_display(folder / record["executable"], choices) or group not in choices:
-        raise ValueError("group not declared by the installed UIKit app")
-    with tempfile.TemporaryDirectory(dir=home) as temp:
-        staged = Path(temp) / path.name
-        staged.write_text(group, encoding="ascii")
-        staged.replace(path)
+    with hold_installation(home):
+        record, folder = installation(home, identifier)
+        current = private_group(home)
+        path = home / "private-group.txt"
+        if group is None:
+            if current:
+                path.unlink()
+            return
+        directory(folder)
+        choices = []
+        if embedded_display(folder / record["executable"], choices) or group not in choices:
+            raise ValueError("group not declared by the installed UIKit app")
+        with tempfile.TemporaryDirectory(dir=home) as temp:
+            staged = Path(temp) / path.name
+            staged.write_text(group, encoding="ascii")
+            staged.replace(path)
 
 
 def embedded_display(path, groups=None):
@@ -583,26 +643,30 @@ def run(library, identifier, args, dyld, cache=None, sysroot=None, *, host=None,
         command.extend(["--dyld", dyld])
     if cache:
         command.extend(["--cache", cache])
-    tail = ["--home", prepare_data(home), folder / record["executable"], *args]
-
     def start(arguments):
         if not isolated_pasteboard:
             return launch_host(arguments, identifier, window)
         with pasteboard_session(sysroot, trace) as env:
             return launch_host(arguments, identifier, window, private_env=env, trace=trace)
 
-    if uikit or local_pasteboard:
-        with tempfile.TemporaryDirectory(prefix="iuwp-ui-") as tmp:
-            runtime = Path(tmp)
-            if uikit:
-                stage_uikit(folder, runtime)
-            if local_pasteboard:
-                service = ROOT / "build/Runtime/iUWPPasteboard.dylib"
-                if not service.is_file():
-                    raise ValueError("missing local pasteboard runtime, run ./build.ps1 -Test")
-                shutil.copyfile(service, runtime / service.name)
-            return start([*command, "--uikit-runtime", runtime, *tail])
-    return start([*command, *tail])
+    with hold_installation(home):
+        # Updates keep older versions. A removed and reimported app has a
+        # fresh home and cannot provide the original version for this launch.
+        if installation(home, identifier)[1] != folder:
+            directory(folder)
+        tail = ["--home", prepare_data(home), folder / record["executable"], *args]
+        if uikit or local_pasteboard:
+            with tempfile.TemporaryDirectory(prefix="iuwp-ui-") as tmp:
+                runtime = Path(tmp)
+                if uikit:
+                    stage_uikit(folder, runtime)
+                if local_pasteboard:
+                    service = ROOT / "build/Runtime/iUWPPasteboard.dylib"
+                    if not service.is_file():
+                        raise ValueError("missing local pasteboard runtime, run ./build.ps1 -Test")
+                    shutil.copyfile(service, runtime / service.name)
+                return start([*command, "--uikit-runtime", runtime, *tail])
+        return start([*command, *tail])
 
 
 @contextmanager
@@ -698,6 +762,8 @@ def main(argv=None):
     add.add_argument("ipa", type=Path)
     listing = actions.add_parser("list")
     listing.add_argument("--locale", help="preferred language tag for application names")
+    remove = actions.add_parser("uninstall", help="remove an installation from the library and retain its archive")
+    remove.add_argument("identifier")
     group = actions.add_parser("private-group", help="select a private container for one installed UIKit app")
     choice = group.add_mutually_exclusive_group(required=True)
     choice.add_argument("--name")
@@ -753,6 +819,9 @@ def main(argv=None):
     try:
         if cli.action == "install":
             return install(cli.library, cli.ipa, new_only=cli.new_only, expected_id=cli.expected_id)
+        if cli.action == "uninstall":
+            print(json.dumps(str(remove_installation(cli.library, cli.identifier))))
+            return 0
         if cli.action == "private-group":
             set_private_group(cli.library, cli.identifier, cli.name)
             return 0

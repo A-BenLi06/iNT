@@ -527,7 +527,24 @@ int wmain(int argc, wchar_t** argv) {
         }
         if (reuse && iuwp::activateDesktop(home)) return 0;
         std::filesystem::path executable;
+        iuwp::system_process::Handle installation;
         if (home) executable = std::filesystem::absolute(argv[first]).lexically_normal();
+        if (home && !bundleIdentifier.empty()) {
+            auto data = std::filesystem::absolute(home).lexically_normal();
+            if (data.filename() == L"data" && executable.parent_path().parent_path() == data.parent_path()) {
+                // Keep the installed tree in place even if its Python launcher exits early.
+                auto dir = CreateFileW(data.parent_path().c_str(), FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES,
+                    FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING,
+                    FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+                if (dir == INVALID_HANDLE_VALUE) throw std::runtime_error("cannot open the installed app directory");
+                installation.reset(dir);
+                FILE_ATTRIBUTE_TAG_INFO info{};
+                if (!GetFileInformationByHandleEx(dir, FileAttributeTagInfo, &info, sizeof info) ||
+                    !(info.FileAttributes & FILE_ATTRIBUTE_DIRECTORY) ||
+                    (info.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT))
+                    throw std::runtime_error("invalid installed app directory");
+            }
+        }
         auto bytes = home ? iuwp::readMountedImage(executable) : iuwp::readImage(argv[first]);
         auto mode = (dyld || sysroot) ? iuwp::LoadMode::dynamic :
                     (home || cache) ? iuwp::LoadMode::embedded : iuwp::LoadMode::direct;

@@ -157,6 +157,12 @@ public sealed class LibraryClient(Folders paths)
         ? Invoke(["install", "--expected-id=" + confirmedId, file])
         : Invoke(["install", "--new-only", file], allowExisting: true);
 
+    public async Task<string> Uninstall(string identifier)
+    {
+        var result = await Invoke(["uninstall", "--", identifier]);
+        return JsonSerializer.Deserialize<string>(result.Output)!;
+    }
+
     public Task SetPrivateGroup(string identifier, string? name) =>
         Invoke(name == null ? ["private-group", "--clear", "--", identifier]
                             : ["private-group", "--name", name, "--", identifier]);

@@ -594,6 +594,37 @@ class Installation(unittest.TestCase):
         self.assertEqual(self.invoke("run", "--dyld", BUILD / "linker-probe", "org.iuwp.one"),
                          b"updated 4\n")
 
+    def test_uninstall_keeps_private_archive(self):
+        import _winapi
+
+        first, second = "org.iuwp.one", "org.iuwp.two"
+        for identifier in (first, second):
+            package(self.ipa, identifier)
+            self.invoke("install", self.ipa)
+            self.assertEqual(self.invoke("run", identifier), "启动次数 1\n".encode())
+        home = launcher.location(self.library, first)
+        original = home / "data/Documents/文档.txt"
+        original.write_bytes(b"private document")
+        with launcher.hold_installation(home):
+            self.invoke("uninstall", first, code=125, reason=b"close the app")
+            self.assertTrue(original.exists())
+        archive = Path(json.loads(self.invoke("uninstall", first)))
+        self.assertEqual(archive.parent, self.library)
+        self.assertEqual((archive / original.relative_to(home)).read_bytes(), b"private document")
+        self.assertFalse(home.exists())
+        self.assertEqual([app["identifier"] for app in json.loads(self.invoke("list"))["apps"]], [second])
+        self.invoke("run", first, code=125)
+        self.assertEqual(self.invoke("run", second), "启动次数 2\n".encode())
+
+        _winapi.CreateJunction(str(archive), str(home))
+        try:
+            self.invoke("uninstall", first, code=125, reason=b"regular installation directory")
+            self.assertTrue(original.exists())
+        finally:
+            home.rmdir()
+        archive.rename(home)
+        self.assertEqual(self.invoke("run", first), "启动次数 2\n".encode())
+
     def test_failed_update(self):
         package(self.ipa)
         self.invoke("install", self.ipa)
