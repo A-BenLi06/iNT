@@ -1496,3 +1496,9 @@ Windows x64 实测 Unicorn 和 Dynarmic 双向运行 ARM64 客体，逐页核对
 P3 处理跨任务接收权移交后的服务端强退。原先只查询注册了死名通知的别名，导致 libxpc 注册的 69 号端口销毁通知一直不触发。现在也检查有备用接收者的 WSM 端口，复用已有通知与接收权交付逻辑，归还前释放旧会话名。只覆盖本地备用端口恢复，未实现 WSM 内核保留在途队列。
 
 复用 ioswine NamedListenerProbe 增加 --restart-server。Windows x64 重新构建桌面宿主，使用 64a0560 的 WSM 桥和守护进程。客户端 PID 13256 / 任务 101 经历服务端 27912 / 100 强退和 6692 / 102 重新登记，收到一次 Foundation 中断回调。两轮握手、请求、应答分别为 52、232、104 字节，发送任务和两个不同随机数均核对通过。测试以私有空文件同步登记就绪，显式重建 NSXPCConnection。原代理会提前尝试旧服务端口并报 4099，尚不支持透明重连。--kill-client、--private 和 --other-service 定向回归通过。仍限定可信程序，未验证 ARM64 宿主。
+
+## 2026-12-18 21:34:15 UTC+08:00
+
+P3 缩小桌面应用的会话权限范围。应用库、快捷方式和命令行通过 IPA 启动器运行普通应用时，子进程不应继承开发终端的 WSM_SESSION 和 IUWP_IPC_SERVICE。仅从传给宿主的环境副本删除这两项，保留父进程和其他环境变量，专用 XPC 测试仍由独立启动器显式授权。此改动不提供完整的进程沙箱。
+
+Windows x64 运行 unittest discover -s tests -p ipa.py -k Launcher，25 项通过，覆盖控制台和无控制台窗口两条启动路径。另核对 origin/codex/ios27-userspace 的 ae588c2，独立 PID 1 的改动未涉及 IPA 启动器。

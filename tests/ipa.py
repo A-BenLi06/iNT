@@ -1,6 +1,7 @@
 """Package a freestanding ARM64 application, install updates and check isolation."""
 import io
 import json
+import os
 from pathlib import Path
 import plistlib
 import struct
@@ -35,6 +36,19 @@ class Launcher(unittest.TestCase):
         self.paths = ["--home", home / "data", self.executable]
         self.start = self.enterContext(mock.patch("subprocess.run"))
         self.start.return_value.returncode = 42
+
+    def test_library_does_not_inherit_ipc_grants(self):
+        inherited = {"WSM_SESSION": "test-only", "IUWP_IPC_SERVICE": "org.test.listener", "KEEP_ME": "1"}
+        self.start.return_value.returncode = 0
+        with mock.patch.dict(os.environ, inherited):
+            for window, stderr in ((False, sys.stderr), (True, None)):
+                with self.subTest(window=window), mock.patch.object(sys, "stderr", stderr):
+                    launcher.launch_host([HOST], self.identifier, window)
+                    env = self.start.call_args.kwargs["env"]
+                    self.assertNotIn("WSM_SESSION", env)
+                    self.assertNotIn("IUWP_IPC_SERVICE", env)
+                    self.assertEqual(env["KEEP_ME"], "1")
+                    self.assertTrue(inherited.items() <= os.environ.items())
 
     def test_native_window(self):
         for machine, executable in ((0x8664, "iuwp.exe"), (0xAA64, "iuwp-arm64.exe")):
