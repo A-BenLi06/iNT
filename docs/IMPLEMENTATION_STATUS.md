@@ -4,7 +4,7 @@
 
 | 验收项 | 现有证据 | 仍需验证或实现 |
 | --- | --- | --- |
-| launchd 启动真实客体子进程 | 完整用户态分支 `41c0775` 的原版 iOS 27.3 launchd 已实际启动 fsck、mount、apfs_boot_util、cc_fips_test、dirs_cleaner 和 launchd_cache_loader。通过原版配置签名检查后创建 user/501。主线合入这些实现，并将类别 2 系统 exec 与已核验固件配置绑定。 | 原版 UserEventAgent-System 请求带 Jetsam 和 coalition 属性的 xpcproxy，现阶段在此停止。整合后的原版全链待用完整固件根复测。 |
+| launchd 启动真实客体子进程 | 主线在 Windows 10 x64 以原版 iOS 27.3 launchd 实际启动独立的 fsck 和 mount，二者退出 0。完整用户态分支 `41c0775` 另有 apfs_boot_util、cc_fips_test、dirs_cleaner、launchd_cache_loader 和 user/501 的原版实测。主线已合入相应实现，并将类别 2 系统 exec 与核验固件配置绑定。 | 本地精简固件根缺 apfs_boot_util，完整序列需用相应固件根复测。完整用户态在 UserEventAgent-System 请求带 Jetsam 和 coalition 属性的 xpcproxy 处停止。 |
 | 系统启动链中的真实系统服务 | 完整用户态的原版 launchd_cache_loader 经跨任务 Mach 内存项读取并验证原版启动配置。应用模式的原版 trustd 已有独立进程和证书请求回复。 | 由原版 launchd 启动的常驻服务登记、按名称发现和业务请求回复。 |
 | 多进程 Mach IPC | Windows x64 上标准 Mach、Foundation XPC、一次性回复权和任务身份。WSM 目录验证同会话两个 Foundation 服务及查询权限拒绝。System Mode 受控进程以私有 WSM 通道继承 bootstrap 权利并完成标准 Mach 请求及一次性回复。 | 真实应用授权路径。 |
 | 服务自动启动、重连与回收 | 单服务 WSM 会话可按需启动、强退替代和原代理重连。剪贴板双客户端测试覆盖强退和六个句柄退出。多服务目录可独立按需启动并按客户端授权。 | 应用库持久授权、服务依赖及真实应用联测。 |

@@ -23,7 +23,7 @@
 | Applications | T4 完整 Aidoku 回归、Aidoku/UTM Remote 并行强退，以及 Calculator 的 Win32 鼠标运算和重启历史。使用 `-AidokuIpa`、`-UtmIpa`、`-CalculatorIpa` 提供各自的固定版本。 |
 | Services | T5 Foundation 自动重连、多服务授权、并行独立剪贴板、临时 SecItem 和离线 trustd。各用例需对应的本地资产，WSM 会话用例要求 x64。 |
 | Performance | T6 默认三轮 Aidoku 首帧，并保留原始指标。窗口交互需要运行下文的专用基准。 |
-| SystemBoot | T8 分支具备 boot 测试时执行客体 PID 1、启动、退出和私有 WSM bootstrap 继承探针。原版 launchd 需要额外记录系统固件与运行日志。 |
+| SystemBoot | T8 验证客体 PID 1、启动授权、关键退出、独立可写数据卷、嵌套 PID、exec 替换、注册共享内存和 Jetsam 配置。x64 另执行私有 WSM bootstrap 继承探针。原版 launchd 的检查仍由 `tests/userspace.py` 和对应固件根单独执行。 |
 | Platform | T7 双架构 PE 和当前机器适用的运行测试。x64 上只验证 ARM64 的 PE 架构。 |
 | Full | 上述所有套件。它是现有回归的集合，iNT 0.5 对照 [验收状态](IMPLEMENTATION_STATUS.md)逐项核对。 |
 

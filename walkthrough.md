@@ -2132,3 +2132,9 @@ Windows 10 x64 上，以 88d62b6 对应的缓存预算宿主（SHA-256 fe5329601
 根据已有 Aidoku 空闲采样，制作两份同源 x64 宿主。候选只改变无就绪线程的普通定时等待。六项现有 Mach、线程、执行预算和时钟回归通过，四轮真实窗口按 A B B A 次序运行并核对了完整设置页 RGB。
 
 设置页抬手至提交在两种顺序下都变慢，首帧变化方向不一致。约 12 秒无输入的进程 CPU 中位数减少 0.29 秒，同时一次采样少一个客体提交。候选未保留。记录逐轮时间、帧数及原始日志摘要供后续避免重复实验。
+
+## 2026-12-19 06:58:47 UTC+08:00 · 用主线宿主运行原版 launchd 子进程
+
+将合入的真实系统启动 ABI 纳入 test.ps1 的 SystemBoot 入口，沿用已有测试，显式列出签名客体、原子替换、独立数据卷、注册段、嵌套 PID 与 Jetsam 所需的夹具。标准入口实跑 13 项 boot-abi 和 1 项 WSM bootstrap 均通过，报告为 build/test-results/ebfdc13a-ea4d-42ce-93c6-dd52dddd6d09/results.json。
+
+重建含应用助手卷身份修复的 Windows x64 和 Windows ARM64 宿主。ARM64 翻译版与实验原生版 PE 头均为 0xaa64，实际执行待真机。用项目现有 24C69 固件的独立副本加同版原版 fsck/mount，创建新的隔离系统数据卷并禁网。主线原版 launchd 创建系统域，实际启动 fsck 客体 PID 2（Windows 29888）和首个 mount 客体 PID 3（Windows 23600），均退出 0。第二个 mount 客体 PID 4（Windows 22568）尝试替换为本地精简系统缺少的 apfs_boot_util，收到 ENOENT 后退出 66。宿主按已验证的关键进程策略回收并返回 125。日志为 build/merged-launchd-tasks-1916850/stderr.log。user/501 的后续原版证据仍来自完整用户态分支。
