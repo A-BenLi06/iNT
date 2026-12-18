@@ -130,6 +130,40 @@
       "evidence": [
         "tests/ish.py"
       ]
+    },
+    "speedynote": {
+      "bundle_id": "org.speedynote.speedynote",
+      "release": "1.6.3",
+      "build": "1.6.3",
+      "ipa_sha256": "6902b1bbb55ffe455bdb8fe588b67e65103e5beaaf5e93a39d67ebf67528498d",
+      "source": "https://github.com/alpha-liu-01/SpeedyNote/releases/tag/v1.6.3",
+      "grade": "D",
+      "runtime": "iOS 27.3 24C69",
+      "host": "Windows 10 x64",
+      "cpu": "Unicorn",
+      "graphics": "Qt UIKit initialization before first frame",
+      "services": [
+        "Qt 6.9.3",
+        "UIKit",
+        "UTF-8 locale"
+      ],
+      "permissions": [
+        "network off",
+        "temporary app store"
+      ],
+      "verified": [
+        "official ARM64 release and digest",
+        "original SystemVersion.plist recognized",
+        "original UTF-8 LC_CTYPE read and locale warning cleared"
+      ],
+      "known_issues": [
+        "ARM64 BRK before first frame",
+        "document editing and persistence unverified"
+      ],
+      "evidence": [
+        "6eaa2f9",
+        "build/speedynote-locale.log"
+      ]
     }
   }
 }

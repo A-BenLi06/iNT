@@ -1720,3 +1720,7 @@ Windows x64 主线重建与 SystemBoot 两组通过。原版 24C69 在普通文�
 集成 codex/int-portable 的 4ccfc3b。在可复现打包入口固定自包含 .NET、CPython 及 Pillow，核对上游依赖摘要并生成逐文件哈希清单和许可资料。应用库从包内加载 Python，也可继续使用开发目录的虚拟环境。保持原数据路径和快捷方式身份。只产出本地应用模式 ZIP，不打包固件、IPA、用户文件、Zig 和 WSM 独立进程剪贴板。
 
 隔离工作树在缺少开发工具的 PATH 和无效全局 DOTNET_ROOT/PYTHONHOME 下，实际完成管理器导入外部 TapLamp、打开独立 UIKit 窗口和正常关闭，确认使用包内运行时。原版预览 572 项文件摘要全部通过。当前主线合入后既有 WPF 网络、剪贴板和快捷方式回归通过。Windows 11、ARM64 和独立无开发工具机器仍需验收，ZIP 不上传远端。
+
+## 2026-12-19 00:14:08 UTC+08:00
+
+验证 SpeedyNote 1.6.3 的维护者发布 IPA，SHA-256 6902b1bbb55ffe455bdb8fe588b67e65103e5beaaf5e93a39d67ebf67528498d，原生 ARM64、未加密、无嵌入预配文件。Windows x64 使用临时应用库、禁网和原版 24C69 框架。初试因精简系统缺 SystemVersion.plist，Qt 将版本识别为 -1。补入同版 Apple 原始版本文件与 UTF-8 LC_CTYPE 后，成功通过版本与 locale 检查，之后仍在 0x2d13ea890 的 ARM64 BRK 处退出 125，没有首帧。更新机器可读记录，保留 build/speedynote-locale.log。未修改 IPA、伪造系统版本或验收编辑/持久化。
