@@ -1984,3 +1984,9 @@ fetch 复核完整用户态远端 9062f8b。该分支复用主线共享任务、
 在私有窗口站测试中，失败时立即记录对应的 Win32 API 和错误号，身份或可见性校验失败时单独报告原因。具名和系统分配名称的创建仍使用 CWF_CREATE_ONLY。只有进程窗口站和线程桌面均确认属于本次创建的非交互对象后，测试才执行真实剪贴板往返。
 
 Windows 10 x64 上独立构建并运行 tests/clipboard.cpp。文本转换和内存适配器通过。真实往返在创建阶段跳过，准确原因为 `CreateWindowStationW(system-assigned name) failed (183)`。具名创建先返回访问拒绝，随后 Windows 用登录会话派生的名称发现窗口站已经存在。测试在打开任何剪贴板前即退出，真实 Win32 往返仍待验收。[Microsoft CreateWindowStationW](https://learn.microsoft.com/windows/win32/api/winuser/nf-winuser-createwindowstationw) · [Win32 错误码](https://learn.microsoft.com/windows/win32/debug/system-error-codes--0-499-)
+
+## 2026-12-19 02:09:35 UTC+08:00 · 分解 Aidoku 无输入时的执行与合成开销
+
+复用现有 Aidoku 隔离窗口基准与 Windows 原生线程采样，使用同一打包的 Windows x64 宿主和 UIKit 桥，只观测本轮独立启动的应用进程 PID 33688。设置页完成交互补帧后，三个约 4 秒的无输入区间进程 CPU 分别为 1.344、1.469、1.234 秒，Win32 窗口线程合计 0.031 秒，几乎所有时间由 Unicorn 执行线程消耗。六次真实客体提交的合成合计 1.618 秒，另外至少约 2.4 CPU 秒发生在合成区间外。结合 `NtDelayExecution` 位点、客体阶段标记和线程计数，将客体工作与 Windows 窗口绘制、事件等待分别记录。两端设置页 RGB 摘要一致，应用正常退出。本地证据为独立工作树 build/aidoku-idle-native-run.log、build/aidoku-idle-native-pc.json 和 build/aidoku-idle-native-symbols.txt。
+
+原版应用的定时更新、系统框架和桥接轮询在合成区间外的占比待进一步拆分。保留自主更新检测、输入和现有调度语义。正式长测仅查阅已有日志，PID 35232 未被采样。没有执行全量测试。
