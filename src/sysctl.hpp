@@ -27,7 +27,7 @@ class Sysctls {
     }
 
 public:
-    void configure(Bytes page, bool auth) {
+    void configure(Bytes page, bool auth, int32_t processLimit = 1) {
         entries.clear();
         auto ncpu = uint32_t(page[0x034]);
         auto memory = field<uint64_t>(page.data() + 0x038);
@@ -35,8 +35,7 @@ public:
         add("kern.ostype", "Darwin", 1, 1);
         add("kern.hostname", "localhost", 1, 10);
         add("kern.bootargs", ""); // The host supplies no kernel command line.
-        // One process per guest namespace until child tasks can be spawned.
-        add("kern.maxproc", int32_t{1}, 1, 6);
+        add("kern.maxproc", processLimit, 1, 6);
         add("kern.maxfilesperproc", int32_t(Files::descriptorLimit), 1, 29);
         add("kern.boottime", std::array<uint64_t, 2>{boot / 1000000, boot % 1000000}, 1, 21);
         add("kern.usrstack64", guest_hi(), 1, 59);

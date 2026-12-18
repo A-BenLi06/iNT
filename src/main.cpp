@@ -51,15 +51,18 @@ static int runSystemChild(int argc, wchar_t** argv) {
     if (argc != 6) return 125;
     try {
         auto length = std::stoul(argv[3]);
-        if (length <= sizeof(Startup) || length > sizeof(Startup) + maxText) return 125;
+        if (length <= sizeof(Startup) || length > maxStartup) return 125;
         Handle data(reinterpret_cast<HANDLE>(std::stoull(argv[2])));
         View view(MapViewOfFile(data.get(), FILE_MAP_READ, 0, 0, length));
         if (!view) return 125;
         Startup state;
         std::memcpy(&state, view.get(), sizeof state);
-        if (state.parent != 1 || state.arguments > maxStrings || state.environment > maxStrings ||
-            state.textBytes != length - sizeof state) return 125;
-        auto input = std::string_view(static_cast<const char*>(view.get()) + sizeof state, state.textBytes);
+        auto fileBytes = size_t(state.descriptorCount) * sizeof(BootDescriptor);
+        if (state.parent != 1 || state.pid < 2 || state.pid > INT32_MAX || state.arguments > maxStrings || state.environment > maxStrings ||
+            state.descriptorCount > maxBootDescriptors || state.reserved || state.textBytes > maxText ||
+            length != sizeof state + fileBytes + state.textBytes) return 125;
+        auto payload = static_cast<const char*>(view.get()) + sizeof state;
+        auto input = std::string_view(payload + fileBytes, state.textBytes);
         auto next = [&] {
             auto boundary = input.find(char{});
             if (boundary == input.npos) throw std::runtime_error("invalid system child startup data");
@@ -70,9 +73,13 @@ static int runSystemChild(int argc, wchar_t** argv) {
         Mounts paths;
         paths.sysroot = fs::canonical(argv[4]);
         paths.executableName = next();
+        paths.systemPid = state.pid;
         paths.systemParent = state.parent;
         paths.systemGroup = state.group;
         paths.systemSession = state.session;
+        paths.systemSignalMask = state.signalMask;
+        paths.systemFiles.resize(state.descriptorCount);
+        if (fileBytes) std::memcpy(paths.systemFiles.data(), payload, fileBytes);
         paths.timeoutMs = state.timeout;
         paths.instructionLimit = state.instructions;
         std::vector<std::string> arguments;

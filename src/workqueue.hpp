@@ -41,6 +41,8 @@ private:
         vanished = 0x200, eventError = 0x4000
     };
     static constexpr uint32_t trigger = 0x01000000, dataMask = 0x00ffffff;
+    static constexpr int16_t proc = -5; // EVFILT_PROC
+    static constexpr uint32_t noteExit = 0x80000000, noteExitStatus = 0x04000000;
     struct Config {
         uint32_t version, flags;
         uint64_t serialOffset, labelOffset;
@@ -60,6 +62,13 @@ private:
         int64_t bytes = 0;
         bool gone = false, eof = false;
         bool network() const { return event.filter == -1 || event.filter == -2 || event.filter == -13; }
+        void exited(int status) {
+            // XNU filt_procevent records the raw wait status under NOTE_PDATAMASK.
+            event.data = (event.fflags & noteExitStatus) ? (uint32_t(status) & 0x000fffff) : 0;
+            event.flags |= oneshot | 0x8000; // EV_EOF
+            active = true;
+            deadline = Clock::now();
+        }
     };
     struct Worker { uint32_t priority, eventClass; uint64_t loop; };
     std::map<size_t, Worker> running;
@@ -246,7 +255,8 @@ private:
     uint32_t change(P& p, uint64_t loop, Event e, const SyncWait *continuation) {
         using namespace idroid::darwin;
         bool network = e.filter == -1 || e.filter == -2 || e.filter == -13;
-        if (e.filter != -10 && e.filter != -8 && e.filter != -17 && e.filter != -7 && e.filter != -4 && !network)
+        if (e.filter != -10 && e.filter != -8 && e.filter != -17 && e.filter != -7 &&
+            e.filter != -4 && e.filter != proc && !network)
             return ENOTSUP_;
         auto it = std::find_if(notes.begin(), notes.end(), [&](const Note& n) {
             return n.loop == loop && n.event.filter == e.filter && n.event.ident == e.ident
@@ -281,6 +291,20 @@ private:
                 return EINPROGRESS_;
             }
             notes.erase(it);
+            return 0;
+        }
+        if (e.filter == proc && (e.flags & add)) {
+            if (!(e.fflags & noteExit) || (e.fflags & ~(noteExit | noteExitStatus))) return ENOTSUP_;
+            if ((e.flags & vanished) && (e.flags & dispatch2) != dispatch2) return EINVAL_;
+            if (e.ident > INT32_MAX || !p.hasChild(uint32_t(e.ident))) return ESRCH_;
+            if (it == notes.end() && notes.size() >= 4096) return ENOMEM_;
+            bool enabled = !(e.flags & disable) && (it == notes.end() || it->enabled || (e.flags & enable));
+            e.flags = (e.flags & ~(add | enable | disable | receipt)) | clear;
+            if (!qos(e.qos)) e.qos = manager;
+            Note note{e, enabled, false, false, loop};
+            note.deadline = Clock::now();
+            if (it == notes.end()) notes.push_back(note);
+            else *it = note;
             return 0;
         }
         if (e.filter == -4 && (e.flags & add)) { // EVFILT_VNODE
@@ -348,7 +372,7 @@ private:
         if (e.flags & disable) n.enabled = false;
         else if (e.flags & enable) n.enabled = true;
         if (n.deleting || e.filter == -7) return 0;
-        if (n.watch) {
+        if (n.watch || e.filter == proc) {
             if (e.flags & enable) n.deadline = Clock::now(); // Include changes while disabled.
             return 0;
         }
@@ -418,6 +442,10 @@ private:
     // Ordinary requests remain runnable while the callback processes its list.
     template<class P>
     static bool active(Note& n, P& p) {
+        if (n.event.filter == proc && n.enabled && !n.deleting && !n.active) {
+            if (auto status = p.childStatus(uint32_t(n.event.ident))) n.exited(*status);
+            else n.deadline = Clock::now() + std::chrono::milliseconds(4);
+        }
         if (n.network() && n.enabled && !n.deleting) {
             if (n.gone) return true;
             auto fd = n.event.ident;
@@ -469,6 +497,12 @@ private:
     }
 
 public:
+    // wait4 can reap the child before the queue is serviced or re-enabled.
+    void childExited(uint32_t pid, int status) {
+        for (auto& n : notes)
+            if (n.event.filter == proc && n.event.ident == pid && !n.deleting) n.exited(status);
+    }
+
     void closeDescriptor(uint64_t fd) {
         for (auto it = notes.begin(); it != notes.end();) {
             auto& n = *it;
@@ -493,7 +527,8 @@ public:
     Time nextTimer() const {
         auto next = Time::max();
         if (opened) for (auto& n : notes)
-            if (n.enabled && (n.event.filter == -7 || n.network() || (n.watch && !n.watch->gone && !n.watch->deleted)) &&
+            if (n.enabled && (n.event.filter == -7 || n.event.filter == proc || n.network() ||
+                (n.watch && !n.watch->gone && !n.watch->deleted)) &&
                 n.deadline < next && available(n))
                 next = n.deadline;
         return next;

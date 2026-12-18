@@ -1640,3 +1640,9 @@ Windows x64 集成重建宿主和签名客体桥，三项隔离桌面测试验�
 为已核对 SHA-256 的 Aidoku 0.9-4 和 UTM Remote 5.0.9 (132) 提供可复跑的同桌面验证，复用现有 Win32 隔离桌面、窗口句柄、画面和输入检测。运行前在临时应用库中安装，禁用来宾网络。仅强退本次创建并已核对窗口归属的 UTM Remote 宿主，使用 Aidoku 的原有设置标签像素检查验证后续操作，并等待干净关闭。Applications 套件记录真实样本或缺失条件。
 
 Windows x64 两轮手工和正式脚本均通过。正式用例 Aidoku PID 7712、UTM Remote PID 31048，退出码 23 从被强退的子进程句柄读取，Aidoku 在此前后均存活且正常退出。重新运行现有 TapLamp retained-window 冒烟通过。此用例覆盖两款真实应用并行窗口和基本故障隔离，尚未覆盖 UTM 远程操作、共享服务授权和 ARM64。
+
+## 2026-12-18 23:25:21 UTC+08:00
+
+集成 codex/int-spawn-notify 的 c8236e1。复用完整用户态分支 368c6cf 的客体 PID、exit watcher 和 XNU f6217f8 spawn ABI，并将子进程托管在当前主线的 Windows Job。受控启动支持挂起、SIGCONT、进程组/会话、信号掩码和合成控制台描述符，已有 Unix 退出状态由 wait4 和 EVFILT_PROC NOTE_EXIT 共用。需要继承父 bootstrap 权利的挂起任务在跨任务送权验收前会拒绝恢复。未验证通用描述符打开或实际守护程序。
+
+Windows x64 集成重建宿主和 ARM64 客体探针，十项 SystemRoot、主工作区 SystemBoot 及 trustd 并发回放通过。完整用户态远端已推进到 3a330dd，提供从 IPSW 验证并提取对应设备静态信任缓存的工具。原版 launchd 本次未在本地复跑，当前沿用远端 368c6cf 的挂起 fsck 证据。

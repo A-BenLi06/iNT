@@ -15,11 +15,14 @@ struct UnmapOnExit {
 using View = std::unique_ptr<const void, UnmapOnExit>;
 
 struct Startup {
-    uint32_t parent, group, session;
-    uint32_t arguments, environment, textBytes, timeout;
+    uint32_t pid, parent, group, session;
+    uint32_t arguments, environment, textBytes, timeout, descriptorCount, signalMask;
+    uint32_t reserved = 0;
     uint64_t instructions;
 };
 inline constexpr size_t maxText = 128 * 1024, maxStrings = 1024;
+inline constexpr auto childIdentity = UINT32_MAX;
+inline constexpr auto maxStartup = sizeof(Startup) + maxBootDescriptors * sizeof(BootDescriptor) + maxText;
 
 inline Result executable(const std::filesystem::path& root, std::string_view guest,
                          std::filesystem::path& target) {
@@ -42,15 +45,29 @@ inline Handle duplicate(HANDLE original) {
 }
 
 struct Child {
-    uint32_t pid, group;
-    Handle process;
+    uint32_t pid, group, session;
+    Handle process, suspendedThread;
+    bool needsBootstrap;
+    std::optional<int> status() const {
+        DWORD code;
+        if (WaitForSingleObject(process.get(), 0) != WAIT_OBJECT_0 || !GetExitCodeProcess(process.get(), &code))
+            return {};
+        return code <= 255 ? int(code << 8) : 9;
+    }
 };
 
 class Table {
     Handle job;
     std::vector<Child> children;
+    uint32_t nextPid = 2;
+
+    Child* child(uint32_t pid) {
+        auto it = std::ranges::find(children, pid, &Child::pid);
+        return it == children.end() ? nullptr : &*it;
+    }
 
 public:
+    static constexpr int32_t processLimit = 9; // Init plus direct children.
     Table() {
         job.reset(CreateJobObjectW(nullptr, nullptr));
         JOBOBJECT_EXTENDED_LIMIT_INFORMATION config{};
@@ -58,10 +75,35 @@ public:
         if (!job || !SetInformationJobObject(job.get(), JobObjectExtendedLimitInformation,
                                              &config, sizeof config))
             throw std::runtime_error("cannot create system process job");
-        children.reserve(MAXIMUM_WAIT_OBJECTS);
+        children.reserve(processLimit - 1);
     }
 
-    bool full() const { return children.size() == MAXIMUM_WAIT_OBJECTS; }
+    bool full() const { return children.size() == processLimit - 1 || nextPid > INT32_MAX; }
+    bool has(uint32_t pid) { return child(pid) != nullptr; }
+    std::optional<int> status(uint32_t pid) {
+        auto record = child(pid);
+        return record ? record->status() : std::nullopt;
+    }
+    Result signal(uint32_t pid, int signal) {
+        using namespace idroid::darwin;
+        auto record = child(pid);
+        if (!record) return {ESRCH_, true};
+        if (!signal) return {0};
+        if (signal != 19) return {ENOTSUP_, true}; // SIGCONT
+        if (record->status()) return {ESRCH_, true};
+        if (record->needsBootstrap) return {ENOTSUP_, true};
+        if (record->suspendedThread) {
+            if (ResumeThread(record->suspendedThread.get()) == DWORD(-1)) return {EIO_, true};
+            record->suspendedThread.reset();
+        }
+        return {0};
+    }
+    bool liveGroup(uint32_t group, uint32_t session) const {
+        return std::ranges::any_of(children, [&](const Child& child) {
+            return child.group == group && child.session == session &&
+                   WaitForSingleObject(child.process.get(), 0) == WAIT_TIMEOUT;
+        });
+    }
     void idleUntil(std::chrono::steady_clock::time_point when) const {
         using namespace std::chrono;
         std::array<HANDLE, MAXIMUM_WAIT_OBJECTS> handles;
@@ -83,13 +125,10 @@ public:
                 it->group == (selector == 0 ? group : uint32_t(-int64_t(selector)));
             if (!match) continue;
             found = true;
-            auto state = WaitForSingleObject(it->process.get(), 0);
-            if (state == WAIT_TIMEOUT) continue;
-            DWORD code;
-            if (state != WAIT_OBJECT_0 || !GetExitCodeProcess(it->process.get(), &code)) return Result{EIO_, true};
-            uint32_t status = code <= 255 ? code << 8 : 9; // Host fault or cancellation terminates the guest.
-            if (!write(status)) return Result{EFAULT_, true};
+            auto status = it->status();
+            if (!status) continue;
             auto pid = it->pid;
+            if (!write(pid, *status)) return Result{EFAULT_, true};
             children.erase(it);
             return Result{pid};
         }
@@ -99,7 +138,8 @@ public:
     }
 
     Result create(const std::filesystem::path& root, std::string_view guest, Startup state,
-                  const std::vector<std::string>& argv, const std::vector<std::string>& env, bool trace) {
+                  const std::vector<std::string>& argv, const std::vector<std::string>& env,
+                  std::span<const BootDescriptor> descriptors, bool suspended, bool needsBootstrap, bool trace) {
         using namespace idroid::darwin;
         if (full()) return {EAGAIN_, true};
         std::filesystem::path target;
@@ -121,17 +161,23 @@ public:
             }
         }
         if (strings.size() > maxText) return {7, true}; // Darwin E2BIG.
+        state.pid = nextPid;
+        if (state.group == childIdentity) state.group = state.pid;
+        if (state.session == childIdentity) state.session = state.pid;
         state.arguments = uint32_t(argv.size());
         state.environment = uint32_t(env.size());
         state.textBytes = uint32_t(strings.size());
-        auto bytes = DWORD(sizeof state + strings.size());
+        if (!Files::validBootFiles(descriptors)) return {EINVAL_, true};
+        state.descriptorCount = uint32_t(descriptors.size());
+        auto bytes = DWORD(sizeof state + descriptors.size_bytes() + strings.size());
         Handle memory(CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0, bytes, nullptr));
         if (!memory) return {ENOMEM_, true};
         View view(MapViewOfFile(memory.get(), FILE_MAP_WRITE, 0, 0, bytes));
         if (!view) return {ENOMEM_, true};
         auto writable = const_cast<uint8_t*>(static_cast<const uint8_t*>(view.get()));
         std::memcpy(writable, &state, sizeof state);
-        std::memcpy(writable + sizeof state, strings.data(), strings.size());
+        if (!descriptors.empty()) std::memcpy(writable + sizeof state, descriptors.data(), descriptors.size_bytes());
+        std::memcpy(writable + sizeof state + descriptors.size_bytes(), strings.data(), strings.size());
         HANDLE copy = nullptr;
         if (!DuplicateHandle(GetCurrentProcess(), memory.get(), GetCurrentProcess(), &copy,
                              FILE_MAP_READ, TRUE, 0)) return {EAGAIN_, true};
@@ -173,13 +219,17 @@ public:
         startup.StartupInfo.hStdError = err.get();
         startup.lpAttributeList = attributes;
         PROCESS_INFORMATION process{};
-        if (!CreateProcessW(host.c_str(), command.data(), nullptr, nullptr, TRUE,
-                            EXTENDED_STARTUPINFO_PRESENT | CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT,
+        DWORD flags = EXTENDED_STARTUPINFO_PRESENT | CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT;
+        if (suspended) flags |= CREATE_SUSPENDED;
+        if (!CreateProcessW(host.c_str(), command.data(), nullptr, nullptr, TRUE, flags,
                             environment.data(), system, &startup.StartupInfo, &process)) return {EAGAIN_, true};
-        CloseHandle(process.hThread);
-        children.push_back({uint32_t(process.dwProcessId), state.group, Handle(process.hProcess)});
-        if (trace) std::fprintf(stderr, " child-pid=%lu", process.dwProcessId);
-        return {process.dwProcessId};
+        Handle thread(process.hThread);
+        children.push_back({state.pid, state.group, state.session, Handle(process.hProcess),
+                            suspended ? std::move(thread) : Handle{}, needsBootstrap});
+        ++nextPid;
+        if (trace) std::fprintf(stderr, " pid=%u host-pid=%lu suspended=%d%s", state.pid, process.dwProcessId,
+                                suspended, needsBootstrap ? " bootstrap-pending" : "");
+        return {state.pid};
     }
 };
 }
