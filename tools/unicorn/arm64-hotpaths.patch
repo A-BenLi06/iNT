@@ -1,7 +1,28 @@
 diff --git a/qemu/accel/tcg/cputlb.c b/qemu/accel/tcg/cputlb.c
 --- a/qemu/accel/tcg/cputlb.c
 +++ b/qemu/accel/tcg/cputlb.c
-@@ -1180,3 +1180,8 @@
+@@ -729,9 +729,15 @@
+     for (mmu_idx = 0; mmu_idx < NB_MMU_MODES; mmu_idx++) {
+         unsigned int i;
+-        unsigned int n = tlb_n_entries(&env_tlb(env)->f[mmu_idx]);
+-
+-        for (i = 0; i < n; i++) {
+-            tlb_reset_dirty_range_by_vaddr_locked(uc, &env_tlb(env)->f[mmu_idx].table[i],
+-                                                  start1, length);
++        /* The main TLB is direct mapped. Visit only the slots for
++         * pages covered by the new TB, including a possible second page.
++         * The victim array below is associative and still needs a scan. */
++        target_ulong offset = 0;
++        while (offset < length) {
++            CPUTLBEntry *entry = tlb_entry(env, mmu_idx, start1 + offset);
++            tlb_reset_dirty_range_by_vaddr_locked(uc, entry, start1, length);
++            if (length - offset <= TARGET_PAGE_SIZE) {
++                break;
++            }
++            offset += TARGET_PAGE_SIZE;
+         }
+
+@@ -1180,3 +1186,8 @@
      }
 -    return qemu_ram_addr_from_host_nofail(env->uc, p);
 +    /*
@@ -123,3 +144,30 @@ diff --git a/qemu/include/exec/tb-hash.h b/qemu/include/exec/tb-hash.h
 +            * the offset without changing the page invalidation group. */
 +           | (((pc >> 2) ^ (pc >> (TARGET_PAGE_BITS - TB_JMP_PAGE_BITS))) & TB_JMP_ADDR_MASK));
  }
+diff --git a/qemu/accel/tcg/translator.c b/qemu/accel/tcg/translator.c
+--- a/qemu/accel/tcg/translator.c
++++ b/qemu/accel/tcg/translator.c
+@@ -83,7 +83,21 @@
+     // tcg_dump_ops(tcg_ctx, false, "translator loop");
+
+-    /* Start translating.  */
+-    gen_tb_start(tcg_ctx, db->tb);
++    /* A64 has no delay slot. Check cpu_loop_exit_requested directly
++     * after the hook and before any guest temporaries are live. Keep
++     * Unicorn's full helper (including PC restore) on the exit path. */
++    if (block_hook && !tcg_ctx->delay_slot_flag) {
++        TCGLabel *run = gen_new_label(tcg_ctx);
++        TCGv_i32 flag = tcg_temp_new_i32(tcg_ctx);
++        tcg_gen_ld_i32(tcg_ctx, flag, tcg_ctx->cpu_env,
++                       (intptr_t)offsetof(ArchCPU, neg.icount_decr.u32) -
++                       (intptr_t)offsetof(ArchCPU, env));
++        tcg_gen_brcondi_i32(tcg_ctx, TCG_COND_GE, flag, 0, run);
++        tcg_temp_free_i32(tcg_ctx, flag);
++        gen_tb_start(tcg_ctx, db->tb);
++        gen_set_label(tcg_ctx, run);
++    } else {
++        gen_tb_start(tcg_ctx, db->tb);
++    }
+     // tcg_dump_ops(tcg_ctx, false, "tb start");
+
+     ops->tb_start(db, cpu);
