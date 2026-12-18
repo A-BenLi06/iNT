@@ -70,7 +70,11 @@ Aidoku 默认关闭点按翻页。要在窗口里用鼠标点按翻页，可将�
 .venv/Scripts/python.exe -B tests/aidoku_benchmark.py .cache/sysroot $ipa --window-settings
 ```
 
-窗口模式的 `first` 从准备隔离桌面到观测到首次提交，含启动与轮询开销。`release-to-compose` 从 UIKit 处理完抬手到成功提交的那次合成开始，`compose-to-submit` 是该次合成耗时。两者之和 `release-to-submit` 不含 Windows 到 UIKit 的输入传递和提交后的上屏延迟。比较时保持窗口大小、系统缩放及桌面环境一致。
+给 `--window-settings` 加上 `--profile-guest` 可在 Unicorn 宿主中按阶段统计 ARM64 执行热点。脚本设置宿主环境变量 `IUWP_PROFILE_GUEST=1`，复用指令预算的时钟检查，约每 2 毫秒向标准错误写入一次翻译块入口地址和库名。默认关闭。输出依次覆盖启动至首次提交、首次输入至抬手事件处理完毕、到成功合成开始之前、合成至提交四段。中间推迟的合成计入第三段。
+
+每段按样本数列出前六项。库名按共享缓存内前一个镜像起始地址估算，跳板和镜像间隙可能归属不准。`outside-cache` 包含应用和其他独立映像。采样会扰动执行，比例仅反映所观察到的客体代码分布，不含阻塞期间的连续采样。比较实际延迟时请关闭采样。
+
+窗口模式的 `first` 从准备隔离桌面到观测到首次提交，含启动与轮询开销。`tap-to-release` 和 `tap-to-submit` 都从桥首次取到按下事件开始，分别到抬手处理结束和设置页第一帧提交。`release-to-compose` 从 UIKit 处理完抬手到成功提交的那次合成开始，`compose-to-submit` 是该次合成耗时。两者之和 `release-to-submit` 不含 Windows 到 UIKit 的输入传递和提交后的上屏延迟。比较时保持窗口大小、系统缩放及桌面环境一致。
 
 给 `--window-settings` 追加 `--scroll` 可以在同一窗口上滑设置列表。脚本检查设置标签和列表区域的像素变化，跨构建仍按拖动前的 RGB 比较。Windows x64 上 `04e2952` 单次测得，从准备拖动到 UIKit 处理完抬手前共提交 0 帧，随后 0.207 秒提交首帧。从发起拖动到观测到抬手后第三次提交共 3.004 秒，包含约 350 毫秒模拟手势、输入排队、后续刷新和轮询。提交次数不代表上屏帧率。
 

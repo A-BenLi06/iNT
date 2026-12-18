@@ -1,6 +1,8 @@
 """Time clean Aidoku launches, optionally alternating two translated hosts."""
 import argparse
+from collections import Counter
 import hashlib
+import os
 from pathlib import Path
 from statistics import median
 import subprocess
@@ -11,6 +13,42 @@ from PIL import Image, ImageChops
 
 from aidoku import InstalledAidoku
 from ipa import HOST, launcher
+
+
+def report_profile(host, log):
+    # Only count the first launch and first tap. A later scroll or window
+    # restore can generate its own release/compose markers.
+    counts = {stage: Counter() for stage in ("launch", "tap", "after-release", "compose")}
+    stage = "launch"
+    with log.open("rb") as stream:
+        for line in stream:
+            fields = line.strip().split(maxsplit=2)
+            if len(fields) != 3:
+                continue
+            kind, _, value = fields
+            if kind == b"iUWPGuestPC" and stage:
+                counts[stage][value.decode(errors="replace")] += 1
+            elif kind == b"iUWPFrame":
+                if stage == "launch" and value == b"submitted":
+                    stage = None
+                elif not stage and value == b"input":
+                    stage = "tap"
+                elif stage == "tap" and value == b"released":
+                    stage = "after-release"
+                elif stage == "after-release" and value == b"compose":
+                    stage = "compose"
+                elif stage == "compose" and value == b"deferred":
+                    counts["after-release"].update(counts["compose"])
+                    counts["compose"].clear()
+                    stage = "after-release"
+                elif stage == "compose" and value == b"submitted":
+                    break
+    if not counts["launch"]:
+        raise AssertionError("host produced no guest PC samples")
+    for phase, hits in counts.items():
+        n = sum(hits.values())
+        top = " ".join(f"{name}={count/n:.1%}" for name, count in hits.most_common(6))
+        print(f"{host.name} {phase} samples={n} {top}", flush=True)
 
 
 class Benchmark(InstalledAidoku):
@@ -39,6 +77,7 @@ class Benchmark(InstalledAidoku):
             first = time.perf_counter() - start
             app.click(.7, .966)
             app.wait(lambda: reached(b"released"), "settings tap")
+            tap = next(t for phase, t in events if phase == b"input")
             release = next(t for phase, t in events if phase == b"released")
             app.wait(lambda: reached(b"submitted", 3, release), "settings and two follow-up frames")
             submit = next(t for p, t in events if p == b"submitted" and t >= release)
@@ -92,9 +131,12 @@ class Benchmark(InstalledAidoku):
                     self.check_tab(app.client_image().resize(image.size), 3, "restored settings")
                     print(f"{host.name} {launch[1]} restore={elapsed:.3f}s settings={visible:.3f}s", flush=True)
             app.close()
+            if args.profile_guest:
+                report_profile(host, self.work / "stderr.log")
         delay = (submit - release) / 1e6
         digest = hashlib.sha256(image.tobytes()).hexdigest()
-        print(f"{host.name} first={first:.3f}s release-to-compose={(compose-release)/1e6:.3f}s "
+        print(f"{host.name} first={first:.3f}s tap-to-release={(release-tap)/1e6:.3f}s "
+              f"tap-to-submit={(submit-tap)/1e6:.3f}s release-to-compose={(compose-release)/1e6:.3f}s "
               f"compose-to-submit={(submit-compose)/1e6:.3f}s release-to-submit={delay:.3f}s "
               f"RGB={digest[:16]}", flush=True)
         return first, delay, digest
@@ -168,11 +210,16 @@ if __name__ == "__main__":
     mode.add_argument("--tabs", action="store_true", help="Switch tabs three times after launch")
     mode.add_argument("--window-settings", action="store_true",
                       help="Time a Win32 settings tap from UIKit release to the next frame submission")
+    parser.add_argument("--profile-guest", action="store_true", help="Sample Unicorn guest PCs by dyld image")
     parser.add_argument("--reactivate", action="store_true", help="Measure reopening minimized Settings")
     parser.add_argument("--scroll", action="store_true", help="Drag the Win32 settings list after the tap")
     parser.add_argument("--drag-ms", type=int, default=350, help="Duration of the ten-step scroll gesture")
     parser.add_argument("--repeat", type=int, default=1)
     args = parser.parse_args()
+    if args.profile_guest:
+        if not args.window_settings:
+            parser.error("--profile-guest requires --window-settings")
+        os.environ["IUWP_PROFILE_GUEST"] = "1"
     if args.reactivate and not args.window_settings:
         parser.error("--reactivate requires --window-settings")
     if args.scroll and not args.window_settings:

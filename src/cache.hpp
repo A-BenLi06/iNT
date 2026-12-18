@@ -189,6 +189,15 @@ public:
 
     uint64_t base() const { return first; }
     uint64_t end() const { return limit; }
+    // Profiling only. Paths remain owned by the cache's stable name index.
+    std::map<uint64_t, std::string_view> imageStarts() {
+        if (!indexed) indexNames();
+        std::map<uint64_t, std::string_view> result;
+        for (const auto& [path, address] : names)
+            result.emplace(address, std::string_view(path).substr(path.rfind('/') + 1));
+        return result;
+    }
+
     uint64_t addressOf(std::string_view path) {
         if (!indexed) indexNames();
         if (auto it = names.find(path); it != names.end()) return it->second;

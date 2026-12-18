@@ -1,6 +1,7 @@
 #include "unicorn_auth.hpp"
 #include <exception>
 #include <chrono>
+#include <cstdlib>
 #include <thread>
 
 extern "C" void iuwp_set_budget_counter(uc_engine*, uint32_t*);
@@ -177,7 +178,23 @@ class Engine final : public Memory {
         counter = seed = exhausted - (blocksUntilClockCheck << 16) - uint32_t(available);
     }
 
-    static void countBlock(uc_engine* uc, uint64_t, uint32_t bytes, void* data) noexcept {
+    std::map<uint64_t, std::string_view> imageStarts;
+    std::chrono::steady_clock::time_point nextSample{};
+
+    // Attribute block-entry samples to the nearest preceding dyld image.
+    // No guest reads or address translation inside the budget callback.
+    void samplePC(uint64_t pc) noexcept {
+        std::string_view name = "outside-cache";
+        if (cache && pc >= cache->base() && pc < cache->end()) {
+            auto next = imageStarts.upper_bound(pc);
+            name = next == imageStarts.begin() ? "cache" : std::prev(next)->second;
+        }
+        std::fprintf(stderr, "iUWPGuestPC %llx %.*s\n", (unsigned long long)pc,
+                     int(name.size()), name.data());
+    }
+
+    template<bool profile>
+    static void countBlock(uc_engine* uc, uint64_t pc, uint32_t bytes, void* data) noexcept {
         auto& engine = *static_cast<Engine*>(data);
         auto instructions = std::max(1u, bytes / 4);
         engine.finishBatch((1u << 16) | instructions);
@@ -185,9 +202,16 @@ class Engine final : public Memory {
         // Unicorn creates and joins a timeout thread on every timed start.
         // Reuse the mandatory block hook across all guest thread switches.
         if (!engine.blocksUntilClockCheck) {
-            if (engine.closing() || std::chrono::steady_clock::now() >= engine.deadline) {
+            auto now = std::chrono::steady_clock::now();
+            if (engine.closing() || now >= engine.deadline) {
                 uc_emu_stop(uc);
                 return;
+            }
+            if constexpr (profile) {
+                if (now >= engine.nextSample) {
+                    engine.nextSample = now + std::chrono::milliseconds(2);
+                    engine.samplePC(pc);
+                }
             }
             engine.blocksUntilClockCheck = 256;
         }
@@ -416,7 +440,11 @@ public:
         bool system = image.viaDyld && cache;
         iuwp_set_budget_counter(uc, &counter);
         uc_hook budget;
-        check(uc_hook_add(uc, &budget, UC_HOOK_BLOCK, reinterpret_cast<void*>(countBlock), this, 1, 0));
+        auto setting = std::getenv("IUWP_PROFILE_GUEST");
+        bool profile = setting && std::string_view(setting) == "1";
+        if (profile && cache) imageStarts = cache->imageStarts();
+        auto callback = profile ? countBlock<true> : countBlock<false>;
+        check(uc_hook_add(uc, &budget, UC_HOOK_BLOCK, reinterpret_cast<void*>(callback), this, 1, 0));
         initial.save(uc);
         for (size_t index = 1; index < process.workerEnd(); ++index) idle.push_back(index);
         // Interactive sessions follow the lifetime of the window. Explicit
