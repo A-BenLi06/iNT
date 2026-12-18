@@ -1,17 +1,17 @@
 # iNT 0.5 实施状态
 
-初始核对基线为主线 `704fb25`、System Mode `3e1d7c4`。最新核对的完整用户态分支检查点为 `9062f8b`。下表记录各项验收需要的证据和现有覆盖范围。测试详情和实际提交见 [walkthrough.md](../walkthrough.md)。阶段状态仍在开发中。
+初始核对基线为主线 `704fb25`、System Mode `3e1d7c4`。最新核对的完整用户态分支检查点为 `41c0775`。下表记录各项验收需要的证据和现有覆盖范围。测试详情和实际提交见 [walkthrough.md](../walkthrough.md)。阶段状态仍在开发中。
 
 | 验收项 | 现有证据 | 仍需验证或实现 |
 | --- | --- | --- |
-| launchd 启动真实客体子进程 | iOS 27.3 原版 launchd 进入系统域和 boot tasks。主线按原版静态信任缓存、PID 1 父进程约束和只读系统根验证启动类型 1。原版首个 fsck 请求已通过该验证，随后在客体信号终止策略处停止。完整用户态分支 `9062f8b` 已复用宿主 Job 和 WSM 启动原版 fsck 及 mount，并通过隔离目录提供可写客体数据卷。首个 mount 退出 0。 | 主线还需合入虚拟数据卷并核对崩溃策略和 Mach importance。完整用户态在第二个 mount 尝试 `execve apfs_boot_util` 后停止。系统服务待验收。 |
-| 系统启动链中的真实系统服务 | 应用模式的原版 trustd 已有独立进程和证书请求回复。 | 由原版 launchd 启动、登记和调用的系统守护程序。 |
+| launchd 启动真实客体子进程 | 完整用户态分支 `41c0775` 的原版 iOS 27.3 launchd 已实际启动 fsck、mount、apfs_boot_util、cc_fips_test、dirs_cleaner 和 launchd_cache_loader。通过原版配置签名检查后创建 user/501。 | 主线合入与复测。原版 UserEventAgent-System 请求带 Jetsam 和 coalition 属性的 xpcproxy，现阶段在此停止。 |
+| 系统启动链中的真实系统服务 | 完整用户态的原版 launchd_cache_loader 经跨任务 Mach 内存项读取并验证原版启动配置。应用模式的原版 trustd 已有独立进程和证书请求回复。 | 由原版 launchd 启动的常驻服务登记、按名称发现和业务请求回复。 |
 | 多进程 Mach IPC | Windows x64 上标准 Mach、Foundation XPC、一次性回复权和任务身份。WSM 目录验证同会话两个 Foundation 服务及查询权限拒绝。System Mode 受控进程以私有 WSM 通道继承 bootstrap 权利并完成标准 Mach 请求及一次性回复。 | 真实应用授权路径。 |
 | 服务自动启动、重连与回收 | 单服务 WSM 会话可按需启动、强退替代和原代理重连。剪贴板双客户端测试覆盖强退和六个句柄退出。多服务目录可独立按需启动并按客户端授权。 | 应用库持久授权、服务依赖及真实应用联测。 |
 | 多应用权限与数据隔离 | 私有数据目录、服务会话入口、文件身份与重解析点回归。 | 越权、撤销、崩溃、更新和 OS 沙箱完整验收。 |
 | 通用共享内存和跨任务传输 | 16 MiB OOL、VM_COPY 内存项、Mach 消息辅助向量及强退回收。 | 常见多应用混合负载、架构矩阵。 |
 | 两种模式共用底层 | 共用 CPU、Darwin、Windows Job 和客体 PID/等待实现。受控安装应用使用原版 dyld，从同一版本 Bundle 启动独立 Windows 助手进程，并共享该应用私有数据、继承禁网设置。 | 实际第三方应用助手及跨进程 XPC 权限。需补原版系统服务和真实应用的共同底层联测。 |
-| 五款 IPA 完成主要操作 | Aidoku 0.9-4 验证书源、阅读、续读和设置。Calculator 1.1.1 验证 Win32 鼠标运算和重启历史。BlindRSS 0.1.16 验证本机订阅、正文和重启后的已读状态。UTM Remote 可完成回环发现与 TLS 连接。 | 五款目标还缺其余两款主要流程证据。 |
+| 五款 IPA 完成主要操作 | Aidoku 0.9-4 验证书源和续读，Calculator 1.1.1 验证鼠标运算和重启历史，BlindRSS 0.1.16 验证回环订阅和重启后的已读状态，OpenNotes 0.1.0 验证创建、增页和重启持久化。 | 第五款核心流程待验收。UTM Remote 已完成回环 TLS，远端操作待验证。 |
 | 两个不同应用并行 | Windows 10 x64 上 Aidoku 与 UTM Remote 同一隔离桌面同时显示，强退 UTM 后 Aidoku 打开设置并正常关闭。 | UTM 核心连接和两款真实应用使用授权共享服务。 |
 | 原版 Objective-C、Swift、UIKit 和 SwiftUI | iOS 27.3 原版运行时和控件通过部分探针及 Aidoku。 | 两种宿主架构和更多实际框架工作流。 |
 | 网络 / 文件 / 偏好 / 数据库 | URLSession、SQLite、持久化和 Aidoku 本机 HTTP 有回归。 | 多应用和发行物复测。 |
@@ -20,7 +20,7 @@
 | 窗口唤回 ≤1 s | 同进程直接唤回并读回画面中位数 0.101–0.130 s。 | Windows Shell 快捷方式端到端。 |
 | 点击 ≤300 ms | x64 便携宿主三轮投递抬手至设置页读回中位数 13.749 s，客体抬手至提交中位数 12.300 s。读取到的设置页 RGB 完全一致。 | 合成开始前仍耗时 11.926 s，需继续定位该区间的宿主开销。 |
 | 真实滚动 ≥30 FPS / GPU 增量合成 | iOS 27.3 Aidoku 在 Intel HD Graphics P530 的 DirectComposition 路径打开并滚动设置页，设置页 RGB 摘要与基准一致。Windows x64 三层测试通过叠放、透明度和 4 字节更新。 | 1.610 秒拖动期间观察到两次客体提交。实际滚动 ≥30 FPS、通用 CALayer 和 ARM64 真机仍待验收。 |
-| 连续运行两小时 | 可选 Aidoku 持续运行基准已验证原进程两次切换标签并正常退出，记录提交内存、句柄和图像摘要。 | 完整两小时的日志与资源趋势。 |
+| 连续运行两小时 | Windows 10 x64 的 Aidoku 同一进程在 7,203.075 s 内完成 12 次标签切换并正常退出。13 个样本的两种界面摘要固定，最后 11 个样本的提交内存约 1,300 MiB、句柄数 513–515。见[性能记录](PERFORMANCE.md)。 | 多应用持续负载和 Windows ARM64 待复测。 |
 | GUI 运行环境与 IPA 管理 | iNT Manager 支持本地 IPSW 准备、运行环境检查、IPA 导入和更新、可恢复卸载。Windows x64 使用原版 24C69 缓存范围重建的本地稀疏 IPSW，完成提取和验证，并在新系统目录通过 PhotoPickerProbe。附提取器的 x64 便携包可用。 | 完整 IPSW 的首次 GUI 操作，以及 GUI 卸载和更新端到端。 |
 | 开始菜单及任务栏 | 现有快捷方式和 AppUserModelID。 | 不同 DPI 和安装/升级后的 Windows Shell 验收。 |
 | 鼠标 / 键盘 / 触摸 / 中文输入 | 现有输入桥和文本探针。 | 真机触摸和中文 IME 组合文本。 |
@@ -37,6 +37,7 @@
 | --- | --- | --- | --- | --- |
 | Aidoku | `app.aidoku.Aidoku` | 0.9-4 | Windows 10 x64，Unicorn，CPU 渲染，iOS 27.3 24C69 | B。书源、阅读、设置及续读已覆盖。性能、在线同步和其余宿主待验证。 |
 | Calculator | `com.c12n.calculator` | 1.1.1 (3) | Windows 10 x64，Unicorn，iOS 27.3 24C69 | B。禁网的独立 Win32 鼠标运算、正常关闭、重启历史通过。部分 Liquid Glass 底色、转换器和 ARM64 待验收。 |
+| OpenNotes | `fr.catnotes.app` | 0.1.0 (36) | Windows 10 x64，Unicorn，iOS 27.3 24C69 | B。用原版窗口创建笔记、增至两页，独立进程重启后复现标题和页数并正常关闭。笔迹和共享扩展待验证。 |
 | BlindRSS | `org.serrebidev.BlindRSS` | 0.1.36 (36) | Windows 10 x64，Unicorn，iOS 27.3 24C69 | C。真实本机订阅、文章列表、禁网重启通过。默认进入文章时触发原版 ImagePlayground 断点。 |
 | BlindRSS | `org.serrebidev.BlindRSS` | 0.1.16 (16) | Windows 10 x64，Unicorn，iOS 27.3 24C69 | B。回环订阅、正文和重启已读状态通过。首次完整流程用到 16,567 个共享缓存页。 |
 | UTM Remote | `com.utmapp.UTM-Remote` | 5.0.9 (132) | Windows 10 x64，Unicorn，iOS 27.3 24C69 | C。已验证回环服务发现、PKCS#12 身份和原版 TLS 1.3 连接。指纹确认、远程会话和持久化待验收。 |
