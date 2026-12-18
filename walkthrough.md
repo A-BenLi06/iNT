@@ -2065,3 +2065,9 @@ Windows x64 passed 39 runtime, 42 IPA and 45 cache tests. Detached validation ac
 Recover execute bits on thin ARM64 executables in the extracted read-only system tree. Full signature and policy checks still run at spawn. Expose the unconfigured virtual lockdown state following iDroid. Track resource and jetsam coalition creation, logical write limit settings, thread group names, termination and reaping for PID 1. The ledger stores configuration. Charging and active membership require worker attachment.
 
 Windows x64 passed 39 runtime, 42 IPA and 45 cache tests. The ARM64 boot fixture covers executable access and coalition lifecycle errors. On 24C69 launchd reads the mobile account and imports SpringBoard with a successful X_OK check and direct launch policy. UserEventAgent-System then requests xpcproxy with jetsam priority and coalition attributes. These are still unsupported. PID 1 aborts and the host exits 125. The firmware test now checks the executable and service policy rather than the prior missing-binary fallback.
+
+## 2026-12-19 06:45:55 UTC+08:00 · 约束原版系统工作进程的 exec 策略
+
+系统工作进程的 exec 替换已检查选定映像、签名和隐式约束。将类别 2 的解释与现有 launch type 1 检查统一绑定到 24C69 固定固件配置。用其他静态信任缓存确认的映像身份不足以解释该缓存的启动约束编号。未声明隐式约束的普通替换继续沿用现有路径。
+
+Windows x64 通过普通 exec 和使用非匹配缓存的类别 2 拒绝回归。同源构建的旧版 41c0775 接受同一测试替换，候选返回 ENOTSUP。另通过原有隔离数据卷、嵌套 PID、注册共享段、WSM bootstrap 和关键进程退出回归。审阅时确认 detached 签名路径继续要求只读文件描述符，跨任务内存只继承显式句柄和受限映射权。原版 24C69 长启动链仍使用完整用户态分支实测证据，父进程查询 exec 后客体的签名身份仍需同步。

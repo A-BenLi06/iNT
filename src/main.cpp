@@ -95,7 +95,11 @@ static int runSystemProcess(Mounts& paths, bool trace, std::span<const std::stri
             if (paths.signing.flags & codesign::bootStatusPlatform) {
                 if (!(target.signing.flags & codesign::bootStatusPlatform)) return {EACCES_, true};
             }
-            if (checked.hasImplicitConstraint() && !checked.matchesSystemCategory(2))
+            // Category 2 is qualified by the same firmware policy as launch type 1.
+            // A differently sourced cache can identify platform code without
+            // establishing what its constraint categories require at exec.
+            if (checked.hasImplicitConstraint() && (!checked.matchesSystemCategory(2) ||
+                !paths.bootTrust || !paths.bootTrust->matchesSystemLaunchProfile()))
                 return {ENOTSUP_, true};
             target.interpreter.clear();
             prepareSystem(next.image, next.bytes, target);

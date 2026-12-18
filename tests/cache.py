@@ -235,7 +235,7 @@ def macho_commands(image):
         offset += size
 
 
-def critical_spawn_fixture(image, entitled):
+def critical_spawn_fixture(image, entitled, category=0):
     """Extend only the LLD-signed spawn fixture with a synthetic DER entitlement."""
     def der(tag, value):
         return bytes((tag, len(value))) + value
@@ -272,7 +272,7 @@ def critical_spawn_fixture(image, entitled):
         digest = hashes + index * 32
         cd[digest:digest + 32] = sha256(prefix[index * page:(index + 1) * page]).digest()
     blob = struct.pack(">7I", 0xfade0cc0, blob_size, 2, 0, 28, 7, 28 + len(cd))
-    cache = struct.pack("<I16sI", 2, bytes(16), 1) + sha256(cd).digest()[:20] + bytes((2, 0, 0, 0))
+    cache = struct.pack("<I16sI", 2, bytes(16), 1) + sha256(cd).digest()[:20] + bytes((2, 0, category, 0))
     trust = der(0x30, der(0x16, b"IM4P") + der(0x16, b"trst") + der(0x16, b"1") + der(4, cache))
     return prefix + blob + cd + entitlement, trust
 
@@ -464,6 +464,24 @@ class SystemRoot(unittest.TestCase):
         p = subprocess.run([HOST, "--boot", "--sysroot", self.root, "--guest-env", "EXEC_PROBE=parent",
                             "--timeout-ms", "10000"], capture_output=True, timeout=15)
         self.assertEqual((p.returncode, p.stdout, p.stderr), (0, b"exec child\n", b""))
+
+    def test_boot_rejects_unrecognized_exec_constraint_profile(self):
+        folder = self.root / "sbin"
+        folder.mkdir()
+        probe = (BUILD / "spawn").read_bytes()
+        for name in ("launchd", "spawn-child"):
+            (folder / name).write_bytes(probe)
+        linked = self.root.parent / "ad-hoc-replacement"
+        subprocess.run([*linker(), "-arch", "arm64", "-platform_version", "ios", "17.0", "17.0",
+                        "-adhoc_codesign", "-e", "_main", "-o", linked, BUILD / "spawn.o"],
+                       check=True, capture_output=True, timeout=15)
+        replacement, trust = critical_spawn_fixture(linked.read_bytes(), False, category=2)
+        (folder / "replacement").write_bytes(replacement)
+        (self.root / "StaticTrustCache").write_bytes(trust)
+        p = subprocess.run([HOST, "--boot", "--sysroot", self.root, "--guest-env", "EXEC_PROBE=parent",
+                            "--trace", "--timeout-ms", "10000"], capture_output=True, timeout=15)
+        self.assertEqual((p.returncode, p.stdout), (38, b""), p.stderr)
+        self.assertRegex(p.stderr, rb"execve\[59\].* path=/sbin/replacement -> errno 2d")
 
     def test_boot_inherits_bootstrap_send_right(self):
         if not HOST.resolve().with_name("iuwp_phase3.dll").is_file():
