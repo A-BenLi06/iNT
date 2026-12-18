@@ -1,6 +1,7 @@
 // A boot session creates only translated ARM64 children from its mounted root.
 #pragma once
 #include "link.hpp"
+#include "session_ipc.hpp"
 #include <chrono>
 #include <type_traits>
 
@@ -17,8 +18,8 @@ using View = std::unique_ptr<const void, UnmapOnExit>;
 struct Startup {
     uint32_t pid, parent, group, session;
     uint32_t arguments, environment, textBytes, timeout, descriptorCount, signalMask;
-    uint32_t reserved = 0;
-    uint64_t instructions;
+    uint32_t bootstrapName = 0;
+    uint64_t instructions, bootstrapInput = 0, bootstrapOutput = 0;
 };
 inline constexpr size_t maxText = 128 * 1024, maxStrings = 1024;
 inline constexpr auto childIdentity = UINT32_MAX;
@@ -139,7 +140,8 @@ public:
 
     Result create(const std::filesystem::path& root, std::string_view guest, Startup state,
                   const std::vector<std::string>& argv, const std::vector<std::string>& env,
-                  std::span<const BootDescriptor> descriptors, bool suspended, bool needsBootstrap, bool trace) {
+                  std::span<const BootDescriptor> descriptors, BootstrapEndpoint endpoint,
+                  bool suspended, bool needsBootstrap, bool trace) {
         using namespace idroid::darwin;
         if (full()) return {EAGAIN_, true};
         std::filesystem::path target;
@@ -168,6 +170,12 @@ public:
         state.environment = uint32_t(env.size());
         state.textBytes = uint32_t(strings.size());
         if (!Files::validBootFiles(descriptors)) return {EINVAL_, true};
+        auto bootstrapInput = duplicate(endpoint.input.get());
+        auto bootstrapOutput = duplicate(endpoint.output.get());
+        if (endpoint.name && (!bootstrapInput || !bootstrapOutput)) return {EAGAIN_, true};
+        state.bootstrapName = endpoint.name;
+        state.bootstrapInput = uintptr_t(bootstrapInput.get());
+        state.bootstrapOutput = uintptr_t(bootstrapOutput.get());
         state.descriptorCount = uint32_t(descriptors.size());
         auto bytes = DWORD(sizeof state + descriptors.size_bytes() + strings.size());
         Handle memory(CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0, bytes, nullptr));
@@ -186,6 +194,10 @@ public:
         std::vector<HANDLE> inherited{shared.get()};
         if (out) inherited.push_back(out.get());
         if (err) inherited.push_back(err.get());
+        if (bootstrapInput && bootstrapOutput) {
+            inherited.push_back(bootstrapInput.get());
+            inherited.push_back(bootstrapOutput.get());
+        }
         SIZE_T attrBytes = 0;
         InitializeProcThreadAttributeList(nullptr, 2, 0, &attrBytes);
         std::vector<uint8_t> storage(attrBytes);

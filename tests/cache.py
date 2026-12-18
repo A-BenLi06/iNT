@@ -1,6 +1,7 @@
 """Exercise demand paging against synthetic dyld_v1 mappings."""
 import ctypes
 import msvcrt
+import re
 import struct
 import subprocess
 import sys
@@ -259,6 +260,35 @@ class SystemRoot(unittest.TestCase):
         p = subprocess.run([HOST, "--boot", "--sysroot", self.root, "--timeout-ms", "10000"],
                            capture_output=True, timeout=15)
         self.assertEqual((p.returncode, p.stdout, p.stderr), (0, b"spawn child\nspawn child\n", b""))
+
+    def test_boot_inherits_bootstrap_send_right(self):
+        if not HOST.resolve().with_name("iuwp_phase3.dll").is_file():
+            self.skipTest("build the matching x64 WSM IPC bridge to test cross-process bootstrap")
+        image = self.root / "sbin/launchd"
+        image.parent.mkdir()
+        probe = (BUILD / "bootipc").read_bytes()
+        image.write_bytes(probe)
+        (image.parent / "boot-ipc-child").write_bytes(probe)
+        with subprocess.Popen([HOST, "--boot", "--sysroot", self.root, "--trace", "--timeout-ms", "10000"],
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE) as proc:
+            try:
+                out, trace = proc.communicate(timeout=15)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.communicate()
+                raise
+        self.assertEqual((proc.returncode, out), (0, b"boot IPC OK\n"), trace[-2800:])
+        launched = re.findall(rb" pid=(\d+) host-pid=(\d+) suspended=0", trace)
+        self.assertEqual([int(pid) for pid, _ in launched], [2, 3])
+        self.assertEqual(len({proc.pid, *(int(host) for _, host in launched)}), 3)
+        parents = re.findall(rb"ipc=boot-copy port=[a-f0-9]+ task=(\d+)", trace)
+        children = re.findall(rb"ipc=boot-adopt port=[a-f0-9]+ task=(\d+)", trace)
+        self.assertEqual(len(parents), 2)
+        self.assertEqual(len(children), 2)
+        self.assertEqual(parents[0], parents[1])
+        self.assertEqual(len({parents[0], *children}), 3)
+        for task in set(parents + children):
+            self.assertIn(b"sender=" + task + b" ", trace)
 
     def test_boot_requires_system_image(self):
         command = [HOST, "--boot", "--sysroot", self.root]

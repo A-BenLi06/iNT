@@ -54,7 +54,7 @@ class Ports {
         uint32_t sequence = 0;
         uint32_t transit = 0; // queue that currently holds this receive right
         uint32_t connectionFor = 0; // stable task-local listener identity
-        bool published = false;
+        bool published = false, bootstrapShadow = false;
         bool movable = true;
         uint32_t makeCount = 0, inFlight = 0;
         uint32_t noSenders = 0, backup = 0;
@@ -284,7 +284,14 @@ class Ports {
     }
 
     void checkSenders(Port& port) {
-        if (port.shared) return; // Checked against WSM after the queue drains.
+        if (port.shared) {
+            if (port.bootstrapShadow && !port.sends && !port.inFlight) {
+                session.call(SessionIpc::release, port.shared);
+                port.bootstrapShadow = false;
+                if (port.transit == UINT32_MAX) port.shared = 0;
+            }
+            return; // Checked against WSM after the queue drains.
+        }
         if (!port.sends && !port.inFlight && port.noSenders)
             notify(std::exchange(port.noSenders, 0u), 70, port.makeCount);
     }
@@ -405,7 +412,7 @@ class Ports {
         if (a[0] != idroid::ipc::kTaskName || !a[1] || a[1] >= UINT32_MAX) return invalidArgument;
         if (!guest.accessible(a[6], 4, 2)) return invalidAddress;
         auto name = uint32_t(a[1]), kind = uint32_t(a[2]), target = uint32_t(a[4]);
-        if (!session.service.empty()) refreshSharedName(name);
+        refreshSharedName(name);
         auto it = ports.find(name);
         if (it == ports.end() && !kernelSends.contains(name) && !deadNames.contains(name) &&
             !sessionOnce.contains(name)) return invalidName;
@@ -1035,8 +1042,8 @@ class Ports {
                 ((m.bits >> 16) & 0xff) != copySend) return 0x10000005; // MACH_SEND_INVALID_VOUCHER
             m.bits &= ~0xff0000u;
         }
-        if (!session.service.empty() && (sessionOnce.contains(m.remote) ||
-            (ports.contains(m.remote) && ports.at(m.remote).shared && ports.at(m.remote).transit == UINT32_MAX))) {
+        if (sessionOnce.contains(m.remote) ||
+            (ports.contains(m.remote) && ports.at(m.remote).shared && ports.at(m.remote).transit == UINT32_MAX)) {
             auto kr = sendShared(guest, m, count, aux);
             if (trace) std::fprintf(stderr, " ipc=send port=%x id=%x size=%u kr=%x", m.remote, m.id, m.send_size, kr);
             return kr;
@@ -1539,6 +1546,52 @@ public:
     uint32_t selfPid;
     bool trace = false;
     bool localPasteboard = false;
+    BootstrapEndpoint copyChildBootstrap() {
+        auto it = ports.find(kernel.bootstrapPort);
+        if (it == ports.end() || !it->second.inFlight || !canReceive(it->first)) return {};
+        auto& port = it->second;
+        // Promote the existing receive endpoint. A named service, timer or
+        // guest guard has additional ownership rules outside this boot path.
+        if (port.published || port.connectionFor || port.guarded || timers.contains(it->first) ||
+            !session.bootRoot()) return {};
+        bool fresh = !port.shared;
+        auto raw = fresh ? session.call(SessionIpc::allocate) : port.shared;
+        if (!raw) return {};
+        bool makeShadow = !(session.call(SessionIpc::type, raw) & idroid::ipc::TYPE_SEND);
+        if ((fresh && session.call(SessionIpc::limit, raw, port.limit)) ||
+            (makeShadow && session.call(SessionIpc::insert, raw))) {
+            if (fresh) session.call(SessionIpc::destroy, raw);
+            return {};
+        }
+        auto child = session.copyBootstrap(raw);
+        if (!child.name) {
+            if (fresh) session.call(SessionIpc::destroy, raw);
+            else if (makeShadow) session.call(SessionIpc::release, raw);
+            return {};
+        }
+        port.shared = raw;
+        port.bootstrapShadow = true;
+        sessionPoll = Clock::now();
+        if (trace) std::fprintf(stderr, " ipc=boot-copy port=%x task=%u", it->first, session.call(SessionIpc::pid));
+        return child;
+    }
+
+    void adoptChildBootstrap(BootstrapEndpoint endpoint) {
+        auto raw = endpoint.name;
+        if (!raw || !session.bootChild(std::move(endpoint)))
+            throw std::runtime_error("cannot attach inherited bootstrap right");
+        auto name = create();
+        if (!name) throw std::runtime_error("cannot allocate inherited bootstrap right");
+        auto& port = ports.at(name);
+        port.shared = raw;
+        port.transit = UINT32_MAX;
+        port.inFlight = 1; // Task special port retains one send reference.
+        port.bootstrapShadow = true;
+        kernel.bootstrapPort = name;
+        sessionPoll = Clock::now();
+        if (trace) std::fprintf(stderr, "ipc=boot-adopt port=%x task=%u\n", name, session.call(SessionIpc::pid));
+    }
+
     void configurePasteboard(bool local, bool isolated) {
         if (isolated && (local || session.service != "org.iuwp.private-pasted"))
             throw std::runtime_error("isolated pasteboard requires a private pasteboard session");
@@ -1812,7 +1865,7 @@ public:
         default: return unsupported;
         }
         if (a[0] != kTaskName) return invalidArgument;
-        if (!session.service.empty()) refreshSharedName(uint32_t(a[1]));
+        refreshSharedName(uint32_t(a[1]));
         if (auto set = sets.find(uint32_t(a[1])); set != sets.end()) {
             if (number == M__kernelrpc_mach_port_type_trap) {
                 uint32_t type = TYPE_PORT_SET;

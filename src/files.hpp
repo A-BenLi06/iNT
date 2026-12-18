@@ -22,6 +22,7 @@
 #include <vector>
 
 namespace iuwp {
+struct BootstrapEndpoint;
 class GuestSocket;
 class Necp;
 class LegacyQueue;
@@ -42,6 +43,7 @@ struct Mounts {
     bool init = false;
     uint32_t systemPid = 0, systemParent = 0, systemGroup = 0, systemSession = 0, systemSignalMask = 0;
     std::vector<BootDescriptor> systemFiles;
+    std::shared_ptr<BootstrapEndpoint> systemBootstrap;
     trust::Client systemTrust;
     trust::Channel* trustServer = nullptr;
     std::filesystem::path home;
