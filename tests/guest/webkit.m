@@ -23,7 +23,15 @@ extern void *pthread_self(void);
 - (long)code;
 - (NSString *)domain;
 @end
+@interface WKUserContentController : NSObject
+- (void)addScriptMessageHandler:(id)handler name:(NSString *)name;
+- (void)removeScriptMessageHandlerForName:(NSString *)name;
+@end
+@interface WKWebViewConfiguration : NSObject
+- (WKUserContentController *)userContentController;
+@end
 @interface WKWebView : UIView
+- (WKWebViewConfiguration *)configuration;
 @property(nonatomic, copy) NSString *customUserAgent;
 - (void)evaluateJavaScript:(NSString *)source completionHandler:(void (^)(id, NSError *))callback;
 @end
@@ -31,6 +39,52 @@ extern void *pthread_self(void);
 static WKWebView *view;
 static int phase;
 static void *mainThread;
+
+@interface WKScriptMessage : NSObject
+- (NSString *)name;
+- (id)body;
+- (WKWebView *)webView;
+@end
+static int received;
+@interface MessageReceiver : UIResponder
+@end
+@implementation MessageReceiver
+- (void)userContentController:(WKUserContentController *)controller didReceiveScriptMessage:(WKScriptMessage *)msg {
+    if (pthread_self() != mainThread || controller != [[view configuration] userContentController] ||
+        [msg webView] != view || ![[msg name] isEqualToString:@"propUpdate"]) exit(22);
+    if (++received > 18) exit(23);
+    NSArray *args = [msg body];
+    if ([args count] != 2 || ![[args objectAtIndex:0] isEqualToString:@"cursor"] ||
+        [[args objectAtIndex:1] intValue] != received) exit(24);
+}
+@end
+
+static void checkMessages(void) {
+    WKUserContentController *controller = [[view configuration] userContentController];
+    [controller addScriptMessageHandler:[MessageReceiver new] name:@"propUpdate"];
+    [view evaluateJavaScript:@"var channel = window.webkit.messageHandlers.propUpdate;"
+                              "var args = ['cursor',1];channel.postMessage(args);args[1]=2;"
+                              "webkit.messageHandlers['propUpdate'].postMessage(args);args[1]=3;"
+                              "try { channel.postMessage(a) } catch (_) {}" completionHandler:nil];
+    [view evaluateJavaScript:@"typeof webkit.messageHandlers.unknown" completionHandler:^(id type, NSError *error) {
+        if (error || received != 2 || ![type isEqualToString:@"undefined"]) exit(25);
+        WKWebView *second = [WKWebView new];
+        [second evaluateJavaScript:@"typeof webkit.messageHandlers.propUpdate" completionHandler:^(id type, NSError *error) {
+            if (error || ![type isEqualToString:@"undefined"]) exit(27);
+            [view evaluateJavaScript:@"for (let n=3; n<=19; ++n) channel.postMessage(['cursor',n])"
+                    completionHandler:^(id value, NSError *overflow) {
+                if (value || [overflow code] != 4 || received != 18) exit(28);
+                [controller removeScriptMessageHandlerForName:@"propUpdate"];
+                [view evaluateJavaScript:@"try { channel.postMessage(args) } catch (_) {}"
+                                          "typeof webkit.messageHandlers.propUpdate"
+                        completionHandler:^(id removed, NSError *failure) {
+                    if (failure || received != 18 || ![removed isEqualToString:@"undefined"]) exit(26);
+                    exit(42);
+                }];
+            }];
+        }];
+    }];
+}
 
 static void checkResult(unsigned step) {
     NSString *cases[] = {
@@ -56,7 +110,7 @@ static void checkResult(unsigned step) {
         if ([rows count] != 2) exit(19);
         for (unsigned i = 0; i < 2; ++i)
             if ([[[rows objectAtIndex:i] objectForKey:@"score"] intValue] != 10) exit(20);
-        exit(42);
+        checkMessages();
     }];
 }
 

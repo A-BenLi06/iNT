@@ -1256,3 +1256,9 @@ x64、iOS 27.3、Aidoku 0.9-4 新增 --wheel-inflight。856081a 在第一帧到�
 P3 私有 trustd 邮箱修复。服务端已在时限内提交回复，应用调度器尚未收取时，后续请求过期或服务退出会让前面的回复也变成失败。现沿用既有票据和 Mach 单次发送权，只允许关闭后的客户端按先后顺序取回已完成部分。未完成、迟到、新请求继续拒绝，票据不匹配时废弃整个队列的剩余结果。未引入宿主信任回退。
 
 旧版 trust_wire 在排队过期用例返回 120，trust_ports 在关闭后收取回复时第 238 行失败。Windows x64 独立重建两个测试及宿主后通过，包含错序票据、端口销毁、完成前关闭、完成后关闭和异步接收唤醒。另通过本地 TLS.test_broken_daemon_does_not_fall_back，损坏服务仍拒绝请求。本项没有运行公网连接和 ARM64 实机。
+
+## 2026-12-18 14:52:02 UTC+08:00
+
+P4 离线检查 iSH 494 的 term.js，只读取消息调用方式，未执行 IPA。复用可信应用显式开关和客体内的 JavaScriptCore 桥。镜像 WKUserContentController 的普通注册、按名移除及全部移除操作，保留原生 WebKit 调用。未导航视图在每次脚本运行前同步名称，window.webkit.messageHandlers[name].postMessage 在发送时执行有界数据复制。每批最多 16 条，执行结束后按顺序回调客体主队列上的原生处理器，即使脚本没有 completion 也会交付。没有导出原生处理器到 JS。
+
+Windows x64、iOS 27.3，独立 .cache/p4 UIKit 桥与宿主，Firmware.test_webkit_agent 通过。验证发送后修改参数不影响结果、消息顺序、循环值拒绝、跨视图隔离、旧处理器引用失效和超出上限时前 16 条仍交付。回调参数是提供 name、body、webView 的客体桥对象，未实现 WKScriptMessage 精确类身份、frameInfo、指定 content world、reply、DOM 或网页加载。未在 ARM64 实机验证。

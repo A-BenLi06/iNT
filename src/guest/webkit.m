@@ -15,6 +15,7 @@ __attribute__((objc_root_class))
 @interface NSObject { Class isa; }
 + (instancetype)new;
 - (void)release;
+- (void)dealloc;
 - (id)copy;
 + (_Bool)respondsToSelector:(SEL)selector;
 - (_Bool)respondsToSelector:(SEL)selector;
@@ -30,7 +31,11 @@ __attribute__((objc_root_class))
 @interface NSError : NSObject
 + (instancetype)errorWithDomain:(NSString *)domain code:(long)code userInfo:(id)info;
 @end
+@interface WKWebViewConfiguration : NSObject
+- (id)userContentController;
+@end
 @interface WKWebView : NSObject
+- (WKWebViewConfiguration *)configuration;
 - (NSURL *)URL;
 - (_Bool)isLoading;
 - (NSString *)customUserAgent;
@@ -42,7 +47,19 @@ __attribute__((objc_root_class))
 @end
 
 @interface NSArray : NSObject
++ (instancetype)array;
 + (instancetype)arrayWithObject:(id)value;
+- (unsigned long)count;
+- (id)objectAtIndex:(unsigned long)i;
+@end
+@interface NSMutableDictionary : NSObject
+- (void)setObject:(id)value forKey:(id)key;
+- (void)removeObjectForKey:(id)key;
+- (id)objectForKey:(id)key;
+- (NSArray *)allKeys;
+@end
+@interface NSObject (MessageHandler)
+- (void)userContentController:(id)controller didReceiveScriptMessage:(id)message;
 @end
 @interface JSValue : NSObject
 - (_Bool)isUndefined;
@@ -101,6 +118,96 @@ static const char copyScript[] =
     "};"
     "})()";
 
+// Mirror the page-world registration API without replacing WebKit's own
+// registry. Only the local blank-view context uses these associations.
+static char handlersKey, messagesKey;
+static void (*addHandler)(id, SEL, id, NSString *);
+static void (*removeHandler)(id, SEL, NSString *);
+static void (*removeAll)(id, SEL);
+
+static void registered(id controller, SEL cmd, id handler, NSString *name) {
+    addHandler(controller, cmd, handler, name);
+    NSMutableDictionary *handlers = objc_getAssociatedObject(controller, &handlersKey);
+    if (!handlers) {
+        handlers = [objc_getClass("NSMutableDictionary") new];
+        objc_setAssociatedObject(controller, &handlersKey, handlers, 1);
+        [handlers release];
+    }
+    [handlers setObject:handler forKey:name];
+}
+
+static void removed(id controller, SEL cmd, NSString *name) {
+    removeHandler(controller, cmd, name);
+    [objc_getAssociatedObject(controller, &handlersKey) removeObjectForKey:name];
+}
+
+static void cleared(id controller, SEL cmd) {
+    removeAll(controller, cmd);
+    objc_setAssociatedObject(controller, &handlersKey, 0, 1);
+}
+
+// Script receives functions and plain data only. Copy at post time so
+// subsequent mutations cannot change a queued message. Names are passed
+// as values, never interpolated into source text.
+static const char messageScript[] =
+    "(copy => {"
+    " const {create, defineProperty: define, freeze, setPrototypeOf: setProto} = Object;"
+    " const handlers = create(null), api = create(null);"
+    " let names = [], queue = setProto([], null), current;"
+    " define(api, 'messageHandlers', {get: () => current});"
+    " define(globalThis, 'window', {value: globalThis});"
+    " define(globalThis, 'webkit', {value: api});"
+    " return next => {"
+    "   if (next === undefined) {"
+    "     const old = queue; queue = setProto([], null); return old;"
+    "   }"
+    "   const active = create(null);"
+    "   for (let i=0; i<next.length; ++i) {"
+    "     const name = next[i];"
+    "     if (!handlers[name]) handlers[name] = freeze({postMessage(value) {"
+    "       if (handlers[name] !== this || queue.length >= 16) throw 0;"
+    "       const body = copy(value);"
+    "       if (body === undefined || queue.length >= 16) throw 0;"
+    "       queue[queue.length] = setProto([name, body], null);"
+    "     }});"
+    "     active[name] = handlers[name];"
+    "   }"
+    "   for (let i=0; i<names.length; ++i) if (!active[names[i]]) delete handlers[names[i]];"
+    "   names = next;"
+    "   current = freeze(active);"
+    " };"
+    "})";
+
+@interface IUWPLocalMessage : NSObject
+@property(nonatomic, retain) WKWebView *webView;
+@property(nonatomic, retain) NSString *name;
+@property(nonatomic, retain) id body;
+@end
+@implementation IUWPLocalMessage
+- (void)dealloc {
+    [_webView release];
+    [_name release];
+    [_body release];
+    [super dealloc];
+}
+@end
+
+static void deliverMessages(WKWebView *view, id controller, JSValue *bridge) {
+    NSArray *queue = [[bridge callWithArguments:0] toObject];
+    for (unsigned long i = 0; i < [queue count]; ++i) {
+        NSArray *pair = [queue objectAtIndex:i];
+        NSString *name = [pair objectAtIndex:0];
+        id handler = [objc_getAssociatedObject(controller, &handlersKey) objectForKey:name];
+        if (!handler) continue;
+        IUWPLocalMessage *message = [IUWPLocalMessage new];
+        message.name = name;
+        message.body = [pair objectAtIndex:1];
+        message.webView = view;
+        [handler userContentController:controller didReceiveScriptMessage:message];
+        [message release];
+    }
+}
+
 static char contextKey, copyKey;
 static _Bool localScripts;
 static void runLocal(WKWebView *view, NSString *source, Completion completion) {
@@ -110,10 +217,25 @@ static void runLocal(WKWebView *view, NSString *source, Completion completion) {
         objc_setAssociatedObject(view, &contextKey, context, 1);
         JSValue *copier = [context evaluateScript:[NSString stringWithUTF8String:copyScript]];
         objc_setAssociatedObject(view, &copyKey, copier, 1);
+        if (addHandler) {
+            JSValue *factory = [context evaluateScript:[NSString stringWithUTF8String:messageScript]];
+            JSValue *bridge = [factory callWithArguments:[objc_getClass("NSArray") arrayWithObject:copier]];
+            objc_setAssociatedObject(view, &messagesKey, bridge, 1);
+        }
         [context release];
     }
     [context setException:0];
+    JSValue *bridge = objc_getAssociatedObject(view, &messagesKey);
+    id controller = bridge ? [[view configuration] userContentController] : 0;
+    if (bridge) {
+        NSArray *names = [objc_getAssociatedObject(controller, &handlersKey) allKeys];
+        if (!names) names = [objc_getClass("NSArray") array];
+        [bridge callWithArguments:[objc_getClass("NSArray") arrayWithObject:names]];
+    }
     JSValue *value = [context evaluateScript:source];
+    _Bool threw = [context exception] != 0;
+    [context setException:0];
+    if (bridge) deliverMessages(view, controller, bridge);
     if (!completion) {
         [context setException:0];
         return;
@@ -123,7 +245,7 @@ static void runLocal(WKWebView *view, NSString *source, Completion completion) {
     long failure = 0;
     id result = 0;
     if (!context) failure = WKErrorWebContentProcessTerminated;
-    else if ([context exception]) failure = WKErrorJavaScriptExceptionOccurred;
+    else if (threw || [context exception]) failure = WKErrorJavaScriptExceptionOccurred;
     else if (value && ![value isUndefined]) {
         JSValue *copier = objc_getAssociatedObject(view, &copyKey);
         JSValue *safe = [copier callWithArguments:[objc_getClass("NSArray") arrayWithObject:value]];
@@ -190,7 +312,18 @@ void iuwp_install_webkit(_Bool tracing) {
     trace = tracing;
     const char *setting = getenv("IUWP_WEBKIT_LOCAL_JS");
     localScripts = setting && setting[0] == '1' && !setting[1] && objc_getClass("JSContext");
-    if (localScripts) TRACE("local JavaScriptCore");
+    if (localScripts) {
+        Class controller = objc_getClass("WKUserContentController");
+        void *add = class_getInstanceMethod(controller, @selector(addScriptMessageHandler:name:));
+        void *remove = class_getInstanceMethod(controller, @selector(removeScriptMessageHandlerForName:));
+        void *all = class_getInstanceMethod(controller, @selector(removeAllScriptMessageHandlers));
+        if (add && remove) {
+            addHandler = method_setImplementation(add, registered);
+            removeHandler = method_setImplementation(remove, removed);
+            if (all) removeAll = method_setImplementation(all, cleared);
+        }
+        TRACE("local JavaScriptCore");
+    }
     evaluate = method_setImplementation(method, query);
     TRACE("installed");
 }
