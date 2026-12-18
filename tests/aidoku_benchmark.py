@@ -64,6 +64,23 @@ def report_profile(host, log):
                   f"peak-pc={pc:#x} peak-hits={peak}", flush=True)
 
 
+def peak_commit_mib(handle):
+    import ctypes as ct
+    from ctypes import wintypes as wt
+
+    class Counters(ct.Structure):
+        # PROCESS_MEMORY_COUNTERS, including the two leading DWORDs.
+        _fields_ = [("cb", wt.DWORD), ("faults", wt.DWORD),
+                    ("working_set", ct.c_size_t * 2), ("pool", ct.c_size_t * 4),
+                    ("commit", ct.c_size_t), ("peak_commit", ct.c_size_t)]
+
+    counters = Counters()
+    counters.cb = ct.sizeof(counters)
+    if not ct.windll.kernel32.K32GetProcessMemoryInfo(wt.HANDLE(handle), ct.byref(counters), counters.cb):
+        raise ct.WinError()
+    return counters.peak_commit / (1024 * 1024)
+
+
 def wheel_shift(before, after):
     # Find the vertical translation of the icon column. Use a central band
     # so neither the fixed bars nor the newly exposed rows affect the fit.
@@ -106,6 +123,7 @@ class Benchmark(InstalledAidoku):
 
             app.wait(lambda: reached(b"submitted"), "first submission")
             first = time.perf_counter() - start
+            launch_peak = peak_commit_mib(app.process.handle)
             app.click(.7, .966)
             app.wait(lambda: reached(b"released"), "settings tap")
             tap = next(t for phase, t in events if phase == b"input")
@@ -114,6 +132,7 @@ class Benchmark(InstalledAidoku):
             submit = next(t for p, t in events if p == b"submitted" and t >= release)
             compose = max(t for p, t in events if p == b"compose" and release <= t <= submit)
             image = app.client_image().resize((390, 844))
+            settings_peak = peak_commit_mib(app.process.handle)
             self.check_tab(image, 3, "window settings")
             if args.wheel:
                 current = image
@@ -292,6 +311,7 @@ class Benchmark(InstalledAidoku):
         print(f"{host.name} first={first:.3f}s tap-to-release={(release-tap)/1e6:.3f}s "
               f"tap-to-submit={(submit-tap)/1e6:.3f}s release-to-compose={(compose-release)/1e6:.3f}s "
               f"compose-to-submit={(submit-compose)/1e6:.3f}s release-to-submit={delay:.3f}s "
+              f"launch-peak-commit={launch_peak:.1f}MiB settings-peak-commit={settings_peak:.1f}MiB "
               f"RGB={digest[:16]}", flush=True)
         return first, delay, digest
 

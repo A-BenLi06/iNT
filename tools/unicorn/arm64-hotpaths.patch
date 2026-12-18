@@ -1,6 +1,31 @@
 diff --git a/qemu/accel/tcg/cputlb.c b/qemu/accel/tcg/cputlb.c
 --- a/qemu/accel/tcg/cputlb.c
 +++ b/qemu/accel/tcg/cputlb.c
+@@ -220,5 +220,5 @@
+ {
+     CPUTLBDesc *desc = &env_tlb(env)->d[mmu_idx];
+-    CPUTLBDescFast *fast = &env_tlb(env)->f[mmu_idx];
++    CPUTLBDescFast *fast = &env_tlb(env)->f[TLB_FAST_IDX(mmu_idx)];
+
+     tlb_mmu_resize_locked(env->uc, desc, fast, now);
+@@ -258,5 +258,5 @@
+
+     for (i = 0; i < NB_MMU_MODES; i++) {
+-        tlb_mmu_init(&env_tlb(env)->d[i], &env_tlb(env)->f[i], now);
++        tlb_mmu_init(&env_tlb(env)->d[i], &env_tlb(env)->f[TLB_FAST_IDX(i)], now);
+     }
+ }
+@@ -705,8 +705,8 @@
+     for (mmu_idx = 0; mmu_idx < NB_MMU_MODES; mmu_idx++) {
+         unsigned int i;
+-        unsigned int n = tlb_n_entries(&env_tlb(env)->f[mmu_idx]);
++        unsigned int n = tlb_n_entries(&env_tlb(env)->f[TLB_FAST_IDX(mmu_idx)]);
+
+         for (i = 0; i < n; i++) {
+-            tlb_reset_dirty_range_locked(uc, &env_tlb(env)->f[mmu_idx].table[i],
++            tlb_reset_dirty_range_locked(uc, &env_tlb(env)->f[TLB_FAST_IDX(mmu_idx)].table[i],
+                                          start1, length);
+         }
 @@ -729,9 +729,15 @@
      for (mmu_idx = 0; mmu_idx < NB_MMU_MODES; mmu_idx++) {
          unsigned int i;
@@ -22,7 +47,15 @@ diff --git a/qemu/accel/tcg/cputlb.c b/qemu/accel/tcg/cputlb.c
 +            offset += TARGET_PAGE_SIZE;
          }
 
-@@ -1180,3 +1186,8 @@
+@@ -1111,5 +1117,5 @@
+         if (cmp == page) {
+             /* Found entry in victim tlb, swap tlb and iotlb.  */
+-            CPUTLBEntry tmptlb, *tlb = &env_tlb(env)->f[mmu_idx].table[index];
++            CPUTLBEntry tmptlb, *tlb = &env_tlb(env)->f[TLB_FAST_IDX(mmu_idx)].table[index];
+
+             copy_tlb_helper_locked(&tmptlb, tlb);
+@@ -1179,5 +1185,10 @@
+         *hostp = p;
      }
 -    return qemu_ram_addr_from_host_nofail(env->uc, p);
 +    /*
@@ -32,6 +65,7 @@ diff --git a/qemu/accel/tcg/cputlb.c b/qemu/accel/tcg/cputlb.c
 +     */
 +    return env_tlb(env)->d[mmu_idx].iotlb[index].addr + addr;
  }
+
 diff --git a/qemu/target/arm/pauth_helper.c b/qemu/target/arm/pauth_helper.c
 --- a/qemu/target/arm/pauth_helper.c
 +++ b/qemu/target/arm/pauth_helper.c
@@ -356,12 +390,30 @@ diff --git a/include/uc_priv.h b/include/uc_priv.h
 diff --git a/qemu/include/exec/cpu-defs.h b/qemu/include/exec/cpu-defs.h
 --- a/qemu/include/exec/cpu-defs.h
 +++ b/qemu/include/exec/cpu-defs.h
-@@ -225,4 +225,5 @@
- typedef struct CPUNegativeOffsetState {
+@@ -215,7 +215,16 @@
+ } CPUTLB;
+
++/* Place the A64 EL0 fast descriptor (index 0) nearest env. On x64
++ * both mask and table then fit signed byte displacements. Keep the
++ * logical MMU index unchanged for the full descriptor and IOTLB. */
++#ifdef HOST_I386
++#define TLB_FAST_IDX(idx) (NB_MMU_MODES - 1 - (idx))
++#else
++#define TLB_FAST_IDX(idx) (idx)
++#endif
++
+ /* This will be used by TCG backends to compute offsets.  */
+ #define TLB_MASK_TABLE_OFS(IDX) \
+-    ((int)offsetof(ArchCPU, neg.tlb.f[IDX]) - (int)offsetof(ArchCPU, env))
++    ((int)offsetof(ArchCPU, neg.tlb.f[TLB_FAST_IDX(IDX)]) - (int)offsetof(ArchCPU, env))
+
+ /*
+@@ -226,4 +235,5 @@
      CPUTLB tlb;
      IcountDecr icount_decr;
 +    uint32_t iuwp_budget;
  } CPUNegativeOffsetState;
+
 diff --git a/qemu/accel/tcg/translator.c b/qemu/accel/tcg/translator.c
 --- a/qemu/accel/tcg/translator.c
 +++ b/qemu/accel/tcg/translator.c
@@ -709,3 +761,30 @@ diff --git a/qemu/tcg/i386/tcg-target.inc.c b/qemu/tcg/i386/tcg-target.inc.c
 +    tcg_out_qemu_st_direct(s, datalo, datahi, TCG_REG_L1, addrlo, 0, 0, opc);
 
      /* Record the current context of a store into ldst label */
+diff --git a/qemu/include/exec/cpu_ldst.h b/qemu/include/exec/cpu_ldst.h
+--- a/qemu/include/exec/cpu_ldst.h
++++ b/qemu/include/exec/cpu_ldst.h
+@@ -102,5 +102,5 @@
+     struct uc_struct *uc = env->uc;
+ #endif
+-    uintptr_t size_mask = env_tlb(env)->f[mmu_idx].mask >> CPU_TLB_ENTRY_BITS;
++    uintptr_t size_mask = env_tlb(env)->f[TLB_FAST_IDX(mmu_idx)].mask >> CPU_TLB_ENTRY_BITS;
+
+     return (addr >> TARGET_PAGE_BITS) & size_mask;
+@@ -111,5 +111,5 @@
+                                      target_ulong addr)
+ {
+-    return &env_tlb(env)->f[mmu_idx].table[tlb_index(env, mmu_idx, addr)];
++    return &env_tlb(env)->f[TLB_FAST_IDX(mmu_idx)].table[tlb_index(env, mmu_idx, addr)];
+ }
+
+diff --git a/qemu/target/arm/unicorn_aarch64.c b/qemu/target/arm/unicorn_aarch64.c
+--- a/qemu/target/arm/unicorn_aarch64.c
++++ b/qemu/target/arm/unicorn_aarch64.c
+@@ -40,5 +40,5 @@
+     for (i = 0; i < NB_MMU_MODES; i++) {
+         desc = &(d[i]);
+-        fast = &(f[i]);
++        fast = &(f[TLB_FAST_IDX(i)]);
+         g_free(desc->iotlb);
+         g_free(fast->table);
