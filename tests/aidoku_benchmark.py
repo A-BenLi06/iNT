@@ -25,9 +25,9 @@ def report_profile(host, log):
             fields = line.strip().split(maxsplit=2)
             if len(fields) != 3:
                 continue
-            kind, _, value = fields
+            kind, address, value = fields
             if kind == b"iUWPGuestPC" and stage:
-                counts[stage][value.decode(errors="replace")] += 1
+                counts[stage][value.decode(errors="replace"), int(address, 16)] += 1
             elif kind == b"iUWPFrame":
                 if stage == "launch" and value == b"submitted":
                     stage = None
@@ -47,8 +47,21 @@ def report_profile(host, log):
         raise AssertionError("host produced no guest PC samples")
     for phase, hits in counts.items():
         n = sum(hits.values())
-        top = " ".join(f"{name}={count/n:.1%}" for name, count in hits.most_common(6))
+        images, regions = Counter(), Counter()
+        peaks = {}
+        for (name, pc), count in hits.items():
+            images[name] += count
+            # Group adjacent translation blocks even without private symbols.
+            region = (name, pc & ~0xfff)
+            regions[region] += count
+            if region not in peaks or count > peaks[region][1]:
+                peaks[region] = pc, count
+        top = " ".join(f"{name}={count/n:.1%}" for name, count in images.most_common(6))
         print(f"{host.name} {phase} samples={n} {top}", flush=True)
+        for region, count in regions.most_common(4):
+            pc, peak = peaks[region]
+            print(f"  {region[0]} region={region[1]:#x} hits={count} ({count/n:.1%}) "
+                  f"peak-pc={pc:#x} peak-hits={peak}", flush=True)
 
 
 def wheel_shift(before, after):

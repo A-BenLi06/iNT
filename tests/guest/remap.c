@@ -121,6 +121,16 @@ static int executable_pages(void) {
                   pass ? overwrite : anywhere, 0, 0)) return 29;
         if (!pass) target = message.reply.target;
         if (!target || message.reply.target != target || message.reply.current != 5) return 30;
+        // Toggle bits 18 and 3 together to collide in the folded A64
+        // jump cache. Keep both entries live across the next overwrite.
+        word a = target + 16 * page + 16;
+        word b = a ^ ((1u << 18) | 8);
+        for (u32 lap = 0; lap < 4; ++lap) {
+            u32 (*first)(void) = (void *)a;
+            u32 (*second)(void) = (void *)b;
+            if (first() != 17 + slide || second() != (b - target) / page + slide + 1)
+                return 37 + pass;
+        }
         // These two pages collide in the initial 256-slot software TLB.
         // Vary the entry PC so a cached translation cannot mask a stale
         // victim slot or loss of the offset within the page.
