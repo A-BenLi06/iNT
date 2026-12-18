@@ -405,7 +405,7 @@ class Ports {
         if (a[0] != idroid::ipc::kTaskName || !a[1] || a[1] >= UINT32_MAX) return invalidArgument;
         if (!guest.accessible(a[6], 4, 2)) return invalidAddress;
         auto name = uint32_t(a[1]), kind = uint32_t(a[2]), target = uint32_t(a[4]);
-        if (!session.service.empty()) refreshSharedName(name);
+        if (session.hasServices()) refreshSharedName(name);
         auto it = ports.find(name);
         if (it == ports.end() && !kernelSends.contains(name) && !deadNames.contains(name) &&
             !sessionOnce.contains(name)) return invalidName;
@@ -912,7 +912,7 @@ class Ports {
 
     std::optional<uint32_t> namedService(const idroid::ipc::MsgArgs& m, Bytes body) {
         bool checkIn = m.id == 0x40000325;
-        if (!checkIn && ((services.empty() && session.service.empty()) ||
+        if (!checkIn && ((services.empty() && !session.hasServices()) ||
                          (m.id != 0x40000324 && m.id != 0x400000cf))) return {};
         auto key = checkIn ? launchd::checkInName(body) : ioswine::xpc::lookupName(body);
         if (!key) {
@@ -923,9 +923,9 @@ class Ports {
         // An explicitly provisioned private session can answer the system
         // lookup. Only its non-system alias may be registered by the worker.
         if (!checkIn && isolatedPasteboard && *key == pasteboardName)
-            return sharedService(m, false);
-        if (!session.service.empty() && *key == session.service && *key != IUWP_DISPLAY_SERVICE)
-            return sharedService(m, checkIn);
+            return sharedService(m, false, session.service);
+        if (session.routes(*key) && *key != IUWP_DISPLAY_SERVICE)
+            return sharedService(m, checkIn, *key);
         auto entry = services.find(*key);
         if (!checkIn) {
             if (entry == services.end() || !ports.at(entry->second).published) return {};
@@ -1035,7 +1035,7 @@ class Ports {
                 ((m.bits >> 16) & 0xff) != copySend) return 0x10000005; // MACH_SEND_INVALID_VOUCHER
             m.bits &= ~0xff0000u;
         }
-        if (!session.service.empty() && (sessionOnce.contains(m.remote) ||
+        if (session.hasServices() && (sessionOnce.contains(m.remote) ||
             (ports.contains(m.remote) && ports.at(m.remote).shared && ports.at(m.remote).transit == UINT32_MAX))) {
             auto kr = sendShared(guest, m, count, aux);
             if (trace) std::fprintf(stderr, " ipc=send port=%x id=%x size=%u kr=%x", m.remote, m.id, m.send_size, kr);
@@ -1812,7 +1812,7 @@ public:
         default: return unsupported;
         }
         if (a[0] != kTaskName) return invalidArgument;
-        if (!session.service.empty()) refreshSharedName(uint32_t(a[1]));
+        if (session.hasServices()) refreshSharedName(uint32_t(a[1]));
         if (auto set = sets.find(uint32_t(a[1])); set != sets.end()) {
             if (number == M__kernelrpc_mach_port_type_trap) {
                 uint32_t type = TYPE_PORT_SET;

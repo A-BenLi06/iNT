@@ -36,5 +36,5 @@ fn parked_service_is_exclusive_and_drains_on_last_exit() {
     kernel.detach_with_service(client, Some(service));
     let state = kernel.state.lock().unwrap();
     assert_eq!(state.stats(), Stats::default());
-    assert!(state.services.is_empty() && state.parked.is_none());
+    assert!(state.services.is_empty() && state.parked.is_empty());
 }

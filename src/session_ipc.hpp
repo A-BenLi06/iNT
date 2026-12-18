@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #pragma once
 #include <windows.h>
+#include <algorithm>
 #include <bit>
 #include <cstdint>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace iuwp {
@@ -18,26 +20,50 @@ class SessionIpc {
     uint32_t (*message)(void*, uint32_t, void*, uint32_t, uint32_t, void*, uint32_t*) = nullptr;
     void* (*section)(void*, uint64_t*, uint32_t, const void**) = nullptr;
     void (*releaseSection)(void*, uint64_t, uint32_t, const void*) = nullptr;
+    uint32_t (*named)(void*, const char*, size_t, uint32_t) = nullptr;
+    std::vector<std::string> extraServices;
+    static bool applicationService(std::string_view name) {
+        return !name.empty() && name.size() < 128 && name != "com.apple" &&
+               !name.starts_with("com.apple.") &&
+               name.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-_") ==
+                   std::string_view::npos;
+    }
 public:
     std::string service;
     SessionIpc() {
 #if defined(_WIN64) && (defined(__x86_64__) || defined(_M_X64))
+        if (!GetEnvironmentVariableW(L"WSM_SESSION", nullptr, 0)) return;
         char key[128];
         auto n = GetEnvironmentVariableA("IUWP_IPC_SERVICE", key, sizeof key);
-        if (!n || n >= sizeof key || !GetEnvironmentVariableW(L"WSM_SESSION", nullptr, 0)) return;
-        std::string_view requested(key, n);
-        if (requested.starts_with("com.apple.") || requested == "com.apple" ||
-            requested.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-_")
-                != std::string_view::npos) return;
-        service = requested;
+        if (n && n < sizeof key && applicationService(std::string_view(key, n))) service.assign(key, n);
+        char routes[2048];
+        n = GetEnvironmentVariableA("IUWP_IPC_SERVICES", routes, sizeof routes);
+        if (!n || n >= sizeof routes) return;
+        std::string_view selected(routes, n);
+        while (!selected.empty()) {
+            auto separator = selected.find(',');
+            auto name = selected.substr(0, separator);
+            if (!applicationService(name) || extraServices.size() == 16) {
+                extraServices.clear();
+                return;
+            }
+            extraServices.emplace_back(name);
+            if (separator == std::string_view::npos) break;
+            selected.remove_prefix(separator + 1);
+        }
 #endif
     }
     SessionIpc(const SessionIpc&) = delete;
     ~SessionIpc() {
         if (task) close(task);
     }
+    bool hasServices() const { return !service.empty() || !extraServices.empty(); }
+    bool routes(std::string_view name) const {
+        return !name.empty() && (name == service ||
+               std::find(extraServices.begin(), extraServices.end(), name) != extraServices.end());
+    }
     bool connect() {
-        if (task || module || service.empty()) return task && !lost();
+        if (task || module || !hasServices()) return task && !lost();
         auto dll = LoadLibraryExW(L"iuwp_phase3.dll", nullptr,
                              LOAD_LIBRARY_SEARCH_APPLICATION_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
         if (!dll) return false;
@@ -48,6 +74,8 @@ public:
         message = std::bit_cast<decltype(message)>(GetProcAddress(dll, "phase3_v3_message"));
         section = std::bit_cast<decltype(section)>(GetProcAddress(dll, "phase3_section"));
         releaseSection = std::bit_cast<decltype(releaseSection)>(GetProcAddress(dll, "phase3_release_section"));
+        named = std::bit_cast<decltype(named)>(GetProcAddress(dll, "phase3_named_service"));
+        if (!extraServices.empty() && !named) return false;
         if (open && close && control && message && section && releaseSection) task = open();
         return task != nullptr;
     }
@@ -55,6 +83,10 @@ public:
     bool lost() { return task && call(disconnected) == 1; }
     uint32_t call(Action op, uint32_t port = 0, uint32_t arg = 0) {
         return control(task, op, port, arg);
+    }
+    uint32_t servicePort(std::string_view name, bool listener) {
+        if (name == service) return call(listener ? checkIn : lookup);
+        return named ? named(task, name.data(), name.size(), listener) : 0;
     }
     uint32_t send(std::vector<uint8_t>& bytes, std::vector<uint8_t>& aux, uint32_t timeout) {
         auto size = uint32_t(aux.size());
