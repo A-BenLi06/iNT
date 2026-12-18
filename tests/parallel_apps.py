@@ -2,19 +2,20 @@ import _winapi
 import argparse
 from contextlib import ExitStack
 import hashlib
+import json
 from pathlib import Path
 import tempfile
 
 from PIL import ImageChops
 
 from aidoku import InstalledAidoku
-from ipa import HOST, launcher
+from ipa import HOST, ROOT, launcher
 from lifecycle import desktop_window, isolated_desktop
 
-FIXTURES = (
-    ("aidoku", "app.aidoku.Aidoku", "473e28cda194e57434f2a9e3ad26abbc8f9c18784047eb0e931a51b47df8970c"),
-    ("utm", "com.utmapp.UTM-Remote", "1b0911ebb7675312518c6e592a9d8d478688f893b5d500125ed2d5d434f69c0b"),
-)
+def verified_releases():
+    index = json.loads((ROOT / "docs/compatibility.json").read_text(encoding="utf-8"))["apps"]
+    return [(label, index[label]["bundle_id"], index[label]["ipa_sha256"]) for label in ("aidoku", "utm")]
+
 
 
 def installed_command(options, work, label, identifier, archive, expected):
@@ -43,11 +44,12 @@ def visible(window):
 def exercise(options):
     with ExitStack() as lifetime:
         work = Path(lifetime.enter_context(tempfile.TemporaryDirectory(prefix="int-parallel-apps-")))
+        fixtures = verified_releases()
         commands = [installed_command(options, work, label, identifier, archive, expected)
-                    for (label, identifier, expected), archive in zip(FIXTURES, (options.aidoku, options.utm))]
+                    for (label, identifier, expected), archive in zip(fixtures, (options.aidoku, options.utm))]
         desktop = lifetime.enter_context(isolated_desktop())
         aidoku, utm = [lifetime.enter_context(desktop_window(command, work / label, desktop=desktop))
-                       for command, (label, _, _) in zip(commands, FIXTURES)]
+                       for command, (label, _, _) in zip(commands, fixtures)]
         for window in (aidoku, utm):
             window.marker(b"frame submitted")
             window.wait(lambda: visible(window), "visible application window", timeout=30)

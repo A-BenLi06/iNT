@@ -1,10 +1,10 @@
 # iNT 0.5 实施状态
 
-初始核对基线为主线 `704fb25`、System Mode `3e1d7c4`（远端已推进至 `368c6cf`）。下表记录各项验收需要的证据和现有覆盖范围。测试详情和实际提交见 [walkthrough.md](../walkthrough.md)。阶段状态仍在开发中。
+初始核对基线为主线 `704fb25`、System Mode `3e1d7c4`（远端检查点为 `87d310d`）。下表记录各项验收需要的证据和现有覆盖范围。测试详情和实际提交见 [walkthrough.md](../walkthrough.md)。阶段状态仍在开发中。
 
 | 验收项 | 现有证据 | 仍需验证或实现 |
 | --- | --- | --- |
-| launchd 启动真实客体子进程 | iOS 27.3 原版 launchd 进入系统域和 boot tasks。受控 ARM64 客体通过 `posix_spawn` 在独立 Windows 进程运行，验证稳定客体 PID、argv/env、挂起、SIGCONT、`wait4` 和 `NOTE_EXIT`。完整用户态分支 `368c6cf` 记录原版 launchd 创建挂起的 `/sbin/fsck` PID 2，随后停止于平台二进制检查。 | 在主线重放原版 24C69 请求，256 字节属性返回 ENOTSUP。合入受控子进程 bootstrap 发送权后，仍需核对真实属性、通用描述符和系统服务。 |
+| launchd 启动真实客体子进程 | iOS 27.3 原版 launchd 进入系统域和 boot tasks。受控 ARM64 客体通过 `posix_spawn` 在独立 Windows 进程运行，验证稳定客体 PID、argv/env、挂起、SIGCONT、`wait4` 和 `NOTE_EXIT`。完整用户态分支 `368c6cf` 记录原版 launchd 创建挂起的 `/sbin/fsck` PID 2，随后停止于平台二进制检查。远端 87d310d 保留平台身份校验并实际运行 fsck 和 mount，mount 遇到未支持的 fork。 | 在主线重放原版 24C69 请求，256 字节属性返回 ENOTSUP。合入受控子进程 bootstrap 发送权后，仍需核对真实属性、通用描述符和系统服务。 |
 | 系统启动链中的真实系统服务 | 应用模式的原版 trustd 已有独立进程和证书请求回复。 | 由原版 launchd 启动、登记和调用的系统守护程序。 |
 | 多进程 Mach IPC | Windows x64 上标准 Mach、Foundation XPC、一次性回复权和任务身份。WSM 目录验证同会话两个 Foundation 服务及查询权限拒绝。System Mode 受控进程以私有 WSM 通道继承 bootstrap 权利并完成标准 Mach 请求及一次性回复。 | 真实应用授权路径。 |
 | 服务自动启动、重连与回收 | 单服务 WSM 会话可按需启动、强退替代和原代理重连。剪贴板双客户端测试覆盖强退和六个句柄退出。多服务目录可独立按需启动并按客户端授权。 | 应用库持久授权、服务依赖及真实应用联测。 |
@@ -31,14 +31,16 @@
 
 ## 真实应用兼容性
 
+[机器可读兼容性记录](compatibility.json)收录真实发布版本、验证环境、成果、限制和证据提交。
+
 | 应用 | Bundle ID | 版本 | 参考环境 | 当前等级 |
 | --- | --- | --- | --- | --- |
 | Aidoku | `app.aidoku.Aidoku` | 0.9-4 | Windows 10 x64，Unicorn，CPU 渲染，iOS 27.3 24C69 | B。书源、阅读、设置及续读已覆盖。性能、在线同步和其余宿主待验证。 |
-| UTM Remote | `com.utmapp.UTM-Remote` | 5.0.9 (132) | Windows 10 x64，Unicorn，iOS 27.3 24C69 | C。已验证服务器选择和手动连接编辑器输入。真实发现结果、连接和持久化待验收。 |
+| UTM Remote | `com.utmapp.UTM-Remote` | 5.0.9 (132) | Windows 10 x64，Unicorn，iOS 27.3 24C69 | C。已验证真实回环服务发现、手动输入和选择发现项。连接和持久化待验收。 |
 | Yattee | `stream.yattee.app` | 2.0.0 beta.278 | Windows 10 x64，Unicorn，iOS 27.3 | D。已越过 GnuTLS 随机设备初始化。CloudKit 异常阻止首帧。 |
 | iSH | 见[离线核对脚本](../tests/ish.py) | 494 | 本地 IPA 仅做离线核对 | U。运行需要有效来源与可用样本。 |
 
-UTM Remote 维护者发布的原始 IPA SHA-256 为 `1b0911ebb7675312518c6e592a9d8d478688f893b5d500125ed2d5d434f69c0b`。三次全新安装到首帧为 13.303、17.631 和 15.436 秒，RGB 一致。显式回环 DNS-SD 提供器下已打开连接编辑器并输入回环地址。发现结果和连接持久化还需验证。与 Aidoku 的并行窗口和强退已验证。[官方发布](https://github.com/utmapp/UTM/releases/tag/v5.0.9-2)
+UTM Remote 维护者发布的原始 IPA SHA-256 为 `1b0911ebb7675312518c6e592a9d8d478688f893b5d500125ed2d5d434f69c0b`。三次全新安装到首帧为 13.303、17.631 和 15.436 秒，RGB 一致。显式回环 DNS-SD 提供器下已打开连接编辑器并输入回环地址。按下真实回环发现项后进入连接表单，在 securityd 身份查询处返回 -25291。连接和持久化还需验证。与 Aidoku 的并行窗口和强退已验证。[官方发布](https://github.com/utmapp/UTM/releases/tag/v5.0.9-2)
 
 Yattee 为官方维护者发布的原始 ARM64 IPA，SHA-256 `144be06eed90a11b38a8866e9d236a4e4580777dc5b594857d9ade84981f94c1`。未运行媒体播放。启动日志显示原版客户端的 `csops_audittoken` 状态和 DER 权限查询缺失，随后发生 CloudKit 异常。[官方发布](https://github.com/yattee/yattee/releases/tag/2.0.0-beta.278)
 

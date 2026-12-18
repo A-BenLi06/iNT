@@ -1682,3 +1682,9 @@ Windows x64 宿主和 WPF 应用库重建通过，应用库网络/剪贴板与�
 集成 codex/int-bootstrap 的 8e41244 与 aba0ed3。System Mode 仍用独立 Windows 子进程。父客体已经持有的 bootstrap 发送权由 WSM 复制给经继承管道认证的唯一子任务，子客体用标准 TASK_BOOTSTRAP_PORT 获得自己的名字，发送标准 Mach 请求并接收一次性回复。保持多服务目录的显式命名授权，与只读系统挂载共存。复用进程句柄生命周期与原始端口权，未授予新的来宾平台身份。
 
 Windows x64 重建后，六项 Rust、十二项 SystemRoot、SystemBoot 两项、现有随机设备和数据操作以及 Services 四项通过。首次 Services 的目录样例已完成两次 XPC 回包，测试只捕捉到一条启动日志。协调器改为将每条启动记录组装后一次写入，随后目录独立复跑和完整 Services 复跑均通过。原版 24C69 launchd 已用 Apple IPSW 的原始文件在只读目录实际重跑。UUID ED03D231-C47D-3F71-BEC8-D9A7D8A6E2BC，完成系统域创建，首个 /sbin/fsck 请求的属性为 256 字节、动作 3128 字节，当前返回 ENOTSUP。真实 fsck 文件未放入系统根，未执行维护工具。真实启动仍待补验证的 ABI、平台校验和系统服务。
+
+## 2026-12-18 23:45:45 UTC+08:00
+
+集成 codex/int-utm 的 0285d8f。复用 mDNSResponder 的查询与回调布局，接收授权回环提供器的原始 TXT，只允许查询同一连接中未撤回的已发现实例。保持默认禁网和无提供器行为，取消时清理订阅。用机器可读兼容表记录 Aidoku、UTM Remote、Yattee 和 iSH 的版本、摘要、覆盖范围及限制，Windows 并行真实应用的回归从记录读取固定发布身份。
+
+Windows x64 重建通过，Network.test_local_dns_service 与 Network.test_local_dns_browse_and_cancel 通过，验证二进制 TXT、未知实例拒绝、撤回、取消和原路径兼容。原版 UTM Remote 已显示真实回环监听发现行，并在点击后打开预填表单。原版 Security 查询 com.apple.securityd 返回 -25291，未发生 SRV 解析、TCP/TLS、远程桌面和持久化。Aidoku、UTM Remote 的新记录摘要与本地验证包吻合，双应用现有回归核心操作不变。远端完整用户态 87d310d 记录启动原版 fsck 和 mount，主线当前的独立 Windows 客体进程路径仍拒绝未验收的真实 spawn 策略。

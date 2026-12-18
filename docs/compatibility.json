@@ -1,0 +1,134 @@
+{
+  "schema": 1,
+  "evidence_kind": "third_party_releases",
+  "apps": {
+    "aidoku": {
+      "bundle_id": "app.aidoku.Aidoku",
+      "release": "0.9-4",
+      "ipa_sha256": "473e28cda194e57434f2a9e3ad26abbc8f9c18784047eb0e931a51b47df8970c",
+      "source": "https://github.com/Aidoku/Aidoku/releases/tag/v0.9-4",
+      "grade": "B",
+      "runtime": "iOS 27.3 24C69",
+      "host": "Windows 10 x64",
+      "cpu": "Unicorn",
+      "graphics": "CPU snapshot; opt-in retained UIWindow textures and Direct2D",
+      "services": [
+        "UIKit",
+        "Foundation",
+        "SQLite",
+        "network"
+      ],
+      "permissions": [
+        "loopback for local HTTP fixture",
+        "private app data"
+      ],
+      "verified": [
+        "first frame",
+        "settings",
+        "local and loopback HTTP book source",
+        "reading progress and relaunch",
+        "parallel windows and survival after UTM Remote force exit"
+      ],
+      "known_issues": [
+        "cold start and click exceed release targets",
+        "public sync and actual scroll FPS unverified"
+      ],
+      "performance": "PERFORMANCE.md",
+      "evidence": [
+        "704fb25",
+        "23f5ed3",
+        "366ad42"
+      ]
+    },
+    "utm": {
+      "bundle_id": "com.utmapp.UTM-Remote",
+      "release": "5.0.9-2",
+      "build": "132",
+      "ipa_sha256": "1b0911ebb7675312518c6e592a9d8d478688f893b5d500125ed2d5d434f69c0b",
+      "source": "https://github.com/utmapp/UTM/releases/tag/v5.0.9-2",
+      "grade": "C",
+      "runtime": "iOS 27.3 24C69",
+      "host": "Windows 10 x64",
+      "cpu": "Unicorn",
+      "graphics": "UIKit local CAContext and CPU snapshot",
+      "services": [
+        "Foundation",
+        "UIKit",
+        "DNS-SD",
+        "securityd required for identity"
+      ],
+      "permissions": [
+        "network off for first frame and parallel test",
+        "explicit loopback provider for discovery"
+      ],
+      "verified": [
+        "first frame",
+        "manual connection editor and hostname input",
+        "actual loopback discovery and populated connection editor",
+        "parallel window and forced exit"
+      ],
+      "known_issues": [
+        "client identity search returns -25291",
+        "no verified remote connection or configuration persistence"
+      ],
+      "performance": {
+        "startup_seconds": [
+          13.303,
+          17.631,
+          15.436
+        ]
+      },
+      "evidence": [
+        "4ba0e61",
+        "bc34d7b",
+        "0285d8f",
+        "366ad42"
+      ]
+    },
+    "yattee": {
+      "bundle_id": "stream.yattee.app",
+      "release": "2.0.0-beta.278",
+      "build": "278",
+      "ipa_sha256": "144be06eed90a11b38a8866e9d236a4e4580777dc5b594857d9ade84981f94c1",
+      "source": "https://github.com/yattee/yattee/releases/tag/2.0.0-beta.278",
+      "grade": "D",
+      "runtime": "iOS 27.3 24C69",
+      "host": "Windows 10 x64",
+      "cpu": "Unicorn",
+      "graphics": "first frame unverified",
+      "services": [
+        "CloudKit and securityd observed",
+        "GnuTLS random devices"
+      ],
+      "permissions": [
+        "network off"
+      ],
+      "verified": [
+        "official original IPA digest and offline preflight",
+        "random device open"
+      ],
+      "known_issues": [
+        "csops_audittoken STATUS/DER and CloudKit failure before first frame"
+      ],
+      "evidence": [
+        "8273601"
+      ]
+    },
+    "ish": {
+      "bundle_id": "app.ish.iSH",
+      "release": "494",
+      "ipa_sha256": "74b22a209340c5dc6e94975d8c07e4814ae2299dfe0b62cfa22640090d80f36c",
+      "grade": "U",
+      "verified": [
+        "offline package and provisioning inspection"
+      ],
+      "known_issues": [
+        "sample provisioning expired",
+        "runtime unverified"
+      ],
+      "evidence": [
+        "tests/ish.py"
+      ]
+    }
+  }
+}
