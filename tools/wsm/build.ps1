@@ -89,6 +89,8 @@ try {
     # WSM's 64 MiB limit the JIT evicts all translations during UIKit startup.
     Update-Dependency cpu.rs 'code_cache_size: 64 * 1024 * 1024,' 'code_cache_size: 512 * 1024 * 1024,'
     Update-Dependency cpu.rs '*out_insn = word' '*out_insn = crate::decode_instruction(word)'
+    . "$PSScriptRoot/vectors.ps1"
+    Enable-WsmVectorTransfer 'wsm/crates/wsm-dynarmic-sys/cpp/wsm_dynarmic.cpp' 'cpu.rs'
     Add-Content cpu.rs -Encoding utf8 -Value @'
 impl DynarmicCpu {
     pub fn clear_monitor(&mut self) {

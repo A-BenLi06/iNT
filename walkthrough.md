@@ -2200,3 +2200,9 @@ Windows x64 passed 39 runtime, 42 IPA and 48 cache tests plus the expanded port 
 Windows 10 x64 的 15 项 boot-abi、1 项 WSM bootstrap、Mach 端口、应用助手卷身份与签名拒绝回归通过。Windows ARM64 翻译宿主交叉构建通过并核对 0xaa64 PE。报告位于 build/test-results/c1124244-f984-48e3-bcea-6ad5268d3712。用已有原版 24C69 基础固件根和新数据目录再跑启动。原版 fsck 对应 Windows PID 8824，首个 mount 对应 PID 33968，二者都退出 0。精简根仍缺 apfs_boot_util，第二个 mount 在 ENOENT 后以 66 退出，宿主按关键任务策略返回 125。日志位于 build/merged-proxies-1d05297/startup.stderr.log。原版 xpcproxy 和 SpringBoard 请求继续由完整用户态分支的实际记录给出，尚未形成图形会话。
 
 同版本 10bf655 的 x64 便携宿主也复跑了 Downloader 的禁网重启。与先前相同的完成项 RGB 和文件摘要均一致，窗口正常退出 0。其运行环境使用补齐原版 Foundation 资源的独立系统目录。
+
+## 2026-12-19 07:22:26 UTC+08:00 · 批量传递 WSM 向量上下文
+
+用独立的 Windows x64 实验宿主对原版 Aidoku 0.9-4 测量固定 WSM 96c22ae 和 Dynarmic fa4b961。两者配置使用稀疏页表，Fastmem 指针为空。首帧前 19.84% 和设置页抬手至合成 26.93% 的宿主 PC 样本落在逐向量复制。复用现有批量向量 API，每次进出 JIT 各将 32 次 FFI 调用变为 1 次。编译生成的 WSM CPU 适配模块，继续使用原有寄存器布局、访存权限和陷入处理。
+
+旧版与批量版分别通过 7 项 Rust 定向测试，包括跨 SVC 核对各向量寄存器的 64 位高低通道。两版均通过 ARM64e 调用、完整和受损签名返回、带标签数据指针、FP16 和执行权限重映射。两版使用同一个窗口 EXE，同源重编包装层并复用同一静态库。无采样的实际 Aidoku 对照中，首提交从 56.174 秒降到 42.015 秒，设置页抬手至合成从 63.351 秒降到 43.484 秒，至提交从 64.553 秒降到 44.580 秒。两次正常退出，完整设置页 RGB 一致。单轮先旧后新，仍需多轮验证稳定性。默认后端为 Unicorn，实验结果未覆盖 Windows ARM64。性能文档列出日志和构建摘要。
