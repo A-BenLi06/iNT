@@ -420,6 +420,47 @@
         ".cache/roadmap-opennotes/add-content/textdrawn.png",
         ".cache/roadmap-opennotes/verify-content/restored-content.png"
       ]
+    },
+    "downloader": {
+      "bundle_id": "com.c12n.downloadmanager",
+      "release": "1.1.0",
+      "build": "2",
+      "ipa_sha256": "98f1adb3527f07152ab504ddf6ba5fd3218f6a88718365bca4d93b1e39867e17",
+      "source": "https://github.com/c12n/downloader/releases/tag/v1.1.0",
+      "grade": "B",
+      "runtime": "iOS 27.3 24C69 with original Foundation.framework resources",
+      "host": "Windows 10 x64",
+      "cpu": "Unicorn",
+      "graphics": "SwiftUI / UIKit in an isolated Win32 window",
+      "services": [
+        "Foundation ByteCountFormatter and original FileSizeFormatting.loctable",
+        "foreground URLSession",
+        "private Documents/Downloads"
+      ],
+      "permissions": [
+        "loopback for controlled HTTP fixture",
+        "network off for offline relaunch",
+        "isolated test app container"
+      ],
+      "verified": [
+        "maintainer IPA release, ARM64 iOS 17 preflight and unchanged installed executable",
+        "Win32 mouse and WM_CHAR enter a controlled URL in the original Add download sheet",
+        "foreground URLSession receives one successful HEAD and four disjoint HTTP 206 responses covering the complete fixture",
+        "the guest shows Done and 100%, and the merged 1310720-byte export has the fixture SHA-256",
+        "a new offline process renders the same completed item and retains the unchanged file, and both processes exit zero"
+      ],
+      "known_issues": [
+        "existing lightweight system directories need the original Foundation framework resources for this file-size format",
+        "the WKWebView browser, internet HTTPS, background transfers in later releases and Windows ARM64 remain unverified"
+      ],
+      "evidence": [
+        "88d62b6",
+        ".cache/roadmap-downloader/transfer/stderr.log",
+        ".cache/roadmap-downloader/control-download/requests.log",
+        ".cache/roadmap-downloader/control-download/again.png",
+        ".cache/roadmap-downloader/control-download/finished.png",
+        ".cache/roadmap-downloader/offline-reopen/restored.png"
+      ]
     }
   }
 }

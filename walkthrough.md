@@ -2166,3 +2166,11 @@ Windows 10 x64 Intel HD Graphics P530、原版 Aidoku 0.9-4 与 24C69 的双向�
 ## 2026-12-19 07:08:45 UTC+08:00 · 发布本地合并检查点的便携预览
 
 从同一干净的 10bf655 源码重建并打包 x64、ARM64，含合入的原版系统启动和 DirectComposition 滚动预览。固件提取器及其绑定源码继续采用已核验的分发输入。两个 ZIP 均通过全文件摘要与原生 PE 头核对。Windows 10 x64 包从 Unicode 路径运行，由 Manager 真正导入 TapLamp 并由同一包启动已安装应用，首帧核对通过。ARM64 真机待验收。文件摘要和版本见 docs/PORTABLE.md，保留较早的 ddfd1dc 快照。
+
+## 2026-12-19 07:09:49 UTC+08:00 · 补齐原版 Foundation 资源并验收 Downloader
+
+原版 Downloader 1.1.0 (2) 来自维护者公开发布资产 719481443。IPA SHA-256 为 98f1adb3527f07152ab504ddf6ba5fd3218f6a88718365bca4d93b1e39867e17，检查 ARM64、最低 iOS 17、cryptid=0，以及安装后主可执行文件与发布包逐字节一致。[Downloader 1.1.0](https://github.com/c12n/downloader/releases/tag/v1.1.0)
+
+精简系统目录收到回环 HTTP HEAD 200 后，还未发出四段 GET 就在原版 Downloader.formatBytes → Foundation ByteCountFormatter 路径间触发 libunwind 的 ARM64 BRK 0xc471。把 iPhone14,7 iOS 27.3 (24C69) 同版原版 Foundation.framework 顶层 14 个文件提取到独立系统目录，合计 2,277,210 字节，并加入 GUI 和命令行共用资源清单。来宾追踪确认打开 FileSizeFormatting.loctable。已有本地环境可按 README 的固件提取命令，用 -paths 向原目录补提取同版 System/Library/Frameworks/Foundation.framework。运行时和应用二进制未改。固件、IPA 和试验数据均留在忽略目录。
+
+Windows 10 x64、Unicorn（88d62b6 对应宿主）、390×844 独立 Win32 窗口，本机回环服务提供合成 1,310,720 字节。PID 14896 从原版对话框添加合法 URL，收到 HEAD 200 和覆盖完整区间的四个 HTTP 206 响应，应用合并文件、显示 Done 和 100% 并退出 0。这次交互还曾提交重复拼接的 URL 取得 404，因此有效下载由原版应用重命名为 iNT-loopback-asset (2).bin。实存文件与端点的 SHA-256 同为 5736594e851ab29545164c10b99a763bc0ff6ac0c718854195da0c3ee6485504。禁网的新 PID 29556 从同一容器显示完成项，359×101 完成项 RGB 摘要与下载后一致（55d5c8010d891685a9fe27957184e92637b522a511d7c654e3488dba407e5376），文件摘要不变且退出 0。日志和截图见 .cache/roadmap-downloader。应用浏览器的 WebKit、公开 HTTPS、后续版本的后台下载与 Windows ARM64 尚未验证。

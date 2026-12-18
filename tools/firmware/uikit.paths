@@ -3,6 +3,7 @@ usr/share/icu
 usr/share/langid/langid.inv
 usr/share/locale/UTF-8/LC_CTYPE
 System/Library/CoreServices/SystemVersion.plist
+System/Library/Frameworks/Foundation.framework
 System/Library/Frameworks/UIKit.framework/Info.plist
 System/Library/PrivateFrameworks/UIKitCore.framework/Info.plist
 System/Library/PrivateFrameworks/UIKitCore.framework/Artwork.bundle/Info.plist
