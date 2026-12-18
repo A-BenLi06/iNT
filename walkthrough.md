@@ -2206,3 +2206,13 @@ Windows 10 x64 的 15 项 boot-abi、1 项 WSM bootstrap、Mach 端口、应用�
 用独立的 Windows x64 实验宿主对原版 Aidoku 0.9-4 测量固定 WSM 96c22ae 和 Dynarmic fa4b961。两者配置使用稀疏页表，Fastmem 指针为空。首帧前 19.84% 和设置页抬手至合成 26.93% 的宿主 PC 样本落在逐向量复制。复用现有批量向量 API，每次进出 JIT 各将 32 次 FFI 调用变为 1 次。编译生成的 WSM CPU 适配模块，继续使用原有寄存器布局、访存权限和陷入处理。
 
 旧版与批量版分别通过 7 项 Rust 定向测试，包括跨 SVC 核对各向量寄存器的 64 位高低通道。两版均通过 ARM64e 调用、完整和受损签名返回、带标签数据指针、FP16 和执行权限重映射。两版使用同一个窗口 EXE，同源重编包装层并复用同一静态库。无采样的实际 Aidoku 对照中，首提交从 56.174 秒降到 42.015 秒，设置页抬手至合成从 63.351 秒降到 43.484 秒，至提交从 64.553 秒降到 44.580 秒。两次正常退出，完整设置页 RGB 一致。单轮先旧后新，仍需多轮验证稳定性。默认后端为 Unicorn，实验结果未覆盖 Windows ARM64。性能文档列出日志和构建摘要。
+
+## 2026-12-19 07:26:55 UTC+08:00 完整固件复跑原版系统启动
+
+在同版 Apple 官方 iPhone14,7 iOS 27.3（24C69）恢复镜像中补齐 apfs_boot_util、后续系统工作程序、账号和启动配置，使用独立固件副本。公开 CDN 的 HTTP/2 范围请求返回 403，关闭该次提取进程的 HTTP/2 客户端后成功。沿用原有范围缓存和完整性校验，两次提取分别新接收 0.94 MiB 和 6.14 MiB。固件、数据卷及日志均留在本地。
+
+Windows 10 x64 主线 f4ab28b 宿主、独立空数据卷、客体禁网。原版 launchd 的 Windows PID 是 25696。fsck 与首个 mount 分别在 Windows PID 30748、35804 运行并退出 0。第二个 mount 的客体 PID 4（Windows 30692）成功执行 apfs_boot_util，保持相同客体 PID。原版 cc_fips_test（Windows 2216）通过内建自检。dirs_cleaner（Windows 5020）和 launchd_cache_loader（Windows 31800）退出 0。加载器通过实际跨任务 Mach 注册内存项读取并核验 2,775,895 字节启动配置。launchd 报告 Early boot complete，创建 user/501。
+
+至少六个原版 xpcproxy 工作进程启动成功，包括客体 PID 8/9（Windows 12760/35800）。代理在 libxpc.dylib+0x2cf14 处中止。直接 SpringBoard 请求的 flags 是 0x460c，宿主在标志校验阶段返回 ENOTSUP。真实启动检查器对保存的日志逐项通过到直接 SpringBoard 请求，宿主随后因执行预算耗尽返回 125。已检查本轮上述 Windows 进程均退出。SpringBoard 工作进程、图形会话和原版常驻服务的端到端请求回复仍待验证。
+
+原始日志是 build/official-24c69-f4ab28b/startup.stderr.log，SHA-256 为 f42d83d78b723a696cbe063848d417bb4aefbd1cab17205f9caa7aee0a82beb1。此提交仅同步 README 和实施状态的实测范围。

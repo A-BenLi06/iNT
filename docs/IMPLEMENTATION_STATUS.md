@@ -4,8 +4,8 @@
 
 | 验收项 | 现有证据 | 仍需验证或实现 |
 | --- | --- | --- |
-| launchd 启动真实客体子进程 | 主线在 Windows 10 x64 以原版 iOS 27.3 launchd 实际启动独立的 fsck 和 mount，二者退出 0。完整用户态分支另有 apfs_boot_util、cc_fips_test、dirs_cleaner、launchd_cache_loader、user/501 和 xpcproxy 的原版实测。主线将类别 2 系统 exec 与核验固件配置绑定。 | 本地精简固件根缺 apfs_boot_util，完整序列需用相应固件根复测。 |
-| 系统启动链中的真实系统服务 | 原版 launchd_cache_loader 经跨任务 Mach 内存项读取并验证启动配置。完整用户态分支 `1d05297` 已启动原版 xpcproxy 并记录直接启动 SpringBoard 的请求。主线已合入此检查点，包括 coalition 成员关系、服务监视端口与 exec 后的父进程签名身份查询。应用模式的原版 trustd 已有独立进程和证书请求回复。 | xpcproxy 的 bootstrap port 继承、SpringBoard 请求中的附加标志，以及原版常驻服务登记与请求回复。 |
+| launchd 启动真实客体子进程 | Windows 10 x64 主线 `f4ab28b` 使用同版原版 iOS 27.3（24C69）固件和独立数据卷，实际启动 fsck 和两个 mount 工作进程。第二个 mount 在同一客体 PID 执行 apfs_boot_util 成功。随后完成 cc_fips_test、dirs_cleaner 和 launchd_cache_loader，创建 `user/501`。启动检查通过 SpringBoard 请求检查点。 | 原版 SpringBoard 进程和图形会话，Windows 11 x64 与 Windows ARM64 实机。 |
+| 系统启动链中的真实系统服务 | 主线中原版 launchd_cache_loader 经跨任务 Mach 内存项读取并验证 2,775,895 字节启动配置后退出 0。多个原版 xpcproxy 在独立 Windows 进程启动。应用模式的原版 trustd 已有独立进程和证书请求回复。 | xpcproxy 在 libxpc `+0x2cf14` 处中止，待验证真实 bootstrap 握手。SpringBoard 的 `0x460c` spawn 请求卡在未实现的标志校验，待验证原版常驻服务的登记与请求回复。 |
 | 多进程 Mach IPC | Windows x64 上标准 Mach、Foundation XPC、一次性回复权和任务身份。合入系统启动后再次验证同一 WSM 会话的两个独立 Foundation 服务，两个客户端共用已授权服务，向受限服务的查找被拒绝。System Mode 受控进程以私有 WSM 通道继承 bootstrap 端口权。 | 真实应用授权路径。 |
 | 服务自动启动、重连与回收 | 单服务 WSM 会话可按需启动、强退替代和原代理重连。剪贴板双客户端测试覆盖强退和六个句柄退出。多服务目录可独立按需启动并按客户端授权。 | 应用库持久授权、服务依赖及真实应用联测。 |
 | 多应用权限与数据隔离 | 私有数据目录、服务会话入口、文件身份与重解析点回归。 | 越权、撤销、崩溃、更新和 OS 沙箱完整验收。 |
