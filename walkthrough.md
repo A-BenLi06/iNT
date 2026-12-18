@@ -1956,3 +1956,13 @@ Windows x64 构建通过。现有缓存探针在已编译客体库中触发真�
 选取维护者自发的 ClassiPod 2.1.0 (27)，BSD-4-Clause，标签提交 71f70fc6968111c5145b8da50f0616c985893b96。11,273,363 字节的原始 IPA 与 GitHub 资产元数据及独立发布的 SHA-256 文件一致，摘要为 cc5688ad22dfa6114dd158a355870973ee720a63baa4d4df7ceadff3d455f35f。iDroid 检查确认 com.adeeteya.classipod、ARM64、cryptid=0、iOS 15.0 起，无内嵌 provisioning profile。安装后的 Runner 和 Flutter 主映像与发布包内的原始字节一致。该应用可索引本地音乐目录并在无网络时播放。[官方发布及摘要文件](https://github.com/adeeteya/Classipod/releases/tag/2.1.0) · [许可证](https://github.com/adeeteya/Classipod/blob/2.1.0/LICENSE) · [原版 iOS 发行及本地文件验收](https://github.com/adeeteya/Classipod/blob/2.1.0/docs/apple-releases.md)
 
 独立工作树 ff144b0 使用 Windows 10 x64、Unicorn、同一现有宿主快照和 24C69，禁网运行一次。原版 dyld 映射 Flutter 3.47.5，Metal 在两次 mach_host 205（host_get_io_main）请求之后报告 IOMainPort failed fffffed1，后续栈帧落在已映射的 Flutter 代码范围，最终于 0x18959fa54 触发 BRK。宿主退出码 125，未提交首帧，兼容级别为 D。选目录、索引、播放和重启持久化待验收。后续与现有 Metal 工作共用 IOKit 服务端口和真实图形设备验证。主工作区证据为 .cache/roadmap-classipod/classipod-first.log。[XNU 的 host_get_io_main 接口](https://github.com/apple-oss-distributions/xnu/blob/main/osfmk/mach/mach_host.defs#L135) · [Flutter iOS 渲染后端](https://docs.flutter.dev/perf/impeller#ios)
+
+## 2026-12-19 01:50:29 +08:00 · 核对原版 System Mode 启动约束
+
+对照完整用户态分支 87d310d。该分支跑到原版 fsck、mount 及 fork，spawn 路径只读取基础 flags、signal defaults 和 signal mask。主线复用现有 BootTrust、签名专用槽、已验证的 kernel-parent PID 1 及 Windows 子进程模型，在读取启动类型 1 时再核对固件策略和目标签名类别。现有非零退出处理、应用子进程政策和拒绝未知扩展的行为继续由同一实现负责。[XNU launch type](https://github.com/apple-oss-distributions/xnu/blob/ac9718fb/osfmk/kern/cs_blobs.h) · [XNU spawn](https://github.com/apple-oss-distributions/xnu/blob/ac9718fb/bsd/sys/spawn.h)
+
+策略来自官方 iPhone14,7 d27ap 24C69 Erase Install IPSW。KernelCache 原始 IM4P 及 StaticTrustCache 均通过 BuildManifest SHA-384 对照。沿用 iNT 提取器读取原版目标。AMFI 的类别分派中，类别 3 要求静态信任验证、允许 launch type 0/1，类别 12 允许 0/1/2，两者均要求系统卷或已授权验证卷。iNT 将受信任的只读虚拟固件根映射为系统卷，仅在匹配该固件的官方信任缓存摘要、真实 PID 1 的签名类别 2 和已验证 kernel-parent 时开放类型 1。目标须从同一虚拟根的固定只读句柄读取，通过代码签名校验及零 flags 的类别 3 或 12 静态信任校验。带额外嵌入约束的目标继续拒绝。代码中没有 fsck 或 mount 的路径特例。
+
+Windows 10 x64 宿主编译及现有 14 项 SystemRoot 回归通过。在可丢弃的只读虚拟根禁网运行原版 launchd，未配置任何客体磁盘设备。首个 /sbin/fsck 请求通过 PID 1 身份、256 字节属性、三个合成描述符动作和目标类别 3，随后返回 ENOTSUP。单独用原版 mount 镜像检查同一目标认证入口，确认类别 12 同样通过。替换无可信签名的测试目标、改动静态缓存 UUID 各有一次拒绝对照，分别记录 system-service-image 和 launch-type-firmware。四次均未启动 Windows 子进程，本地日志为 build/launchd-system-policy-24C69.log、build/launchd-system-policy-category12.log、build/launchd-system-policy-untrusted.log 及 build/launchd-system-policy-different-policy-cache.log。
+
+原版 fsck 请求的 0x3 崩溃策略和 DAEMON_INTERACTIVE 进程类型 0x400 尚未实现，拒绝发生在崩溃策略检查。待落实真实客体崩溃状态和 Mach importance 后，才能验证实际执行 fsck、mount、后续 fork 及服务通信。该固件验证限定于系统模式 x64。

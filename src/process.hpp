@@ -552,7 +552,7 @@ class Process {
     }
 
     Result spawnAttributes(spawn_abi::Block block, system_process::Startup& state,
-                           bool& closeUnlisted, bool& suspended, bool& panicOnNonzero) {
+                           bool& closeUnlisted, bool& suspended, spawn_abi::Policy& policy) {
         using namespace idroid::darwin;
         namespace abi = spawn_abi;
         if (!block.size) return {0};
@@ -565,19 +565,25 @@ class Process {
         if (!copyIn(block.pointer, input.data(), input.size())) return {EFAULT_, true};
         abi::Attributes attr;
         std::memcpy(&attr, input.data(), sizeof attr);
-        auto policy = abi::readPolicy(input);
+        policy = abi::readPolicy(input);
         if (ports.trace) std::fprintf(stderr, " spawn-flags=%x spawn-type=%x spawn-crash=%x spawn-launch=%u spawn-security=%x",
             unsigned(attr.flags), policy.processType, policy.crashBehavior, unsigned(policy.launchType), policy.taskSecurity);
         constexpr uint16_t supported = abi::resetIds | abi::setGroup | abi::setSignalDefault |
             abi::setSignalMask | abi::startSuspended | abi::setSession | abi::closeUnlisted;
-        auto unsupported = policy.unsupported();
-        if (policy.launchType == abi::systemServiceLaunch && (!processSigning || !processSigning->verifiedInitParent))
-            unsupported = "launch-type-caller";
-        if (!policy.launchType && !policy.taskSecurity && policy.crashBehavior &&
+        const char* unsupported = nullptr;
+        if (policy.launchType && !policy.systemService()) unsupported = "launch-type";
+        else if (policy.taskSecurity) unsupported = "task-security";
+        else if (policy.systemService()) {
+            if (!processSigning || !processSigning->verifiedInitParent || application)
+                unsupported = "launch-type-caller";
+            else if (!processSigning->systemServiceLauncher)
+                unsupported = "launch-type-firmware";
+        }
+        if (!unsupported && policy.crashBehavior &&
             (!processSigning || !processSigning->panicCrashEntitled)) unsupported = "crash-entitlement";
+        if (!unsupported && !policy.systemService()) unsupported = policy.unsupportedBehavior();
         if (!unsupported && (attr.flags & ~supported)) unsupported = "flags";
-        const bool panic = policy.crashBehavior == abi::panicOnNonzeroExit;
-        if (!unsupported && !abi::defaultExtensions(input, panic)) unsupported = "additional-attributes";
+        if (!unsupported && !abi::defaultExtensions(input, policy)) unsupported = "additional-attributes";
         if (unsupported) {
             if (ports.trace) std::fprintf(stderr, " unsupported-spawn-policy=%s", unsupported);
             return {ENOTSUP_, true};
@@ -599,7 +605,6 @@ class Process {
         // parent has matching real and effective user and group IDs.
         suspended = (attr.flags & abi::startSuspended) != 0;
         closeUnlisted = (attr.flags & abi::closeUnlisted) != 0;
-        panicOnNonzero = panic;
         return {0};
     }
 
@@ -688,13 +693,14 @@ class Process {
         state.instructions = childInstructions;
         state.signalMask = threads[current].signalMask;
         spawn_abi::Descriptor desc{};
-        bool closeUnlisted = false, suspended = false, panicOnNonzero = false;
+        bool closeUnlisted = false, suspended = false;
+        spawn_abi::Policy policy;
         if (a[2]) {
             if (!copyIn(a[2], &desc, sizeof desc)) return {EFAULT_, true};
             if (ports.trace) std::fprintf(stderr, " spawn-attr=%llu spawn-files=%llu",
                                           (unsigned long long)desc.attributes.size, (unsigned long long)desc.actions.size);
             if (!desc.attributes.valid() || !desc.actions.valid()) return {EINVAL_, true};
-            if (auto result = spawnAttributes(desc.attributes, state, closeUnlisted, suspended, panicOnNonzero);
+            if (auto result = spawnAttributes(desc.attributes, state, closeUnlisted, suspended, policy);
                 result.error) return result;
             for (size_t i = 0; i < desc.extensions.size(); ++i) {
                 auto extension = desc.extensions[i];
@@ -723,7 +729,7 @@ class Process {
         auto child = children->create(processRoot, path, state, args, env, descriptors,
                                       [this] { return ports.copyChildBootstrap(); }, processTrust, application,
                                       suspended, !application && ports.kernel.bootstrapPort != 0,
-                                      panicOnNonzero, ports.trace);
+                                      policy, ports.trace);
         if (child.error) return child;
         const auto pid = uint32_t(child.value);
         if (a[0]) memory.write(a[0], &pid, sizeof pid);

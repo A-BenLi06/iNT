@@ -54,6 +54,8 @@ static int runSystemProcess(Mounts& paths, bool trace, std::span<const std::stri
                 // Only the host's initial execution of this fixed image models
                 // a kernel parent. A guest-provided PID never establishes it.
                 paths.signing.verifiedInitParent = true;
+                paths.signing.systemServiceLauncher =
+                    checked.matchesSystemCategory(2) && paths.bootTrust->matchesSystemLaunchProfile();
                 if (trace) std::fprintf(stderr, "system-init=verified kernel-parent\n");
             }
         }

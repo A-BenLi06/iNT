@@ -1,5 +1,7 @@
 // A boot session creates only translated ARM64 children from its mounted root.
 #pragma once
+
+#include "spawn_abi.hpp"
 #include "link.hpp"
 #include "boot_signing.hpp"
 #include "session_ipc.hpp"
@@ -203,7 +205,7 @@ public:
                   const std::vector<std::string>& argv, const std::vector<std::string>& env,
                   std::span<const BootDescriptor> descriptors, BootstrapGrant grantBootstrap,
                   const std::shared_ptr<const codesign::BootTrust>& trust, const Mounts* application,
-                  bool suspended, bool wantsBootstrap, bool panicOnNonzero, bool trace) {
+                  bool suspended, bool wantsBootstrap, const spawn_abi::Policy& policy, bool trace) {
         using namespace idroid::darwin;
         if (full()) return {EAGAIN_, true};
         std::filesystem::path target;
@@ -231,13 +233,27 @@ public:
                 if (trace) std::fprintf(stderr, " invalid-system-image-signature");
                 return {8, true}; // Darwin ENOEXEC.
             }
-            if (checked.hasImplicitConstraint || checked.embedded != codesign::EmbeddedLaunchPolicy::none) {
+            if (policy.systemService()) {
+                // Only a verified System Mode init can request this path.
+                // The pinned image was opened below the read-only guest root.
+                if (!checked.allowsSystemService()) {
+                    if (trace) std::fprintf(stderr, " unsupported-spawn-policy=system-service-image");
+                    return {ENOTSUP_, true};
+                }
+                if (trace) std::fprintf(stderr, " system-service-image-category=%u",
+                                        unsigned(checked.member->constraintCategory));
+            } else if (checked.hasImplicitConstraint() || checked.embedded != codesign::EmbeddedLaunchPolicy::none) {
                 if (trace) std::fprintf(stderr, " unsupported-spawn-policy=image-launch-constraint");
                 return {ENOTSUP_, true};
             }
         } catch (const std::runtime_error&) {
             return {8, true}; // Darwin ENOEXEC.
         }
+        if (auto unsupported = policy.unsupportedBehavior()) {
+            if (trace) std::fprintf(stderr, " unsupported-spawn-policy=%s", unsupported);
+            return {ENOTSUP_, true};
+        }
+        const bool panicOnNonzero = policy.crashBehavior == spawn_abi::panicOnNonzeroExit;
         std::string strings(guest);
         strings.push_back(0);
         if (application) {
