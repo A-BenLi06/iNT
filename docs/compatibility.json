@@ -335,6 +335,46 @@
         ".cache/roadmap-classipod/classipod-first.log"
       ]
     },
+    "filemanager": {
+      "bundle_id": "com.xsxs18.FileManager",
+      "release": "1.3.3",
+      "build": "27",
+      "ipa_sha256": "f2a87e96163ea0b581b15efe54d143d83547c18332cba24a5f8cec81274760d1",
+      "source": "https://github.com/xsxs18-dev/FileManager/releases/tag/build-27",
+      "grade": "B",
+      "runtime": "iOS 27.3 24C69",
+      "host": "Windows 10 x64",
+      "cpu": "Unicorn",
+      "graphics": "SwiftUI / UIKit in an isolated Win32 window",
+      "services": [
+        "Foundation FileManager",
+        "private Documents/Vault",
+        "UIKit pointer and text input"
+      ],
+      "permissions": [
+        "network off",
+        "isolated test app container"
+      ],
+      "verified": [
+        "maintainer release SHA-256, ARM64 preflight and byte-for-byte installed executable",
+        "Win32 mouse and WM_CHAR create a named folder containing a text file",
+        "first guest saves the actual UTF-8 bytes and closes with exit zero",
+        "a new guest process shows the folder and opens the original text in its editor",
+        "the second guest edits and saves the text, and closes with exit zero"
+      ],
+      "known_issues": [
+        "document import, PDF, Quick Look, file protection, sharing and Windows ARM64 remain unverified"
+      ],
+      "evidence": [
+        "88d62b6",
+        ".cache/roadmap-filemanager/create/typedfile.png",
+        ".cache/roadmap-filemanager/create/savedlisting.png",
+        ".cache/roadmap-filemanager/reopen/restoredroot.png",
+        ".cache/roadmap-filemanager/reopen/restoredtext.png",
+        ".cache/roadmap-filemanager/reopen/editedtext.png",
+        ".cache/roadmap-filemanager/reopen/stderr.log"
+      ]
+    },
     "opennotes": {
       "bundle_id": "fr.catnotes.app",
       "release": "0.1.0",

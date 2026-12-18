@@ -2020,3 +2020,9 @@ Windows 10 x64、原版 24C69、官方原版 BlindRSS 0.1.16，在全新容器�
 便携包的运行验证将原版样例 IPA 的路径直接交给解包版 Manager 的打开入口。测试等待该进程在独立 Win32 桌面显示并发布临时库中的安装记录，正常关闭 Manager，再由包内 Python 和宿主运行同一安装。继续检查首帧像素、包内 SHA-256、原生 PE 架构和 System32-only PATH。
 
 Windows 10 x64 上，本地 7816d72 固件便携包通过新流程，实际创建安装记录并正确绘制 TapLamp 首帧。这项检查覆盖 Manager 打开 IPA 的导入路径，系统文件关联、手动对话框和 Windows ARM64 真机待单独验证。
+
+## 2026-12-19 06:47:06 UTC+08:00 · FileManager 原版离线文件编辑和重启
+
+选择 MIT 原生 SwiftUI 工具 FileManager 1.3.3 (27)。正式 build-27 标签指向 3c0a55f134ee16ed3d4e95fed31600f65cb79fac。官方资产 684484055 为 2,879,453 字节，与发布记录 SHA-256 f2a87e96163ea0b581b15efe54d143d83547c18332cba24a5f8cec81274760d1 一致。主程序为 ARM64、最低 iOS 18、cryptid=0，未嵌入 provisioning，核对已安装主程序和 IPA 原文件逐字节一致。[官方发布](https://github.com/xsxs18-dev/FileManager/releases/tag/build-27)
+
+Windows 10 x64 上，以 88d62b6 对应的缓存预算宿主（SHA-256 fe5329601fd6c93eacd512e1091d652344ad148ad9f5cef9211857e1efe82c46）、Unicorn、原版 iOS 27.3 24C69 和 390×844 隔离窗口运行，禁用网络，使用临时应用容器。PID 20660 通过 Win32 鼠标和 WM_CHAR 创建 iNT Workroom 27/New File.txt，文件内容精确等于 iNT offline file 27，正常关闭。新 PID 17480 在同一应用目录中显示原文件夹、文件列表和编辑器原文，通过真实窗口将文本改为 iNT offline file 27 reopened 并保存，核对关窗后的 28 字节 UTF-8 文件和 SHA-256 97f458502fcce00410a11d0518bc323c6afcb5986b0d818a8d3ff6e48e6639fa，第二进程同样退出 0。截图及原版文件操作轨迹见 .cache/roadmap-filemanager/create 和 reopen。B 级覆盖常用本地文件管理和编辑流程。文件导入、PDF、文件保护、分享和 ARM64 真机仍待验收。[原版文件浏览器](https://github.com/xsxs18-dev/FileManager/blob/build-27/FileManager/Views/FileBrowserView.swift)
