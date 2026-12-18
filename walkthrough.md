@@ -1846,3 +1846,11 @@ Windows x64 重建、13 项 SystemRoot 回归和签名专用夹具通过。受�
 Windows x64 Unicorn 下本地 DNS、browse、TXT 与新增 Resolve 回归通过。覆盖了正确端口和二进制 TXT、取消、缺少 PTR、缺少 SRV、非回环目标、未设置提供者及 client 模式隔离。
 
 官方 UTM Remote 5.0.9-2 在禁用外部网络的独立回环夹具收到原版 op 67 Resolve 回复，对应本地 TLS 监听端口 61531。PTR、SRV、TXT 的 UDP 请求和客服端读回均见跟踪。此后应用提示连接超时，本地监听端未收到 TCP 或 TLS 流量，采集脚本最终达到执行预算。主工作区证据为 .cache/roadmap-app002/utm-native-resolve.log 和 utm-native-resolve.png。远程连接未验收。
+
+## 2026-12-19 01:07:52 UTC+08:00
+
+复用 Unicorn 2.1.4 的块入口预算和退出检查，把客体 PC 同步放到可能调用 iNT block helper 的路径。Aidoku 已有采样在启动和设置交互都命中短消息分派块。两个正常运行的分支在进入 helper 前同步 PC，各指令保留原有的 PC 恢复元数据，预算和退出判断的顺序保持一致。
+
+Windows x64 两版链接成功。通过既有运行边界、故障、可执行重映射、线程退役、工作队列和共享缓存撤销执行回归七项，以及 ARM64e 调用与认证返回检查。最初的线程退役测试用了本地旧 semawait 夹具，两版均复现空输出。用当前夹具复测通过。原版和候选在只读写入、取消映射访问和错误 SVC 的跟踪中分别报告同一故障 PC 0x1000006b0、0x100000748、0x10000095c。
+
+同版 Aidoku、iOS 固件和 UIKit 桥的无插桩 A/B 通过设置页完整 RGB 比对。首帧为 15.651 和 13.940 秒，抬手到提交为 15.374 和 13.103 秒。另一应用运行与该轮重叠，端到端效果待重复测量。原始记录在 build/entry-pc-runtime.log 和 build/aidoku-entry-pc-ab.log。ARM64 真机待验证。
