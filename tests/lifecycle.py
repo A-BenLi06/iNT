@@ -177,10 +177,12 @@ class Window:
         self.post(0x201, 1, point)  # WM_LBUTTONDOWN, MK_LBUTTON
         self.post(0x202, 0, point)  # WM_LBUTTONUP
 
-    def drag(self, start, end):
+    def drag(self, start, end, *, duration=.35, before_up=None):
         self.post(0x201, 1, self.point(*start))
         for i in range(1, 11):
-            time.sleep(0.035)
+            time.sleep(duration / 10)
+            if i == 10 and before_up:
+                before_up()
             pt = self.point(*(a + (b - a) * i / 10 for a, b in zip(start, end)))
             self.post(0x200 if i < 10 else 0x202, int(i < 10), pt)
 

@@ -178,7 +178,7 @@ typedef void (*PaintWindow)(void *window, void *context);
 void (*iuwp_frame_marker)(const char *);
 #define MARK(phase) do { if (iuwp_frame_marker) iuwp_frame_marker(phase); } while (0)
 static int render(Entry *entries, unsigned count, UIScreen *screen, double scale,
-                  SampleWindow sample, PaintWindow paint, _Bool *motion, _Bool deferFirst) {
+                  SampleWindow sample, PaintWindow paint, _Bool *motion, _Bool deferFirst, _Bool preview) {
     if (!count || !(scale > 0)) return -1;
     MARK("layout");
     [objc_getClass("CATransaction") flush];
@@ -197,14 +197,14 @@ static int render(Entry *entries, unsigned count, UIScreen *screen, double scale
             if (poses[i]) *motion = 1;
         }
         if (*motion && deferFirst) return 1; // Let the run loop advance before rasterizing.
-        // Spend fewer pixels on large transitions. Preserve the exact
-        // aspect ratio and always draw settled frames at display scale.
-        if (*motion && width >= 320 && height >= 320 && !((width | height) & 1)) {
-            width /= 2;
-            height /= 2;
-            stride = width * 4;
-            scale *= .5;
-        }
+        preview |= *motion;
+    }
+    // Live drag previews and transitions can share the same reduced surface.
+    if (preview && width >= 320 && height >= 320 && !((width | height) & 1)) {
+        width /= 2;
+        height /= 2;
+        stride = width * 4;
+        scale *= .5;
     }
     // ioswine ca_layer_capture.c rasterizes unsupported subtrees locally.
     // Take one such texture per window, in stable paint order. Fall back
@@ -263,11 +263,11 @@ int iuwp_present_view(void *view, double scale) {
     if (!view || !pthread_main_np()) return -1;
     @autoreleasepool {
         Entry entry = {(UIView *)view, 0};
-        return render(&entry, 1, 0, scale, 0, 0, 0, 0);
+        return render(&entry, 1, 0, scale, 0, 0, 0, 0, 0);
     }
 }
 
-int iuwp_paint_windows(SampleWindow sample, PaintWindow paint, _Bool *motion, _Bool deferFirst) {
+int iuwp_paint_windows(SampleWindow sample, PaintWindow paint, _Bool *motion, _Bool deferFirst, _Bool preview) {
     if (!pthread_main_np()) return -1;
     @autoreleasepool {
         UIApplication *app = [UIApplication sharedApplication];
@@ -284,10 +284,10 @@ int iuwp_paint_windows(SampleWindow sample, PaintWindow paint, _Bool *motion, _B
             count = collect(sceneWindows(scene), screen, entries, count);
         }
         count = collect([app windows], screen, entries, count);
-        return render(entries, count, screen, [screen scale], sample, paint, motion, deferFirst);
+        return render(entries, count, screen, [screen scale], sample, paint, motion, deferFirst, preview);
     }
 }
 
 int iuwp_present_windows(void) {
-    return iuwp_paint_windows(0, 0, 0, 0);
+    return iuwp_paint_windows(0, 0, 0, 0, 0);
 }

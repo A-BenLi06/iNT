@@ -7,7 +7,7 @@ extern Class object_getClass(id);
 extern void *class_getInstanceMethod(Class, SEL);
 extern double CACurrentMediaTime(void);
 extern int iuwp_paint_windows(void *(*sample)(void *), void (*paint)(void *, void *),
-                              _Bool *motion, _Bool deferFirst);
+                              _Bool *motion, _Bool deferFirst, _Bool preview);
 typedef struct { double x, y, width, height; } Rect;
 
 __attribute__((objc_root_class))
@@ -212,14 +212,14 @@ static void drawWindow(void *window, void *context) {
     else [root renderInContext:context];
 }
 
-int iuwp_compose_windows(_Bool *animating) {
+int iuwp_compose_windows(_Bool *animating, _Bool preview) {
     // A synchronous redraw very near the starting pose can consume most
     // of a short dismissal. Leave the previous frame up for one timer turn
     // and keep the main loop free to process input during that interval.
     static double firstSampleAt;
     if (animating && firstSampleAt && CACurrentMediaTime() < firstSampleAt) return 1;
     _Bool first = animating && !firstSampleAt;
-    int status = iuwp_paint_windows(sampleWindow, drawWindow, animating, first);
+    int status = iuwp_paint_windows(sampleWindow, drawWindow, animating, first, preview);
     if (!animating || !*animating) firstSampleAt = 0;
     else if (first) firstSampleAt = CACurrentMediaTime() + .025;
     return status;

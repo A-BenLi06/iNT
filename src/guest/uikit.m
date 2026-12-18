@@ -6,7 +6,7 @@
 #include "picker.h"
 #include "runloop.h"
 
-extern int iuwp_compose_windows(_Bool *animating);
+extern int iuwp_compose_windows(_Bool *animating, _Bool preview);
 extern double CACurrentMediaTime(void);
 extern void iuwp_install_scroll_clock(void);
 extern void iuwp_install_webkit(_Bool trace);
@@ -125,7 +125,7 @@ void iuwp_scroll_step(void) {
 static void tick(CFRunLoopTimerRef timer, void *context) {
     // touch.m retains the original window from DOWN through UP or CANCEL.
     static UIWindow *contact;
-    static _Bool moved;
+    static unsigned moves;
     static IuwpInput event;
     static _Bool pending;
     static _Bool deliveringKey;
@@ -178,12 +178,11 @@ static void tick(CFRunLoopTimerRef timer, void *context) {
                 needsFrame = 1;
                 return;
             }
-            if (event.pointer.phase == IUWP_POINTER_DOWN) moved = 0;
+            if (event.pointer.phase == IUWP_POINTER_DOWN) moves = 0;
             if (event.pointer.phase == IUWP_POINTER_MOVE) {
                 // Like ioswine touch.c, dispatch the queued history together.
                 // A slow bitmap capture between the first two moves can turn
                 // a pan into a long press. Keep the first non-move for later.
-                moved = 1;
                 uint32_t finger = event.pointer.id;
                 for (unsigned i = 0; i < IUWP_MOVE_HISTORY; ++i) {
                     if (iuwp_deliver_pointer(window, &event.pointer)) {
@@ -192,15 +191,24 @@ static void tick(CFRunLoopTimerRef timer, void *context) {
                         return;
                     }
                     needsFrame = 1;
-                    if (i + 1 == IUWP_MOVE_HISTORY || iuwp_poll_input(&event) <= 0) break;
-                    if (event.key || event.pointer.phase != IUWP_POINTER_MOVE || event.pointer.id != finger) {
+                    if (moves < 2) ++moves;
+                    if (iuwp_poll_input(&event) <= 0) break;
+                    if (i + 1 == IUWP_MOVE_HISTORY || event.key ||
+                        event.pointer.phase != IUWP_POINTER_MOVE || event.pointer.id != finger) {
                         pending = 1;
                         break;
                     }
                 }
+                // Preview a live pan once UIKit has seen the initial pair.
+                // Never hold up an already queued release or scripted swipe.
+                if (!interactive || moves < 2 || pending || !contact) return;
+                if (iuwp_frame_marker) frameMarker("preview");
+                // Keep needsFrame set for a full-size redraw if held.
+                int result = iuwp_compose_windows(0, 1);
+                if (iuwp_frame_marker) frameMarker(result ? "deferred" : "submitted");
                 return;
             }
-            void *candidate = !moved && event.pointer.phase == IUWP_POINTER_UP
+            void *candidate = !moves && event.pointer.phase == IUWP_POINTER_UP
                 ? iuwp_selection_candidate(iuwp_touched_view()) : 0;
             if (iuwp_deliver_pointer(window, &event.pointer)) {
                 contact = 0;
@@ -234,7 +242,7 @@ static void tick(CFRunLoopTimerRef timer, void *context) {
             }
         }
         double start = interactive ? CACurrentMediaTime() : CFAbsoluteTimeGetCurrent();
-        if (interactive && contact && !moved && start < holdUntil) return;
+        if (interactive && contact && !moves && start < holdUntil) return;
         if (!needsFrame && status <= 0) {
             if (start < nextRefresh) return;
             // A long deceleration must not postpone feedback indefinitely.
@@ -248,7 +256,7 @@ static void tick(CFRunLoopTimerRef timer, void *context) {
         _Bool sample = interactive && followups && !contact && start < motionUntil;
         // Retry next turn while the scene attaches or a transition starts.
         if (iuwp_frame_marker) frameMarker("compose");
-        int result = iuwp_compose_windows(sample ? &motion : 0);
+        int result = iuwp_compose_windows(sample ? &motion : 0, 0);
         if (iuwp_frame_marker) frameMarker(result ? "deferred" : "submitted");
         if (result) return;
         if (needsFrame) TRACE("frame submitted");

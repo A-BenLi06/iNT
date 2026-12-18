@@ -45,8 +45,14 @@ class Benchmark(InstalledAidoku):
             self.check_tab(image, 3, "window settings")
             if args.scroll:
                 events.clear()
+
+                def before_up():
+                    reached(b"submitted")
+                    print(f"{host.name} before-Win32-up={sum(p == b'submitted' for p, t in events)} "
+                          f"submissions in {time.perf_counter()-drag_start:.3f}s", flush=True)
+
                 drag_start = time.perf_counter()
-                app.drag((.5, .75), (.5, .30))
+                app.drag((.5, .75), (.5, .30), duration=args.drag_ms / 1000, before_up=before_up)
                 app.wait(lambda: reached(b"released"), "scroll release")
                 drag_release = next(t for p, t in events if p == b"released")
                 during = sum(p == b"submitted" and t < drag_release for p, t in events)
@@ -139,10 +145,13 @@ if __name__ == "__main__":
     mode.add_argument("--window-settings", action="store_true",
                       help="Time a Win32 settings tap from UIKit release to the next frame submission")
     parser.add_argument("--scroll", action="store_true", help="Drag the Win32 settings list after the tap")
+    parser.add_argument("--drag-ms", type=int, default=350, help="Duration of the ten-step scroll gesture")
     parser.add_argument("--repeat", type=int, default=1)
     args = parser.parse_args()
     if args.scroll and not args.window_settings:
         parser.error("--scroll requires --window-settings")
+    if args.drag_ms < 1:
+        parser.error("--drag-ms must be positive")
     if args.repeat < 1:
         parser.error("--repeat must be positive")
     unittest.main(argv=[__file__])
