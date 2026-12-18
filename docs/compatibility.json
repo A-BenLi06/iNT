@@ -238,6 +238,40 @@
         ".cache/roadmap-calculator/calculator-window-history.png",
         ".cache/roadmap-calculator/calculator-window-suite.log"
       ]
+    },
+    "classipod": {
+      "bundle_id": "com.adeeteya.classipod",
+      "release": "2.1.0",
+      "build": "27",
+      "ipa_sha256": "cc5688ad22dfa6114dd158a355870973ee720a63baa4d4df7ceadff3d455f35f",
+      "source": "https://github.com/adeeteya/Classipod/releases/tag/2.1.0",
+      "grade": "D",
+      "runtime": "iOS 27.3 24C69",
+      "host": "Windows 10 x64",
+      "cpu": "Unicorn",
+      "graphics": "original Flutter Metal initialization; first frame unverified",
+      "services": [
+        "Flutter 3.47.5",
+        "IOKit host_get_io_main",
+        "Metal"
+      ],
+      "permissions": [
+        "network off",
+        "isolated test app container"
+      ],
+      "verified": [
+        "maintainer IPA matches release metadata and the separate published SHA-256",
+        "installed Runner and Flutter binaries match the original release bytes",
+        "original dyld maps Flutter and reaches Metal initialization"
+      ],
+      "known_issues": [
+        "Metal reports IOMainPort failure after mach_host request 205 and the guest stops at BRK before a frame",
+        "local folder indexing, playback and folder persistence remain unverified"
+      ],
+      "evidence": [
+        "ff144b0",
+        ".cache/roadmap-classipod/classipod-first.log"
+      ]
     }
   }
 }

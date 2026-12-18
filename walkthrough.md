@@ -1950,3 +1950,9 @@ Windows x64 构建通过。现有缓存探针在已编译客体库中触发真�
 在 Applications 增加可选的 calculator-window 用例。复用 parallel_apps 的发布摘要验证和安装流程、lifecycle 的隔离桌面、PrintWindow、鼠标消息与关闭等待。使用 Windows 10 x64、禁网、原版 iOS 27.3 24C69 和 390×844 窗口。以 WM_LBUTTONDOWN/UP 输入 2 + 3 =，客户区显示 5。WM_CLOSE 退出码为 0，核对容器中的原版 UserDefaults 只有一条记录，包含表达式、显示值和精确值。用同一容器打开新的宿主进程，点击 History 后显示 2 + 3 = 5，再由 WM_CLOSE 正常退出。
 
 使用 `./test.ps1 -Suite Applications -Sysroot <系统目录> -CalculatorIpa <官方 IPA>` 单独运行新增用例，实测 46.776 秒通过，两个宿主 PID 分别为 34972、35504。缺 IPA 的独立运行在 JSON 中记为 unavailable。最初的诊断还尝试点击历史条目回填并逐像素对比，超时后未将这一额外行为纳入已验证范围。本次未运行全量套件，未验收 Windows ARM64。主工作区 .cache/roadmap-calculator 中的 calculator-window-result.png、calculator-window-history.png 和 calculator-window-suite.log 保留了证据。
+
+## 2026-12-19 01:49:31 UTC+08:00 · ClassiPod 原版离线音乐播放器选型及首帧阻塞
+
+选取维护者自发的 ClassiPod 2.1.0 (27)，BSD-4-Clause，标签提交 71f70fc6968111c5145b8da50f0616c985893b96。11,273,363 字节的原始 IPA 与 GitHub 资产元数据及独立发布的 SHA-256 文件一致，摘要为 cc5688ad22dfa6114dd158a355870973ee720a63baa4d4df7ceadff3d455f35f。iDroid 检查确认 com.adeeteya.classipod、ARM64、cryptid=0、iOS 15.0 起，无内嵌 provisioning profile。安装后的 Runner 和 Flutter 主映像与发布包内的原始字节一致。该应用可索引本地音乐目录并在无网络时播放。[官方发布及摘要文件](https://github.com/adeeteya/Classipod/releases/tag/2.1.0) · [许可证](https://github.com/adeeteya/Classipod/blob/2.1.0/LICENSE) · [原版 iOS 发行及本地文件验收](https://github.com/adeeteya/Classipod/blob/2.1.0/docs/apple-releases.md)
+
+独立工作树 ff144b0 使用 Windows 10 x64、Unicorn、同一现有宿主快照和 24C69，禁网运行一次。原版 dyld 映射 Flutter 3.47.5，Metal 在两次 mach_host 205（host_get_io_main）请求之后报告 IOMainPort failed fffffed1，后续栈帧落在已映射的 Flutter 代码范围，最终于 0x18959fa54 触发 BRK。宿主退出码 125，未提交首帧，兼容级别为 D。选目录、索引、播放和重启持久化待验收。后续与现有 Metal 工作共用 IOKit 服务端口和真实图形设备验证。主工作区证据为 .cache/roadmap-classipod/classipod-first.log。[XNU 的 host_get_io_main 接口](https://github.com/apple-oss-distributions/xnu/blob/main/osfmk/mach/mach_host.defs#L135) · [Flutter iOS 渲染后端](https://docs.flutter.dev/perf/impeller#ios)
