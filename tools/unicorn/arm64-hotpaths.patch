@@ -103,3 +103,23 @@ diff --git a/qemu/target/arm/cpu.h b/qemu/target/arm/cpu.h
 +        bool valid;
 +    } pauth_memo[4096];
  };
+diff --git a/qemu/include/hw/core/cpu.h b/qemu/include/hw/core/cpu.h
+--- a/qemu/include/hw/core/cpu.h
++++ b/qemu/include/hw/core/cpu.h
+@@ -172,3 +172,5 @@
+
+-#define TB_JMP_CACHE_BITS 12
++/* UIKit and SwiftUI switch frequently between shared-cache images.
++ * Keep more page groups in the per-CPU translation fast path. */
++#define TB_JMP_CACHE_BITS 15
+ #define TB_JMP_CACHE_SIZE (1 << TB_JMP_CACHE_BITS)
+diff --git a/qemu/include/exec/tb-hash.h b/qemu/include/exec/tb-hash.h
+--- a/qemu/include/exec/tb-hash.h
++++ b/qemu/include/exec/tb-hash.h
+@@ -46,3 +46,5 @@
+     return (((tmp >> (TARGET_PAGE_BITS - TB_JMP_PAGE_BITS)) & TB_JMP_PAGE_MASK)
+-           | (tmp & TB_JMP_ADDR_MASK));
++           /* A64 PCs are word aligned. Fold the instruction index into
++            * the offset without changing the page invalidation group. */
++           | (((pc >> 2) ^ (pc >> (TARGET_PAGE_BITS - TB_JMP_PAGE_BITS))) & TB_JMP_ADDR_MASK));
+ }

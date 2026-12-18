@@ -14,6 +14,43 @@ from ipa import HOST, launcher
 
 
 class Benchmark(InstalledAidoku):
+    def window_settings(self, host, command):
+        from lifecycle import desktop_window
+
+        # Use only the bridge clock for guest phases. Polling and PrintWindow
+        # can lag the guest, especially on an inactive desktop.
+        start = time.perf_counter()
+        with desktop_window(command, self.work) as app:
+            events = []
+            pending = b""
+
+            def reached(name, count=1, since=0):
+                nonlocal pending
+                *lines, pending = (pending + app.trace.read()).split(b"\n")
+                for line in lines:
+                    fields = line.split()
+                    if len(fields) == 3 and fields[0] == b"iUWPFrame" and fields[1].isdigit():
+                        events.append((fields[2], int(fields[1])))
+                return sum(phase == name and t >= since for phase, t in events) >= count
+
+            app.wait(lambda: reached(b"submitted"), "first submission")
+            first = time.perf_counter() - start
+            app.click(.7, .966)
+            app.wait(lambda: reached(b"released"), "settings tap")
+            release = next(t for phase, t in events if phase == b"released")
+            app.wait(lambda: reached(b"submitted", 3, release), "settings and two follow-up frames")
+            submit = next(t for p, t in events if p == b"submitted" and t >= release)
+            compose = max(t for p, t in events if p == b"compose" and release <= t <= submit)
+            image = app.client_image().resize((390, 844))
+            self.check_tab(image, 3, "window settings")
+            app.close()
+        delay = (submit - release) / 1e6
+        digest = hashlib.sha256(image.tobytes()).hexdigest()
+        print(f"{host.name} first={first:.3f}s release-to-compose={(compose-release)/1e6:.3f}s "
+              f"compose-to-submit={(submit-compose)/1e6:.3f}s release-to-submit={delay:.3f}s "
+              f"RGB={digest[:16]}", flush=True)
+        return first, delay, digest
+
     def measure(self, host):
         _, identifier, home = self.install(args.ipa)
         record, bundle = launcher.installation(home, identifier)
@@ -21,10 +58,13 @@ class Benchmark(InstalledAidoku):
         runtime.mkdir()
         launcher.stage_uikit(bundle, runtime)
         frame = self.work / "screen.bmp"
-        command = [host, "--bundle-id", identifier, "--display", "390x844",
+        command = [host.resolve(), "--bundle-id", identifier, "--display", "390x844",
                    "--sysroot", args.sysroot, "--home", launcher.prepare_data(home),
-                   "--uikit-runtime", runtime, "--timeout-ms", "360000",
-                   "--instruction-limit", "16000000000", "--frame", frame]
+                   "--uikit-runtime", runtime]
+        if args.window_settings:
+            return self.window_settings(host, [*command, "--window", "--guest-env",
+                                               "IUWP_FRAME_TIMING=1", bundle / record["executable"]])
+        command.extend(["--timeout-ms", "360000", "--instruction-limit", "16000000000", "--frame", frame])
         if args.tabs:
             for x in ("0.7", "0.3", "0.1"):
                 command.extend(["--tap", x + ",0.966"])
@@ -66,7 +106,8 @@ class Benchmark(InstalledAidoku):
                 times[host].append((first, total))
         for host, runs in times.items():
             first, total = map(median, zip(*runs))
-            print(f"{host} median first={first:.3f}s total={total:.3f}s (n={len(runs)})")
+            metric = "release-to-submit" if args.window_settings else "total"
+            print(f"{host} median first={first:.3f}s {metric}={total:.3f}s (n={len(runs)})")
 
 
 if __name__ == "__main__":
@@ -75,7 +116,10 @@ if __name__ == "__main__":
     parser.add_argument("ipa", type=Path)
     parser.add_argument("--host", type=Path, default=HOST)
     parser.add_argument("--compare", type=Path)
-    parser.add_argument("--tabs", action="store_true", help="Switch tabs three times after launch")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--tabs", action="store_true", help="Switch tabs three times after launch")
+    mode.add_argument("--window-settings", action="store_true",
+                      help="Time a Win32 settings tap from UIKit release to the next frame submission")
     parser.add_argument("--repeat", type=int, default=1)
     args = parser.parse_args()
     if args.repeat < 1:

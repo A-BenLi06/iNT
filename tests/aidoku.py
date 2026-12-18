@@ -69,8 +69,6 @@ class InstalledAidoku(unittest.TestCase):
         error = ImageStat.Stat(ImageChops.difference(expected, region)).mean
         self.assertLess(max(error), 3, error)
 
-
-class Aidoku(InstalledAidoku):
     @staticmethod
     def pink_pixels(image, box):
         region = image.crop(box)
@@ -84,6 +82,8 @@ class Aidoku(InstalledAidoku):
                     if self.pink_pixels(image, (78 * i, 831, 78 * (i + 1), 844)) >= 20]
         self.assertEqual(selected, [tab], stage)
 
+
+class Aidoku(InstalledAidoku):
     def check_incognito(self, image, stage, enabled=True):
         # Incognito Mode adds a banner at startup. Include both positions
         # of the switch, before and after restarting the app.
