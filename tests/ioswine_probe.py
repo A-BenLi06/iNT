@@ -1,0 +1,49 @@
+"""Build SDK-free Foundation probes from pinned local ioswine Git objects."""
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+
+ROOT = Path(__file__).resolve().parents[1]
+REVISION = "6abc931e37d9c687ef03eb7d73f2ecf081ef236a"
+
+
+def build(repo, output, name):
+    """Read only local Git objects. Keep the app and its SDK-free headers intact."""
+    app = output / (name + ".app")
+    app.mkdir(parents=True, exist_ok=True)
+    exe = app / name
+    with tempfile.TemporaryDirectory(prefix="iuwp-ioswine-src-") as folder:
+        work = Path(folder)
+        stubs = (f"apps/{name}/Foundation.tbd", "apps/TapLamp/libobjc.tbd",
+                 "apps/TapLamp/CoreFoundation.tbd", "libsys/libSystem.tbd")
+        for path in (f"apps/{name}/main.m", f"apps/{name}/Info.plist",
+                     "apps/NetProbe/FixtureAPI.h", *stubs):
+            data = subprocess.check_output(["git", "-C", repo, "--no-lazy-fetch", "show",
+                                            f"{REVISION}:tests/{path}"])
+            dest = work / path
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_bytes(data)
+
+        source = work / "apps" / name
+        extra = []
+        if name == "NamedListenerProbe":
+            # This revision declares NSDate twice. Import the shared header
+            # once under a private name. main.m still uses the system NSDate.
+            (source / "prefix.h").write_text('#define NSDate NetProbeDateDeclaration\n'
+                                             '#import "../NetProbe/FixtureAPI.h"\n'
+                                             '#undef NSDate\n', encoding="ascii")
+            extra = ["-include", "prefix.h"]
+        zig = ROOT / ".venv/Lib/site-packages/ziglang"
+        subprocess.run([zig / "zig.exe", "clang", "-target", "arm64-apple-ios17.0", "-ffreestanding",
+                        "-nostdlib", "-fno-stack-protector", "-fblocks", "-O2", "-isystem", zig / "lib/include",
+                        "-fobjc-arc", *extra, "-c", "main.m", "-o", "probe.o"],
+                       cwd=source, check=True)
+        # Require the preinstalled linker even for a partial clone.
+        lld = shutil.which("ld64.lld")
+        link = [lld] if lld else [ROOT / ".cache/rust-lld.exe", "-flavor", "darwin"]
+        subprocess.run([*link, "-arch", "arm64", "-platform_version", "ios", "17.0", "17.0",
+                        "-fixup_chains", "-e", "_main", "-o", exe, "probe.o",
+                        *(work / path for path in stubs)], cwd=source, check=True)
+        shutil.copyfile(source / "Info.plist", app / "Info.plist")
+    return exe

@@ -14,6 +14,7 @@
 #include <deque>
 #include <map>
 #include <optional>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -30,6 +31,7 @@ class Ports {
         bool bootstrap = false;
         std::vector<uint8_t> outOfLine{};
         Sender sender = Sender::normal;
+        bool holdsDestinationSend = false;
     };
     struct Vector { uint64_t data, receive; uint32_t sendSize, receiveSize; };
     static_assert(sizeof(Vector) == 24);
@@ -39,6 +41,8 @@ class Ports {
         uint32_t sends = 0;
         uint32_t sequence = 0;
         uint32_t transit = 0; // queue that currently holds this receive right
+        uint32_t connectionFor = 0; // stable task-local listener identity
+        bool published = false;
         bool movable = true;
         uint32_t makeCount = 0, inFlight = 0;
         uint32_t noSenders = 0, backup = 0;
@@ -66,6 +70,7 @@ class Ports {
     std::deque<ReceiveWait> receivers;
     static_assert(sizeof(Header) == 24);
     std::map<uint32_t, Port> ports;
+    std::map<std::string, uint32_t, std::less<>> services;
     struct Connection {
         uint32_t callback;
         std::optional<FrontBoard> board;
@@ -426,6 +431,7 @@ class Ports {
             // can itself enqueue a notification addressed to this port.
             auto detached = ports.extract(it);
             auto dying = detached.key();
+            if (!services.empty()) std::erase_if(services, [&](const auto& e) { return e.second == dying; });
             timers.erase(dying);
             auto& old = detached.mapped();
             if (old.sends) deadNames[dying] = old.sends;
@@ -452,11 +458,16 @@ class Ports {
             if (!name || name == UINT32_MAX) continue;
             auto it = ports.find(name);
             if (it == ports.end()) {
-                uint32_t dead = UINT32_MAX;
+                // ioswine drops stale bootstrap references as MACH_PORT_NULL.
+                // Ordinary messages still deliver a dead name.
+                uint32_t dead = envelope.bootstrap ? 0u : UINT32_MAX;
                 std::memcpy(desc, &dead, 4);
             } else if (desc[10] == moveReceive) {
                 if (drop) destroy(name);
-                else it->second.transit = 0;
+                else {
+                    it->second.transit = 0;
+                    if (envelope.bootstrap) it->second.published = true;
+                }
             } else {
                 --it->second.inFlight;
                 if (!drop && it->second.sends < 65535) ++it->second.sends;
@@ -612,12 +623,68 @@ class Ports {
         return success;
     }
 
+    // Private launchd namespace, adapted from ioswine 6abc931e launchd.c
+    // and ipc.c. Service rights use ordinary descriptors. In particular a
+    // lookup must not turn the listener into a kernel MIG destination.
+    uint32_t serviceRight(const idroid::ipc::MsgArgs& m, uint32_t name, bool checkIn) {
+        auto body = checkIn ? launchd::checkInReply() : ioswine::xpc::reply(0, true, selfPid, 1);
+        uint32_t words[]{complexMessage | (18u << 8), 0, 0, m.local, 0, 0x20000000, 1, name, 0,
+                         (checkIn ? moveReceive : moveSend) << 16};
+        words[1] = uint32_t(sizeof words + body.size());
+        if (queued + words[1] > (4u << 20)) return idroid::ipc::MACH_SEND_TIMED_OUT;
+        Envelope message{std::vector<uint8_t>(words[1]), {}, 0, true, true};
+        std::memcpy(message.bytes.data(), words, sizeof words);
+        std::memcpy(message.bytes.data() + sizeof words, body.data(), body.size());
+        auto& listenerPort = ports.at(name);
+        if (checkIn) {
+            listenerPort.transit = m.local;
+            listenerPort.limit = 16;
+        } else {
+            ++listenerPort.inFlight;
+            ++listenerPort.makeCount;
+        }
+        ports.at(m.local).queue.push_back(std::move(message));
+        queued += words[1];
+        return success;
+    }
+
+    std::optional<uint32_t> namedService(const idroid::ipc::MsgArgs& m, Bytes body) {
+        bool checkIn = m.id == 0x40000325;
+        if (!checkIn && (services.empty() || (m.id != 0x40000324 && m.id != 0x400000cf))) return {};
+        auto key = checkIn ? launchd::checkInName(body) : ioswine::xpc::lookupName(body);
+        if (!key) {
+            if (!checkIn) return {};
+            auto error = ioswine::xpc::lookupName(body) ? 124 : 22;
+            return deliverService(m.local, ioswine::xpc::reply(error), true);
+        }
+        auto entry = services.find(*key);
+        if (!checkIn) {
+            if (entry == services.end() || !ports.at(entry->second).published) return {};
+            if (trace) std::fprintf(stderr, " lookup=%.*s listener=%x", int(key->size()), key->data(), entry->second);
+            return serviceRight(m, entry->second, false);
+        }
+        // Accept application names in this task only. The guest cannot
+        // publish a replacement for a system daemon or the host display.
+        if (key->starts_with("com.apple.") || *key == "com.apple" || *key == IUWP_DISPLAY_SERVICE)
+            return deliverService(m.local, ioswine::xpc::reply(124), true);
+        if (entry != services.end()) return deliverService(m.local, ioswine::xpc::reply(16), true);
+        auto port = services.size() < 64 ? create() : 0;
+        if (!port) return deliverService(m.local, ioswine::xpc::reply(3), true);
+        if (auto error = serviceRight(m, port, true)) {
+            destroy(port);
+            return error;
+        }
+        services.emplace(*key, port);
+        if (trace) std::fprintf(stderr, " checkin=%.*s listener=%x", int(key->size()), key->data(), port);
+        return success;
+    }
+
     // Adapted from ioswine 6abc931e trust_bridge_ipc.h (MIT, see
     // third_party/ioswine/LICENSE). Recreate the exchange in the private
     // port namespace. Neither guest receives a name from the other task.
     uint32_t checkInService(const idroid::ipc::MsgArgs& m, Bytes body) {
         using namespace idroid::ipc;
-        if (m.id == 0x40000388) return deliverService(m.local, trust::domainInfo(), true);
+        if (m.id == 0x40000388) return deliverService(m.local, launchd::domainInfo(), true);
         if (!trust::checkIn(body)) return deliverService(m.local, ioswine::xpc::reply(124), true);
         if (listener) return deliverService(m.local, ioswine::xpc::reply(16), true);
         if (queued + trustServer->request.size() + 256 > (4u << 20)) {
@@ -632,30 +699,24 @@ class Ports {
             trustServer->close();
             return MACH_SEND_TIMED_OUT;
         }
-        auto enqueue = [&](uint32_t dest, auto& words, Bytes payload, bool bootstrap) {
-            auto size = uint32_t(sizeof words + payload.size());
-            words[1] = size;
-            Envelope e{std::vector<uint8_t>(size), {}, 0, true, bootstrap};
-            if (!bootstrap) e.sender = Sender::client;
-            std::memcpy(e.bytes.data(), words, sizeof words);
-            if (!payload.empty()) std::memcpy(e.bytes.data() + sizeof words, payload.data(), payload.size());
-            ports.at(dest).queue.push_back(std::move(e));
-            queued += size;
-        };
-        ports.at(listener).transit = m.local;
-        ports.at(listener).limit = 16;
+        if (auto error = serviceRight(m, listener, true)) {
+            trustServer->close();
+            return error;
+        }
         ports.at(peer).transit = listener;
         ports.at(peer).limit = 6;
         // The other task holds a send right until the entire channel closes.
         // Do not generate MACH_NOTIFY_NO_SENDERS after the first request.
         ports.at(peer).inFlight = 1;
         ports.at(callback).inFlight = 1;
-        uint32_t checkin[]{complexMessage | (18u << 8), 0, 0, m.local, 0, 0x20000000,
-                           1, listener, 0, moveReceive << 16};
-        enqueue(m.local, checkin, trust::checkInReply(), true);
-        uint32_t connect[]{complexMessage | (moveSend << 8), 0, 0, listener, 0, 0x77303074,
+        uint32_t connect[]{complexMessage | (moveSend << 8), 52, 0, listener, 0, 0x77303074,
                            2, peer, 0, moveReceive << 16, callback, 0, moveSend << 16};
-        enqueue(listener, connect, {}, false);
+        static_assert(sizeof connect == 52);
+        Envelope handshake{std::vector<uint8_t>(sizeof connect), {}, 0, true};
+        handshake.sender = Sender::client;
+        std::memcpy(handshake.bytes.data(), connect, sizeof connect);
+        ports.at(listener).queue.push_back(std::move(handshake));
+        queued += sizeof connect;
         if (trace) std::fprintf(stderr, " trustd listener=%x peer=%x reply=%x", listener, peer, answer);
         return sendTrustRequest();
     }
@@ -726,8 +787,12 @@ class Ports {
             if (reply->second.full(true)) return MACH_SEND_TIMED_OUT;
             std::vector<uint8_t> request(m.send_size);
             if (!guest.copyIn(m.buf, request.data(), request.size())) return MACH_SEND_INVALID_DATA;
-            if (trustServer && m.remote == kernel.bootstrap && (m.id == 0x40000325 || m.id == 0x40000388))
-                return checkInService(m, Bytes(request).subspan(sizeof(Header)));
+            if (m.remote == kernel.bootstrap) {
+                auto body = Bytes(request).subspan(sizeof(Header));
+                if (trustServer) {
+                    if (m.id == 0x40000325 || m.id == 0x40000388) return checkInService(m, body);
+                } else if (auto code = namedService(m, body)) return *code;
+            }
             const auto maxReply = m.remote == kernel.presentPort ? 36 + sizeof(IuwpInput) : 108;
             if (queued + maxReply > (4u << 20)) return MACH_SEND_TIMED_OUT;
             std::vector<uint8_t> outOfLine;
@@ -751,8 +816,11 @@ class Ports {
             }, [&](auto&&... args) {
                 return portContext(args...);
             }, [&](uint32_t connection, uint32_t service) {
-                return trustServer && connection == peer && service == listener &&
-                       canReceive(connection) && canReceive(service);
+                if (!canReceive(connection) || !canReceive(service)) return false;
+                bool match = trustServer ? connection == peer && service == listener :
+                             ports.at(connection).connectionFor == service && ports.at(service).published;
+                if (trace) std::fprintf(stderr, " connection=%x service=%x match=%d", connection, service, match);
+                return match;
             });
             if (trace && m.remote == KernelMessages::bootstrap && request.size() >= 24) {
                 auto name = ioswine::xpc::lookupName(Bytes(request).subspan(24));
@@ -822,7 +890,12 @@ class Ports {
         queued += m.send_size + aux.size();
         port.queue.push_back({std::move(bytes), std::move(aux), m.voucher, true});
         if (destination == moveOnce) sendOnce.erase(once);
-        if (destination == moveSend) checkSenders(port);
+        else {
+            // XNU retains the destination send right in the queued message.
+            // NO_SENDERS waits for the last copyout or discarded message.
+            port.queue.back().holdsDestinationSend = true;
+            ++port.inFlight;
+        }
         return success;
     }
 
@@ -914,8 +987,13 @@ class Ports {
             copyout(envelope, true);
         }
         ++it->second.sequence;
+        bool held = envelope.holdsDestinationSend;
         discard(envelope);
         q.pop_front();
+        if (held) {
+            --it->second.inFlight;
+            checkSenders(it->second);
+        }
         if (q.size() < it->second.limit) writable(member);
         if (member != m.rcv_name) {
             auto& list = sets.at(m.rcv_name);
@@ -1375,6 +1453,11 @@ public:
             port.importance = opts.flags & (0x08 | 0x40); // IMPORTANCE_RECEIVER or DENAP_RECEIVER
             port.tempOwner = opts.flags & 0x04;
             port.movable = !(opts.flags & 0x80); // MPO_IMMOVABLE_RECEIVE
+            if (opts.flags & 0x800) { // MPO_CONNECTION_PORT
+                auto service = ports.find(uint32_t(opts.reserved));
+                if (service != ports.end() && service->second.published && service->second.sends)
+                    port.connectionFor = service->first;
+            }
             if (opts.flags & queueLimit) port.limit = opts.limit;
             if (opts.flags & insertSend) port.sends = 1;
             port.makeCount = port.sends;

@@ -484,13 +484,25 @@ Windows x64 上，iOS 27.3 的 [URLSession 测试](tests/system/urlsession.m)对
 
 精简系统目录未提供 `trustd` 时，宿主复用 ioswine 的请求解析和回包格式，通过 Windows 离线验证证书链、服务端用途和名称，并逐张核对证书来源。这条路径仅支持显式指定的独立根、RSA 或 EC 密钥和精确匹配的 DNS 或 IP 备用名称。不会将 Windows 用户根当作 Apple 公共根。
 
+### 应用内命名 XPC 服务
+
+在 Windows 10 x64 上，Unicorn 和 [WSM/Dynarmic](tools/wsm/README.md) 都已通过 ioswine 的 [NamedListenerProbe](https://github.com/dipa-studio/ioswine/tree/6abc931e37d9c687ef03eb7d73f2ecf081ef236a/tests/apps/NamedListenerProbe)。原版 Foundation 通过 `NSXPCListener` 登记服务，`NSXPCConnection` 用名称查找并调用代理。测试核对监听委托、服务端收到的随机数、客户端收到的回复和调用次数。
+
+先运行 `./build.ps1 -Test`，按[公网 HTTPS 与系统信任根](#公网-https-与系统信任根)中的两条 Git 命令准备 ioswine 源码。以下测试只读本地 Git 对象，关闭来宾网络，使用普通系统目录即可。
+
+```powershell
+.venv/Scripts/python.exe -B tests/named_listener.py .cache/sysroot -v
+```
+
+名称仅在当前来宾进程内可见。每个进程可登记 64 个名称，每个最长 127 字节。`com.apple`、其子域及 `org.iuwp.display` 留给系统和宿主。首次领取接收权后服务才可查找，转交接收权期间可继续排队。服务销毁后可以重新登记，旧连接不会匹配新实例。通用跨进程服务发现和启动仍待实现。
+
 ### Windows ARM64
 
 在 Windows x64 构建机上执行 `./build.ps1 -Test -Arm64` 可额外交叉编译两个桌面宿主。默认的 `build/iuwp-arm64.exe` 与 x64 共用 Unicorn 翻译后端，支持相同的系统目录和窗口参数。上游在 Windows 上为按需分配翻译缓存生成 x86 异常回调。构建 ARM64 版时，[补丁](tools/unicorn/veh-arm64.patch)改用 [ARM64 指令](tools/unicorn/veh-arm64.S)传递引擎指针，保留上游的内存分配与释放逻辑。离线检查会核对回调指令，完整执行仍需真机验证。
 
 ### 双架构离线验证
 
-在完成 `./build.ps1 -Test -Arm64` 的构建机上运行下面的命令，生成 `build/iUWP-desktop-check.zip`。它包含测试宿主、十三个自编译的 ARM64 Mach-O 程序、一个 ARM64e 测试模板及配套动态库、验证脚本和第三方说明。验证无需 IPA 或 Apple 固件。解压后可另行运行 `python tests/network.py` 做 TCP 回环、进程内套接字对、NECP、经典事件队列和 DNS-SD 测试。
+在完成 `./build.ps1 -Test -Arm64` 的构建机上运行下面的命令，生成 `build/iUWP-desktop-check.zip`。它包含测试宿主、十四个自编译的 ARM64 Mach-O 程序、一个 ARM64e 测试模板及配套动态库、验证脚本和第三方说明。验证无需 IPA 或 Apple 固件。解压后可另行运行 `python tests/network.py` 做 TCP 回环、进程内套接字对、NECP、经典事件队列和 DNS-SD 测试。
 
 ```powershell
 .venv/Scripts/python.exe tests/arm64.py --pack
@@ -500,8 +512,8 @@ Windows x64 上，iOS 27.3 的 [URLSession 测试](tests/system/urlsession.m)对
 
 | 电脑 | 实际执行的宿主 | 验证状态 |
 | --- | --- | --- |
-| Windows x64 | `iuwp.exe` | 已通过参数、内存、匿名共享映射、Mach 虚拟内存、端口、向量读写、工作间隔和三种 ARM64e 认证调用测试。 |
-| Windows ARM64 | `iuwp-arm64.exe` 与 `iuwp-native-arm64.exe` | 已交叉编译并检查 PE，待真机执行。翻译宿主运行相同十项，实验性原生宿主缺少工作队列调度和 PAC，只运行前六项。 |
+| Windows x64 | `iuwp.exe` | 已通过参数、内存、匿名共享映射、Mach 虚拟内存、端口、端口通知、向量读写、工作间隔和三种 ARM64e 认证调用测试。 |
+| Windows ARM64 | `iuwp-arm64.exe` 与 `iuwp-native-arm64.exe` | 已交叉编译并检查 PE，待真机执行。翻译宿主执行和 x64 相同的用例。实验性原生宿主缺少工作队列调度和 PAC，只运行前七项。 |
 
 认证测试在临时目录中生成 ARM64E、ARM64E_USERLAND 和 ARM64E_USERLAND24 三种链式修复样本。加载器完成指针签名，客体认证调用配套的 `libadd.dylib` 并返回。三次预期退出码均为 56。
 
@@ -588,7 +600,7 @@ Unicorn 后端直接映射 Windows 文件视图，用于 SQLite WAL 的共享索
 | 目标 | 验收方式 | 当前进展 |
 | --- | --- | --- |
 | 双架构执行 | 两个桌面架构运行相同的 ARM64 程序，核对输出和退出码 | [离线验证](#双架构离线验证)已在 x64 运行。ARM64 待真机复测。 |
-| Darwin 兼容 | 启动原版 dyld，测试系统调用、线程、虚拟内存和 Mach IPC | x64 上已运行 iOS 27.3 的 libSystem 和 Foundation 样例。已验证应用与独立 [trustd 客体](#公网-https-与系统信任根)之间的异步请求与回复。通用跨进程 Mach IPC 尚未完成。 |
+| Darwin 兼容 | 启动原版 dyld，测试系统调用、线程、虚拟内存和 Mach IPC | x64 上已运行 iOS 27.3 的 libSystem 和 Foundation 样例。已验证[应用内命名 XPC 服务](#应用内命名-xpc-服务)和独立 [trustd 客体](#公网-https-与系统信任根)的异步请求与回复。通用跨进程 Mach IPC 尚未完成。 |
 | 网络 | 由应用发起请求并验证响应与证书错误 | 已验证本机 HTTP、重定向、名称解析、[指定信任根的 HTTPS](#https-与应用指定的信任根)及 [NetProbe 公网请求](#公网-https-与系统信任根)。默认关闭网络。 |
 | 图形和交互 | 应用在独立窗口启动，输入后能看到画面变化和应用回调 | 已用 ioswine 样例验证点击、控件、文本编辑、[弹窗和模态转场](#弹窗和模态转场)。已验证 Win32 鼠标连续翻页。[Aidoku](#用真实-ipa-验证书库设置和阅读) 可保留设置、打开本地 CBZ、滑动翻页、重启续读和点按完成章节。已通过[本机 HTTP 书源](#通过本机-http-读取章节)读取章节。通用远程合成待实现。 |
 | Windows 集成 | 导入一次即可从桌面打开，更新后保留各应用的数据 | 已有应用库、快捷方式和独立数据目录。已验证[文档副本导入](#从-windows-选择文档)及[单张照片选择](#从-windows-选择照片)的客体回调。文本剪贴板已接入，系统剪贴板读写仍待隔离环境验证。 |

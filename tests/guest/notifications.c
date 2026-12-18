@@ -19,7 +19,7 @@ enum {
     move_receive = 16, move_once = 18, copy_send = 19, make_send = 20, make_once = 21,
     send_possible = 66, port_destroyed = 69, no_senders = 70, send_once = 71, dead_name = 72,
     receive_right = 1 << 17, once_right = 1 << 18, dead_right = 1 << 20,
-    invalid_name = 15, timed_out = 0x10004003
+    invalid_name = 15, timed_out = 0x10004003, too_large = 0x10004004
 };
 static u32 task, inbox;
 
@@ -55,6 +55,23 @@ static int check_no_senders(void) {
     if (call(-18, task, port, 0, 0, 0, 0) || !scalar(no_senders, 1)) return 4;
     // At the same make-send count, a new request fires immediately.
     if (!subscribe(port, no_senders, 1) || !scalar(no_senders, 1)) return 5;
+    return 0;
+}
+
+static int check_queued_senders(void) {
+    u32 port = allocate(1);
+    if (!port || !subscribe(port, no_senders, 1)) return 28;
+    Notification msg = {.bits = copy_send, .size = 28, .remote = port, .id = 125};
+    if (call(-31, (word)&msg, 1, msg.size, 0, 0, 0)) return 29;
+    msg.id = 126;
+    if (call(-31, (word)&msg, 1, msg.size, 0, 0, 0)) return 30;
+    // Both queued messages still hold a send right after the user drops its last reference.
+    if (call(-18, task, port, 0, 0, 0, 0) || poll(inbox, &msg) != timed_out) return 31;
+    // Without MACH_RCV_LARGE the short receive discards only the first message.
+    if (call(-31, (word)&msg, 2 | 0x100, 0, 24, port, 0) != too_large) return 32;
+    if (poll(inbox, &msg) != timed_out) return 33;
+    if (poll(port, &msg) || msg.local != port || msg.id != 126) return 34;
+    if (!scalar(no_senders, 1) || poll(inbox, &msg) != timed_out) return 35;
     return 0;
 }
 
@@ -123,6 +140,8 @@ int main(void) {
     inbox = allocate(0);
     if (!task || !inbox) return 1;
     int error = check_no_senders();
+    if (error) return error;
+    error = check_queued_senders();
     if (error) return error;
     error = check_port_destroyed();
     if (error) return error;

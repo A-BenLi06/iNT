@@ -42,7 +42,7 @@ static int checkReplies() {
         r.container("error", wire::dictionary, [](Writer& e) { e.integer("code", -4); });
     })));
     CHECK(!validateReply(result(0)) && !validateReply(result(8)));
-    CHECK(!validateReply(iuwp::trust::domainInfo()));
+    CHECK(!validateReply(iuwp::launchd::domainInfo()));
     CHECK(!validateReply(dictionary([](Writer& r) {
         r.integer("result", 4);
         r.array("chain", [](Writer& a) { a.entry({}, wire::machSend); });
@@ -203,10 +203,10 @@ int main() {
     // slot has no inline payload or descriptor index.
     constexpr uint32_t reply[]{0x40585043, 5, 0xf000, 36, 2,
                                0x6f727265, 0x72, 0x3000, 0, 0, 0x74726f70, 0, 0x15000};
-    bytes = iuwp::trust::checkInReply();
+    bytes = iuwp::launchd::checkInReply();
     CHECK(bytes.size() == sizeof reply && !std::memcmp(bytes.data(), reply, sizeof reply));
     constexpr uint32_t empty[]{0x40585043, 5, 0xf000, 4, 0};
-    bytes = iuwp::trust::domainInfo();
+    bytes = iuwp::launchd::domainInfo();
     CHECK(bytes.size() == sizeof empty && !std::memcmp(bytes.data(), empty, sizeof empty));
     return checkReplies();
 }

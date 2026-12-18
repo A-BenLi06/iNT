@@ -30,6 +30,95 @@ struct Guest {
 
 #define CHECK(expr) do { if (!(expr)) { std::fprintf(stderr, "line %d: %s\n", __LINE__, #expr); return 1; } } while (false)
 
+// Follow ioswine's tests/host/launchd_listener_test.c with a private name.
+// Exercise the same bootstrap port used by the trustd client below.
+static int namedListeners(auto& msg, auto trap, auto send, uint32_t task, uint32_t bootstrap) {
+    constexpr unsigned checkIn = 0x40000325, lookup = 0x40000324;
+    constexpr unsigned tooLarge = idroid::ipc::MACH_RCV_TOO_LARGE;
+    auto reply = trap(M_mach_reply_port);
+    auto pending = trap(M_mach_reply_port);
+    auto receive = [&](uint32_t port) { return trap(M_mach_msg_trap, {0, 0x102, 0, sizeof msg, port}); };
+    auto destroy = [&](uint32_t port) {
+        return trap(M__kernelrpc_mach_port_mod_refs_trap, {task, port, 1, UINT32_MAX});
+    };
+    auto registration = [](std::string_view name, uint64_t type = 6) {
+        return dictionary([&](Writer& w) {
+            w.text("name", name);
+            w.unsignedInteger("type", type);
+            w.unsignedInteger("handle", 0);
+            w.unsignedInteger("flags", 0);
+        });
+    };
+    auto error = [&](int64_t code) {
+        auto body = ioswine::xpc::reply(code);
+        return msg[1] == 24 + body.size() && msg[5] == 0x20000000 &&
+               !std::memcmp(msg + 6, body.data(), body.size());
+    };
+    auto check = [&](const Bytes& body) { return send(bootstrap, reply, checkIn, body, true); };
+    auto name = dictionary([](Writer& w) { w.text("name", "org.iuwp.echo"); });
+    auto request = registration("org.iuwp.echo");
+    CHECK(!check({1, 2, 3, 4}) && error(22));
+    CHECK(!check(registration("org.iuwp.echo", 7)) && error(124));
+    CHECK(!check(registration("com.apple.trustd")) && error(124));
+    CHECK(!check(registration(IUWP_DISPLAY_SERVICE)) && error(124));
+    // Reserve the name until the holder of MOVE_RECEIVE picks it up or drops it.
+    CHECK(!send(bootstrap, pending, checkIn, request, false));
+    CHECK(trap(M_mach_msg_trap, {0, 6, 0, 24, pending}) == tooLarge);
+    CHECK(!check(request) && error(16));
+    CHECK(!send(bootstrap, reply, lookup, name, true) && error(124));
+    CHECK(trap(M_mach_msg_trap, {0, 2, 0, 24, pending}) == tooLarge);
+    CHECK(!send(bootstrap, pending, checkIn, request, false));
+    CHECK(!destroy(pending));
+    CHECK(!check(request) && msg[6] == 1 && msg[9] == (16u << 16));
+    auto listener = msg[7];
+    CHECK(!check(request) && error(16));
+    CHECK(!send(bootstrap, reply, lookup, name, true));
+    CHECK(msg[6] == 1 && msg[7] == listener && msg[9] == (17u << 16));
+    auto body = ioswine::xpc::reply(0, true, 123, 1);
+    CHECK(msg[1] == 40 + body.size() && !std::memcmp(msg + 10, body.data(), body.size()));
+
+    msg[0] = 0x810; // MPO_CONNECTION_PORT | MPO_INSERT_SEND_RIGHT
+    msg[1] = msg[3] = 0;
+    msg[2] = listener;
+    CHECK(!trap(M__kernelrpc_mach_port_construct_trap, {task, 0, 0, 16}));
+    auto connection = msg[4];
+    auto match = [&](uint32_t service, uint32_t kr) {
+        uint32_t words[]{0, 1, connection, service};
+        Bytes args(sizeof words);
+        std::memcpy(args.data(), words, sizeof words);
+        return !send(task, reply, MIG_mach_port_is_connection_for_service, args, true) &&
+               msg[8] == kr && (kr || (msg[1] == 44 && !msg[9] && !msg[10]));
+    };
+    CHECK(match(listener, 0));
+    CHECK(!check(registration("org.iuwp.another")));
+    auto other = msg[7];
+    CHECK(match(other, 5));
+
+    // Publishing survives a second MOVE_RECEIVE, even while in flight.
+    auto carrier = trap(M_mach_reply_port);
+    uint32_t move[]{0x80000014, 40, carrier, 0, 0, 42, 1, listener, 0, 16 << 16};
+    std::memcpy(msg, move, sizeof move);
+    CHECK(!trap(M_mach_msg_trap, {0, 1, sizeof move}));
+    CHECK(!send(bootstrap, reply, 0x400000cf, name, true) && msg[7] == listener);
+    CHECK(!send(listener, reply, 43, name, false));
+    CHECK(match(listener, 5));
+    CHECK(!receive(carrier) && msg[7] == listener && match(listener, 0));
+    CHECK(!receive(listener) && msg[5] == 43);
+    auto once = msg[2];
+    CHECK(!trap(M__kernelrpc_mach_port_deallocate_trap, {task, once}));
+    CHECK(!receive(reply) && msg[5] == 71);
+    // Destroy the service before a delayed lookup is copied out. Reusing
+    // its spelling must neither revive the stale right nor match the old peer.
+    CHECK(!send(bootstrap, carrier, lookup, name, false));
+    CHECK(!destroy(listener) && !check(request));
+    auto replacement = msg[7];
+    CHECK(replacement && replacement != listener && match(replacement, 5));
+    CHECK(!receive(carrier) && msg[6] == 1 && !msg[7]);
+    CHECK(!destroy(carrier) && !destroy(replacement) && !destroy(other) && !destroy(reply));
+    std::puts("Named service registration, rights transfer and connection lifetime passed");
+    return 0;
+}
+
 int main() {
     iuwp::trust::Channel channel;
     iuwp::Ports app(123);
@@ -50,6 +139,7 @@ int main() {
     };
     CHECK(!send(task, first, MIG_task_get_special_port_from_user, {0,0,0,0,1,0,0,0,4,0,0,0}, true));
     auto bootstrap = msg[7];
+    CHECK(!namedListeners(msg, trap, send, task, bootstrap));
     auto lookup = dictionary([](Writer& w) { w.text("name", "com.apple.trustd"); });
     CHECK(!send(bootstrap, first, 0x400000cf, lookup, true));
     auto service = msg[7];

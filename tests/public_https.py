@@ -2,7 +2,6 @@
 import argparse
 from pathlib import Path
 import re
-import shutil
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
@@ -10,38 +9,12 @@ import unittest
 from zipfile import ZipFile
 
 import trust_assets
+from ioswine_probe import ROOT, build
 
-ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from tools.ipa import default_host
 
-REVISION = "6abc931e37d9c687ef03eb7d73f2ecf081ef236a"
 URL = "https://jsonplaceholder.typicode.com/todos/1"
-
-
-def build(repo, work):
-    """Read only local objects, including when the checkout is a partial clone."""
-    app = work / "NetProbe.app"
-    app.mkdir()
-    for path in ("apps/NetProbe/main.m", "apps/NetProbe/FixtureAPI.h", "apps/NetProbe/Foundation.tbd",
-                 "apps/NetProbe/Info.plist", "apps/TapLamp/libobjc.tbd", "apps/TapLamp/CoreFoundation.tbd",
-                 "libsys/libSystem.tbd"):
-        data = subprocess.check_output(["git", "-C", repo, "--no-lazy-fetch", "show", f"{REVISION}:tests/{path}"])
-        dest = app if path.endswith("Info.plist") else work
-        (dest / Path(path).name).write_bytes(data)
-
-    zig = ROOT / ".venv/Lib/site-packages/ziglang"
-    subprocess.run([zig / "zig.exe", "clang", "-target", "arm64-apple-ios17.0", "-ffreestanding",
-                    "-nostdlib", "-fno-stack-protector", "-fblocks", "-O2", "-isystem", zig / "lib/include",
-                    "-fobjc-arc", "-c", "main.m", "-o", "probe.o"], cwd=work, check=True)
-    # tests/ld64.py may download the linker. Require a preinstalled copy here.
-    lld = shutil.which("ld64.lld")
-    link = [lld] if lld else [ROOT / ".cache/rust-lld.exe", "-flavor", "darwin"]
-    program = app / "NetProbe"
-    subprocess.run([*link, "-arch", "arm64", "-platform_version", "ios", "17.0", "17.0", "-fixup_chains",
-                    "-e", "_main", "-o", program, "probe.o", "Foundation.tbd", "libobjc.tbd",
-                    "CoreFoundation.tbd", "libSystem.tbd"], cwd=work, check=True)
-    return program
 
 
 class PublicHTTPS(unittest.TestCase):
@@ -52,7 +25,7 @@ class PublicHTTPS(unittest.TestCase):
         trust_assets.check_anchors(bundle, trust_assets.check_bundle(bundle))
         with TemporaryDirectory(prefix="iuwp-public-") as directory:
             work = Path(directory)
-            program = build(options.ioswine, work)
+            program = build(options.ioswine, work, "NetProbe")
             # Exercise the same IPA import and launch paths as the desktop library.
             package = work / "NetProbe.ipa"
             with ZipFile(package, "x") as archive:

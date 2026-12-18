@@ -230,7 +230,7 @@ public:
         if (m.remote == kTaskName && m.id == MIG_mach_port_is_connection_for_service) {
             if (request.size() != 40 || request[28] != 1) return response(m, badArguments);
             if (!connection(field<uint32_t>(request.data() + 32), field<uint32_t>(request.data() + 36)))
-                return response(m, invalidArgument);
+                return response(m, 5); // KERN_FAILURE, as in ioswine ipc_port_is_connection_for_service
             uint32_t filterPolicy[] = {0, 0};
             return response(m, 0, filterPolicy);
         }
