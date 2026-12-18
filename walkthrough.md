@@ -1934,3 +1934,7 @@ Windows 10 x64、原版 iOS 27.3 24C69 和现有便携宿主通过短程验证�
 统一沿用 `tools/ipa.py run --uikit --network off --display 390x844 --frame ... --close-after-frame`。回放先等 4 帧，再按归一化坐标 `0.377,0.825`、`0.618,0.825`、`0.862,0.825`、`0.138,0.825`、`0.618,0.603`、`0.862,0.936`，输入间隔 2 帧，最后等待 8 帧。重启后等 4 帧，点击 `0.092,0.036` 再等 8 帧。第一次带跟踪的较长回放在输入等号前达到预算，缩短帧等待并使用无跟踪回放后完成操作和重启验证。
 
 兼容级别评为 B。操作键的 Liquid Glass 色底不完整，原版 UIKit 另有场景归档写入 EACCES。转换器、触感反馈、独立 Win32 窗口和 Windows ARM64 暂未验收。主工作区证据和本地回放脚本在 .cache/roadmap-calculator，文件为 calculator-first.png、calculator-computed.png、calculator-reopened.png、calculator-replay.log 和 replay-calculator.py。
+
+## 2026-12-19 01:41:15 UTC+08:00
+
+对 7816d72 已打包 x64 宿主复用既有 Aidoku 客体 PC 采样，使用与三轮复测相同的 IPA、24C69、UIKit 桥和隔离窗口。画面摘要一致。依据原版共享缓存的指令窗口，释放至合成的 6,364 个样本中有 1,416 个含至少一种指针认证相关指令，启动首帧前为 1,264/6,398。Swift 核心库在释放至合成中占 26.9%，263 个去除 PAC 样本中 162 个来自该库。结果用于缩小宿主归因范围，保留原有认证及错误语义。客体 PC 全部保存在本地 build/aidoku-packaged-guest-pc.log，统计见 docs/PERFORMANCE.md。
