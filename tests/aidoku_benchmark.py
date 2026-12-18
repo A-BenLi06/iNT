@@ -82,7 +82,11 @@ class Benchmark(InstalledAidoku):
                 nonlocal pending
                 *lines, pending = (pending + app.trace.read()).split(b"\n")
                 for line in lines:
-                    fields = line.split()
+                    # --trace prefixes writes to stderr with syscall arguments.
+                    start_marker = line.find(b"iUWPFrame ")
+                    if start_marker < 0:
+                        continue
+                    fields = line[start_marker:].split()
                     if len(fields) == 3 and fields[0] == b"iUWPFrame" and fields[1].isdigit():
                         events.append((fields[2], int(fields[1])))
                 return sum(phase == name and t >= since for phase, t in events) >= count
@@ -118,8 +122,13 @@ class Benchmark(InstalledAidoku):
                     app.wait(lambda: reached(b"wheel"), "UIKit wheel offset", 10)
                     applied = next(t for p, t in events if p == b"wheel")
                     received = next(t for p, t in events if p == b"input")
-                    app.wait(lambda: reached(b"submitted", 3, applied), "wheel redraw", 15)
-                    rendered = next(t for p, t in events if p == b"submitted" and t >= applied)
+                    app.wait(lambda: reached(b"settled", 1, applied), "wheel redraw", 15)
+                    settled = next(t for p, t in events if p == b"settled" and t >= applied)
+                    frames = [t for p, t in events if p == b"submitted" and applied <= t <= settled]
+                    self.assertGreaterEqual(len(frames), 2)
+                    rendered = frames[0]
+                    self.assertFalse(any(p == b"reduced" and applied <= t <= rendered for p, t in events),
+                                     "first wheel frame must be full size")
                     current = app.client_image().resize(image.size)
                     self.check_tab(current, 3, "after wheel")
                     diff = ImageChops.difference(image, current).crop((20, 160, 370, 735)).convert("L")
@@ -129,7 +138,9 @@ class Benchmark(InstalledAidoku):
                     else:
                         self.assertLess(changed, 1000)
                     print(f"{host.name} wheel={delta} input-to-offset={(applied-received)/1e6:.3f}s "
-                          f"input-to-submit={(rendered-received)/1e6:.3f}s changed={changed}", flush=True)
+                          f"input-to-submit={(rendered-received)/1e6:.3f}s "
+                          f"frames={len(frames)} input-to-settled={(settled-received)/1e6:.3f}s "
+                          f"changed={changed}", flush=True)
             if args.scroll:
                 events.clear()
 

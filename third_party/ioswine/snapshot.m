@@ -226,6 +226,7 @@ static int render(Entry *entries, unsigned count, UIScreen *screen, double scale
         height /= 2;
         stride = width * 4;
         scale *= .5;
+        MARK("reduced");
     }
     // ioswine ca_layer_capture.c rasterizes unsupported subtrees locally.
     // Take one such texture per window, in stable paint order. Fall back

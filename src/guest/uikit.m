@@ -174,13 +174,17 @@ static void tick(CFRunLoopTimerRef timer, void *context) {
             if (iuwp_frame_marker) frameMarker("input");
             pending = 0;
         }
-        if (status > 0 && event.key == IUWP_KEY_WHEEL) {
+        _Bool wheel = status > 0 && event.key == IUWP_KEY_WHEEL;
+        if (wheel) {
             deliveringKey = 1;
             _Bool changed = interactive && !contact && iuwp_wheel(window, &event);
             deliveringKey = 0;
             if (changed) {
                 if (iuwp_frame_marker) frameMarker("wheel");
-                followups = 2;
+                // Wheel offsets are synchronous and have no inertial tail.
+                // Keep one refresh for layout changes and list-edge capture,
+                // preserving any pending tap/keyboard refreshes.
+                if (!followups) followups = 1;
             } else {
                 if (iuwp_frame_marker) frameMarker("wheel-ignored");
                 return;
@@ -288,7 +292,9 @@ static void tick(CFRunLoopTimerRef timer, void *context) {
         if (iuwp_frame_marker) frameMarker("compose");
         // Keep speculative work out of launch and immediate input feedback.
         iuwp_capture_edges = interactive && !needsFrame && !contact && followups < 2;
-        int result = iuwp_compose_windows(sample ? &motion : 0, 0);
+        // A non-animated wheel offset is already in the model. Submit it
+        // at full scale, then inspect any resulting animations on refresh.
+        int result = iuwp_compose_windows(sample && !wheel ? &motion : 0, 0);
         iuwp_capture_edges = 0;
         if (iuwp_frame_marker) frameMarker(result ? "deferred" : "submitted");
         if (result) return;
@@ -297,13 +303,14 @@ static void tick(CFRunLoopTimerRef timer, void *context) {
         else if (followups) {
             TRACE("idle frame submitted after input");
             --followups;
+            if (!followups && iuwp_frame_marker) frameMarker("settled");
         } else TRACE("idle frame submitted");
         needsFrame = 0;
         // Like ioswine's snapshot.c, sample briefly after a user action.
         // Bound that tail by frame count even on slow hosts. Scripted
         // --wait-frames retains the original idle cadence.
         double finish = interactive ? CACurrentMediaTime() : CFAbsoluteTimeGetCurrent();
-        double delay = followups == 2 ? .1 : followups ? .35 : .5 + 4 * (finish - start);
+        double delay = (wheel || followups == 2) ? .1 : followups ? .35 : .5 + 4 * (finish - start);
         // A sampled frame never consumes a final refresh. Always allow a
         // model frame after the animation settles or sampling times out.
         nextRefresh = motion ? finish : finish + delay;
