@@ -1,20 +1,31 @@
-// Exercise the system WebKitLegacy loader and DOM without the WKWebView JS bridge.
+// Exercise bundled HTML, external script loading and the page DOM through WKWebView.
 #import "../../third_party/ioswine/TapLamp/UIKitAPI.h"
 extern void exit(int);
+extern int printf(const char *, ...);
+extern int fflush(void *);
 extern void *pthread_self(void);
 
 @interface NSString : NSObject
-+ (instancetype)stringWithContentsOfURL:(id)url encoding:(NSUInteger)encoding error:(id *)error;
 - (BOOL)isEqualToString:(NSString *)s;
 @end
 @interface NSBundle : NSObject
 + (instancetype)mainBundle;
+- (id)bundleURL;
 - (id)URLForResource:(NSString *)name withExtension:(NSString *)extension;
 @end
-@interface UIWebView : UIView
-- (void)setDelegate:(id)delegate;
-- (void)loadHTMLString:(NSString *)source baseURL:(id)url;
-- (NSString *)stringByEvaluatingJavaScriptFromString:(NSString *)script;
+@interface NSObject (Script)
+- (id)configuration;
+- (id)userContentController;
+- (void)addScriptMessageHandler:(id)handler name:(NSString *)name;
+- (id)body;
+- (id)webView;
+@end
+@interface WKWebView : UIView
+- (void)setNavigationDelegate:(id)delegate;
+- (id)loadFileURL:(id)url allowingReadAccessToURL:(id)root;
+- (void)evaluateJavaScript:(NSString *)source completionHandler:(void (^)(id, id))completion;
+- (BOOL)isLoading;
+- (id)URL;
 @end
 
 @interface WebAppDelegate : UIResponder <UIApplicationDelegate>
@@ -22,27 +33,50 @@ extern void *pthread_self(void);
 @implementation WebAppDelegate
 @end
 @interface ProbeSceneDelegate : UIResponder <UIWindowSceneDelegate>
+@property(nonatomic, strong) UIWindow *window;
 @end
 @implementation ProbeSceneDelegate
-static UIWebView *page;
+static WKWebView *page;
+static id token, url;
 static void *mainThread;
+static int received;
+- (void)userContentController:(id)controller didReceiveScriptMessage:(id)message {
+    if ([message webView] != page) exit(7);
+    if (received && [[message body] isEqualToString:@"tap"]) {
+        printf("bundle tap\n");
+        fflush(0);
+    } else if (received || ![[message body] isEqualToString:@"ready 42"]) exit(9);
+    received++;
+}
 - (void)scene:(UIScene *)scene willConnectToSession:(UISceneSession *)session
       options:(UISceneConnectionOptions *)options {
     mainThread = pthread_self();
-    page = [UIWebView new];
-    [page setDelegate:self];
-    id url = [[NSBundle mainBundle] URLForResource:@"index" withExtension:@"html"];
+    page = [WKWebView new];
+    [page setNavigationDelegate:self];
+    [[[page configuration] userContentController] addScriptMessageHandler:self name:@"terminal"];
+    self.window = [[UIWindow alloc] initWithWindowScene:(UIWindowScene *)scene];
+    UIViewController *controller = [UIViewController new];
+    controller.view = page;
+    self.window.rootViewController = controller;
+    [self.window makeKeyAndVisible];
+    url = [[NSBundle mainBundle] URLForResource:@"index" withExtension:@"html"];
     if (!url) exit(4);
-    NSString *html = [NSString stringWithContentsOfURL:url encoding:4 error:0];
-    if (!html) exit(5);
-    [page loadHTMLString:html baseURL:url];
+    if ([page loadFileURL:url allowingReadAccessToURL:url]) exit(5);
+    token = [page loadFileURL:url allowingReadAccessToURL:[[NSBundle mainBundle] bundleURL]];
+    if (!token || ![page isLoading]) exit(6);
 }
-- (void)webView:(UIWebView *)sender didFailLoadWithError:(id)error { exit(1); }
-- (void)webViewDidFinishLoad:(UIWebView *)sender {
-    if (sender != page || pthread_self() != mainThread) exit(2);
-    NSString *text = [sender stringByEvaluatingJavaScriptFromString:
-        @"document.querySelector('#terminal').textContent"];
-    exit([text isEqualToString:@"ready 42"] ? 42 : 3);
+- (void)webView:(WKWebView *)sender didFailNavigation:(id)navigation withError:(id)error { exit(1); }
+- (void)webView:(WKWebView *)sender didFinishNavigation:(id)navigation {
+    if (sender != page || pthread_self() != mainThread || navigation != token ||
+        [page isLoading] || [page URL] != url) exit(2);
+    [sender evaluateJavaScript:@"var text = document.querySelector('#terminal').textContent;"
+                                "window.webkit.messageHandlers.terminal.postMessage(text); text"
+             completionHandler:^(id text, id error) {
+        if (error || ![text isEqualToString:@"ready 42"] || pthread_self() != mainThread) exit(3);
+        if (received != 1) exit(8);
+        printf("bundle DOM ready\n");
+        fflush(0);
+    }];
 }
 @end
 

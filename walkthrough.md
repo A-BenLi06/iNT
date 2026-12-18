@@ -1372,3 +1372,11 @@ Windows x64 中英文 WPF 测试验证选项可见性、默认值、选择回读
 推进 P4 可信应用包内网页。复用 ioswine 的 ControlProbe 场景和系统 WebKitLegacy。根据 XNU 的 kqueue_workloop_params 接入显式工作循环创建、销毁和 kevent_id 存在性检查，限制每进程最多 4096 个显式引用。libdispatch 实际请求优先级 47 和策略 2，协作调度器只校验提示，未实现实时调度、CPU 配额、绑定线程或工作区间。补齐 getrlimit 的 RLIMIT_STACK，按主栈实际映射报告软硬上限，解决 JavaScriptCore 主栈检查失败。
 
 从 iOS 27.3 同版 Cryptex 提取 WebCore.framework/Info.plist 后解决后台线程空指针，固件文件只留在本地。README 记录可复现命令。Windows x64 通过工作队列、资源上限、dispatch、dispatch_after、WKWebView 脚本桥和新增 WebCore DOM 测试。Foundation 读取包内 index.html 后用 UIWebView 的 loadHTMLString:baseURL: 加载相对路径 term.js，主线程完成回调读取到 ready 42。直接 loadRequest: 打开文件仍失败，未验证页面可见性、WKWebView 文件导航或 iSH。Windows ARM64 仅交叉编译通过。
+
+## 2026-12-18 16:27:58 UTC+08:00
+
+P4 将系统 WebKitLegacy 路径接入 WKWebView。参考 ioswine 的客体桥方式，复用其 UIKit 命中测试、ControlProbe 场景和现有脚本消息转换。IUWP_WEBKIT_BUNDLE_DOM=1 默认关闭，仅允许可信应用显式授权读取主应用包根目录时加载包内 UTF-8 HTML。嵌入 UIWebView 并跟随宿主视图缩放，加载完成后取得 WebCore 页面上下文，用于 DOM 回读和消息转发。导航令牌只供匹配回调。
+
+样例的原生触摸没有触发网页 click。只将命中桥接页面且无移动的抬起换成按视口定位的 DOM 单击，取消相应 UIKit 触点避免二次激活。脚本改色后 CALayer 仍显示旧缓存，因此在页面子树内标记重绘。未修改第三方源码。
+
+重建客体桥，在 Windows x64 和 iOS 27.3 本地镜像运行 Firmware.test_webcore_dom、test_webkit_agent、test_unmodified_taplamp、test_button_drag，四项通过。网页用独立 term.js 写入文字，检查拒绝单文件授权、URL 和加载状态、主线程回调、DOM 内容、点击仅回传一次消息及截图中心变色。未运行 iSH，未测 Windows ARM64 实机。系统内部上下文与版本有关，缺少 WebContent 隔离和逐资源权限控制，不能用于不可信内容。尚未覆盖页面初始化和定时消息、跨页导航、完整触摸序列或真实终端。

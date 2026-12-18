@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Like ioswine's guest/webkit/webkit_bridge.m, install the bridge in the
-// guest. Leave navigation and loaded pages with the system WebKit.
+// guest. Bundle navigation via WebKitLegacy requires a separate opt-in.
+extern int snprintf(char *, unsigned long, const char *, ...);
+extern int access(const char *, int);
 extern char *getenv(const char *);
 extern id objc_getAssociatedObject(id, const void *);
 extern void objc_setAssociatedObject(id, const void *, id, unsigned long);
@@ -14,6 +16,7 @@ extern void dispatch_async(void *, void (^)(void));
 __attribute__((objc_root_class))
 @interface NSObject { Class isa; }
 + (instancetype)new;
+- (id)autorelease;
 - (void)release;
 - (void)dealloc;
 - (id)copy;
@@ -24,9 +27,21 @@ __attribute__((objc_root_class))
 + (instancetype)stringWithUTF8String:(const char *)bytes;
 - (_Bool)isEqualToString:(NSString *)other;
 - (unsigned long)length;
++ (instancetype)stringWithContentsOfURL:(id)url encoding:(unsigned long)encoding error:(id *)error;
+- (NSString *)stringByStandardizingPath;
+- (NSString *)stringByAppendingString:(NSString *)suffix;
+- (_Bool)hasPrefix:(NSString *)prefix;
+- (NSString *)pathExtension;
 @end
 @interface NSURL : NSObject
 - (NSString *)absoluteString;
+- (_Bool)isFileURL;
+- (NSString *)host;
+- (NSString *)path;
+@end
+@interface NSBundle : NSObject
++ (instancetype)mainBundle;
+- (NSString *)bundlePath;
 @end
 @interface NSError : NSObject
 + (instancetype)errorWithDomain:(NSString *)domain code:(long)code userInfo:(id)info;
@@ -34,7 +49,28 @@ __attribute__((objc_root_class))
 @interface WKWebViewConfiguration : NSObject
 - (id)userContentController;
 @end
+typedef struct { double x, y, width, height; } WebRect;
+typedef struct { double x, y; } WebPoint;
+@interface NSObject (WebGeometry)
+- (WebRect)bounds;
+- (id)superview;
+- (WebPoint)convertPoint:(WebPoint)point fromView:(id)view;
+@end
+@interface UIWebView : NSObject
+- (WebRect)bounds;
+- (void)setDelegate:(id)delegate;
+- (void)setFrame:(WebRect)frame;
+- (void)setAutoresizingMask:(unsigned long)mask;
+- (NSString *)stringByEvaluatingJavaScriptFromString:(NSString *)script;
+- (void)loadHTMLString:(NSString *)source baseURL:(NSURL *)url;
+- (void)removeFromSuperview;
+- (id)valueForKeyPath:(NSString *)path;
+@end
 @interface WKWebView : NSObject
+- (WebRect)bounds;
+- (void)addSubview:(id)page;
+- (id)navigationDelegate;
+- (id)loadFileURL:(NSURL *)file allowingReadAccessToURL:(NSURL *)root;
 - (WKWebViewConfiguration *)configuration;
 - (NSURL *)URL;
 - (_Bool)isLoading;
@@ -77,10 +113,10 @@ static void (*evaluate)(WKWebView *, SEL, NSString *, Completion);
 static _Bool trace;
 #define TRACE(s) do { if (trace) write(2, "iUWPUIKit WebKit " s "\n", sizeof("iUWPUIKit WebKit " s)); } while (0)
 
-// Explicit opt-in for trusted local applications only. A guest JSContext
-// has no DOM, networking or process isolation. Neither the context nor
+// Explicit opt-in for trusted local applications only. Neither the context nor
 // native JSValue wrappers may cross the WKWebView completion boundary.
-// Capture intrinsics privately before any application script runs. Copy
+// Blank views capture intrinsics before app scripts. Bundle pages can
+// already have run trusted scripts by the time the load completes. Copy
 // plain data, never pass arbitrary graphs or accessors to JSValue.toObject.
 // Budget repeated references independently so a diamond cannot amplify.
 static const char copyScript[] =
@@ -119,7 +155,7 @@ static const char copyScript[] =
     "})()";
 
 // Mirror the page-world registration API without replacing WebKit's own
-// registry. Only the local blank-view context uses these associations.
+// registry. Only opt-in local contexts use these associations.
 static char handlersKey, messagesKey;
 static void (*addHandler)(id, SEL, id, NSString *);
 static void (*removeHandler)(id, SEL, NSString *);
@@ -155,7 +191,7 @@ static const char messageScript[] =
     " const handlers = create(null), api = create(null);"
     " let names = [], queue = setProto([], null), current;"
     " define(api, 'messageHandlers', {get: () => current});"
-    " define(globalThis, 'window', {value: globalThis});"
+    " if (!globalThis.window) define(globalThis, 'window', {value: globalThis});"
     " define(globalThis, 'webkit', {value: api});"
     " return next => {"
     "   if (next === undefined) {"
@@ -210,11 +246,9 @@ static void deliverMessages(WKWebView *view, id controller, JSValue *bridge) {
 
 static char contextKey, copyKey;
 static _Bool localScripts;
-static void runLocal(WKWebView *view, NSString *source, Completion completion) {
-    JSContext *context = objc_getAssociatedObject(view, &contextKey);
-    if (!context) {
-        context = [objc_getClass("JSContext") new];
-        objc_setAssociatedObject(view, &contextKey, context, 1);
+static void bindContext(WKWebView *view, JSContext *context) {
+    objc_setAssociatedObject(view, &contextKey, context, 1);
+    if (context) {
         JSValue *copier = [context evaluateScript:[NSString stringWithUTF8String:copyScript]];
         objc_setAssociatedObject(view, &copyKey, copier, 1);
         if (addHandler) {
@@ -222,16 +256,32 @@ static void runLocal(WKWebView *view, NSString *source, Completion completion) {
             JSValue *bridge = [factory callWithArguments:[objc_getClass("NSArray") arrayWithObject:copier]];
             objc_setAssociatedObject(view, &messagesKey, bridge, 1);
         }
-        [context release];
+    } else {
+        objc_setAssociatedObject(view, &copyKey, 0, 1);
+        objc_setAssociatedObject(view, &messagesKey, 0, 1);
     }
-    [context setException:0];
-    JSValue *bridge = objc_getAssociatedObject(view, &messagesKey);
+}
+
+static id syncHandlers(WKWebView *view, JSValue *bridge) {
     id controller = bridge ? [[view configuration] userContentController] : 0;
     if (bridge) {
         NSArray *names = [objc_getAssociatedObject(controller, &handlersKey) allKeys];
         if (!names) names = [objc_getClass("NSArray") array];
         [bridge callWithArguments:[objc_getClass("NSArray") arrayWithObject:names]];
     }
+    return controller;
+}
+
+static void runLocal(WKWebView *view, NSString *source, Completion completion) {
+    JSContext *context = objc_getAssociatedObject(view, &contextKey);
+    if (!context) {
+        context = [objc_getClass("JSContext") new];
+        bindContext(view, context);
+        [context release];
+    }
+    [context setException:0];
+    JSValue *bridge = objc_getAssociatedObject(view, &messagesKey);
+    id controller = syncHandlers(view, bridge);
     JSValue *value = [context evaluateScript:source];
     _Bool threw = [context exception] != 0;
     [context setException:0];
@@ -259,7 +309,169 @@ static void runLocal(WKWebView *view, NSString *source, Completion completion) {
     completion(result, error);
 }
 
+// UIWebView shares the app's process and file permissions. Only accept
+// trusted packaged pages whose caller already grants the whole bundle.
+// This is not an implementation of WebContent's per-resource sandbox.
+static char pageKey;
+static NSURL *(*originalURL)(WKWebView *, SEL);
+static _Bool (*originalLoading)(WKWebView *, SEL);
+@interface NSObject (Navigation)
+- (void)webView:(WKWebView *)view didFinishNavigation:(id)navigation;
+- (void)webView:(WKWebView *)view didFailNavigation:(id)navigation withError:(NSError *)error;
+@end
+@interface IUWPBundlePage : NSObject
+@property(nonatomic, assign) WKWebView *owner;
+@property(nonatomic, retain) UIWebView *page;
+@property(nonatomic, retain) NSURL *url;
+@property(nonatomic, retain) id token;
+@property(nonatomic) _Bool loading;
+@end
+
+@interface NSObject (WebPainting)
+- (id)layer;
+- (NSArray *)sublayers;
+- (void)setNeedsDisplay;
+@end
+// The desktop capture path renders the current CALayer backing stores.
+// WebCore can leave cached tiles unchanged after a synchronous DOM edit.
+static void invalidatePage(id layer, unsigned depth) {
+    if (depth >= 128) return;
+    [layer setNeedsDisplay];
+    NSArray *children = [layer sublayers];
+    for (unsigned long i = 0; i < [children count]; ++i)
+        invalidatePage([children objectAtIndex:i], depth + 1);
+}
+
+@implementation IUWPBundlePage
+- (_Bool)tapInWindow:(id)window x:(double)px y:(double)py {
+    if (_loading || !objc_getAssociatedObject(_owner, &contextKey)) return 0;
+    WebRect frame = [window bounds], bounds = [_page bounds];
+    WebPoint windowPoint = {frame.x + frame.width * px, frame.y + frame.height * py};
+    WebPoint point = [_page convertPoint:windowPoint fromView:window];
+    double x = (point.x - bounds.x) / bounds.width;
+    double y = (point.y - bounds.y) / bounds.height;
+    if (!(x >= 0 && y >= 0 && x < 1 && y < 1)) return 0;
+    // WebCore uses CSS pixels. Normalize to its viewport, not the Windows
+    // desktop scale. Pass only bounded integers into the script.
+    char script[192];
+    snprintf(script, sizeof script,
+        "document.elementFromPoint(innerWidth*%u/1000000,innerHeight*%u/1000000)?.click();document.body.offsetHeight",
+        (unsigned)(x * 1000000), (unsigned)(y * 1000000));
+    TRACE("bundle tap");
+    JSValue *bridge = objc_getAssociatedObject(_owner, &messagesKey);
+    id controller = syncHandlers(_owner, bridge);
+    [_page stringByEvaluatingJavaScriptFromString:[NSString stringWithUTF8String:script]];
+    invalidatePage([_page layer], 0);
+    if (bridge) deliverMessages(_owner, controller, bridge);
+    return 1;
+}
+- (void)dealloc {
+    [_page setDelegate:0];
+    [_page release];
+    [_url release];
+    [_token release];
+    [super dealloc];
+}
+- (void)webView:(UIWebView *)sender didFailLoadWithError:(NSError *)error {
+    if (!_loading || sender != _page) return;
+    _loading = 0;
+    id delegate = [_owner navigationDelegate];
+    if ([delegate respondsToSelector:@selector(webView:didFailNavigation:withError:)])
+        [delegate webView:_owner didFailNavigation:_token withError:error];
+}
+- (void)webViewDidFinishLoad:(UIWebView *)sender {
+    if (!_loading || sender != _page) return;
+    JSContext *context = 0;
+    @try {
+        context = [sender valueForKeyPath:[NSString stringWithUTF8String:
+            "documentView.webView.mainFrame.javaScriptContext"]];
+    } @catch (...) {
+        TRACE("WebKitLegacy context unavailable");
+    }
+    if (![context respondsToSelector:@selector(evaluateScript:)]) {
+        [self webView:sender didFailLoadWithError:[NSError errorWithDomain:
+            [NSString stringWithUTF8String:"WKErrorDomain"] code:2 userInfo:0]];
+        return;
+    }
+    bindContext(_owner, context);
+    syncHandlers(_owner, objc_getAssociatedObject(_owner, &messagesKey));
+    _loading = 0;
+    TRACE("bundle DOM ready");
+    id delegate = [_owner navigationDelegate];
+    if ([delegate respondsToSelector:@selector(webView:didFinishNavigation:)])
+        [delegate webView:_owner didFinishNavigation:_token];
+}
+@end
+
+// Reuse ioswine's UIKit hit test. Only a stationary contact inside a
+// bridged page is translated; drags stay with the native scroll view.
+_Bool iuwp_web_tap(void *window, void *hit, double x, double y) {
+    if (!originalURL) return 0;
+    for (id view = (id)hit; view; view = [view superview]) {
+        IUWPBundlePage *state = objc_getAssociatedObject(view, &pageKey);
+        if (state) return [state tapInWindow:(id)window x:x y:y];
+    }
+    return 0;
+}
+
+static NSURL *pageURL(WKWebView *view, SEL cmd) {
+    IUWPBundlePage *state = objc_getAssociatedObject(view, &pageKey);
+    return state ? state.url : originalURL(view, cmd);
+}
+
+static _Bool pageLoading(WKWebView *view, SEL cmd) {
+    IUWPBundlePage *state = objc_getAssociatedObject(view, &pageKey);
+    return state ? state.loading : originalLoading(view, cmd);
+}
+
+static id loadBundle(WKWebView *view, SEL cmd, NSURL *url, NSURL *root) {
+    (void)cmd;
+    if (![url isFileURL] || ![root isFileURL] || [[url host] length] || [[root host] length]) return 0;
+    NSString *bundle = [[[NSBundle mainBundle] bundlePath] stringByStandardizingPath];
+    NSString *path = [[url path] stringByStandardizingPath];
+    if (![bundle length] || ![[[root path] stringByStandardizingPath] isEqualToString:bundle] ||
+        ![path hasPrefix:[bundle stringByAppendingString:[NSString stringWithUTF8String:"/"]]] ||
+        ![[path pathExtension] isEqualToString:[NSString stringWithUTF8String:"html"]]) return 0;
+    NSString *html = [NSString stringWithContentsOfURL:url encoding:4 error:0];
+    if (!html) return 0;
+    UIWebView *page = [[objc_getClass("UIWebView") new] autorelease];
+    if (!page) return 0;
+    IUWPBundlePage *old = objc_getAssociatedObject(view, &pageKey);
+    [old.page setDelegate:0];
+    [old.page removeFromSuperview];
+    bindContext(view, 0);
+    IUWPBundlePage *state = [[IUWPBundlePage new] autorelease];
+    state.owner = view;
+    state.url = url;
+    state.token = [[objc_getClass("NSObject") new] autorelease];
+    state.loading = 1;
+    state.page = page;
+    objc_setAssociatedObject(view, &pageKey, state, 1);
+    [state.page setDelegate:state];
+    [state.page setFrame:[view bounds]];
+    [state.page setAutoresizingMask:2 | 16]; // flexible width and height
+    [view addSubview:state.page];
+    [state.page loadHTMLString:html baseURL:url];
+    return state.token;
+}
+
 static void query(WKWebView *view, SEL cmd, NSString *script, Completion completion) {
+    IUWPBundlePage *state = objc_getAssociatedObject(view, &pageKey);
+    if (state && script) {
+        NSString *source = [script copy];
+        dispatch_async(&_dispatch_main_q, ^{
+            if (state == objc_getAssociatedObject(view, &pageKey) &&
+                !state.loading && objc_getAssociatedObject(view, &contextKey)) {
+                runLocal(view, source, completion);
+                if (state == objc_getAssociatedObject(view, &pageKey)) invalidatePage([state.page layer], 0);
+            } else if (completion) {
+                completion(0, [NSError errorWithDomain:[NSString stringWithUTF8String:"WKErrorDomain"]
+                                                  code:2 userInfo:0]);
+            }
+        });
+        [source release];
+        return;
+    }
     // There is no WebContent service here. Ask WebKit's UI process for
     // the configured value before trying the system WebCore default.
     if (completion && [script isEqualToString:[NSString stringWithUTF8String:"navigator.userAgent"]]) {
@@ -296,7 +508,11 @@ static void query(WKWebView *view, SEL cmd, NSString *script, Completion complet
     }
     if (localScripts && script && ![view URL] && ![view isLoading]) {
         NSString *source = [script copy];
-        dispatch_async(&_dispatch_main_q, ^{ runLocal(view, source, completion); });
+        dispatch_async(&_dispatch_main_q, ^{
+            if (!objc_getAssociatedObject(view, &pageKey)) runLocal(view, source, completion);
+            else if (completion) completion(0, [NSError errorWithDomain:
+                [NSString stringWithUTF8String:"WKErrorDomain"] code:2 userInfo:0]);
+        });
         [source release];
         return;
     }
@@ -312,7 +528,20 @@ void iuwp_install_webkit(_Bool tracing) {
     trace = tracing;
     const char *setting = getenv("IUWP_WEBKIT_LOCAL_JS");
     localScripts = setting && setting[0] == '1' && !setting[1] && objc_getClass("JSContext");
-    if (localScripts) {
+    const char *dom = getenv("IUWP_WEBKIT_BUNDLE_DOM");
+    if (dom && dom[0] == '1' && !dom[1] && objc_getClass("UIWebView") && objc_getClass("JSContext") &&
+        !access("/System/Library/PrivateFrameworks/WebCore.framework/Info.plist", 4)) {
+        void *load = class_getInstanceMethod(cls, @selector(loadFileURL:allowingReadAccessToURL:));
+        void *url = class_getInstanceMethod(cls, @selector(URL));
+        void *loading = class_getInstanceMethod(cls, @selector(isLoading));
+        if (load && url && loading) {
+            originalURL = method_setImplementation(url, pageURL);
+            originalLoading = method_setImplementation(loading, pageLoading);
+            method_setImplementation(load, loadBundle);
+            TRACE("bundle navigation");
+        }
+    }
+    if (localScripts || originalURL) {
         Class controller = objc_getClass("WKUserContentController");
         void *add = class_getInstanceMethod(controller, @selector(addScriptMessageHandler:name:));
         void *remove = class_getInstanceMethod(controller, @selector(removeScriptMessageHandlerForName:));
@@ -322,7 +551,7 @@ void iuwp_install_webkit(_Bool tracing) {
             removeHandler = method_setImplementation(remove, removed);
             if (all) removeAll = method_setImplementation(all, cleared);
         }
-        TRACE("local JavaScriptCore");
+        if (localScripts) TRACE("local JavaScriptCore");
     }
     evaluate = method_setImplementation(method, query);
     TRACE("installed");

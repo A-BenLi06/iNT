@@ -18,6 +18,7 @@ extern void iuwp_install_webkit(_Bool trace);
 extern void *iuwp_key_window(void);
 extern int iuwp_deliver_pointer(void *, const IuwpPointer *);
 extern void *iuwp_touched_view(void);
+extern _Bool iuwp_web_tap(void *, void *, double, double);
 extern void *iuwp_selection_candidate(void *hit);
 extern void iuwp_focus_selection(void *window, void *candidate);
 extern _Bool iuwp_deliver_key(void *, const IuwpInput *);
@@ -260,9 +261,16 @@ static void tick(CFRunLoopTimerRef timer, void *context) {
                     event.pointer.id != finger) return;
                 pending = 0;
             }
-            void *candidate = !moves && event.pointer.phase == IUWP_POINTER_UP
-                ? iuwp_selection_candidate(iuwp_touched_view()) : 0;
-            if (iuwp_deliver_pointer(window, &event.pointer)) {
+            void *hit = !moves && event.pointer.phase == IUWP_POINTER_UP ? iuwp_touched_view() : 0;
+            IuwpPointer delivery = event.pointer;
+            if (hit && iuwp_web_tap(window, hit, delivery.x, delivery.y)) {
+                // The DOM already received the click. End UIKit's contact
+                // without generating a second activation.
+                delivery.phase = IUWP_POINTER_CANCEL;
+                hit = 0;
+            }
+            void *candidate = hit ? iuwp_selection_candidate(hit) : 0;
+            if (iuwp_deliver_pointer(window, &delivery)) {
                 contact = 0;
                 static const char failure[] = "iUWPUIKit pointer delivery failed\n";
                 write(2, failure, sizeof failure - 1);

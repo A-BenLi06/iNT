@@ -32,7 +32,7 @@ def build_scene_probe(folder, sample):
     guest = ROOT / "tests/guest"
     shared = SOURCE / "TapLamp"
     frameworks = [ROOT / "tests/system/Foundation.tbd"] if sample in ("page", "webdom") else []
-    if sample == "webkit":
+    if sample in ("webkit", "webdom"):
         frameworks.append(ROOT / "tests/system/WebKit.tbd")
     ui_stub = guest / ("board.tbd" if sample == "board" else "scroll.tbd")
     objc_stub = shared / "libobjc.tbd"
@@ -438,7 +438,7 @@ class Firmware(unittest.TestCase):
     def test_webcore_dom(self):
         if not (SYSROOT / "System/Library/PrivateFrameworks/WebCore.framework/Info.plist").is_file():
             self.skipTest("extract WebCore.framework/Info.plist from the matching OS Cryptex")
-        self.run_web_probe("webdom", [])
+        self.run_web_probe("webdom", ["--guest-env", "IUWP_WEBKIT_BUNDLE_DOM=1"])
 
     def run_web_probe(self, sample, options):
         with tempfile.TemporaryDirectory() as tmp:
@@ -446,8 +446,14 @@ class Firmware(unittest.TestCase):
             exe, identifier = build_scene_probe(folder, sample)
             if sample == "webdom":
                 (exe.parent / "index.html").write_text(
-                    '<!doctype html><div id="terminal">ready</div><script src="term.js"></script>', encoding="utf8")
-                (exe.parent / "term.js").write_text("document.getElementById('terminal').append(' 42')", encoding="utf8")
+                    '<!doctype html><meta name="viewport" content="width=device-width">'
+                    '<style>body{background:#19344a;margin:0}#terminal{height:100vh}</style>'
+                    '<div id="terminal">ready</div><script src="term.js"></script>', encoding="utf8")
+                (exe.parent / "term.js").write_text(
+                    "const panel = document.getElementById('terminal'); panel.append(' 42');"
+                    "let taps=0; panel.onclick = () => { document.body.style.background = ++taps === 1 ? '#12b479' : 'red';"
+                    "window.webkit.messageHandlers.terminal.postMessage('tap'); };", encoding="utf8")
+                options.extend(["--wait-frames", "3", "--tap", "0.5,0.5"])
             runtime = folder / "Runtime"
             runtime.mkdir()
             launcher.stage_uikit(exe.parent, runtime)
@@ -457,7 +463,14 @@ class Firmware(unittest.TestCase):
                                 "--display", "360x480", "--frame", folder / "page.bmp", "--wait-frames", "3",
                                 "--instruction-limit", "5000000000", "--timeout-ms", "150000", exe],
                                capture_output=True, timeout=170)
-            self.assertEqual(p.returncode, 42, (p.stdout, p.stderr[-1000:]))
+            if sample == "webdom":
+                self.assertEqual(p.returncode, 0, (p.stdout, p.stderr[-1000:]))
+                self.assertIn(b"bundle DOM ready", p.stdout)
+                self.assertEqual(p.stdout.count(b"bundle tap"), 1, p.stdout)
+                with Image.open(folder / "page.bmp") as image:
+                    self.assertEqual(image.getpixel((180, 240)), (18, 180, 121), image.getcolors(16))
+            else:
+                self.assertEqual(p.returncode, 42, (p.stdout, p.stderr[-1000:]))
 
     def scroll_paging(self, sample, swipes, color):
         with tempfile.TemporaryDirectory() as tmp:
