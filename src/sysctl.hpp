@@ -39,6 +39,8 @@ public:
         add("kern.maxfilesperproc", int32_t(Files::descriptorLimit), 1, 29);
         add("kern.boottime", std::array<uint64_t, 2>{boot / 1000000, boot % 1000000}, 1, 21);
         add("kern.usrstack64", guest_hi(), 1, 59);
+        // The virtual machine exposes an ARM64 guest without an Apple device model.
+        add("hw.machine", "arm64", 6, 1);
         add("hw.ncpu", ncpu, 6, 3);
         add("hw.byteorder", uint32_t(1234), 6, 4);
         add("hw.pagesize", kPage, 6, 7);
