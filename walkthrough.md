@@ -802,3 +802,9 @@ PowerShell 7 下 ./build.ps1 -Test -Arm64 -Library 成功。常规 Python 测试
 复用 snapshot.c 的纯色背景思路，在 UIAlertController 已有的空白圆角背景上临时补色，绘制后恢复，通过 UIKit 的按钮执行选择。该路径依赖 iOS 27.3 的背景视图类，尚未还原模糊效果。用原版 DialogProbe 逐项检查两种弹窗的标题、背景、Apply 和 Cancel，核对屏幕颜色与四次应用回调。用 ModalProbe 和上游 sheet_motion.py 的三列取样规则测量边缘，要求每个方向有一帧落在总行程的 10% 至 90% 之间。并发负载下早期版本全屏关闭曾从第 12 行跳到 708 行。调整首帧后两轮通过，第二轮面板开合捕获第 253、255 行，全屏开合捕获第 426、137 行。未测试通用远程合成或稳定帧率。
 
 Windows x64 实测五项窗口、四项固件和带 sysroot 的 19 项网络检查通过。原版 Aidoku 首帧 RGB 摘要仍为 2aa48373ea2ce1b3。WSM 实验后端和 Unicorn 的 12 个普通程序加 1 个 COW 样本对照一致，默认执行器不变。PowerShell 7 复跑 ./build.ps1 -Test -Arm64 -Library 并生成离线验证包，重新链接的桥与实测版本 SHA-256 相同。私有窗口站不可用，跳过系统剪贴板实机项。Windows ARM64 完成交叉编译与 PE 检查，尚无真机结果。
+
+## 2026-12-18 08:06:55 UTC+08:00
+
+把原版 Aidoku v0.9-4 的添加书源面板纳入可选窗口回归。复用关窗续读测试的窗口启动逻辑、标签颜色识别和 SQLite 只读检查。在独立桌面安装到临时库，用鼠标打开 Browse，点加号，核对 Import Source 和四个内建 GET 按钮，关闭面板后逐像素对照原 Browse，继续点击 Settings。测试不安装书源，不使用个人应用库。
+
+在 Windows x64、iOS 27.3 上执行 Aidoku.test_window_source_sheet，用时 103.799 秒，关窗后两份 SQLite 数据库均通过 quick_check 和 WAL 检查。两次独立启动得到相同的添加书源截图，文件为 build/aidoku-check-add-source.png。本次实际应用只捕获到开合前后的稳定画面，转场中间帧仅在 ModalProbe 中确认。另把离线验证包解压到临时目录，核对 33 个条目的 CRC 并以 python -I -S tests/arm64.py 在 x64 完成独立运行。

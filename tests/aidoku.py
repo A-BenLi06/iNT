@@ -71,6 +71,19 @@ class InstalledAidoku(unittest.TestCase):
 
 
 class Aidoku(InstalledAidoku):
+    @staticmethod
+    def pink_pixels(image, box):
+        region = image.crop(box)
+        colors = region.getcolors(region.width * region.height)
+        return sum(n for n, (r, g, b) in colors if r > 190 and r - g > 80)
+
+    def check_tab(self, image, tab, stage):
+        # Only the selected tab's caption uses the app's pink tint.
+        # All five icons can be tinted, so exclude the icons.
+        selected = [i for i in range(5)
+                    if self.pink_pixels(image, (78 * i, 831, 78 * (i + 1), 844)) >= 20]
+        self.assertEqual(selected, [tab], stage)
+
     def test_launch_and_switch_tabs(self):
         cli, identifier, home = self.install(args.ipa)
         _, bundle = launcher.installation(home, identifier)
@@ -101,14 +114,7 @@ class Aidoku(InstalledAidoku):
             for region in ((0, 25, 390, 145), (0, 794, 390, 844)):
                 low, high = image.crop(region).convert("L").getextrema()
                 self.assertGreater(high - low, 60)
-            # Only the selected tab's caption uses the app's pink tint.
-            # All five icons can be tinted, so exclude the icons.
-            selected = []
-            for i in range(5):
-                colors = image.crop((78 * i, 831, 78 * (i + 1), 844)).getcolors(78 * 13)
-                if sum(n for n, (r, g, b) in colors if r > 190 and r - g > 80) >= 20:
-                    selected.append(i)
-            self.assertEqual(selected, [tab], stage)
+            self.check_tab(image, tab, stage)
             frames[stage] = image
             stores = self.stores(home)
             plist = home / "data/Library/Preferences" / (identifier + ".plist")
@@ -142,9 +148,7 @@ class Aidoku(InstalledAidoku):
     def test_close_window_cbz(self):
         self.check_local_cbz(swipe=True, close_window=True)
 
-    def close_reader_window(self, identifier, home, steps):
-        # Use the real Windows client area, window close and guest run loop.
-        # Do not dismiss the reader, write the app's DB or synthesize UIKit events.
+    def window(self, identifier, home):
         from lifecycle import desktop_window
         record, bundle = launcher.installation(home, identifier)
         runtime = self.work / "Runtime"
@@ -153,7 +157,39 @@ class Aidoku(InstalledAidoku):
         command = [args.host.resolve(), "--window", "--trace", "--bundle-id", identifier,
                    "--display", "390x844", "--sysroot", args.sysroot, "--home", launcher.prepare_data(home),
                    "--uikit-runtime", runtime, bundle / record["executable"]]
-        with desktop_window(command, self.work) as app:
+        return desktop_window(command, self.work)
+
+    def test_window_source_sheet(self):
+        _, identifier, home = self.install(args.ipa)
+        with self.window(identifier, home) as app:
+            app.marker(b"frame submitted")
+
+            def click(x, y):
+                app.click(x, y)
+                app.marker(b"pointer up")
+                for _ in range(2):
+                    app.marker(b"idle frame submitted after input")
+                return app.client_image().resize((390, 844))
+
+            browse = click(.30, .966)
+            self.check_tab(browse, 1, "Browse")
+            sheet = click(.928, .026)
+            sheet.save(BUILD / "aidoku-check-add-source.png")
+            # Verify the Import Source button and the four built-in GET
+            # buttons. Do not actually install a source in this test.
+            self.assertGreater(self.pink_pixels(sheet, (120, 106, 270, 143)), 150)
+            for y in (249, 327, 405, 483):
+                self.assertGreater(self.pink_pixels(sheet, (298, y - 12, 351, y + 12)), 40, y)
+            restored = click(.072, .082)
+            self.assertIsNone(ImageChops.difference(browse, restored).getbbox())
+            self.check_tab(click(.70, .966), 3, "Settings after dismissal")
+            app.close()
+        self.stores(home)
+
+    def close_reader_window(self, identifier, home, steps):
+        # Use the real Windows client area, window close and guest run loop.
+        # Do not dismiss the reader, write the app's DB or synthesize UIKit events.
+        with self.window(identifier, home) as app:
             app.marker(b"frame submitted")
             for action, value in zip(steps[::2], steps[1::2], strict=True):
                 if action == "--wait-frames":

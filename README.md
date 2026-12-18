@@ -21,11 +21,13 @@ $apps = '.cache/aidoku-local/desktop'
 
 默认从右往左阅读。用鼠标在正文向右拖动进入下一页，向左拖动返回。关闭无痕模式，等底栏显示新的页码后，可直接点 Windows 窗口的关闭按钮。应用会在场景退到后台时保存进度。等应用库显示已关闭，再打开同一章节即可续读。也可以先点阅读器左上角的 × 退出章节，在章节列表确认页码。
 
-自动测试检查指定版本的 SHA-256，在四个临时目录分别安装。测试不接触个人应用库，IPA 和固件不随仓库分发。整套检查会启动应用十一次，在 x64 翻译模式下可能需要二十分钟以上。
+自动测试检查指定版本的 SHA-256，在五个临时目录分别安装。测试不接触个人应用库，IPA 和固件不随仓库分发。整套检查会启动应用十二次，在 x64 翻译模式下可能需要二十分钟以上。
 
 ```powershell
 # 全部检查
 .venv/Scripts/python.exe -B tests/aidoku.py .cache/sysroot $ipa -v
+# 在独立 Win32 桌面打开添加书源面板，关闭后切到设置页
+.venv/Scripts/python.exe -B tests/aidoku.py .cache/sysroot $ipa -v Aidoku.test_window_source_sheet
 # 在独立 Win32 桌面滑动翻页后直接关窗，再启动续读
 .venv/Scripts/python.exe -B tests/aidoku.py .cache/sysroot $ipa -v Aidoku.test_close_window_cbz
 # 只验证默认滑动和重启续读
@@ -35,6 +37,7 @@ $apps = '.cache/aidoku-local/desktop'
 ```
 
 - 书库与设置检查核对原始主程序、Info.plist 和 AsyncDisplayKit。三个进程依次打开书库、开启 Incognito Mode、重启后回到设置。检查偏好文件、开关颜色、SQLite WAL、数据库完整性与存储标识。截图写入 `build/aidoku-check-{library,toggle,settings}.png`。
+- 添加书源面板检查从真实窗口读取 Browse 页，点击加号，核对导入按钮和四个 GET 按钮，点击 × 后逐像素比对 Browse 页，再进入设置。面板截图写入 `build/aidoku-check-add-source.png`。这项检查覆盖打开和关闭后的状态，中间帧另用 [ModalProbe](#弹窗和模态转场) 验证。
 - 滑动检查用客体 UIKit 生成三页 CBZ。第一次启动添加本地书源，第二次打开章节并向右滑动一次，点 × 后只读核对 SQLite 中的第 2 页、未读完标记和阅读时间。第三次重新进入同一章节，不发送滑动或指定页码，核对缓存图片和第二页正文的像素。截图写入 `build/aidoku-check-{swipe-sources,swipe-closed,swipe-resumed}.png`。
 - 关窗检查使用同样的三页样本。第二次启动在不可见桌面上创建真实窗口，投递鼠标消息打开章节并向右拖动。保持阅读器打开，发送 `WM_CLOSE`，等 UIKit 退后台和终止，然后核对数据库。第三次启动后核对续读页面。截图写入 `build/aidoku-check-{window-sources,window-resumed}.png`。
 - 点按检查使用两页 CBZ。第一次启动添加本地书源，第二次进入章节并点击左侧翻页。测试比较解包文件和原始字节，将第二页屏幕区域与预期缩放图比较，检查章节完成标记和阅读时间。截图写入 `build/aidoku-check-{sources,page2}.png`。
