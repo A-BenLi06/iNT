@@ -1978,3 +1978,9 @@ fetch 复核完整用户态远端 9062f8b。该分支复用主线共享任务、
 复用既有 Windows 宿主线程上下文采样与匹配 PDB，按 UIKit 标记分段。Aidoku 抬手至合成在 3,454 个宿主 PC 样本中有 604 个 PAC 辅助、151 个虚拟地址参数及 49 个 QARMA 样本。沿用 Unicorn 2.1.4 的地址范围、TSZ 与 TBI/TBID 计算，将其共享给页表遍历和 PAC 指令。PAC 路径省去页粒度、EPD 与 HPD 处理。保留原版密钥、缓存、认证和故障语义。
 
 3,145,728 种原版与候选地址参数组合一致。Windows x64 五项既有缓存回归与 ARM64e 三种 ABI、认证返回、AUTDA/AUTDB 标签和坏签名探针通过。同一宿主前端的四次 Aidoku 设置页 RGB 摘要一致。两种顺序中抬手至提交分别观察到 14.691→12.650 和 14.047→13.163 秒，首帧差值方向相反。同期长测 PID 35232 在 4 秒内消耗 1.11 CPU 秒，稳定端到端收益与 ARM64 真机仍待验收。本地原始记录为 build/aidoku-native-pc.json、build/aidoku-pac-va-ab.log 和 build/aidoku-pac-va-ba.log。
+
+## 2026-12-19 01:58:52 UTC+08:00 · 定位系统剪贴板隔离测试的跳过原因
+
+在私有窗口站测试中，失败时立即记录对应的 Win32 API 和错误号，身份或可见性校验失败时单独报告原因。具名和系统分配名称的创建仍使用 CWF_CREATE_ONLY。只有进程窗口站和线程桌面均确认属于本次创建的非交互对象后，测试才执行真实剪贴板往返。
+
+Windows 10 x64 上独立构建并运行 tests/clipboard.cpp。文本转换和内存适配器通过。真实往返在创建阶段跳过，准确原因为 `CreateWindowStationW(system-assigned name) failed (183)`。具名创建先返回访问拒绝，随后 Windows 用登录会话派生的名称发现窗口站已经存在。测试在打开任何剪贴板前即退出，真实 Win32 往返仍待验收。[Microsoft CreateWindowStationW](https://learn.microsoft.com/windows/win32/api/winuser/nf-winuser-createwindowstationw) · [Win32 错误码](https://learn.microsoft.com/windows/win32/debug/system-error-codes--0-499-)

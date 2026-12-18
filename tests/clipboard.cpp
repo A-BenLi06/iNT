@@ -137,48 +137,80 @@ static int adapter() {
 // Never open the inherited clipboard, even for a read. Require a freshly
 // created noninteractive station and verify both object names after switching.
 struct PrivateStation {
-    HWINSTA inherited = GetProcessWindowStation(), station = nullptr;
-    HDESK original = GetThreadDesktop(GetCurrentThreadId()), desktop = nullptr;
+    HWINSTA inherited = nullptr, station = nullptr;
+    HDESK original = nullptr, desktop = nullptr;
     HWND owner = nullptr;
 
-    static std::wstring objectName(HANDLE handle) {
+    static bool unavailable(const char* reason, DWORD error = ERROR_SUCCESS) {
+        if (error) std::printf("SKIP Win32 clipboard: %s failed (%lu)\n", reason, error);
+        else std::printf("SKIP Win32 clipboard: %s\n", reason);
+        return false;
+    }
+
+    static bool objectName(HANDLE handle, std::wstring& name) {
         wchar_t buffer[128]{};
-        if (!GetUserObjectInformationW(handle, UOI_NAME, buffer, sizeof buffer, nullptr)) return {};
-        return buffer;
+        if (!GetUserObjectInformationW(handle, UOI_NAME, buffer, sizeof buffer, nullptr)) return false;
+        name = buffer;
+        return true;
     }
 
     bool create() {
-        if (!inherited || !original) return false;
-        auto previousName = objectName(inherited);
-        if (previousName.empty()) return false;
+        inherited = GetProcessWindowStation();
+        if (!inherited) return unavailable("GetProcessWindowStation(inherited)", GetLastError());
+        original = GetThreadDesktop(GetCurrentThreadId());
+        if (!original) return unavailable("GetThreadDesktop(original)", GetLastError());
+        std::wstring previousName, name;
+        if (!objectName(inherited, previousName))
+            return unavailable("GetUserObjectInformationW(inherited station name)", GetLastError());
+        if (previousName.empty()) return unavailable("inherited station has no name");
         // CWF_CREATE_ONLY forbids reopening an existing station. An empty
         // DACL and a non-inheritable handle keep this test's station private.
         SECURITY_DESCRIPTOR sd{};
         ACL acl{};
         SECURITY_ATTRIBUTES sa{sizeof sa, &sd, FALSE};
-        if (!InitializeSecurityDescriptor(&sd, SECURITY_DESCRIPTOR_REVISION) ||
-            !InitializeAcl(&acl, sizeof acl, ACL_REVISION) ||
-            !SetSecurityDescriptorDacl(&sd, TRUE, &acl, FALSE)) return false;
+        if (!InitializeSecurityDescriptor(&sd, SECURITY_DESCRIPTOR_REVISION))
+            return unavailable("InitializeSecurityDescriptor", GetLastError());
+        if (!InitializeAcl(&acl, sizeof acl, ACL_REVISION)) return unavailable("InitializeAcl", GetLastError());
+        if (!SetSecurityDescriptorDacl(&sd, TRUE, &acl, FALSE))
+            return unavailable("SetSecurityDescriptorDacl", GetLastError());
         auto testName = L"iUWPClipboard-" + std::to_wstring(GetCurrentProcessId()) +
                         L"-" + std::to_wstring(GetTickCount64());
         station = CreateWindowStationW(testName.c_str(), CWF_CREATE_ONLY, GENERIC_ALL, &sa);
         // Non-admins may only request a system-assigned station name.
-        if (!station && GetLastError() == ERROR_ACCESS_DENIED)
+        if (!station) {
+            DWORD error = GetLastError();
+            if (error != ERROR_ACCESS_DENIED) return unavailable("CreateWindowStationW(named)", error);
             station = CreateWindowStationW(nullptr, CWF_CREATE_ONLY, GENERIC_ALL, &sa);
-        if (!station) return false;
-        auto name = objectName(station);
-        if (name.empty() || name == previousName || !SetProcessWindowStation(station)) return false;
+            if (!station) return unavailable("CreateWindowStationW(system-assigned name)", GetLastError());
+        }
+        if (!objectName(station, name))
+            return unavailable("GetUserObjectInformationW(private station name)", GetLastError());
+        if (name.empty() || name == previousName)
+            return unavailable("private window station identity could not be verified");
+        if (!SetProcessWindowStation(station)) return unavailable("SetProcessWindowStation", GetLastError());
         auto deskName = testName + L"-Test";
         desktop = CreateDesktopW(deskName.c_str(), nullptr, nullptr, 0, GENERIC_ALL, nullptr);
-        if (!desktop || !SetThreadDesktop(desktop)) return false;
+        if (!desktop) return unavailable("CreateDesktopW", GetLastError());
+        if (!SetThreadDesktop(desktop)) return unavailable("SetThreadDesktop", GetLastError());
         USEROBJECTFLAGS flags{};
         auto current = GetProcessWindowStation();
-        if (objectName(current) != name || objectName(GetThreadDesktop(GetCurrentThreadId())) != deskName ||
-            !GetUserObjectInformationW(current, UOI_FLAGS, &flags, sizeof flags, nullptr) ||
-            (flags.dwFlags & WSF_VISIBLE)) return false;
+        if (!current) return unavailable("GetProcessWindowStation(current)", GetLastError());
+        auto currentDesktop = GetThreadDesktop(GetCurrentThreadId());
+        if (!currentDesktop) return unavailable("GetThreadDesktop(current)", GetLastError());
+        std::wstring currentName, currentDeskName;
+        if (!objectName(current, currentName))
+            return unavailable("GetUserObjectInformationW(current station name)", GetLastError());
+        if (!objectName(currentDesktop, currentDeskName))
+            return unavailable("GetUserObjectInformationW(current desktop name)", GetLastError());
+        if (currentName != name || currentDeskName != deskName)
+            return unavailable("current station or desktop does not match the private objects");
+        if (!GetUserObjectInformationW(current, UOI_FLAGS, &flags, sizeof flags, nullptr))
+            return unavailable("GetUserObjectInformationW(current station flags)", GetLastError());
+        if (flags.dwFlags & WSF_VISIBLE) return unavailable("private window station is interactive");
         owner = CreateWindowExW(0, L"STATIC", L"", 0, 0, 0, 0, 0, HWND_MESSAGE,
                                 nullptr, GetModuleHandleW(nullptr), nullptr);
-        return owner != nullptr;
+        if (!owner) return unavailable("CreateWindowExW", GetLastError());
+        return true;
     }
 
     ~PrivateStation() {
@@ -226,10 +258,7 @@ int main() {
     if (int failure = adapter()) return failure;
     std::puts("Clipboard conversion and in-memory Win32 adapter passed");
     PrivateStation isolated;
-    if (!isolated.create()) {
-        std::printf("SKIP Win32 clipboard: private window station unavailable (%lu)\n", GetLastError());
-        return 0;
-    }
+    if (!isolated.create()) return 0;
     if (int failure = roundTrip(isolated.owner)) return failure;
     std::puts("Clipboard conversion and private window station round trip passed");
     return 0;
