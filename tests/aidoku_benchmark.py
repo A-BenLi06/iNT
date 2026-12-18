@@ -158,6 +158,7 @@ class Benchmark(InstalledAidoku):
                         current = app.client_image().resize(image.size)
                         self.check_tab(current, 3, "before reverse wheel")
                         self.assertFalse(reached(b"settled", 1, applied), "refresh already finished")
+                        scrolled = current
                         continue
                     app.wait(lambda: reached(b"settled", 1, applied), "wheel redraw", 15)
                     settled = next(t for p, t in events if p == b"settled" and t >= applied)
@@ -171,6 +172,7 @@ class Benchmark(InstalledAidoku):
                     diff = ImageChops.difference(image, current).crop((20, 160, 370, 735)).convert("L")
                     changed = sum(diff.histogram()[24:])
                     if delta < 0:
+                        scrolled = current
                         self.assertGreater(changed, 1000)
                     else:
                         self.assertLess(changed, 1000)
@@ -178,6 +180,25 @@ class Benchmark(InstalledAidoku):
                           f"input-to-submit={(rendered-received)/1e6:.3f}s "
                           f"frames={len(frames)} input-to-settled={(settled-received)/1e6:.3f}s "
                           f"changed={changed}", flush=True)
+                if args.wheel_inflight:
+                    # Repeat the same detent, reversing before the first
+                    # application of the new offset has finished painting.
+                    events.clear()
+                    app.wheel(-120)
+                    app.wait(lambda: reached(b"wheel"), "first offset", 10)
+                    self.assertFalse(reached(b"submitted"), "missed first paint")
+                    app.wheel(120)
+                    app.wait(lambda: reached(b"input", 2), "reverse input", 10)
+                    preview = app.client_image().resize(image.size)
+                    self.assertEqual(sum(p == b"submitted" for p, _ in events), 1)
+                    shift = wheel_shift(scrolled, preview)
+                    print(f"{host.name} reverse during initial paint shift={shift}", flush=True)
+                    self.assertGreater(shift, 0, "first wheel frame lost the queued reverse movement")
+                    app.wait(lambda: reached(b"settled"), "return after fast reversal", 15)
+                    restored = app.client_image().resize(image.size)
+                    self.check_tab(restored, 3, "after fast reversal")
+                    diff = ImageChops.difference(image, restored).crop((20, 160, 370, 735)).convert("L")
+                    self.assertLess(sum(diff.histogram()[24:]), 1000)
             if args.scroll:
                 events.clear()
 
@@ -338,6 +359,8 @@ if __name__ == "__main__":
     parser.add_argument("--profile-guest", action="store_true", help="Sample Unicorn guest PCs by dyld image")
     parser.add_argument("--shortcut", type=Path, help="Also reopen through the published iUWP.Library.exe")
     parser.add_argument("--reactivate", action="store_true", help="Measure reopening minimized Settings")
+    parser.add_argument("--wheel-inflight", action="store_true",
+                        help="Also reverse before the initial wheel frame arrives")
     parser.add_argument("--wheel-overlap", action="store_true",
                         help="Reverse during the first wheel refresh and check preview continuity")
     parser.add_argument("--wheel-preview", action="store_true", help="Also check host motion before UIKit redraws")
@@ -360,7 +383,7 @@ if __name__ == "__main__":
         parser.error("--reactivate requires --window-settings")
     if args.wheel_overlap:
         args.wheel_preview = True
-    if args.wheel_preview:
+    if args.wheel_preview or args.wheel_inflight:
         args.wheel = True
     if args.wheel and not args.window_settings:
         parser.error("--wheel requires --window-settings")

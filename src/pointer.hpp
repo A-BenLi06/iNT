@@ -29,13 +29,16 @@ inline std::optional<PointerPosition> mapPointer(double width, double height,
     return PointerPosition{float(std::clamp(x, 0., 1.)), float(std::clamp(y, 0., 1.))};
 }
 
+// Sequence numbers count coalesced wheel events, not Windows messages.
+struct WheelBatch { uint64_t sequence; float delta; };
+
 class PointerQueue {
     static constexpr size_t capacity = 64;
     std::mutex mutex;
     std::array<PendingInput, capacity> events{};
     size_t head = 0, count = 0;
     std::optional<IuwpPointer> active;
-    uint64_t lastPointerTime = 0;
+    uint64_t lastPointerTime = 0, wheelSequence = 0;
 
     static uint64_t timestamp() {
         using namespace std::chrono;
@@ -110,7 +113,7 @@ public:
         return pushAt(phase, id, position, timestamp());
     }
 
-    bool wheel(PointerPosition point, float delta) {
+    bool wheel(PointerPosition point, float delta, WheelBatch* batch = nullptr) {
         std::lock_guard lock(mutex);
         if (active || !std::isfinite(delta) || !delta) return false;
         auto* last = count ? &events[(head + count - 1) % capacity] : nullptr;
@@ -118,6 +121,7 @@ public:
         // Coalesce only consecutive events over the same target.
         if (last && last->key == IUWP_KEY_WHEEL && last->pointer.x == point.x && last->pointer.y == point.y) {
             last->wheel = std::clamp(last->wheel + delta, -1.f, 1.f);
+            if (batch) *batch = {wheelSequence, last->wheel};
             return true;
         }
         if (count == capacity) return false;
@@ -126,6 +130,8 @@ public:
         entry.pointer.x = point.x;
         entry.pointer.y = point.y;
         entry.wheel = std::clamp(delta, -1.f, 1.f);
+        ++wheelSequence;
+        if (batch) *batch = {wheelSequence, entry.wheel};
         return true;
     }
 

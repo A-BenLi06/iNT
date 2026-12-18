@@ -149,7 +149,9 @@ struct Desktop {
     int shift = 0;
     struct WheelMotion {
         int from;
-        double target;
+        double target, base;
+        WheelBatch batch;
+        PointerPosition point;
         std::chrono::steady_clock::time_point start;
     };
     std::optional<WheelMotion> wheelMotion;
@@ -169,14 +171,35 @@ struct Desktop {
         KillTimer(window, 2);
         setShift(0);
     }
-    bool keepWheelPreview(const Frame& next, uint64_t wheels) const {
+    static double wheelTarget(const Frame& frame, double previous, float delta) {
+        const auto& list = frame.list;
+        int limit = int(list.bottom - list.top) / 12;
+        return std::clamp(previous - delta * frame.height,
+                          -double(std::min(limit, int(list.up))),
+                          double(std::min(limit, int(list.down))));
+    }
+    bool keepWheelPreview(const Frame& next, uint64_t wheels) {
         // A previous layout refresh may land while the next detent is
         // still queued. Apply its pixels without snapping the list back.
         const auto& a = image.list;
         const auto& b = next.list;
-        return wheelMotion && wheels == shownWheels &&
-               image.width == next.width && image.height == next.height &&
-               a.top == b.top && a.bottom == b.bottom && a.up == b.up && a.down == b.down;
+        if (!wheelMotion || image.width != next.width || image.height != next.height) return false;
+        if (wheels == shownWheels)
+            return a.top == b.top && a.bottom == b.bottom && a.up == b.up && a.down == b.down;
+        // A new frame incorporated earlier detents but not the last batch.
+        // Rebase only one known batch at the same target. The title may
+        // have collapsed, changing both the viewport and available travel.
+        auto& motion = *wheelMotion;
+        float y = motion.point.y * next.height;
+        if (motion.batch.sequence != wheels + 1 || y < b.top || y >= b.bottom) return false;
+        motion.base = 0;
+        motion.target = wheelTarget(next, motion.base, motion.batch.delta);
+        if (!motion.target) return false;
+        KillTimer(window, 3);
+        // A previously queued WM_TIMER must not interpolate from old pixels.
+        motion.from = int(std::lround(motion.target));
+        setShift(motion.from);
+        return true;
     }
     bool continueDrag(const Frame& next, const DragSample& drag) {
         if (!listStart || (!next.list.up && !next.list.down)) return false;
@@ -204,7 +227,8 @@ struct Desktop {
         setShift(int(std::lround(target + (motion.from - target) * left * left)));
         if (shift == target) {
             KillTimer(window, 3);
-            if (!target) endPreview();
+            // Even a zero shift may reverse a wheel frame still being drawn.
+            // Keep the batch until its frame or the safety timeout arrives.
         }
     }
     void preview(unsigned phase, PointerPosition point) {
@@ -340,18 +364,21 @@ struct Desktop {
         SystemParametersInfoW(SPI_GETWHEELSCROLLLINES, 0, &lines, 0);
         // Keep a line the same size when a large navigation title collapses.
         float delta = -float(GET_WHEEL_DELTA_WPARAM(buttons)) / WHEEL_DELTA * std::min(lines, 40u) / 40;
-        if (!pointers.wheel(*point, delta)) return;
+        WheelBatch batch{};
+        if (!pointers.wheel(*point, delta, &batch)) return;
         if (point->y * image.height < list.top || point->y * image.height >= list.bottom) return;
         // The guest owns the final position. Reuse the bounded list texture
         // until UIKit can lay out and submit the newly visible cells.
-        int limit = int(list.bottom - list.top) / 12;
-        double previous = wheelMotion ? wheelMotion->target : shift;
-        double target = std::clamp(previous - delta * image.height,
-                                   -double(std::min(limit, int(list.up))),
-                                   double(std::min(limit, int(list.down))));
-        if (target == previous) return;
+        if (wheelMotion && (point->x != wheelMotion->point.x || point->y != wheelMotion->point.y))
+            return endPreview();
+        // Apply the coalesced displacement once, before clipping. Otherwise
+        // opposite partial detents near a boundary accumulate rounding drift.
+        double base = wheelMotion ? (batch.sequence == wheelMotion->batch.sequence
+                                     ? wheelMotion->base : wheelMotion->target) : shift;
+        double target = wheelTarget(image, base, batch.delta);
+        if (target == base && !wheelMotion) return;
         if (!SetTimer(window, 2, 1200, nullptr)) return endPreview();
-        wheelMotion = WheelMotion{shift, target, std::chrono::steady_clock::now()};
+        wheelMotion = WheelMotion{shift, target, base, batch, *point, std::chrono::steady_clock::now()};
         BOOL animate = TRUE;
         SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &animate, 0);
         if (animate && std::abs(target - shift) >= 3 && SetTimer(window, 3, 15, nullptr)) {
@@ -359,7 +386,6 @@ struct Desktop {
         } else {
             KillTimer(window, 3);
             setShift(int(std::lround(target)));
-            if (!target) endPreview();
         }
     }
 
