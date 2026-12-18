@@ -2174,3 +2174,9 @@ Windows 10 x64 Intel HD Graphics P530、原版 Aidoku 0.9-4 与 24C69 的双向�
 精简系统目录收到回环 HTTP HEAD 200 后，还未发出四段 GET 就在原版 Downloader.formatBytes → Foundation ByteCountFormatter 路径间触发 libunwind 的 ARM64 BRK 0xc471。把 iPhone14,7 iOS 27.3 (24C69) 同版原版 Foundation.framework 顶层 14 个文件提取到独立系统目录，合计 2,277,210 字节，并加入 GUI 和命令行共用资源清单。来宾追踪确认打开 FileSizeFormatting.loctable。已有本地环境可按 README 的固件提取命令，用 -paths 向原目录补提取同版 System/Library/Frameworks/Foundation.framework。运行时和应用二进制未改。固件、IPA 和试验数据均留在忽略目录。
 
 Windows 10 x64、Unicorn（88d62b6 对应宿主）、390×844 独立 Win32 窗口，本机回环服务提供合成 1,310,720 字节。PID 14896 从原版对话框添加合法 URL，收到 HEAD 200 和覆盖完整区间的四个 HTTP 206 响应，应用合并文件、显示 Done 和 100% 并退出 0。这次交互还曾提交重复拼接的 URL 取得 404，因此有效下载由原版应用重命名为 iNT-loopback-asset (2).bin。实存文件与端点的 SHA-256 同为 5736594e851ab29545164c10b99a763bc0ff6ac0c718854195da0c3ee6485504。禁网的新 PID 29556 从同一容器显示完成项，359×101 完成项 RGB 摘要与下载后一致（55d5c8010d891685a9fe27957184e92637b522a511d7c654e3488dba407e5376），文件摘要不变且退出 0。日志和截图见 .cache/roadmap-downloader。应用浏览器的 WebKit、公开 HTTPS、后续版本的后台下载与 Windows ARM64 尚未验证。
+
+## 2026-12-19 07:12:46 UTC+08:00 · 汇总第六款真实应用及服务代理检查点
+
+核对原版 Downloader 的回环范围请求、输出文件摘要及禁网重启记录，纳入主线兼容状态。补齐的 Foundation 同版资源由运行环境准备流程提取。本地 10bf655 便携包对应此前的运行环境清单，当前源码中已包含新的 Foundation 路径。
+
+检查远端完整用户态 1d05297。原版 launchd 已实际创建有独立宿主工作进程的 xpcproxy，并发起直接启动 SpringBoard 的请求。xpcproxy 仍缺 bootstrap port，SpringBoard 的附加启动标志仍未支持。保留主线已复测和远端原版检查点的验证边界。
