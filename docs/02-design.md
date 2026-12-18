@@ -10,7 +10,7 @@
 
 ## 2. 原型与目标架构
 
-后续按[第三方执行器选型](05-tradeoffs.md)和[iDroid 参考范围](06-idroid.md)细分模块。首阶段选择 Unicorn 验证单线程执行，下面记录的原型只用于回顾早期试验。
+后续按[第三方执行器选型](05-tradeoffs.md)和[iDroid 参考范围](06-idroid.md)细分模块。Phase 2 使用 `x86sim/dynarmic` 执行真实单进程 Mach-O，下面记录的原型只用于回顾早期试验。
 
 当前原型是一个 Rust crate。输入限于自编的 A64 指令字序列和独立数据区。尚不能装载 Mach-O、运行 macOS 系统服务或显示桌面。代码路径如下。
 

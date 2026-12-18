@@ -2,7 +2,9 @@
 
 [项目设计与验证计划](02-design.md) · [AArch64 转译器](03-translator.md) · [实现与单元测试](../src/darwin.rs)
 
-当前每个 `Darwin` 实例只表示一个任务。它拥有两条标准输出缓冲区和一张端口表，使用调用方提供的 `Cpu` 和 `Memory`。可在仓库根目录运行 `cargo test --lib darwin` 复核下面的行为。测试直接操作寄存器和内存，尚未执行 Apple 系统程序。
+Phase 2 的 [DarwinProcess](../src/runtime.rs) 使用统一的 16 KiB `VmSpace` 和 Dynarmic 执行真实 CLI。它实现了单进程启动所需的 BSD 调用、Mach 陷阱和一部分同步 MIG 请求。[集成测试](../tests/macho_loader_and_mig.rs) 使用客体 SVC 检查 `mach_msg2_trap`。装载器在 `apple[]` 中以 WSM 扩展键 `dyld_shared_cache_uuid` 提供缓存标识。
+
+下文记录 Phase 0 的差分测试模型。每个 `Darwin` 实例只表示一个任务。它拥有两条标准输出缓冲区和一张端口表，使用调用方提供的 `Cpu` 和 `Memory`。可在仓库根目录运行 `cargo test --lib darwin` 复核下面的行为。这些单元测试直接操作寄存器和内存。
 
 ## 1. 调用入口与返回值
 

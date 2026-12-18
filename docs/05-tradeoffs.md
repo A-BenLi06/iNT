@@ -4,22 +4,22 @@
 
 **先固定两套接口，保留替换实现的余地。** 执行器负责把 AArch64 用户指令执行到系统调用、故障或时间片结束。Darwin 运行时接收寄存器和受检地址空间，提供程序能观察到的 XNU 行为。目标是让 Apple Silicon 版 macOS 的用户空间在 Windows x64 运行。原版 XNU 启动、虚拟 Mac 和 reims-vGPU 均在项目范围之外。
 
-## 1. 第三方执行器先选 Unicorn
+## 1. Phase 2 采用 x86sim/dynarmic
 
-首个单线程验证阶段选 [Unicorn 2.1.x](https://github.com/unicorn-engine/unicorn/tree/2.1.3)，只嵌入 AArch64 指令执行能力。WSM 负责程序装载、Darwin 调用和地址空间。其底层使用 QEMU 衍生的翻译技术，无需启动整机。现有小型 JIT 仅为先期实验，后续设计不受其指令集和内存布局限制。详见[参考范围与并行分工](06-idroid.md)。
+Windows x64 上的 [Dynarmic 适配器](../src/dynarmic.rs) 通过 [C++ 桥接层](../crates/wsm-dynarmic-sys) 使用 A64 前端、x64 代码生成、页表和精确故障回调。真实 Darwin 程序按事件运行。差分测试用 `Step` 遵守指令预算，保留解释器与基线 JIT 作对照。[指令测试](../tests/vm_and_dynarmic.rs) 覆盖 LSE、LDAPR、TLS、取指缓存失效和精确缺页。[固件测试](../tests/phase2_firmware.rs) 覆盖 dyld 与 libSystem 的真实启动路径。
 
-已确认本机 MSVC 可以构建 2.1.3 依赖。临时适配器遇到 Rust 回调生命周期错误，试接入已撤回，未验证执行、暂停或异常恢复。正式版本与分发方案仍待评估。启用并行线程前须另验共享页原子性，加载 arm64e 系统程序前须另验认证指针行为。
+早期 MSVC 试验编译过 Unicorn 2.1.3，Rust 回调适配未完成。下表区分当前实现和后续备选方案。
 
 | 路线 | 收益 | 代价和取舍 |
 |---|---|---|
 | 自研解释器与小型基线 JIT | 直接控制故障位置、时间片、Darwin 调用、arm64e 语义。适合打通第一个程序 | 两者共用解码器，差分测试发现不了共同的解码错误。完整指令和异常覆盖工作量最大。保留为可运行基准，暂缓自研完整优化编译器 |
-| 嵌入 Dynarmic 的 A64 后端 | 已有 A64 前端和 x64 代码生成，保留为后续性能候选 | x86sim 分支的 [Win64 参数定义](https://github.com/x86sim/dynarmic/blob/79dd6767a35fabb0450a9f8e7260c301730ea0e6/src/dynarmic/backend/x64/block_of_code.h#L216-L230)只定义前四个参数寄存器，[原子实现](https://github.com/x86sim/dynarmic/blob/79dd6767a35fabb0450a9f8e7260c301730ea0e6/src/dynarmic/backend/x64/a64_emit_x64_memory.cpp#L717-L742)却引用第五个，存在移植风险。仅核对源码 |
-| Unicorn | 优先用于单线程执行，可观察寄存器、访存与异常 | 需要测量回调成本，核对 CPU 配置与 GPLv2 分发义务。不能据此推断会比 TCG 更快 |
+| 嵌入 Dynarmic 的 A64 后端 | 已在 Windows x64 上运行官方 arm64e CLI | 需要维护 Win64 桥接层，并在多线程阶段另验跨线程原子性 |
+| Unicorn | 可选的独立指令参考 | 接入前需另验回调、暂停和异常恢复 |
 | 热点区域 JIT 或 LLVM | 有机会跨块消除寄存器回写、重复访存检查与条件码计算 | 编译时间和状态恢复复杂度都更高。等真实热点能覆盖编译成本后再引入 |
 
-[x86Sim](https://github.com/x86sim/x86sim/blob/b46f5e1ddc304afe564d5983e1c8c9fa4abf7b3d/README.md#L206-L213) 已把 Apple 的 ARM64 代码、Dynarmic 和 Darling 结合起来。它针对 iOS 模拟器，[Windows 路径使用 WSL 2](https://github.com/x86sim/x86sim/blob/b46f5e1ddc304afe564d5983e1c8c9fa4abf7b3d/README.md#L177)。[XEF 的 CPU 适配](https://github.com/sunshineinabox/xef/blob/4befbafbac3a3b101c59093360f855ae0194bb76/README.md#L27-L46)也使用这个分支。两项先例使它值得试验，仍需在 Windows 原生进程中验证。
+[x86Sim](https://github.com/x86sim/x86sim/blob/b46f5e1ddc304afe564d5983e1c8c9fa4abf7b3d/README.md#L206-L213) 已把 Apple 的 ARM64 代码、Dynarmic 和 Darling 结合起来。它针对 iOS 模拟器，[Windows 路径使用 WSL 2](https://github.com/x86sim/x86sim/blob/b46f5e1ddc304afe564d5983e1c8c9fa4abf7b3d/README.md#L177)。[XEF 的 CPU 适配](https://github.com/sunshineinabox/xef/blob/4befbafbac3a3b101c59093360f855ae0194bb76/README.md#L27-L46)也使用这个分支。WSM 在原生 Windows 进程内执行。
 
-**决定是否采用外部引擎的试验。** 给两个后端相同的不可变代码、页映射和初始线程状态，对照手算或独立 ARM 结果。分别测普通函数、间接调用、跨页读写失败与重试、线程局部存储、认证返回和共享页原子操作。必须能把失败定位到准确的 PC，保留已完成的写入，且能在有界时间内让出执行权。若外部引擎能覆盖更多真实程序并通过这些测试，就用它承担相应执行工作，保留小型解释器做回归。若必须长期修改其内部状态模型，先评估维护成本，再决定是否继续自研。
+**后续执行器评估。** 给两个后端相同的不可变代码、页映射和初始线程状态，对照手算或独立 ARM 结果。分别测普通函数、间接调用、跨页读写失败与重试、线程局部存储、认证返回和共享页原子操作。必须能把失败定位到准确的 PC，保留已完成的写入，且能在有界时间内让出执行权。若外部引擎能覆盖更多真实程序并通过这些测试，就用它承担相应执行工作，保留小型解释器做回归。若必须长期修改其内部状态模型，先评估维护成本，再决定是否继续自研。
 
 ## 2. 性能证据支持什么决定
 

@@ -68,7 +68,7 @@
 打通单进程执行真实 Apple 二进制文件的全链路：
 1. **统一客体地址空间（16 KiB 页管理）**：
    - 废弃分离的取指/数据缓冲区，建立以 16 KiB 为粒度、支持 `R/W/X` 权限位、共享别名与写时复制（COW）的虚拟内存管理器，适配 Windows 64 KiB `VirtualAlloc` 分配粒度。
-   - 实现执行器接入层（首期集成 Unicorn 2.1.x AArch64 后端，保留自研解释器做差分回归），确保访存缺页能精确回溯到引发异常的客体 PC。
+   - 实现执行器接入层（集成 `x86sim/dynarmic` AArch64 后端，保留自研解释器做差分回归），确保访存缺页能精确回溯到引发异常的客体 PC。
 2. **Commpage 与线程状态初始化**：
    - 在 macOS 规定的高地址映射 ARM64 `commpage`，填充硬件参数、时间基准因子（对接 Win32 `QueryPerformanceCounter`）及用户态快速时间计算所需字段。
    - 维护完整的 EL0 线程上下文（`X0–X30`、`SP`、`PC`、`NZCV`、`V0–V31`、`FPCR/FPSR`、`TPIDR_EL0`、`TPIDRRO_EL0`）。
@@ -77,6 +77,7 @@
    - 按 macOS ABI 构造初始用户栈（`argc`、`argv`、`envp`、`apple[]` 向量含 `executable_path`、缓存 UUID 等），跳转至 `dyld` 入口执行。
 - **Phase 2 验收标准**：
   - 使用苹果官方固件中的 `/usr/lib/dyld` 与 `libSystem.B.dylib`，成功装载并执行固件自带的动态链接命令行程序（如 `/bin/echo hello`、`/bin/pwd`），输出正确且退出码为 0。
+  - **2026-12-18 验证记录**　Windows x64 与 macOS 27.3（26C62）通过 [真实固件回归](../tests/phase2_firmware.rs)，覆盖 `echo`、`pwd` 和 `ls`。按 [README](../README.md#phase-2-发布验收) 复测。静态 `LC_UNIXTHREAD` 的入口栈和执行由[合成测试](../tests/loader_semantics.rs)覆盖，尚未验证官方静态 CLI。
 
 ---
 

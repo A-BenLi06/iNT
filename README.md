@@ -26,6 +26,17 @@ cargo run --release -- run --runtime .\runtime-out --cwd /System/Library /bin/pw
 cargo run --release -- run --runtime .\runtime-out /bin/ls /bin
 ```
 
+### Phase 2 发布验收
+
+在 Windows x64 上运行常规测试，再用本机 [固件集成测试](tests/phase2_firmware.rs) 检查提交版的真实装载链路。该测试默认跳过。若预处理结果位于其他目录，先设置环境变量 `WSM_RUNTIME_DIR`。
+
+```powershell
+cargo test --locked --workspace --release --all-targets
+cargo test --locked --release --test phase2_firmware -- --ignored
+```
+
+第二条命令会启动三个独立的 `wsm run` 进程，逐个检查退出码、`echo hello` 和 `pwd -P` 的精确输出，以及 `ls /bin` 与 `rootfs/bin` 的非隐藏文件名。每个进程最多运行 30 秒。已验证 macOS 27.3（26C62，j313ap）。静态入口使用[合成 Mach-O](tests/loader_semantics.rs) 验证，完整的跨任务 IPC 留到 Phase 3。
+
 ## Phase 1：官方固件拉取与离线预处理（`wsm-fwprep`）
 
 仓库内置纯 Rust 离线固件预处理工具链 `crates/wsm-fwprep` 与官方 Apple CDN 拉取脚本 `scripts/fetch-ipsw.ps1`（全程无需外部二进制依赖、无需 Windows 管理员或开发者模式）：
