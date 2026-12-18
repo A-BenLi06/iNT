@@ -70,10 +70,11 @@
         "parallel window and forced exit",
         "official client generates an RSA-4096 key and imports its PKCS#12 identity with Security and original trustd",
         "official client registers both the certificate and private key",
-        "official client receives Bonjour resolution with the live loopback listener's SRV port and original TXT"
+        "official client receives Bonjour resolution with the live loopback listener's SRV port and original TXT",
+        "official client resolves localhost on virtual lo0 and creates a TCP socket"
       ],
       "known_issues": [
-        "connection attempt times out after Bonjour resolution, before the loopback listener observes TCP or TLS",
+        "scoped connectx endpoint shape returns EOPNOTSUPP before the loopback listener observes TCP or TLS",
         "identity storage lasts only for the guest process and copied identities require a query without a policy filter",
         "no verified remote connection or configuration persistence"
       ],
@@ -95,7 +96,9 @@
         ".cache/roadmap-app002/utm-native-identity.log",
         ".cache/roadmap-app002/utm-native-identity.png",
         ".cache/roadmap-app002/utm-native-resolve.log",
-        ".cache/roadmap-app002/utm-native-resolve.png"
+        ".cache/roadmap-app002/utm-native-resolve.png",
+        ".cache/roadmap-app002/utm-native-addrinfo.log",
+        ".cache/roadmap-app002/utm-native-loopaddr.log"
       ]
     },
     "yattee": {

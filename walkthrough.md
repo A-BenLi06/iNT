@@ -1845,7 +1845,7 @@ Windows x64 重建、13 项 SystemRoot 回归和签名专用夹具通过。受�
 
 Windows x64 Unicorn 下本地 DNS、browse、TXT 与新增 Resolve 回归通过。覆盖了正确端口和二进制 TXT、取消、缺少 PTR、缺少 SRV、非回环目标、未设置提供者及 client 模式隔离。
 
-官方 UTM Remote 5.0.9-2 在禁用外部网络的独立回环夹具收到原版 op 67 Resolve 回复，对应本地 TLS 监听端口 61531。PTR、SRV、TXT 的 UDP 请求和客服端读回均见跟踪。此后应用提示连接超时，本地监听端未收到 TCP 或 TLS 流量，采集脚本最终达到执行预算。主工作区证据为 .cache/roadmap-app002/utm-native-resolve.log 和 utm-native-resolve.png。远程连接未验收。
+官方 UTM Remote 5.0.9-2 在禁用外部网络的独立回环夹具收到原版 op 67 Resolve 回复，对应本地 TLS 监听端口 61531。PTR、SRV、TXT 的 UDP 请求和客户端读回均见跟踪。此后应用提示连接超时，本地监听端未收到 TCP 或 TLS 流量，采集脚本最终达到执行预算。主工作区证据为 .cache/roadmap-app002/utm-native-resolve.log 和 utm-native-resolve.png。远程连接未验收。
 
 ## 2026-12-19 01:12:58 UTC+08:00
 
@@ -1858,3 +1858,9 @@ Windows x64 Unicorn 下本地 DNS、browse、TXT 与新增 Resolve 回归通过�
 把系统子进程非零退出策略纳入 tests/cache.py 的 SystemRoot 定向回归。沿用 spawn.c、现有 LLD 工具和临时系统根，针对同一个测试 Mach-O 加入一个 DER 权限槽和一条本地生成的临时静态缓存记录。这些签名材料只供测试使用。现有签名损坏回归复用同一段 Mach-O 加载命令读取逻辑。
 
 Windows x64 上重建 spawn 夹具。具备签名权限的父进程正常回收退出码为 0 的子进程，客体返回 37 时中断正在等待的本次启动。带有签名保护的 false 权限会在创建 Windows 子进程前返回 ENOTSUP。已有非授权 PID 1、损坏签名和普通子进程退出回归仍通过。运行 python -B tests/cache.py SystemRoot.test_boot_spawns_critical_child 可单独重放。主工作区已整合的 Windows 宿主通过全部 14 项 SystemRoot。本次只改测试和记录，未运行 Apple 固件、维护程序或 ARM64 真机。
+
+## 2026-12-19 01:11:22 +08:00 · Bonjour 回环目标的 GetAddrInfo
+
+原版 UTM Resolve 回包后，请求 GetAddrInfo 的 flags 为 0xc010d000、接口为 1、协议为 0。诊断记录显示原路径因附带的 0x00100000 标志而拒绝请求。按 Apple 的 kDNSServiceFlagsIncludeAWDL 仅在明确启用回环提供者、接口为客体 lo0 且目标为 localhost 保留域的情况下识别该附加标志。沿用原有 IPv4 和 IPv6 回环答复，不引入 AWDL 接口或其他 DNS 路径。Apple mDNSResponder d4658af3 参考：https://github.com/apple-oss-distributions/mDNSResponder/blob/d4658af3/mDNSShared/dns_sd.h
+
+Windows x64 Unicorn 通过现有本地 DNS、browse/TXT 与 Resolve 定向回归。测试核对两族回环地址，并拒绝关闭提供者、client 模式和非回环名称上的同一标志。原版 UTM Remote 5.0.9-2 读取 localhost 地址结果并创建 AF_INET/TCP 套接字，随后两次 connectx 返回 EOPNOTSUPP。该次回放未观测到 TCP 或 TLS 握手，未验收远程服务。主工作区证据见 .cache/roadmap-app002/utm-native-addrinfo.log 和 utm-native-loopaddr.log。

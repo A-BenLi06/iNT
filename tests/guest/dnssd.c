@@ -13,7 +13,7 @@ enum {
     UNSUPPORTED = -65544, BAD_PARAM = -65540, RESOLVE = 7, QUERY_RECORD = 8, GET_ADDR_INFO = 15
 };
 enum answer_kind { DUAL_STACK, MISSING, IPV4 };
-enum option { DEFAULT, LOCAL_ONLY, BAD_FLAGS, UNKNOWN_TAG, SHORT_TLV, ALLOW_FAILOVER };
+enum option { DEFAULT, LOCAL_ONLY, BAD_FLAGS, UNKNOWN_TAG, SHORT_TLV, ALLOW_FAILOVER, INCLUDE_AWDL };
 struct iovec { const void *base; word length; };
 struct rights { unsigned length; int level, type, fd; };
 struct msghdr {
@@ -91,6 +91,10 @@ static int submit(int fd, word context, byte op, const char *name, int ipv4, enu
     }
     if (option == BAD_FLAGS) body[4] |= 1;
     if (option == LOCAL_ONLY) __builtin_memset(body + 5, 0xff, 4);
+    if (option == INCLUDE_AWDL) {
+        body[2] |= 0x10;
+        body[8] = 1;
+    }
     unsigned len = 0;
     while (name[len]) {
         CHECK(len < 254);
@@ -310,6 +314,7 @@ static int resolve_service(int fd, const char *expected) {
     CHECK(resolve_submit(fd, followup, "example.org.") == UNSUPPORTED);
     if (matches(expected, "disabled")) {
         CHECK(resolve_submit(fd, followup, "local.") == UNSUPPORTED);
+        CHECK(submit(fd, followup, GET_ADDR_INFO, "localhost.", 0, INCLUDE_AWDL) == UNSUPPORTED);
         return 0;
     }
     CHECK(!resolve_submit(fd, cancelled, "local."));
@@ -344,7 +349,8 @@ static int resolve_service(int fd, const char *expected) {
     const byte *tail = target + sizeof host;
     CHECK(be16(tail) == port && be16(tail + 2) == sizeof fixture_txt);
     for (unsigned i = 0; i < sizeof fixture_txt; ++i) CHECK(tail[4+i] == fixture_txt[i]);
-    return query(fd, 1, GET_ADDR_INFO, host, IPV4, 0x7f000001, DEFAULT);
+    CHECK(submit(fd, followup, GET_ADDR_INFO, "outside.example", 0, INCLUDE_AWDL) == UNSUPPORTED);
+    return query(fd, 1, GET_ADDR_INFO, host, DUAL_STACK, 0x7f000001, INCLUDE_AWDL);
 }
 
 int main(int argc, char **argv) {
