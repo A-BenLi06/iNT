@@ -1598,3 +1598,9 @@ Windows x64 桌面宿主在安装配套 iuwp_phase3.dll 时，复用 teamCreatin
 合并 codex/ios27-userspace 的 3e1d7c4 到 0.5 公共基线。保留 System Mode 的原版 launchd 加载、PID 1、启动域、线程退休和局部 Mach 行为，同时在 configureTrust 冲突处使用主线的独立 Worker 和 WSM 双任务会话。两种模式及系统守护进程使用同一 runSystemProcess 加载函数。保留、按时间合并双方 walkthrough 条目。
 
 Windows x64 隔离工作树构建宿主和新客体探针，运行三项 System Mode 启动 ABI 检查、工作队列及信号量定向回归、独立 trustd 并发证书和 Mach 路由检查，均通过。SystemBoot 统一入口记录 passed。当前工作区缺少原版 launchd 本体，本次只检查开发探针。原版 launchd 历史验证仍止于 posix_spawn，完整启动及真实守护程序继续单独验收。
+
+## 2026-12-18 23:12:25 UTC+08:00
+
+将 codex/int-utm 的 c09cb6a ARM64 物理计数器兼容应用到集成主线。CNTPCT_EL0、CNTVCT_EL0 都复用客体 24 MHz 时基，UIKit WebKit 测试核对计数、频率和 XZR。Windows x64 宿主重建和 Firmware.test_webkit_agent 通过。官方 UTM Remote 5.0.9 (132) 下载摘要 1b0911ebb7675312518c6e592a9d8d478688f893b5d500125ed2d5d434f69c0b 对照发布记录，禁网启动已越过原来的 CNTPCT 异常，进入 UIKit 场景和 TipKit SQLite。原版 UIKitCore 在 CARenderServer 请求 40202 遇到远程上下文错误，未出首帧。
+
+补录 Aidoku 0.9-4 的 Windows x64 三轮隔离窗口基线，首帧中位数 14.596 秒，设置点击至客体提交 12.854 秒，松开至合成 11.809 秒。直接唤回 0.101–0.130 秒不含 Shell 查找。三轮拖动后画面变化，拖动期间均无客体提交，未测实际显示 FPS。按这组真实数据更新 0.5 验收表，两个应用核心流程和真机平台仍待验收。
