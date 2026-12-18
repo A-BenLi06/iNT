@@ -51,6 +51,20 @@ def report_profile(host, log):
         print(f"{host.name} {phase} samples={n} {top}", flush=True)
 
 
+def wheel_shift(before, after):
+    # Find the vertical translation of the icon column. Use a central band
+    # so neither the fixed bars nor the newly exposed rows affect the fit.
+    strip = before.crop((20, 240, 80, 650)).convert("L")
+    column = after.crop((20, 170, 80, 720)).convert("L")
+
+    def error(shift):
+        moved = column.crop((0, 70 + shift, 60, 480 + shift))
+        return sum(n * level for level, n in enumerate(ImageChops.difference(strip, moved).histogram()))
+
+    # Prefer zero displacement on identical or featureless input.
+    return min(range(-70, 71), key=lambda offset: (error(offset), abs(offset)))
+
+
 class Benchmark(InstalledAidoku):
     def window_settings(self, host, command):
         from lifecycle import desktop_window
@@ -85,9 +99,22 @@ class Benchmark(InstalledAidoku):
             image = app.client_image().resize((390, 844))
             self.check_tab(image, 3, "window settings")
             if args.wheel:
+                current = image
                 for delta in (-120, 120):
                     events.clear()
+                    started = time.perf_counter()
                     app.wheel(delta)
+                    if args.wheel_preview:
+                        # Bound the observation window and verify that no
+                        # UIKit frame contributed the displacement.
+                        time.sleep(.025)
+                        preview = app.client_image().resize(image.size)
+                        elapsed = time.perf_counter() - started
+                        self.assertFalse(reached(b"submitted"), "UIKit already redrew the list")
+                        shift = wheel_shift(current, preview)
+                        self.assertGreater(shift * delta, 0, "missing or reversed wheel preview")
+                        self.assertIsNone(ImageChops.difference(current, preview).crop((0, 800, 390, 844)).getbbox())
+                        print(f"{host.name} wheel={delta} preview-shift={shift} observed-at={elapsed:.3f}s", flush=True)
                     app.wait(lambda: reached(b"wheel"), "UIKit wheel offset", 10)
                     applied = next(t for p, t in events if p == b"wheel")
                     received = next(t for p, t in events if p == b"input")
@@ -231,6 +258,7 @@ if __name__ == "__main__":
                       help="Time a Win32 settings tap from UIKit release to the next frame submission")
     parser.add_argument("--profile-guest", action="store_true", help="Sample Unicorn guest PCs by dyld image")
     parser.add_argument("--reactivate", action="store_true", help="Measure reopening minimized Settings")
+    parser.add_argument("--wheel-preview", action="store_true", help="Also check host motion before UIKit redraws")
     parser.add_argument("--wheel", action="store_true", help="Scroll Settings down and back with WM_MOUSEWHEEL")
     parser.add_argument("--scroll", action="store_true", help="Drag the Win32 settings list after the tap")
     parser.add_argument("--drag-ms", type=int, default=350, help="Duration of the ten-step scroll gesture")
@@ -242,6 +270,8 @@ if __name__ == "__main__":
         os.environ["IUWP_PROFILE_GUEST"] = "1"
     if args.reactivate and not args.window_settings:
         parser.error("--reactivate requires --window-settings")
+    if args.wheel_preview:
+        args.wheel = True
     if args.wheel and not args.window_settings:
         parser.error("--wheel requires --window-settings")
     if args.scroll and not args.window_settings:

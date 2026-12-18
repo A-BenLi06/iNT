@@ -10,6 +10,7 @@
 #include <windowsx.h>
 #include "window_compositor.hpp"
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <exception>
 #include <mutex>
@@ -109,12 +110,41 @@ struct Desktop {
     // pointer history and the next submitted frame always wins.
     std::optional<PointerPosition> listStart;
     int shift = 0;
+    struct WheelMotion {
+        int from;
+        double target;
+        std::chrono::steady_clock::time_point start;
+    };
+    std::optional<WheelMotion> wheelMotion;
+
+    void setShift(int value) {
+        if (shift == value) return;
+        shift = value;
+        InvalidateRect(window, nullptr, FALSE);
+    }
     void endPreview() {
         listStart.reset();
-        if (shift) {
-            shift = 0;
-            KillTimer(window, 2);
-            InvalidateRect(window, nullptr, FALSE);
+        if (!wheelMotion && !shift) return;
+        if (wheelMotion) {
+            KillTimer(window, 3);
+            wheelMotion.reset();
+        }
+        KillTimer(window, 2);
+        setShift(0);
+    }
+    void advanceWheel() {
+        if (!wheelMotion) return; // a timer message may already be queued
+        using namespace std::chrono;
+        const auto& motion = *wheelMotion;
+        auto elapsed = duration<double, std::milli>(steady_clock::now() - motion.start).count();
+        // Show one step immediately. A late WM_TIMER catches up in time
+        // instead of extending the gesture by another frame.
+        double left = std::max(0., 1. - (elapsed + 16.) / 144.);
+        int target = int(std::lround(motion.target));
+        setShift(int(std::lround(target + (motion.from - target) * left * left)));
+        if (shift == target) {
+            KillTimer(window, 3);
+            if (!target) endPreview();
         }
     }
     void preview(unsigned phase, PointerPosition point) {
@@ -133,10 +163,7 @@ struct Desktop {
         int limit = int(list.bottom - list.top) / 12;
         int delta = std::clamp(dy, -std::min(limit, int(list.up)), std::min(limit, int(list.down)));
         if (std::abs(dy) < 10) delta = 0;
-        if (shift != delta) {
-            shift = delta;
-            InvalidateRect(window, nullptr, FALSE);
-        }
+        setShift(delta);
         if (phase == IUWP_POINTER_UP) {
             listStart.reset();
             if (shift && !SetTimer(window, 2, 1200, nullptr)) endPreview();
@@ -256,13 +283,22 @@ struct Desktop {
         // The guest owns the final position. Reuse the bounded list texture
         // until UIKit can lay out and submit the newly visible cells.
         int limit = int(list.bottom - list.top) / 12;
-        int target = std::clamp(shift - int(std::lround(delta * image.height)),
-                                -std::min(limit, int(list.up)), std::min(limit, int(list.down)));
-        if (target == shift) return;
-        shift = target;
-        InvalidateRect(window, nullptr, FALSE);
-        if (!shift) KillTimer(window, 2);
-        else if (!SetTimer(window, 2, 1200, nullptr)) endPreview();
+        double previous = wheelMotion ? wheelMotion->target : shift;
+        double target = std::clamp(previous - delta * image.height,
+                                   -double(std::min(limit, int(list.up))),
+                                   double(std::min(limit, int(list.down))));
+        if (target == previous) return;
+        if (!SetTimer(window, 2, 1200, nullptr)) return endPreview();
+        wheelMotion = WheelMotion{shift, target, std::chrono::steady_clock::now()};
+        BOOL animate = TRUE;
+        SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &animate, 0);
+        if (animate && std::abs(target - shift) >= 3 && SetTimer(window, 3, 15, nullptr)) {
+            advanceWheel();
+        } else {
+            KillTimer(window, 3);
+            setShift(int(std::lround(target)));
+            if (!target) endPreview();
+        }
     }
 
     void mouse(UINT message, WPARAM buttons, LPARAM location) {
@@ -370,6 +406,7 @@ struct Desktop {
             case WM_ERASEBKGND: return 1;
             case WM_TIMER:
                 if (w == 2) self->endPreview();
+                if (w == 3) self->advanceWheel();
                 if (self->image.bgra.empty()) InvalidateRect(hwnd, nullptr, FALSE);
                 return 0;
             case WM_PAINT: self->paint(); return 0;

@@ -255,6 +255,8 @@ static UIScrollView *activeList(UIWindow *window) {
     return list;
 }
 
+static char topKey;
+
 _Bool iuwp_wheel(void *win, const IuwpInput *event) {
     UIWindow *window = win;
     if (!event->wheel || [[window rootViewController] presentedViewController]) return 0;
@@ -278,7 +280,6 @@ _Bool iuwp_wheel(void *win, const IuwpInput *event) {
     // Collapsing a large navigation title can reduce the adjusted top
     // inset enough that a short list no longer has any scroll range.
     // Remember the expanded position on this list only, until we return.
-    static char topKey;
     NSNumber *expanded = objc_getAssociatedObject(list, &topKey);
     if (event->wheel < 0 && expanded && [expanded doubleValue] < minY) {
         minY = [expanded doubleValue];
@@ -320,6 +321,15 @@ IuwpList iuwp_list_bounds(void *win, double scale, unsigned height, void **layer
     double top = inset.top * scale, bottom = height - inset.bottom * scale;
     double up = (size.height + inset.bottom - bounds.height - bounds.y) * scale;
     double down = (bounds.y + inset.top) * scale;
+    // A collapsed title may be the only remaining upward scroll. Keep
+    // preview geometry in sync with the wheel path for the return trip.
+    if (down == 0) {
+        NSNumber *expanded = objc_getAssociatedObject(list, &topKey);
+        if (expanded && [expanded doubleValue] < bounds.y) {
+            down = (bounds.y - [expanded doubleValue]) * scale;
+            if (up < 0) up = 0;
+        }
+    }
     if (!(size.width == bounds.width && top >= 0 && bottom <= height &&
           bottom - top >= height * .5 && up >= 0 && down >= 0 && up + down >= 1))
         return (IuwpList){0};
