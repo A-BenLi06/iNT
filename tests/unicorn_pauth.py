@@ -15,6 +15,11 @@ HELPER = "qemu/target/arm/pauth_helper.c"
 PRELUDE = """
 #include <stdint.h>
 #include <stddef.h>
+#ifdef __x86_64__
+#define HOST_I386 1
+#include <tmmintrin.h>
+#include <cpuid.h>
+#endif
 #define container_of(p, type, field) ((type *)((char *)(p) - offsetof(type, field)))
 #define lowbits(n) ((UINT64_C(1) << (n)) - 1)
 #define extract64(x, s, n) (((uint64_t)(x) >> (s)) & lowbits(n))
@@ -26,7 +31,8 @@ struct ARMPACKey { uint64_t lo, hi; };
 
 CHECK = """
 int main() {
-    static ARMCPU cpu{};
+    static ARMCPU cpu{}, fallback{};
+    fallback.pauth_checked = true; // force the old CPU path even on SSSE3 hosts
     for (uint64_t i = 0; i < 65536; ++i) {
         for (int row = 0; row < 64; row += 16) {
             uint64_t x = i << row;
@@ -50,6 +56,14 @@ int main() {
         if (expected != patched::pauth_computepac(x, m, k)) return 2;
         if (expected != patched::pauth_cached(&cpu.env, x, m, k) ||
             expected != patched::pauth_cached(&cpu.env, x, m, k)) return 3;
+        if (expected != patched::pauth_cached(&fallback.env, x, m, k)) return 7;
+#ifdef HOST_I386
+        if (!i) {
+            unsigned a, b, c, d;
+            bool supported = __get_cpuid(1, &a, &b, &c, &d) && (c & bit_SSSE3);
+            if (!cpu.pauth_checked || cpu.pauth_ssse3 != supported) return 8;
+        }
+#endif
         // The key is not part of the slot index. Changing either half
         // must invalidate a hit even when the other inputs stay identical.
         k.lo ^= 1;
@@ -84,10 +98,10 @@ def main():
         # Declare the C tag at file scope so C++ sees it outside ARMCPU.
         cpu = git("show", ":qemu/target/arm/cpu.h").decode()
         memo, slots = re.search(r"(struct PAuthMemo \{[^}]+\}) (pauth_memo\[\d+\];)", cpu).groups()
-        layout = f"{memo};\nstruct CPUARMState {{}};\nstruct ARMCPU {{ CPUARMState env; PAuthMemo {slots} }};\n"
+        layout = f"{memo};\nstruct CPUARMState {{}};\nstruct ARMCPU {{ CPUARMState env; PAuthMemo {slots} bool pauth_checked, pauth_ssse3; }};\n"
         src = PRELUDE + layout + helpers(rev, "original") + helpers("", "patched") + CHECK
         (tmp / "check.cpp").write_text(src, encoding="utf-8")
-        subprocess.run([ZIG, "c++", "-O2", "check.cpp", "-o", "check.exe"], cwd=tmp, check=True)
+        subprocess.run([ZIG, "c++", "-O2", "-I", ROOT / "tools/unicorn", "check.cpp", "-o", "check.exe"], cwd=tmp, check=True)
         subprocess.run([tmp / "check.exe"], cwd=tmp, check=True)
         print("Unicorn PAC matched for 262144 single-row inputs and 65536 modifier sequences and full computations")
 

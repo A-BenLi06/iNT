@@ -139,8 +139,12 @@ diff --git a/qemu/target/arm/pauth_helper.c b/qemu/target/arm/pauth_helper.c
 +        runningmod = modifiers[4 - i];
          roundkey = key1 ^ runningmod;
          workingval ^= RC[4 - i];
-@@ -274,2 +274,20 @@
+@@ -274,2 +274,38 @@
 
++#ifdef HOST_I386
++#include "pauth-ssse3.h"
++#endif
++
 +/* Cache only the pure computation. Extension checks, comparison and
 + * authentication failure handling still run for every instruction. */
 +static uint64_t pauth_cached(CPUARMState *env, uint64_t data,
@@ -151,9 +155,23 @@ diff --git a/qemu/target/arm/pauth_helper.c b/qemu/target/arm/pauth_helper.c
 +    struct PAuthMemo *slot = &cpu->pauth_memo[hash >> 52];
 +    if (!slot->valid || slot->data != data || slot->modifier != modifier ||
 +        slot->lo != key.lo || slot->hi != key.hi) {
++        uint64_t result;
++#ifdef HOST_I386
++        if (!cpu->pauth_checked) {
++            unsigned a, b, c, d;
++            cpu->pauth_ssse3 = __get_cpuid(1, &a, &b, &c, &d) && (c & bit_SSSE3);
++            cpu->pauth_checked = true;
++        }
++        if (cpu->pauth_ssse3) {
++            result = pauth_ssse3(data, modifier, key);
++        } else
++#endif
++        {
++            result = pauth_computepac(data, modifier, key);
++        }
 +        *slot = (struct PAuthMemo) {
 +            data, modifier, key.lo, key.hi,
-+            pauth_computepac(data, modifier, key), true
++            result, true
 +        };
 +    }
 +    return slot->result;
@@ -173,7 +191,7 @@ diff --git a/qemu/target/arm/pauth_helper.c b/qemu/target/arm/pauth_helper.c
 diff --git a/qemu/target/arm/cpu.h b/qemu/target/arm/cpu.h
 --- a/qemu/target/arm/cpu.h
 +++ b/qemu/target/arm/cpu.h
-@@ -924,2 +924,8 @@
+@@ -924,2 +924,11 @@
      struct ARMCPUClass cc;
 +
 +    /* Per engine, outside CPUARMState so guest context switches stay small. */
@@ -181,6 +199,9 @@ diff --git a/qemu/target/arm/cpu.h b/qemu/target/arm/cpu.h
 +        uint64_t data, modifier, lo, hi, result;
 +        bool valid;
 +    } pauth_memo[4096];
++#ifdef HOST_I386
++    bool pauth_checked, pauth_ssse3;
++#endif
  };
 diff --git a/qemu/include/hw/core/cpu.h b/qemu/include/hw/core/cpu.h
 --- a/qemu/include/hw/core/cpu.h

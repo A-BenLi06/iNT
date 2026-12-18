@@ -17,6 +17,10 @@ if ($LASTEXITCODE) { throw 'Cannot determine Zig version' }
 $key = "$Architecture $revision $version $((Get-FileHash -LiteralPath $PSCommandPath).Hash)"
 $hotpaths = "$PSScriptRoot/unicorn/arm64-hotpaths.patch"
 $key += " $((Get-FileHash -LiteralPath $hotpaths).Hash)"
+if ($Architecture -eq 'x64') {
+    $simd = "$PSScriptRoot/unicorn/pauth-ssse3.h"
+    $key += " $((Get-FileHash -LiteralPath $simd).Hash)"
+}
 if ($Architecture -eq 'arm64') {
     $patch = "$PSScriptRoot/unicorn/veh-arm64.patch"
     $callback = "$PSScriptRoot/unicorn/veh-arm64.S"
@@ -85,6 +89,7 @@ try {
     # Same AArch64 guest, different host code generators. Let TCG detect
     # optional x86 extensions with CPUID and XGETBV at run time.
     if ($Architecture -eq 'x64') {
+        Copy-Item -LiteralPath $simd -Destination $stage
         $target = 'x86_64-windows-gnu'
         $backend = 'i386'
         $config = "#define HOST_I386 1`n#define CONFIG_CPUID_H 1"
