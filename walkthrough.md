@@ -2002,3 +2002,9 @@ Windows 10 x64、原版 24C69、官方原版 BlindRSS 0.1.16，在全新容器�
 后续在 PID 25576 打开同一笔记本，原版工具栏 Add page 创建第二页并显示 `2/2`。原版库 JSON 含两个不同的网格页 ID。通过真实鼠标两次点击原版菜单 `Write with your finger`，偏好数据中仍没有 fingerDrawing，拖动仍表现为翻页。未直接编辑偏好文件。WM_CLOSE 正常退出后，从同一容器启动第四个进程 PID 30812，原版库加载诊断记录一册两页，库列表显示原标题和 `2 pages`，退出码 0。书写仍待验收。[原版编辑器的 Add page 和书写开关](https://github.com/edouaz/OpenNotes/blob/v0.1.0-prototype.36/OpenNotes/Editor/EditorScreen.swift)
 
 主工作区证据为 .cache/roadmap-opennotes/create-notebook/paper.png、reopen-notebook/notebook.png、finger-draw/menuagain.png、reopen-edited-notebook/library.png 及相应日志。运行只使用测试标题和测试容器。
+
+## 2026-12-19 02:09:35 UTC+08:00 · 分解 Aidoku 无输入时的执行与合成开销
+
+复用现有 Aidoku 隔离窗口基准与 Windows 原生线程采样，使用同一打包的 Windows x64 宿主和 UIKit 桥，只观测本轮独立启动的应用进程 PID 33688。设置页完成交互补帧后，三个约 4 秒的无输入区间进程 CPU 分别为 1.344、1.469、1.234 秒，Win32 窗口线程合计 0.031 秒，几乎所有时间由 Unicorn 执行线程消耗。六次真实客体提交的合成合计 1.618 秒，另外至少约 2.4 CPU 秒发生在合成区间外。结合 `NtDelayExecution` 位点、客体阶段标记和线程计数，将客体工作与 Windows 窗口绘制、事件等待分别记录。两端设置页 RGB 摘要一致，应用正常退出。本地证据为独立工作树 build/aidoku-idle-native-run.log、build/aidoku-idle-native-pc.json 和 build/aidoku-idle-native-symbols.txt。
+
+原版应用的定时更新、系统框架和桥接轮询在合成区间外的占比待进一步拆分。保留自主更新检测、输入和现有调度语义。正式长测仅查阅已有日志，PID 35232 未被采样。没有执行全量测试。
