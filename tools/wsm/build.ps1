@@ -6,8 +6,8 @@ $ErrorActionPreference = 'Stop'
 $root = Split-Path (Split-Path $PSScriptRoot -Parent) -Parent
 $cache = Join-Path $root '.cache/wsm-probe'
 $zig = Join-Path $root '.venv/Lib/site-packages/ziglang/zig.exe'
-if (!(Test-Path $zig) -or !(Test-Path "$root/build/hello")) {
-    throw 'Build the normal iUWP host and guest fixtures with ./build.ps1 first.'
+if (!(Test-Path $zig) -or !(Test-Path "$root/build/hello") -or !(Test-Path "$root/build/x64/unicorn.a")) {
+    throw 'Build the normal x64 iUWP host and guest fixtures with ./build.ps1 -Test first.'
 }
 
 function Invoke-ProbeTool($Program) {
@@ -77,6 +77,25 @@ try {
         Set-Content .prepared $revision
     }
     if ((Get-Content .prepared) -ne $revision) { throw "Dependency lock changed. Rename $cache and rebuild." }
+    . "$PSScriptRoot/ticks.ps1"
+    Enable-WsmTicks 'wsm/crates/wsm-dynarmic-sys/cpp/wsm_dynarmic.cpp'
+    # Use adapted copies, preserving the original modules for repeat builds.
+    Copy-Item wsm/src/vm.rs pages.rs
+    Update-Dependency pages.rs 'let mut cur = vaddr;' 'let mut cur = crate::data_address(vaddr);'
+    . "$PSScriptRoot/shared.ps1"
+    Enable-WsmShared 'pages.rs'
+    Copy-Item wsm/src/dynarmic.rs cpu.rs
+    # Windows reserves this range and commits it in small steps. With
+    # WSM's 64 MiB limit the JIT evicts all translations during UIKit startup.
+    Update-Dependency cpu.rs 'code_cache_size: 64 * 1024 * 1024,' 'code_cache_size: 512 * 1024 * 1024,'
+    Update-Dependency cpu.rs '*out_insn = word' '*out_insn = crate::decode_instruction(word)'
+    Add-Content cpu.rs -Encoding utf8 -Value @'
+impl DynarmicCpu {
+    pub fn clear_monitor(&mut self) {
+        unsafe { ffi::wsm_dynarmic_clear_exclusive_state(self.jit); }
+    }
+}
+'@
     foreach ($file in 'Cargo.lock','Cargo.toml','build.rs','bridge.rs') {
         Copy-Item (Join-Path $PSScriptRoot $file) -Destination $cache
     }
@@ -97,8 +116,10 @@ try {
         "$PSScriptRoot/cow.c" -o cow.o
     Invoke-ProbeTool $zig build-exe cow.o -target aarch64-ios "-L$root/.venv/Lib/site-packages/ziglang/lib/libc/darwin" `
         -fentry=_main -fno-compiler-rt '-femit-bin=cow'
-    Invoke-ProbeTool $zig c++ -std=c++20 -municode -target x86_64-windows-gnu -O1 -Wall -Wextra "-I$root/third_party/idroid" `
-        "-I$root/src" "$PSScriptRoot/probe.cpp" target/release/iuwp_wsm.dll.lib -lbcrypt -lntdll -lws2_32 -liphlpapi -lcrypt32 -o probe.exe
+    Invoke-ProbeTool $zig c++ -std=c++20 -municode -target x86_64-windows-gnu -O2 -Wall -Wextra "-I$root/third_party/idroid" `
+        "-I$root/src" "-I$root/build/x64/include" "$root/src/main.cpp" "$root/src/desktop.cpp" "$PSScriptRoot/probe.cpp" `
+        target/release/iuwp_wsm.dll.lib "$root/build/x64/unicorn.a" -luser32 -lgdi32 -lole32 -luuid -lwinmm `
+        -lbcrypt -lntdll -lws2_32 -liphlpapi -lcrypt32 -o probe.exe
     Invoke-ProbeTool "$root/.venv/Scripts/python.exe" "$PSScriptRoot/compare.py"
 } finally {
     Pop-Location

@@ -1,4 +1,5 @@
 """Black-box tests use actual ARM64 executables built from tests/guest."""
+import argparse
 from pathlib import Path
 import struct
 import subprocess
@@ -355,4 +356,8 @@ class Runtime(unittest.TestCase):
 
 
 if __name__ == "__main__":
-    unittest.main(verbosity=2)
+    parser = argparse.ArgumentParser(add_help=False, allow_abbrev=False)
+    parser.add_argument("--host", type=Path, default=HOST)
+    options, remaining = parser.parse_known_args()
+    HOST = options.host.resolve()
+    unittest.main(argv=[__file__, *remaining], verbosity=2)

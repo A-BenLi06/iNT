@@ -414,7 +414,9 @@ BackBoard 的 HID 服务使用独立的连接，能接受事件投递管理器�
 
 ### Windows x64 上的 Dynarmic 实验
 
-[WSM 实验后端](tools/wsm/README.md) 把 Dynarmic 和写时复制内存接入同一套 Mach-O 解析器和 Darwin 接口。已在 x64 上用 12 个通用 ARM64 程序和 1 个写时复制样本与 Unicorn 比较退出码、标准输出和错误输出。写时复制测试另核对运行前后 Mach-O 文件的字节完全一致。实验范围限于直接执行模式。使用 dyld、共享缓存或 UIKit 的应用仍由默认的 Unicorn 后端运行。
+[WSM 实验后端](tools/wsm/README.md) 已接入真实 dyld、共享缓存按需加载、UIKit 和 Win32 窗口。Windows 10 x64 上，TapLamp 点击后的 360×780 画面与默认宿主逐像素一致，也能启动原版 Aidoku v0.9-4。Dynarmic 负责主体执行，指针认证和部分浮点、SIMD 指令复用独立的 Unicorn 实例。默认宿主和桌面应用库继续使用 Unicorn。
+
+先执行 `./build.ps1 -Test` 和 `pwsh -NoProfile -File tools/wsm/build.ps1`。之后给 `tools/ipa.py run` 添加 `--host .cache/wsm-probe/probe.exe` 即可单次试用。使用本机系统目录复测时执行 `.venv/Scripts/python.exe -B tools/wsm/compare.py --sysroot .cache/sysroot --uikit`。
 
 ### TCP 客户端
 
@@ -443,7 +445,7 @@ BackBoard 的 HID 服务使用独立的连接，能接受事件投递管理器�
 
 Windows x64 上，未修改的 [ioswine NetProbe](https://github.com/dipa-studio/ioswine/tree/6abc931e37d9c687ef03eb7d73f2ecf081ef236a/tests/apps/NetProbe) 通过 iOS 27.3 的 URLSession 访问 `https://jsonplaceholder.typicode.com/todos/1`，收到 HTTP 200，全部 83 字节符合预期。该次连接由同一个原版 `trustd` 完成三次服务端证书评估。
 
-系统目录含 `usr/libexec/trustd` 时，翻译宿主在应用首次提交受支持的请求时启动该程序。它运行在同一 Windows 进程中的独立 Unicorn 实例，拥有自己的来宾内存、端口和认证密钥，只读访问系统目录，无法使用应用的网络和数据目录。已验证能打开系统锚点清单及固件随附的有效性数据库。没有在线更新和实时吊销查询，尚未验证证书透明度或吊销策略的完整行为。
+系统目录含 `usr/libexec/trustd` 时，翻译宿主在应用首次提交受支持的请求时启动该程序。它运行在同一 Windows 进程中的独立翻译器实例，拥有自己的来宾内存、端口和认证密钥，只读访问系统目录，无法使用应用的网络和数据目录。默认宿主已验证能打开系统锚点清单及固件随附的有效性数据库。没有在线更新和实时吊销查询，尚未验证证书透明度或吊销策略的完整行为。
 
 当前桥接只接受内联的 SSL 服务端评估请求。各次评估串行执行，等待期间应用的其他来宾线程也会暂停。服务异常、超时或遇到不支持的消息时返回错误，不会切换到宿主验证路径。系统目录不含 `trustd` 时可使用下述私有 CA 模式。
 
@@ -596,5 +598,5 @@ Unicorn 后端直接映射 Windows 文件视图，用于 SQLite WAL 的共享索
 ## 待定范围
 
 - **macOS** 需要另行验证 AppKit、WindowServer 和桌面应用启动路径，再确定与 iOS 的交付顺序。
-- **兼容范围** 当前验证组合为 Windows 10 x64、iOS 27.3、Unicorn 翻译和 GDI 显示。最低 Windows 版本、更多固件版本及图形加速能力仍需测试。
+- **兼容范围** 主要验证组合为 Windows 10 x64、iOS 27.3、Unicorn 翻译和 GDI 显示。可选的 [WSM 与 Dynarmic 实验](tools/wsm/README.md)已通过 TapLamp 和 Aidoku 标签切换对照，速度较慢。最低 Windows 版本、更多固件版本及图形加速能力仍需测试。
 - **华东 OS 赛** 可从共用核心中提取 Mach-O 加载、跨架构执行、虚拟内存与 IPC 实验。赛道、资格及是否参赛均待确认，比赛原型可独立验收。
