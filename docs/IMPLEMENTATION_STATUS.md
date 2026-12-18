@@ -4,7 +4,7 @@
 
 | 验收项 | 现有证据 | 仍需验证或实现 |
 | --- | --- | --- |
-| launchd 启动真实客体子进程 | iOS 27.3 原版 launchd 进入系统域和 boot tasks。受控 ARM64 客体通过 `posix_spawn` 在独立 Windows 进程运行，验证稳定客体 PID、argv/env、挂起、SIGCONT、`wait4` 和 `NOTE_EXIT`。完整用户态分支 `368c6cf` 记录原版 launchd 创建挂起的 `/sbin/fsck` PID 2，随后停止于平台二进制检查。远端 87d310d 保留平台身份校验并实际运行 fsck 和 mount，mount 遇到未支持的 fork。 | 主线以原版静态信任缓存核对 24C69 launchd，三次 CS_OPS_STATUS 成功。真实 256 字节属性返回 ENOTSUP，通用描述符和系统服务待验收。 |
+| launchd 启动真实客体子进程 | iOS 27.3 原版 launchd 进入系统域和 boot tasks。受控 ARM64 客体通过 `posix_spawn` 在独立 Windows 进程运行，验证稳定客体 PID、argv/env、挂起、SIGCONT、`wait4` 和 `NOTE_EXIT`。完整用户态分支 `368c6cf` 记录原版 launchd 创建挂起的 `/sbin/fsck` PID 2，随后停止于平台二进制检查。远端 87d310d 保留平台身份校验并实际运行 fsck 和 mount，mount 遇到未支持的 fork。 | 主线以原版静态信任缓存核对 24C69 launchd，三次 CS_OPS_STATUS 成功。实测 256 字节布局已接入。原版任务请求的 launch-type=1 仍返回 ENOTSUP，通用描述符和系统服务待验收。 |
 | 系统启动链中的真实系统服务 | 应用模式的原版 trustd 已有独立进程和证书请求回复。 | 由原版 launchd 启动、登记和调用的系统守护程序。 |
 | 多进程 Mach IPC | Windows x64 上标准 Mach、Foundation XPC、一次性回复权和任务身份。WSM 目录验证同会话两个 Foundation 服务及查询权限拒绝。System Mode 受控进程以私有 WSM 通道继承 bootstrap 权利并完成标准 Mach 请求及一次性回复。 | 真实应用授权路径。 |
 | 服务自动启动、重连与回收 | 单服务 WSM 会话可按需启动、强退替代和原代理重连。剪贴板双客户端测试覆盖强退和六个句柄退出。多服务目录可独立按需启动并按客户端授权。 | 应用库持久授权、服务依赖及真实应用联测。 |

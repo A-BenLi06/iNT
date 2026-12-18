@@ -555,16 +555,27 @@ class Process {
         using namespace idroid::darwin;
         namespace abi = spawn_abi;
         if (!block.size) return {0};
-        if (block.size != abi::attributeBytes) return {ENOTSUP_, true};
-        std::array<uint8_t, abi::scalarAttributeBytes> bytes{};
-        if (!copyIn(block.pointer, bytes.data(), bytes.size())) return {EFAULT_, true};
+        if (!abi::supportedAttributeLayout(block.size)) {
+            if (ports.trace) std::fprintf(stderr, " unsupported-spawn-policy=layout");
+            return {ENOTSUP_, true};
+        }
+        std::array<uint8_t, abi::ios27AttributeBytes> bytes{};
+        auto input = std::span(bytes).first(size_t(block.size));
+        if (!copyIn(block.pointer, input.data(), input.size())) return {EFAULT_, true};
         abi::Attributes attr;
-        std::memcpy(&attr, bytes.data(), sizeof attr);
-        if (ports.trace) std::fprintf(stderr, " spawn-flags=%x", unsigned(attr.flags));
+        std::memcpy(&attr, input.data(), sizeof attr);
+        auto policy = abi::readPolicy(input);
+        if (ports.trace) std::fprintf(stderr, " spawn-flags=%x spawn-type=%x spawn-crash=%x spawn-launch=%u spawn-security=%x",
+            unsigned(attr.flags), policy.processType, policy.crashBehavior, unsigned(policy.launchType), policy.taskSecurity);
         constexpr uint16_t supported = abi::resetIds | abi::setGroup | abi::setSignalDefault |
             abi::setSignalMask | abi::startSuspended | abi::setSession | abi::closeUnlisted;
-        if (attr.flags & ~supported || !abi::defaultExtensions(bytes))
+        auto unsupported = policy.unsupported();
+        if (!unsupported && (attr.flags & ~supported)) unsupported = "flags";
+        if (!unsupported && !abi::defaultExtensions(input)) unsupported = "additional-attributes";
+        if (unsupported) {
+            if (ports.trace) std::fprintf(stderr, " unsupported-spawn-policy=%s", unsupported);
             return {ENOTSUP_, true};
+        }
         if ((attr.flags & abi::setGroup) && attr.group < 0) return {EINVAL_, true};
         if (attr.flags & abi::setGroup) {
             if (!attr.group) state.group = system_process::childIdentity;

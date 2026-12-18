@@ -5,6 +5,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <span>
 
 namespace iuwp::spawn_abi {
@@ -28,13 +29,43 @@ struct Attributes {
     int32_t group;
 };
 static_assert(sizeof(Attributes) == 16);
-inline constexpr size_t attributeBytes = 248;
-inline constexpr size_t scalarAttributeBytes = 192;
+// Public XNU xnu-12377.1.9 has seven pointer fields after 192 bytes.
+// The original iOS 27.3 libsystem_kernel allocates 256 bytes, publishes that
+// size in posix_spawn, and reads those pointers at offsets 0xc8 through 0xf8.
+inline constexpr size_t xnuAttributeBytes = 248, ios27AttributeBytes = 256;
+inline bool supportedAttributeLayout(uint64_t bytes) {
+    return bytes == xnuAttributeBytes || bytes == ios27AttributeBytes;
+}
+
+struct Policy {
+    uint32_t processType, crashBehavior, taskSecurity;
+    uint8_t launchType;
+
+    const char* unsupported() const {
+        if (launchType) return "launch-type";
+        if (taskSecurity) return "task-security";
+        if (crashBehavior) return "crash-policy";
+        if (processType) return "process-type";
+        return nullptr;
+    }
+};
+
+inline Policy readPolicy(std::span<const uint8_t> data) {
+    const auto load32 = [&](size_t offset) {
+        uint32_t value;
+        std::memcpy(&value, data.data() + offset, sizeof value);
+        return value;
+    };
+    const auto security = data.size() == ios27AttributeBytes ? load32(0xac) :
+        uint32_t(data[0xaa]) | (uint32_t(data[0xab]) << 8);
+    // Field offsets confirmed by the matching original libSystem setters.
+    return {load32(0x24), load32(0x94), security, data[0xa8]};
+}
 
 // Validate the unsupported fields separately. XNU's initializer sets the
 // legacy coalition ID to one, and uses -1 for the jetsam defaults and
 // CPU_SUBTYPE_ANY. Alignment padding is not initialized by libSystem.
-inline bool defaultExtensions(std::array<uint8_t, scalarAttributeBytes> data) {
+inline bool defaultExtensions(std::span<uint8_t> data) {
     const auto harmless = [&](size_t offset, size_t length, uint8_t sentinel) {
         auto field = std::span(data).subspan(offset, length);
         if (!std::ranges::all_of(field, [](uint8_t byte) { return byte == 0; }) &&
@@ -48,10 +79,16 @@ inline bool defaultExtensions(std::array<uint8_t, scalarAttributeBytes> data) {
     if (!harmless(56, 8, 1)) return false;
     for (size_t offset : {68u, 72u, 76u, 112u, 116u, 120u, 124u})
         if (!harmless(offset, 4, 0xff)) return false;
-    // Ignore uninitialized ABI padding only.
-    for (size_t offset : {106u, 107u, 156u, 157u, 158u, 159u, 169u}) data[offset] = 0;
-    return std::ranges::all_of(std::span(data).subspan(sizeof(Attributes)),
-                               [](uint8_t byte) { return byte == 0; });
+    // LibSystem leaves these alignment bytes uninitialized. Require byte
+    // 106 to be neutral in both layouts, since newer XNU uses it for TECS.
+    for (size_t offset : {107u, 156u, 157u, 158u, 159u, 169u}) data[offset] = 0;
+    if (data.size() == ios27AttributeBytes) {
+        // Launch type at 0xa8 and use-sanitizers at 0xb0 are one byte;
+        // their following 32-bit fields start at 0xac and 0xb4.
+        for (size_t offset : {170u, 171u, 177u, 178u, 179u}) data[offset] = 0;
+    }
+    // Extension pointers and additional scalar fields must be inactive.
+    return std::ranges::all_of(data.subspan(sizeof(Attributes)), [](uint8_t byte) { return byte == 0; });
 }
 
 struct ActionHeader { int32_t capacity, count; };

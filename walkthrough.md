@@ -1708,3 +1708,9 @@ Windows x64 主线重建通过，13 项 SystemRoot 验证只读系统，受控�
 集成 codex/int-utm 的 16aec78，复用 ioswine 6abc931e 的 SecItem DER、错误回复格式和 KeychainProbe。当前应用进程用有界内存保存精确账号与服务键的通用密码，支持增查改删、重复项目拒绝和空身份查询。限制在有应用数据目录的动态应用，排除 System Mode 及 trustd。明确拒绝访问组，退出时所有记录消失，未接入 Windows 凭据库或长期身份储存。
 
 Windows x64 主线重建，原版 SecItem probe 和独立 trustd 并发 WSM 证书回放均通过。原版 UTM Remote 从身份查询 -25291 推进到真实空结果 -25300 后开始生成密钥，组合随机设备后确认打开 /dev/urandom。多次复跑仍遇到指令预算耗尽或来宾未映射读取，未验收 PKCS#12 导入、身份选择、持久化、TCP/TLS 或 ARM64。
+
+## 2026-12-19 00:11:43 UTC+08:00
+
+集成 codex/int-spawn-policy 的 9b9d06a。按原版 24C69 libsystem_kernel 初始化、_posix_spawn 和属性 setter 核对 256 字节布局，在既有 248 字节路径旁接受同等的已实现属性。按各字段实际尺寸检查附加策略及扩展指针。非默认启动类型、应用类型、崩溃行为或任务安全政策在 Windows 进程创建前明确拒绝，未将静态信任缓存命中用作跳过启动限制。
+
+Windows x64 主线重建与 SystemBoot 两组通过。原版 24C69 在普通文件的只读验证目录重跑，三次签名状态和系统域建立成功。真实首个 fsck 请求报告 spawn-attr=256、spawn-files=3128、spawn-flags=408c、spawn-type=400、spawn-crash=3、spawn-launch=1、spawn-security=0，因 launch-type 返回 ENOTSUP。未执行维护程序。现场日志保留在 build/launchd-policy-24C69-main.log。
