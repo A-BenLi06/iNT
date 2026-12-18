@@ -55,7 +55,8 @@
         "Foundation",
         "UIKit",
         "DNS-SD",
-        "securityd required for identity"
+        "original trustd for Basic X.509 during PKCS#12 import",
+        "securityd required for identity storage"
       ],
       "permissions": [
         "network off for first frame and parallel test",
@@ -65,10 +66,11 @@
         "first frame",
         "manual connection editor and hostname input",
         "actual loopback discovery and populated connection editor",
-        "parallel window and forced exit"
+        "parallel window and forced exit",
+        "official client generates an RSA-4096 key and imports its PKCS#12 identity with Security and original trustd"
       ],
       "known_issues": [
-        "temporary SecItem reports no client identity, then key generation begins",
+        "SecItemAdd for the imported identity reports NSOSStatusErrorDomain -4",
         "no verified remote connection or configuration persistence"
       ],
       "performance": {
@@ -83,7 +85,9 @@
         "bc34d7b",
         "0285d8f",
         "16aec78",
-        "366ad42"
+        "366ad42",
+        ".cache/roadmap-app002/utm-native-import.log",
+        ".cache/roadmap-app002/utm-native-import.png"
       ]
     },
     "yattee": {

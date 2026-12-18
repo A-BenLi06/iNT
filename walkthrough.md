@@ -1784,3 +1784,11 @@ Windows x64 链接通过。本地直接比较从上游及候选源码提取的�
 ## 2026-12-19 00:34:39 UTC+08:00
 
 补录 818527b 的两轮无插桩交替实测。按照基线、候选、候选、基线的顺序运行同一 Aidoku 设置操作，使用同一固件和 UIKit 桥，每次独立安装。四轮最终画面完整摘要一致。首帧为 16.543、28.786、19.266、16.065 秒，抬手到提交为 26.191、20.164、14.280、12.324 秒。若干并行链接与交叉编译和各轮重叠程度不一，端到端提速待同条件复验。原始记录为 build/aidoku-btype-abba.log。
+
+## 2026-12-19 00:44:10 +08:00 · UTM Remote 的原版 PKCS#12 导入
+
+扩展 ioswine 派生的 trustd 请求解析器，精确匹配原版 SecPolicyCreateBasicX509 的单项策略与全部布尔检查（含 NoNetworkAccess）。仅在原版隔离 trustd 可用时转发 Basic X.509，保留现有消息大小、类型、任务归属和回复校验路径。未安装测试证书或改动 TLS 判定。Apple 源码：https://github.com/apple-oss-distributions/Security/blob/main/OSX/sec/Security/SecImportExport.c
+
+Windows x64 下 trust_wire 回归通过，含禁用 NoNetworkAccess 的反向测试。复用 ioswine KeychainProbe 生成临时 RSA-4096 及与 UTM 同格式的 PKCS#12，原版 SecPKCS12Import 返回一项，导出的证书 DER 与本地夹具完全一致，自签名证书仍未通过信任评估。原有临时 Keychain 隔离测试、TLS 证书接受/拒绝和 trustd 失败路径也通过。测试使用同版 24C69 原始固件、禁网和独立应用目录。
+
+官方 UTM Remote 5.0.9-2 IPA（SHA-256 1b0911ebb7675312518c6e592a9d8d478688f893b5d500125ed2d5d434f69c0b）在 Windows x64、Unicorn、显式回环 DNS-SD 夹具上验证。原版应用完成 RSA-4096 生成并经原版 trustd 评估导入链，随后首次抵达 SecItemAdd，返回 -4 并显示在连接编辑器内。采集脚本随后耗尽执行预算。未验证身份持久化、TLS 握手或远程连接。复用同版独立固件目录，普通文件为复制件，保持原有硬链接保护。主工作区证据为 .cache/roadmap-app002/utm-native-import.log 和 utm-native-import.png。

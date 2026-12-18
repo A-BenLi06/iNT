@@ -7,6 +7,7 @@ import tempfile
 import unittest
 
 from ioswine_probe import ROOT, build
+from tls import openssl_path
 
 sys.path.insert(0, str(ROOT))
 from tools.ipa import default_host, prepare_data
@@ -42,8 +43,90 @@ int main(int argc, char **argv) {
 }
 """
 
+def check_pkcs12(source):
+    source = source.replace("int main(int argc, char **argv)", "static int probe(int argc, char **argv)", 1)
+    return source + r"""
+extern NSString *const kSecImportExportPassphrase, *const kSecImportItemIdentity, *const kSecImportItemTrust;
+extern int SecPKCS12Import(const void *, const void *, const void **);
+extern int SecIdentityCopyCertificate(const void *, const void **);
+extern const void *SecCertificateCopyData(const void *);
+extern _Bool SecTrustEvaluateWithError(const void *, const void **);
+extern void CFRelease(const void *);
+
+@interface NSData (IdentityFixture)
+- (_Bool)isEqualToData:(NSData *)other;
+@end
+
+int main(void) {
+    @autoreleasepool {
+        NSData *p12 = [NSData dataWithContentsOfFile:@"/Data/Documents/fixture.p12"];
+        NSData *expected = [NSData dataWithContentsOfFile:@"/Data/Documents/fixture.der"];
+        if (![p12 length] || ![expected length]) return 1;
+        NSDictionary *options = @{kSecImportExportPassphrase:@"fixture-password"};
+        const void *raw = 0;
+        if (!status("PKCS#12 import", SecPKCS12Import((__bridge const void *)p12,
+                    (__bridge const void *)options, &raw), 0) || !raw) return 2;
+        NSArray *items = (__bridge_transfer NSArray *)raw;
+        if ([items count] != 1) return 3;
+        NSDictionary *item = [items objectAtIndex:0];
+        id identity = [item objectForKey:kSecImportItemIdentity];
+        id trust = [item objectForKey:kSecImportItemTrust];
+        if (!identity || !trust) return 4;
+        const void *cert = 0;
+        if (!status("identity certificate", SecIdentityCopyCertificate(
+                    (__bridge const void *)identity, &cert), 0) || !cert) return 5;
+        NSData *actual = (__bridge_transfer NSData *)SecCertificateCopyData(cert);
+        CFRelease(cert);
+        if (![actual isEqualToData:expected]) return 6;
+        // Import permits using a local identity. The self-signed fixture has
+        // no installed or explicit trust anchor and must fail evaluation.
+        if (SecTrustEvaluateWithError((__bridge const void *)trust, 0)) return 7;
+        printf("KeychainProbe: PASS imported untrusted identity\n");
+        return 0;
+    }
+}
+"""
+
+
+def make_pkcs12(directory, documents):
+    openssl = openssl_path()
+    (directory / "empty.cnf").touch()
+    # Match the legacy container format used by UTM Remote and retain the
+    # temporary private key only in this test's isolated directory.
+    req = [openssl, "req", "-config", "empty.cnf", "-x509", "-newkey", "rsa:4096",
+           "-batch", "-noenc", "-sha256", "-days", "2", "-subj", "/CN=iNT import fixture",
+           "-addext", "extendedKeyUsage=clientAuth", "-keyout", "key.pem", "-out", "cert.pem"]
+    p12 = [openssl, "pkcs12", "-export", "-legacy"]
+    modules = Path(openssl).parent.parent / "lib/ossl-modules"
+    if (modules / "legacy.dll").is_file():
+        p12 += ["-provider-path", modules]
+    p12 += ["-inkey", "key.pem", "-in", "cert.pem", "-keypbe", "PBE-SHA1-3DES",
+            "-certpbe", "PBE-SHA1-RC2-40", "-macalg", "sha1", "-passout", "pass:fixture-password",
+            "-out", documents / "fixture.p12"]
+    der = [openssl, "x509", "-in", "cert.pem", "-outform", "DER", "-out", documents / "fixture.der"]
+    for command in (req, p12, der):
+        subprocess.run(command, cwd=directory, capture_output=True, check=True, timeout=15)
+
 
 class Keychain(unittest.TestCase):
+    def test_pkcs12_import_with_native_trustd(self):
+        if not (options.sysroot / "usr/libexec/trustd").is_file():
+            self.skipTest("requires a sysroot with the original trustd")
+        with tempfile.TemporaryDirectory(prefix="int-p12-") as folder:
+            root = Path(folder)
+            app = build(options.ioswine, root, "KeychainProbe", adapt_source=check_pkcs12,
+                        foundation="apps/NetProbe/Foundation.tbd", core_foundation="libsys/CoreFoundation.tbd",
+                        local_stubs=[ROOT / "tests/system/secitem.tbd"])
+            data = prepare_data(root)
+            make_pkcs12(root, data / "Documents")
+            command = [options.host, "--trace", "--network", "off", "--timeout-ms", "30000",
+                       "--sysroot", options.sysroot, "--home", data, app]
+            result = subprocess.run(command, capture_output=True, timeout=35)
+            self.assertEqual(result.returncode, 0, result.stderr[-3000:])
+            self.assertEqual(result.stdout.splitlines(), [b"KeychainProbe: PASS imported untrusted identity"])
+            self.assertIn(b"trustd op8 decode=7 certs=1", result.stderr)
+            self.assertIn(b"trustd delivered ticket=", result.stderr)
+
     def test_identity_missing_and_private_memory_store(self):
         with tempfile.TemporaryDirectory(prefix="int-keychain-") as folder:
             root = Path(folder)
