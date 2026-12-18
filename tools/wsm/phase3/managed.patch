@@ -107,3 +107,29 @@
 -                serve_worker(stream, 1u128.to_be_bytes(), worker_kernel).unwrap();
 +                serve_worker(stream, 1u128.to_be_bytes(), worker_kernel, false).unwrap();
              });
+--- a/ipc.rs
++++ b/ipc.rs
+@@ -69,2 +69,3 @@
+ enum Service {
++    Disconnected,
+     Local(Arc<Kernel>, u64),
+@@ -131,2 +132,5 @@
+     }
++    pub(crate) fn disconnected(&self) -> bool {
++        matches!(self.service, Service::Disconnected)
++    }
+     fn call(&mut self, req: Request) -> Reply {
+@@ -134,3 +138,12 @@
+             Service::Local(k, task) => k.dispatch(*task, req),
+-            Service::Remote(c) => c.call(req).unwrap_or(Reply::Value(Err(0x10000003))),
++            Service::Remote(c) => match c.call(req) {
++                Ok(reply) => reply,
++                Err(_) => {
++                    // A transport failure invalidates this namespace. A
++                    // normal Mach send error must not poison the session.
++                    self.service = Service::Disconnected;
++                    Reply::Value(Err(0x10000003))
++                }
++            },
++            Service::Disconnected => Reply::Value(Err(0x10000003)),
+         }

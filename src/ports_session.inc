@@ -302,5 +302,25 @@ void pollShared() {
         port.queue.push_back(std::move(e));
         queued += size;
     }
+    if (session.lost()) {
+        // The task namespace disappeared. Keep locally owned receive
+        // rights and queued data, but retire remote aliases exactly once.
+        if (trace) std::fprintf(stderr, " ipc=session-lost ");
+        sessionPoll = Clock::time_point::max();
+        for (auto [name, _] : sessionOnce) {
+            deadNames[name] = 1;
+            nameGone(name, true);
+        }
+        sessionOnce.clear();
+        dead.clear();
+        for (auto& [name, port] : ports) {
+            if (!port.shared) continue;
+            if (port.transit == UINT32_MAX) dead.push_back(name);
+            else {
+                port.shared = 0;
+                checkSenders(port);
+            }
+        }
+    }
     for (auto name : dead) destroy(name);
 }

@@ -23,19 +23,22 @@ def split_roles(text):
 
     change("int main(void)", "    @autoreleasepool", """static int echo_round(char mode) {
     static int interruptions;
-    int restart = mode == 'r' || mode == 'p';
+    int restart = mode == 'r' || mode == 'p' || mode == 'd';
     int listening = mode == 's';
+    int local = mode == 'l';
+    NSString *endpoint = local ? @"org.ioswine.test.private" : service;
 """)
     change("        delegate = ", "        [client setRemoteObjectInterface", """        if (!interface) return 11;
         id<NamedListenerEcho> proxy = 0;
-        if (listening) {
+        if (listening || local) {
             delegate = [EchoDelegate new];
             listener = [[NSXPCListener alloc] initWithMachServiceName:service];
             if (!listener || !delegate) return 11;
             [listener setDelegate:delegate];
             [listener resume];
             LOG("listener ready");
-        } else {
+        }
+        if (!listening) {
         client = [[NSXPCConnection alloc] initWithMachServiceName:service options:0];
         if (!client) return 11;
         if (restart) [client setInterruptionHandler:^{
@@ -43,6 +46,8 @@ def split_roles(text):
             __atomic_add_fetch(&interruptions, 1, __ATOMIC_RELEASE);
         }];
 """)
+    text = text.replace("[service UTF8String]", "[endpoint UTF8String]")
+    text = text.replace("initWithMachServiceName:service", "initWithMachServiceName:endpoint")
     # Each process has its own clock and counters. The parent checks the
     # complete nonce chain without passing the client's nonce to the listener.
     change("        int ok = value == nonce", "        /* Keep the original", """        finish(value == nonce ? 0 : 16);
@@ -86,13 +91,13 @@ def split_roles(text):
                 if (mach_absolute_time() - nonce >= timeoutTicks) return 19;
                 @autoreleasepool { [loop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.05]]; }
                 if (!__atomic_load_n(&interruptions, __ATOMIC_ACQUIRE)) continue;
-                if (mode == 'p') break;
+                if (mode == 'p' || mode == 'd') break;
                 int fd = open("/Data/restart-ready", 0);
                 if (fd < 0) continue;
                 close(fd);
                 break;
             }
-            if (mode == 'p') {
+            if (mode == 'p' || mode == 'd') {
                 restart = 0;
                 nonce = mach_absolute_time();
                 __atomic_store_n(&outcome, -1, __ATOMIC_RELEASE);
@@ -102,12 +107,17 @@ def split_roles(text):
         break;
         }
         if (!listening) [client invalidate];
+        if (mode == 'd' && code == 15) return code;
         LOG("%s code=""")
     text += """
 int main(int argc, char **argv) {
     if (argc != 2) return 10;
     char mode = argv[1][0];
     int code = echo_round(mode);
+    if (mode == 'd' && code == 15) {
+        __atomic_store_n(&outcome, -1, __ATOMIC_RELEASE);
+        return echo_round('l');
+    }
     if (mode != 'r' || code) return code;
     __atomic_store_n(&outcome, -1, __ATOMIC_RELEASE);
     return echo_round('c');
@@ -116,7 +126,7 @@ int main(int argc, char **argv) {
     return text.replace("20.0 * NSEC_PER_SEC", "60.0 * NSEC_PER_SEC")
 
 
-def terminate_listener(session, log):
+def terminate_listener(session, log, *, kill_daemon=False):
     import _winapi
     import ctypes
 
@@ -132,15 +142,22 @@ def terminate_listener(session, log):
         if (query(ctypes.c_void_p(handle), 0, info, ctypes.sizeof(info), None)
                 or info[4] != pid or info[5] != session.pid or session.poll() is not None):
             raise RuntimeError("listener does not belong to this test daemon")
-        _winapi.TerminateProcess(handle, 23)
+        if kill_daemon:
+            session.kill()
+            session.wait(timeout=5)
+        else:
+            _winapi.TerminateProcess(handle, 23)
         if _winapi.WaitForSingleObject(handle, 5000):
+            if kill_daemon:
+                # Never leave the verified test listener orphaned on failure.
+                _winapi.TerminateProcess(handle, 23)
             raise TimeoutError("listener did not stop")
     finally:
         _winapi.CloseHandle(handle)
     return pid
 
 
-def run(host, daemon, sysroot, program, work, private, kill_client, other_service, restart, persistent, managed):
+def run(host, daemon, sysroot, program, work, private, kill_client, other_service, restart, persistent, managed, kill_daemon):
     # Mirror WSM Session::start and Drop. Keep the endpoint in the private
     # pipe and child environments only, never in argv or diagnostics.
     with ExitStack() as cleanup:
@@ -196,6 +213,9 @@ def run(host, daemon, sysroot, program, work, private, kill_client, other_servic
         if restart:
             client_mode = "persistent" if persistent else "restart"
 
+        if kill_daemon:
+            client_mode = "daemon-loss"
+
         def launch(role):
             home = work / role
             home.mkdir()
@@ -234,7 +254,7 @@ def run(host, daemon, sysroot, program, work, private, kill_client, other_servic
         launch("client")
         if actors[first][0].pid == actors["client"][0].pid:
             raise RuntimeError("expected separate processes")
-        if kill_client or restart:
+        if kill_client or restart or kill_daemon:
             child, _, trace = actors["client"]
             deadline = time.monotonic() + 75
             while not (verified := re.search(rb"XPC verified reply nonce=(\d+)\r?\n", trace.read_bytes())):
@@ -243,6 +263,23 @@ def run(host, daemon, sysroot, program, work, private, kill_client, other_servic
                 time.sleep(.05)
             if actors[first][0].poll() is not None:
                 raise RuntimeError("server exited before forced termination")
+            if kill_daemon:
+                listener = terminate_listener(session, actors[first][2], kill_daemon=True)
+                status = child.wait(timeout=15)
+                lines = actors["client"][1].read_bytes()
+                log = trace.read_bytes()
+                print(lines.decode(errors="replace"), end="")
+                replies = re.findall(rb"client reply nonce=(\d+)", lines)
+                if (status or lines.count(b"client interrupted") != 1
+                        or b"NSCocoaErrorDomain code=4099" not in lines or len(replies) != 2
+                        or replies[0] != verified[1] or replies[0] == replies[1]
+                        or b"server received nonce=" + replies[1] not in lines
+                        or b"PASS code=0 accepted=1 handled=1" not in lines
+                        or b"checkin=org.ioswine.test.private " not in log
+                        or log.count(b"ipc=session-lost") != 1 or b"ipc=port-destroyed" not in log):
+                    raise RuntimeError(f"unexpected client result after daemon loss: {status}")
+                print(f"PASS daemon {session.pid} killed, listener {listener} reaped, client {child.pid} handled loss")
+                return
             if managed:
                 victim_pid = terminate_listener(session, actors[first][2])
             else:
@@ -387,6 +424,7 @@ if __name__ == "__main__":
     parser.add_argument("--host", type=Path, default=default_host())
     parser.add_argument("--daemon", type=Path)
     mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--kill-daemon", action="store_true", help="verify process cleanup and client interruption")
     mode.add_argument("--on-demand", action="store_true", help="verify automatic service startup and restart on the same proxy")
     mode.add_argument("--keep-service", action="store_true", help="reuse the proxy while the listener restarts")
     mode.add_argument("--restart-server", action="store_true", help="restart the listener after one reply")
@@ -396,7 +434,7 @@ if __name__ == "__main__":
     parser.add_argument("--logs", type=Path, help="retain output in a new directory")
     args = parser.parse_args()
     if args.daemon is None:
-        directory = args.host.parent if args.on_demand else ROOT / ".cache/wsm-phase3/bin/release"
+        directory = args.host.parent if args.on_demand or args.kill_daemon else ROOT / ".cache/wsm-phase3/bin/release"
         args.daemon = directory / "phase3-sessiond.exe"
     with tempfile.TemporaryDirectory() as tmp:
         folder = Path(tmp)
@@ -405,4 +443,4 @@ if __name__ == "__main__":
         program = build(args.ioswine.resolve(), folder, NAME, adapt_source=split_roles)
         run(args.host.resolve(), args.daemon.resolve(), args.sysroot.resolve(), program, args.logs or folder,
             args.private, args.kill_client, args.other_service, args.restart_server or args.keep_service or args.on_demand,
-            args.keep_service or args.on_demand, args.on_demand)
+            args.keep_service or args.on_demand, args.on_demand or args.kill_daemon, args.kill_daemon)

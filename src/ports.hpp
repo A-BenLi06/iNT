@@ -1191,8 +1191,10 @@ class Ports {
                 bool remote = envelope.sender == Sender::session;
                 auto name = remote || ports.contains(target) ? newName() : UINT32_MAX;
                 if (!name) return MACH_RCV_INVALID_DATA;
-                if (remote) sessionOnce.emplace(name, target);
-                else if (name != UINT32_MAX) sendOnce.emplace(name, target);
+                if (remote) {
+                    if (session.lost()) name = UINT32_MAX;
+                    else sessionOnce.emplace(name, target);
+                } else if (name != UINT32_MAX) sendOnce.emplace(name, target);
                 std::memcpy(bytes.data() + 8, &name, 4);
             }
             uint32_t uid = local ? kernel.uid : 0, gid = local ? kernel.gid : 0;

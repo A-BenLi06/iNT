@@ -3,6 +3,34 @@
 use super::*;
 use std::time::Instant;
 
+// Assign the supervisor before it can create any workers. Windows then
+// includes every child at creation, with no spawn/assignment race. The job
+// handle itself is private to the supervisor and lasts until process exit.
+fn own_process_tree() -> io::Result<()> {
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+    use std::sync::OnceLock;
+    use windows_sys::Win32::System::{JobObjects::*, Threading::GetCurrentProcess};
+
+    static JOB: OnceLock<OwnedHandle> = OnceLock::new();
+    let raw = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
+    if raw.is_null() {
+        return Err(io::Error::last_os_error());
+    }
+    let job = unsafe { OwnedHandle::from_raw_handle(raw) };
+    let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+    limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+    unsafe {
+        if SetInformationJobObject(
+            job.as_raw_handle(), JobObjectExtendedLimitInformation,
+            std::ptr::from_ref(&limits).cast(), std::mem::size_of_val(&limits) as u32,
+        ) == 0 || AssignProcessToJobObject(job.as_raw_handle(), GetCurrentProcess()) == 0 {
+            return Err(io::Error::last_os_error());
+        }
+    }
+    JOB.set(job).expect("single managed supervisor per process");
+    Ok(())
+}
+
 pub(super) fn serve() -> io::Result<()> {
     let mut args = env::args_os().skip(2);
     let name = args.next().and_then(|s| s.into_string().ok()).filter(|s| {
@@ -18,6 +46,7 @@ pub(super) fn serve() -> io::Result<()> {
     if !host.is_file() {
         return Err(io::Error::other("missing sibling iuwp.exe"));
     }
+    own_process_tree()?;
     let kernel = Arc::new(Kernel::default());
     kernel.manage(name.clone());
     let client = listen_for(kernel.clone(), false)?;
