@@ -122,7 +122,7 @@ int wmain(int argc, wchar_t** argv) {
     iuwp::Display display;
     std::string bundleIdentifier;
     const wchar_t* framePath = nullptr;
-    const wchar_t* pickedFile = nullptr;
+    std::vector<std::filesystem::path> pickedFiles;
     bool cancelPicker = false;
     std::vector<std::string> environment;
     const wchar_t* runtime = nullptr;
@@ -163,12 +163,12 @@ int wmain(int argc, wchar_t** argv) {
         }
         if (arg == L"--window") { window = true; ++first; continue; }
         if (arg == L"--cancel-picker") { cancelPicker = true; ++first; continue; }
-        if (arg == L"--pick-file" && first + 1 < argc) {
-            if (pickedFile || !*argv[first + 1]) {
-                std::fprintf(stderr, "expected one nonempty --pick-file argument\n");
+        if (arg == L"--pick-file") {
+            if (first + 1 >= argc || !*argv[first + 1] || pickedFiles.size() >= IUWP_DOCUMENT_COUNT) {
+                std::fprintf(stderr, "expected a nonempty --pick-file argument, up to %u files\n", IUWP_DOCUMENT_COUNT);
                 return 2;
             }
-            pickedFile = argv[first + 1];
+            pickedFiles.emplace_back(argv[first + 1]);
             first += 2;
             continue;
         }
@@ -328,17 +328,17 @@ int wmain(int argc, wchar_t** argv) {
         std::fprintf(stderr, "pasteboard keys require --local-pasteboard\n");
         return 125;
     }
-    const bool requirePicker = pickedFile || cancelPicker;
+    const bool requirePicker = !pickedFiles.empty() || cancelPicker;
     if (pickerSteps && !requirePicker) {
         std::fprintf(stderr, "--wait-picker requires --pick-file or --cancel-picker\n");
         return 2;
     }
-    if (requirePicker && (!runtime || !framePath || (pickedFile && cancelPicker))) {
+    if (requirePicker && (!runtime || !framePath || (!pickedFiles.empty() && cancelPicker))) {
         std::fprintf(stderr, "use either --pick-file or --cancel-picker with --uikit-runtime and --frame\n");
         return 2;
     }
     if (argc <= first || (framePath && !display.available()) || (!steps.empty() && !framePath)) {
-        std::fprintf(stderr, "usage: iuwp [--trace] [--local-pasteboard] [--network off|loopback|client] [--timeout-ms N] [--instruction-limit N] [--window] [--display WIDTHxHEIGHT[@SCALE] [--frame FILE.bmp [--tap X,Y | --swipe X1,Y1,X2,Y2 | --wait-frames N | --wait-picker]... [--type-text TEXT] [--key ACTION]... [--pick-file FILE | --cancel-picker]]] [--guest-env NAME=VALUE]... [--bundle-id ID] [--sysroot <dir>] [--uikit-runtime <dir>] [--dyld <MH_DYLINKER>] [--cache <dyld_shared_cache>] [--home <dir>] <ARM64 Mach-O> [args...]\n");
+        std::fprintf(stderr, "usage: iuwp [--trace] [--local-pasteboard] [--network off|loopback|client] [--timeout-ms N] [--instruction-limit N] [--window] [--display WIDTHxHEIGHT[@SCALE] [--frame FILE.bmp [--tap X,Y | --swipe X1,Y1,X2,Y2 | --wait-frames N | --wait-picker]... [--type-text TEXT] [--key ACTION]... [--pick-file FILE ... | --cancel-picker]]] [--guest-env NAME=VALUE]... [--bundle-id ID] [--sysroot <dir>] [--uikit-runtime <dir>] [--dyld <MH_DYLINKER>] [--cache <dyld_shared_cache>] [--home <dir>] <ARM64 Mach-O> [args...]\n");
         return 125;
     }
     try {
@@ -346,7 +346,8 @@ int wmain(int argc, wchar_t** argv) {
         _setmode(_fileno(stdout), _O_BINARY);
         _setmode(_fileno(stderr), _O_BINARY);
 #endif
-        if (pickedFile) {
+        for (auto& pickedFile : pickedFiles) {
+            pickedFile = std::filesystem::absolute(pickedFile);
             if (!std::filesystem::is_regular_file(pickedFile))
                 throw std::runtime_error("--pick-file requires an existing regular file");
             // The first frame is written before UIKit requests its import.
@@ -504,14 +505,14 @@ int wmain(int argc, wchar_t** argv) {
         if (image.viaDyld && image.cache) iuwp::configureTrust(paths, trace);
 #endif
         if (framePath && runtime) {
-            // A script may supply one file. Subsequent requests cancel.
-            auto source = pickedFile ? std::filesystem::absolute(pickedFile) : std::filesystem::path{};
-            paths.pickDocument = [home = paths.home, file = std::move(source), &pickerReplies]
-                                 (std::optional<iuwp::PickFilter> filter) mutable -> std::optional<std::string> {
+            // Repeated --pick-file arguments form one selection. Consume
+            // it even on a refused mode, so later requests cannot reuse it.
+            paths.pickDocument = [home = paths.home, files = std::move(pickedFiles), &pickerReplies]
+                                 (std::optional<iuwp::PickFilter> filter) mutable -> std::vector<std::string> {
                 ++pickerReplies;
-                auto choice = std::exchange(file, {});
+                auto choice = std::exchange(files, {});
                 if (!filter) return {};
-                return iuwp::stageDocument(home, choice, *filter);
+                return iuwp::stageDocuments(home, choice, *filter);
             };
         }
         auto run = [&](const iuwp::Mounts& mounts) {

@@ -19,6 +19,8 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
+#include <vector>
 
 namespace iuwp {
 namespace inbox {
@@ -47,8 +49,17 @@ struct Entry {
         if (rollback) {
             // Unlink on closing our handle, even if a scanner still has
             // the child open when we attempt to remove its parent.
-            FILE_DISPOSITION_INFO_EX unlink{FILE_DISPOSITION_FLAG_DELETE | FILE_DISPOSITION_FLAG_POSIX_SEMANTICS};
+            // Earlier files in a failed batch may already be read-only.
+            FILE_DISPOSITION_INFO_EX unlink{FILE_DISPOSITION_FLAG_DELETE | FILE_DISPOSITION_FLAG_POSIX_SEMANTICS |
+                                             FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE};
             if (!SetFileInformationByHandle(handle, FileDispositionInfoEx, &unlink, sizeof unlink)) {
+                FILE_BASIC_INFO basic{};
+                if (GetFileInformationByHandleEx(handle, FileBasicInfo, &basic, sizeof basic) &&
+                    (basic.FileAttributes & FILE_ATTRIBUTE_READONLY)) {
+                    basic.FileAttributes &= ~FILE_ATTRIBUTE_READONLY;
+                    if (!basic.FileAttributes) basic.FileAttributes = FILE_ATTRIBUTE_NORMAL;
+                    SetFileInformationByHandle(handle, FileBasicInfo, &basic, sizeof basic);
+                }
                 FILE_DISPOSITION_INFO remove{TRUE};
                 SetFileInformationByHandle(handle, FileDispositionInfo, &remove, sizeof remove);
             }
@@ -138,7 +149,6 @@ inline bool copy(HANDLE source, HANDLE output, int64_t size, const std::function
     if ((cancelled && cancelled()) || !FlushFileBuffers(output) ||
         !GetFileInformationByHandleEx(output, FileStandardInfo, &info, sizeof info) || info.NumberOfLinks != 1)
         return false;
-    // Rollback can delete the temporary file until it is marked read-only.
     if (cancelled && cancelled()) return false;
     FILE_BASIC_INFO basic{};
     basic.FileAttributes = FILE_ATTRIBUTE_READONLY;
@@ -146,34 +156,65 @@ inline bool copy(HANDLE source, HANDLE output, int64_t size, const std::function
 }
 } // namespace inbox
 
+inline std::vector<std::string> importDocuments(const std::filesystem::path& home,
+        const std::vector<std::filesystem::path>& files, const std::function<bool()>& cancelled = {},
+        bool photo = false) {
+    if (files.empty() || files.size() > IUWP_DOCUMENT_COUNT || (photo && files.size() != 1) ||
+        home.relative_path().empty()) return {};
+    struct Document {
+        inbox::Entry source, folder, output;
+        std::wstring leaf, request;
+        int64_t size;
+    };
+    // Pin and check every source, including the combined size, before
+    // creating anything in the app's directory. Copy from those same handles.
+    std::deque<inbox::Entry> chain;
+    inbox::Entry tmp, box;
+    std::deque<Document> documents;
+    std::vector<std::string> guest;
+    int64_t remaining = inbox::maxBytes;
+    for (const auto& file : files) {
+        auto& doc = documents.emplace_back();
+        doc.leaf = file.filename().native();
+        if (!inbox::component(doc.leaf)) return {};
+        char utf8[inbox::maxLeaf];
+        int length = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, doc.leaf.data(), int(doc.leaf.size()),
+                                         utf8, sizeof utf8, nullptr, nullptr);
+        if (!length || !doc.source.open(inbox::directory(chain, file.parent_path()), doc.leaf, false, FILE_OPEN))
+            return {};
+        LARGE_INTEGER size{};
+        if (!GetFileSizeEx(doc.source.handle, &size) || size.QuadPart < 0 || size.QuadPart > remaining) return {};
+        doc.size = size.QuadPart;
+        remaining -= doc.size;
+        if (photo && !inbox::photoHeader(doc.source.handle, doc.size)) return {};
+
+        uint64_t id = 0;
+        if (BCryptGenRandom(nullptr, reinterpret_cast<PUCHAR>(&id), sizeof id,
+                            BCRYPT_USE_SYSTEM_PREFERRED_RNG) != 0 || !id) return {};
+        std::string request(17, 'r');
+        for (size_t i = 16; i; --i, id >>= 4) request[i] = "0123456789abcdef"[id & 15];
+        doc.request.assign(request.begin(), request.end());
+        guest.emplace_back("/Data/tmp/Inbox/" + request + "/" + std::string(utf8, length));
+    }
+    // Each leaf gets its own folder so duplicate names stay unchanged. Keep
+    // all outputs exclusively open until the entire selection succeeds.
+    if (!tmp.ensureDirectory(inbox::directory(chain, home), L"tmp") ||
+        !box.ensureDirectory(tmp.handle, L"Inbox")) return {};
+    for (auto& doc : documents) {
+        if (!doc.folder.open(box.handle, doc.request, true, FILE_CREATE) ||
+            !doc.output.open(doc.folder.handle, doc.leaf, false, FILE_CREATE) ||
+            !inbox::copy(doc.source.handle, doc.output.handle, doc.size, cancelled)) return {};
+    }
+    if (cancelled && cancelled()) return {};
+    for (auto& doc : documents) doc.output.rollback = doc.folder.rollback = false;
+    box.rollback = tmp.rollback = false;
+    return guest;
+}
+
 inline std::optional<std::string> importDocument(const std::filesystem::path& home,
         const std::filesystem::path& file, const std::function<bool()>& cancelled = {}, bool photo = false) {
-    auto leaf = file.filename().native();
-    if (!inbox::component(leaf) || home.relative_path().empty()) return {};
-    char utf8[inbox::maxLeaf];
-    int length = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, leaf.data(), int(leaf.size()),
-                                     utf8, sizeof utf8, nullptr, nullptr);
-    if (!length) return {};
-    std::deque<inbox::Entry> chain;
-    inbox::Entry source;
-    if (!source.open(inbox::directory(chain, file.parent_path()), leaf, false, FILE_OPEN)) return {};
-    LARGE_INTEGER size{};
-    if (!GetFileSizeEx(source.handle, &size) || size.QuadPart < 0 || size.QuadPart > inbox::maxBytes) return {};
-    if (photo && !inbox::photoHeader(source.handle, size.QuadPart)) return {};
-
-    uint64_t id = 0;
-    if (BCryptGenRandom(nullptr, reinterpret_cast<PUCHAR>(&id), sizeof id,
-                        BCRYPT_USE_SYSTEM_PREFERRED_RNG) != 0 || !id) return {};
-    std::string request(17, 'r');
-    for (size_t i = 16; i; --i, id >>= 4) request[i] = "0123456789abcdef"[id & 15];
-    std::string guest = "/Data/tmp/Inbox/" + request + "/" + std::string(utf8, length);
-    inbox::Entry tmp, box, folder, output;
-    if (!tmp.ensureDirectory(inbox::directory(chain, home), L"tmp") ||
-        !box.ensureDirectory(tmp.handle, L"Inbox") ||
-        !folder.open(box.handle, std::wstring(request.begin(), request.end()), true, FILE_CREATE) ||
-        !output.open(folder.handle, leaf, false, FILE_CREATE) ||
-        !inbox::copy(source.handle, output.handle, size.QuadPart, cancelled)) return {};
-    output.rollback = folder.rollback = box.rollback = tmp.rollback = false;
-    return guest;
+    auto guest = importDocuments(home, {file}, cancelled, photo);
+    if (guest.empty()) return {};
+    return std::move(guest.front());
 }
 } // namespace iuwp

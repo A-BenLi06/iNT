@@ -227,6 +227,25 @@ class Launcher(unittest.TestCase):
                                             *options, "--cancel-picker", "--sysroot", Path("ios"),
                                             "--uikit-runtime", mock.ANY, *self.paths])
 
+    def test_picker_selection(self):
+        self.prepare_uikit().write_bytes(plistlib.dumps({}))
+        options = ["--display", "360x780", "--frame", "import.bmp", "--tap", ".5,.25"]
+        files = ["--pick-file", "z/中文.txt", "--pick-file", "a/中文.txt"]
+        self.assertEqual(launcher.main([*self.cli, *options, *files, self.identifier]), 42)
+        self.start.assert_called_once_with([Path("test.exe"), "--bundle-id", self.identifier, *options,
+                                            "--pick-file", Path(files[1]), "--pick-file", Path(files[3]),
+                                            "--sysroot", Path("ios"), "--uikit-runtime", mock.ANY, *self.paths])
+        self.start.reset_mock()
+        with mock.patch("sys.stderr", new_callable=io.StringIO) as errors:
+            self.assertEqual(launcher.main([*self.cli, *options, *(files[:2] * 17), self.identifier]), 125)
+            self.assertIn("up to 16 --pick-file", errors.getvalue())
+        self.start.assert_not_called()
+        launcher.run(Path(self.cli[1]), self.identifier, [], None, sysroot=Path("ios"), host=HOST,
+                     uikit=True, display="360x780", frame="import.bmp", pick_file=Path("中文.txt"))
+        self.start.assert_called_once_with([HOST, "--bundle-id", self.identifier, *options[:4],
+                                            "--pick-file", Path("中文.txt"), "--sysroot", Path("ios"),
+                                            "--uikit-runtime", mock.ANY, *self.paths])
+
     def test_legacy_text_and_keys_api(self):
         self.prepare_uikit().write_bytes(plistlib.dumps({}))
         launcher.run(Path(self.cli[1]), self.identifier, [], None, sysroot=Path("ios"), host=HOST,

@@ -24,6 +24,7 @@ __attribute__((objc_root_class))
 @end
 @interface NSArray : NSObject
 + (instancetype)arrayWithObject:(id)object;
++ (instancetype)arrayWithObjects:(const id *)objects count:(unsigned long)count;
 - (unsigned long)count;
 - (id)objectAtIndex:(unsigned long)index;
 @end
@@ -49,6 +50,7 @@ __attribute__((objc_root_class))
 @end
 @interface UIDocumentPickerViewController : UIViewController
 - (unsigned long)documentPickerMode;
+- (_Bool)allowsMultipleSelection;
 - (NSArray *)documentTypes;
 - (void)_callDelegateWithSelectedURLsAndDismiss:(NSArray *)urls;
 - (void)_didTapCancel;
@@ -81,7 +83,7 @@ static _Bool filenameExtensions(NSArray *types, char *out) {
     return 1;
 }
 
-// Accept only one staged file inside the app's per-request Inbox directory.
+// Each URL must refer to a staged file in the application's Inbox.
 static NSURL *importedURL(const char *path, int length, long long maxBytes) {
     static const char prefix[] = "/Data/tmp/Inbox/";
     if (length <= 0 || (unsigned)length >= IUWP_DOCUMENT_PATH || path[length]) return 0;
@@ -111,6 +113,23 @@ id iuwp_pick_photo_url(void) {
     char path[IUWP_DOCUMENT_PATH];
     int length = iuwp_pick_photo(path, sizeof path);
     return importedURL(path, length, IUWP_PHOTO_MAX_BYTES);
+}
+
+static NSArray *importDocuments(const char *types) {
+    // Only the main run loop services this synchronous request. Keep the
+    // large reply buffer off the stack of the per-frame picker check.
+    static IuwpDocuments documents;
+    int count = iuwp_pick_documents(types, &documents);
+    if (count <= 0) return 0;
+    id urls[IUWP_DOCUMENT_COUNT];
+    for (int i = 0; i < count; ++i) {
+        const char *path = documents.paths[i];
+        unsigned length = 0;
+        while (length < IUWP_DOCUMENT_PATH && path[length]) ++length;
+        urls[i] = importedURL(path, (int)length, 0);
+        if (!urls[i]) return 0;
+    }
+    return [objc_getClass("NSArray") arrayWithObjects:urls count:(unsigned long)count];
 }
 
 // Called on the main run loop. Each presentation owns one synchronous request
@@ -160,9 +179,13 @@ _Bool iuwp_update_picker(void *keyWindow) {
         char types[IUWP_DOCUMENT_TYPES], path[IUWP_DOCUMENT_PATH];
         if (![picker respondsToSelector:@selector(documentTypes)] ||
             !filenameExtensions([picker documentTypes], types)) types[0] = 0;
-        int length = iuwp_pick_document(types, path, sizeof path);
-        NSURL *url = importedURL(path, length, 0);
-        if (url) urls = [objc_getClass("NSArray") arrayWithObject:url];
+        if ([picker respondsToSelector:@selector(allowsMultipleSelection)] && [picker allowsMultipleSelection]) {
+            urls = importDocuments(types);
+        } else {
+            int length = iuwp_pick_document(types, path, sizeof path);
+            NSURL *url = importedURL(path, length, 0);
+            if (url) urls = [objc_getClass("NSArray") arrayWithObject:url];
+        }
     } else iuwp_decline_document();
     if (urls) [picker _callDelegateWithSelectedURLsAndDismiss:urls];
     else [picker _didTapCancel];

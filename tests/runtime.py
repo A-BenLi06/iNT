@@ -72,15 +72,22 @@ class Runtime(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             source = Path(tmp) / "样本.txt"
             source.write_bytes(b"protected")
+            first = Path(tmp) / "first.txt"
+            first.write_bytes(b"first")
             alias = Path(tmp) / "capture.bmp"
             alias.hardlink_to(source)
-            for frame in (source, alias):
+            for frame, selection in ((source, []), (alias, []), (alias, ["--pick-file", first])):
                 guest = subprocess.run([HOST, "--display", "360x780", "--frame", frame,
-                                        "--uikit-runtime", tmp, "--pick-file", source, BUILD / "hello"],
+                                        "--uikit-runtime", tmp, *selection, "--pick-file", source, BUILD / "hello"],
                                        capture_output=True, timeout=10)
                 self.assertNotEqual(guest.returncode, 0)
                 self.assertIn(b"--frame and --pick-file", guest.stderr)
                 self.assertEqual(source.read_bytes(), b"protected")
+            guest = subprocess.run([HOST, "--display", "360x780", "--frame", Path(tmp) / "new.bmp",
+                                    "--uikit-runtime", tmp, *(["--pick-file", first] * 17), BUILD / "hello"],
+                                   capture_output=True, timeout=10)
+            self.assertEqual(guest.returncode, 2)
+            self.assertIn(b"up to 16 files", guest.stderr)
 
     def test_desktop_lifetime_and_limits(self):
         # Create a real Win32 window without bringing it to the foreground.

@@ -59,13 +59,14 @@ struct PendingInput : IuwpInput {
     ClipboardAction clipboard;
 };
 using PollInput = std::function<std::optional<PendingInput>()>;
-// Only the staged guest path crosses into the display service.
+// Only staged guest paths cross into the display service.
 // A missing filter signals a rejected mode. An empty filter permits any file.
 struct PickFilter {
     std::string_view types;
     bool photo = false;
+    bool multiple = false;
 };
-using PickDocument = std::function<std::optional<std::string>(std::optional<PickFilter>)>;
+using PickDocument = std::function<std::vector<std::string>(std::optional<PickFilter>)>;
 
 inline bool validDocumentTypes(std::string_view types) {
     if (types.empty()) return true;

@@ -24,6 +24,16 @@ inline bool acceptsDocument(const std::filesystem::path& file, std::string_view 
     return false;
 }
 
+inline std::vector<std::string> stageDocuments(const std::filesystem::path& home,
+        const std::vector<std::filesystem::path>& files, PickFilter filter,
+        const std::function<bool()>& cancelled = {}) {
+    if (files.empty() || files.size() > IUWP_DOCUMENT_COUNT ||
+        (files.size() > 1 && (!filter.multiple || filter.photo))) return {};
+    for (const auto& file : files)
+        if (!acceptsDocument(file, filter.types)) return {};
+    return importDocuments(home, files, cancelled, filter.photo);
+}
+
 inline std::optional<std::string> stageDocument(const std::filesystem::path& home,
         const std::filesystem::path& file, PickFilter filter,
         const std::function<bool()>& cancelled = {}) {

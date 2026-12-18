@@ -158,13 +158,13 @@ int main() {
     // buffer. Never ask the user to pick a file for malformed messages.
     std::string filter = "txt;md";
     constexpr uint64_t output = base + 0x4000;
-    char buffer[IUWP_DOCUMENT_PATH]{};
+    char buffer[sizeof(IuwpDocuments)]{};
     uint32_t words[14]{};
     words[7] = 1;
     words[8] = uint32_t(base);
     words[10] = uint32_t(output);
     words[12] = uint32_t(filter.size());
-    words[13] = sizeof buffer;
+    words[13] = IUWP_DOCUMENT_PATH;
     auto pick = [&](size_t size = sizeof words, uint32_t request = IUWP_PICK_DOCUMENT) {
         idroid::ipc::MsgArgs m{};
         m.id = request;
@@ -181,6 +181,8 @@ int main() {
             });
         if (result.size() < 36) return -1;
         if (auto error = field<int32_t>(&result[32])) return error;
+        if (request == IUWP_PICK_DOCUMENTS && result.size() == 40)
+            return int(field<uint32_t>(&result[36]));
         return result.size() == 40 && field<uint32_t>(&result[36]) == std::strlen(buffer) ? 0 : -1;
     };
     CHECK(pick() == 4);
@@ -188,16 +190,21 @@ int main() {
     std::string staged = "/Data/tmp/Inbox/r1234567812345678/文档.txt";
     unsigned refusals = 0;
     unsigned photos = 0;
-    kernel.pickDocument = [&](std::optional<PickFilter> request) -> std::optional<std::string> {
+    std::vector<std::string> batch;
+    kernel.pickDocument = [&](std::optional<PickFilter> request) -> std::vector<std::string> {
         if (!request) {
             ++refusals;
             return {};
         }
         ++prompts;
+        if (request->multiple) {
+            if (request->photo) return {};
+            return batch;
+        }
         if (request->photo) {
             ++photos;
-            if (request->types == IUWP_PHOTO_TYPES) return staged;
-        } else if (request->types == "txt;md") return staged;
+            if (request->types == IUWP_PHOTO_TYPES) return {staged};
+        } else if (request->types == "txt;md") return {staged};
         return {};
     };
     CHECK(pick(52) == -304);
@@ -232,5 +239,24 @@ int main() {
     CHECK(!photo() && staged == buffer && photos == 1 && prompts == 3);
     // A regular document may happen to request those same extensions.
     CHECK(!pick() && !buffer[0] && photos == 1 && prompts == 4);
+    // An older single-path buffer must never be used for multi-select.
+    auto multiple = [&] { return pick(sizeof words, IUWP_PICK_DOCUMENTS); };
+    CHECK(multiple() == 4 && prompts == 4);
+    words[13] = sizeof buffer;
+    CHECK(pick() == 4 && photo() == 4 && prompts == 4);
+    ++words[10];
+    CHECK(multiple() == 1 && prompts == 4);
+    --words[10];
+    batch = {staged, "/Data/tmp/Inbox/rabcdef1234567890/second.jpg"};
+    CHECK(multiple() == 2 && prompts == 5 && photos == 1);
+    CHECK(staged == buffer && batch[1] == buffer + IUWP_DOCUMENT_PATH);
+    batch.push_back(std::string(IUWP_DOCUMENT_PATH, 'x'));
+    CHECK(multiple() == 4 && !buffer[0] && !buffer[IUWP_DOCUMENT_PATH]);
+    batch.assign(IUWP_DOCUMENT_COUNT, staged);
+    CHECK(multiple() == IUWP_DOCUMENT_COUNT && staged == buffer + sizeof buffer - IUWP_DOCUMENT_PATH);
+    batch.push_back(staged);
+    CHECK(multiple() == 4 && !buffer[0]);
+    batch.clear();
+    CHECK(multiple() == 0 && !buffer[0]);
     std::puts("Document and photo request validation, file delivery and cancellation: ok");
 }

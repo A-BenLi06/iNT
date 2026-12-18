@@ -12,6 +12,7 @@
 #define IUWP_DECLINE_DOCUMENT 7u
 #define IUWP_POLL_BACKGROUND 8u
 #define IUWP_PICK_PHOTO 9u
+#define IUWP_PICK_DOCUMENTS 10u
 #define IUWP_BGRA_PREMULTIPLIED 1u
 
 #define IUWP_POINTER_DOWN 1u
@@ -44,6 +45,7 @@ typedef struct {
 
 #define IUWP_CLIPBOARD_UNITS 16384u
 #define IUWP_DOCUMENT_PATH 1024u
+#define IUWP_DOCUMENT_COUNT 16u
 #define IUWP_DOCUMENT_TYPES 512u
 #define IUWP_PHOTO_TYPES "png;jpg;jpeg"
 #define IUWP_PHOTO_MAX_BYTES (64u * 1024u * 1024u)
@@ -80,6 +82,10 @@ int iuwp_paste_text(uint16_t *text, uint32_t capacity);
 // or "" for any file. Return the UTF-8 guest
 // path length excluding NUL, 0 for cancellation and -1 for a protocol error.
 int iuwp_pick_document(const char *extensions, char *path, uint32_t capacity);
+// A separate request keeps the single-file ABI intact. The reply counts
+// occupied slots, each holding a NUL-terminated UTF-8 path in shell order.
+typedef struct { char paths[IUWP_DOCUMENT_COUNT][IUWP_DOCUMENT_PATH]; } IuwpDocuments;
+int iuwp_pick_documents(const char *extensions, IuwpDocuments *documents);
 // Same return values. The host checks photo size and signature before import.
 int iuwp_pick_photo(char *path, uint32_t capacity);
 // Complete an unsupported picker request without consuming a host file.

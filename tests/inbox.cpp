@@ -93,6 +93,25 @@ int main() {
         CHECK(checks == stop && fs::is_empty(other));
     }
     CHECK(bytes(source) == std::string(131072, 'z'));
+    constexpr PickFilter multiple{"txt", false, true};
+    CHECK(fs::create_directory(root / "second"));
+    auto second = root / "second" / source.filename();
+    auto wrongType = root / "second" / "notes.md";
+    CHECK(std::ofstream(second, std::ios::binary) << "second");
+    CHECK(std::ofstream(wrongType, std::ios::binary) << "notes");
+    CHECK(stageDocuments(other, {}, multiple).empty());
+    CHECK(stageDocuments(other, {source, second}, {"txt"}).empty());
+    CHECK(stageDocuments(other, {source, wrongType}, multiple).empty());
+    CHECK(stageDocuments(other, {source, root / "missing.txt"}, multiple).empty());
+    CHECK(importDocuments(other, std::vector<fs::path>(IUWP_DOCUMENT_COUNT + 1, second)).empty());
+    CHECK(fs::is_empty(other));
+    // Cancel when starting the second file, then after both are read-only.
+    for (int stop : {5, 8}) {
+        int checks = 0;
+        CHECK(stageDocuments(other, {source, second}, multiple, [&] { return ++checks == stop; }).empty());
+        CHECK(checks == stop && fs::is_empty(other));
+    }
+    CHECK(bytes(second) == "second" && bytes(source) == std::string(131072, 'z'));
     {
         inbox::Entry locked;
         locked.handle = CreateFileW(source.c_str(), GENERIC_READ, FILE_SHARE_READ,
@@ -100,7 +119,8 @@ int main() {
         CHECK(locked.handle != INVALID_HANDLE_VALUE && LockFile(locked.handle, 65536, 0, 1, 0));
         CHECK(!importDocument(other, source));
         CHECK(fs::is_empty(other));
-        CHECK(!importDocument(home, source));
+        // A read error after one completed copy rolls back only this batch.
+        CHECK(stageDocuments(home, {second, source}, multiple).empty());
         CHECK(std::distance(fs::directory_iterator(box), fs::directory_iterator{}) == 2);
     }
     {
@@ -115,6 +135,14 @@ int main() {
         CHECK(SetFilePointerEx(large.handle, end, nullptr, FILE_BEGIN) && SetEndOfFile(large.handle));
     }
     CHECK(!importDocument(other, root / "large") && fs::is_empty(other));
+    // Test the cumulative byte limit before any copies, then cancel at the
+    // first block when the selection is exactly at the limit.
+    for (int extra : {1, 0}) {
+        fs::resize_file(root / "large", inbox::maxBytes - fs::file_size(source) + extra);
+        int checks = 0;
+        CHECK(importDocuments(other, {source, root / "large"}, [&] { ++checks; return true; }).empty());
+        CHECK(checks == 1 - extra && fs::is_empty(other));
+    }
 
     auto link = root / "link";
     std::error_code ec;
@@ -123,6 +151,7 @@ int main() {
         std::puts("SKIP Inbox symlink tests: symlink creation unavailable");
     } else {
         CHECK(!importDocument(other, link));
+        CHECK(importDocuments(other, {source, link}).empty() && fs::is_empty(other));
         CHECK(fs::remove(link));
         fs::create_directory_symlink(root, link);
         CHECK(!importDocument(other, link / source.filename()));
@@ -134,6 +163,26 @@ int main() {
         CHECK(fs::remove(other / "tmp" / "Inbox"));
         CHECK(fs::remove(other / "tmp"));
         CHECK(std::distance(fs::directory_iterator(box), fs::directory_iterator{}) == 2);
+    }
+    // The maximum selection preserves order, duplicate leaf names, UTF-8
+    // and each file's independent read-only copy.
+    std::vector<fs::path> selection{source, second};
+    while (selection.size() < IUWP_DOCUMENT_COUNT) {
+        auto path = root / (std::to_string(selection.size()) + ".txt");
+        CHECK(std::ofstream(path, std::ios::binary) << selection.size());
+        selection.push_back(path);
+    }
+    auto pathsInGuest = stageDocuments(home, selection, multiple);
+    CHECK(pathsInGuest.size() == selection.size());
+    CHECK(std::distance(fs::directory_iterator(box), fs::directory_iterator{}) == 2 + IUWP_DOCUMENT_COUNT);
+    for (size_t i = 0; i < selection.size(); ++i) {
+        const auto& path = pathsInGuest[i];
+        CHECK(path.starts_with(prefix));
+        auto copy = box / ("r" + path.substr(prefix.size(), 16)) / selection[i].filename();
+        CHECK(bytes(copy) == bytes(selection[i]) && !fs::equivalent(copy, selection[i]));
+        CHECK(GetFileAttributesW(copy.c_str()) & FILE_ATTRIBUTE_READONLY);
+        CHECK(guest.open(path, idroid::darwin::O_WRONLY_).error);
+        CHECK(SetFileAttributesW(copy.c_str(), FILE_ATTRIBUTE_NORMAL));
     }
     // A user can select an existing file under the app's tmp folder.
     auto local = home / "tmp" / "local.txt";
@@ -166,6 +215,8 @@ int main() {
         CHECK(bytes(copy) == content && bytes(file) == content);
         CHECK(SetFileAttributesW(copy.c_str(), FILE_ATTRIBUTE_NORMAL));
     }
+    CHECK(stageDocuments(other, {png, root / "pic.jpg"}, {IUWP_PHOTO_TYPES, true, true}).empty());
+    CHECK(importDocuments(other, {png, root / "pic.jpg"}, {}, true).empty() && fs::is_empty(other));
     CHECK(std::ofstream(source, std::ios::binary) << "\x89PNG\r\n\x1a\n");
     CHECK(!stageDocument(other, source, photos) && fs::is_empty(other));
     fs::resize_file(png, IUWP_PHOTO_MAX_BYTES + 1);

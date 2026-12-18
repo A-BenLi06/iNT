@@ -35,8 +35,9 @@ struct Desktop {
     Frame image{};
     std::mutex mutex;
     std::condition_variable picked;
-    std::optional<std::string> request;
-    std::filesystem::path selected;
+    struct PickerRequest { std::string types; bool multiple; };
+    std::optional<PickerRequest> request;
+    std::vector<std::filesystem::path> selected;
     Frame pending{};
     std::atomic<bool> closing{false}, finished{false};
     SceneVisibility scene;
@@ -353,17 +354,17 @@ struct Desktop {
         paths.pollInput = [this] { return pointers.pollInput(); };
         if (!paths.home.empty() && !paths.runtime.empty()) {
             paths.pickDocument = [this, home = paths.home]
-                                 (std::optional<PickFilter> filter) -> std::optional<std::string> {
+                                 (std::optional<PickFilter> filter) -> std::vector<std::string> {
                 if (!filter) return {};
                 std::unique_lock lock(mutex);
                 if (closing || request) return {};
-                request.emplace(filter->types);
+                request = PickerRequest{std::string(filter->types), filter->multiple && !filter->photo};
                 SetEvent(changed);
                 picked.wait(lock, [this] { return closing || !request; });
                 if (closing) return {};
-                auto path = std::exchange(selected, {});
+                auto files = std::exchange(selected, {});
                 lock.unlock();
-                return stageDocument(home, path, *filter, [this] { return closing.load(); });
+                return stageDocuments(home, files, *filter, [this] { return closing.load(); });
             };
         }
         usesUIKit = !paths.runtime.empty();
@@ -386,11 +387,11 @@ struct Desktop {
                 // later will wake us again, even if its last frame was taken.
                 bool done = finished.load();
                 Frame next{};
-                std::optional<std::string> types;
+                std::optional<PickerRequest> picker;
                 {
                     std::lock_guard lock(mutex);
                     std::swap(next, pending);
-                    types = request;
+                    picker = request;
                 }
                 if (!next.bgra.empty()) {
                     if (image.bgra.empty()) KillTimer(window, 1);
@@ -403,11 +404,11 @@ struct Desktop {
                     InvalidateRect(window, nullptr, FALSE);
                     UpdateWindow(window);
                 }
-                if (types) {
-                    std::filesystem::path choice;
+                if (picker) {
+                    std::vector<std::filesystem::path> choice;
                     if (!closing && GetForegroundWindow() == window) {
                         cancelContact();
-                        choice = DocumentDialog{}.show(window, *types);
+                        choice = DocumentDialog{}.show(window, picker->types, picker->multiple);
                     }
                     {
                         std::lock_guard lock(mutex);

@@ -25,7 +25,7 @@ user.SendMessageTimeoutW.argtypes = [wt.HWND, wt.UINT, wt.WPARAM, wt.LPARAM, wt.
 user.SendMessageTimeoutW.restype = ct.c_ssize_t
 
 
-def choose(app, path=None):
+def choose(app, path=None, *, last=False):
     """Address only the modal dialog on this private process's UI thread."""
     def matches(hwnd, kind):
         pid = wt.DWORD()
@@ -74,11 +74,14 @@ def choose(app, path=None):
         actual = ct.create_unicode_buffer(len(value) + 1)
         # WM_SETTEXT and WM_GETTEXT use the Unicode entry point across processes.
         if not message(0x0c, 0, value) or not message(0x0d, len(actual), actual) or actual.value != value.value:
-            raise AssertionError("file name did not match the temporary image")
+            raise AssertionError("file name field did not match the test selection")
     button = controls["button"]
     if not matches(button, "Button") or not user.PostMessageW(button, 0xf5, 0, 0):  # BM_CLICK
         raise AssertionError("could not activate the private dialog button")
-    app.wait(lambda: not user.IsWindow(controls["dialog"]), "dialog dismissal", 30)
+    # The final click exits the probe. Let the caller check its exit status
+    # directly so a fast exit cannot race the dialog destruction check.
+    if not last:
+        app.wait(lambda: not user.IsWindow(controls["dialog"]), "dialog dismissal", 30)
 
 
 class WindowPicker(unittest.TestCase):
@@ -96,17 +99,28 @@ class WindowPicker(unittest.TestCase):
         encoded = ROOT / "third_party/ioswine/PhotoPickerProbe/pixel.inc"
         pixel = bytes(int(x, 16) for x in encoded.read_text().split(","))
         png.write_bytes(pixel)
-        with desktop_window([exe, home, png], root) as app:
+        first, second = root / "1 文档.txt", root / "2 文档.txt"
+        first.write_bytes(b"first text")
+        second.write_bytes(b"second text")
+        excess = [root / f"{i}.txt" for i in range(17)]
+        for path in excess:
+            path.touch()
+        with desktop_window([exe, home, png, first, second], root) as app:
             choose(app, png)
             choose(app)
+            choose(app, f'"{first}" "{second}"')
+            choose(app, " ".join(f'"{path}"' for path in excess))
+            choose(app, last=True)
             self.assertEqual(_winapi.WaitForSingleObject(app.process.handle, 10000), 0)
             self.assertEqual(_winapi.GetExitCodeProcess(app.process.handle), 0)
-            result = app.output.read_text(encoding="utf-8").strip()
+            result = app.output.read_text(encoding="utf-8").splitlines()
         files = list((home / "tmp/Inbox").glob("*/*"))
-        self.assertEqual(len(files), 1)
-        self.assertEqual(files[0].name, png.name)
-        self.assertEqual(result, "/Data/" + files[0].relative_to(home).as_posix())
-        self.assertEqual(files[0].read_bytes(), pixel)
+        self.assertEqual(len(files), 3)
+        self.assertEqual(len(result), 3)
+        for source, guest in zip((png, first, second), result):
+            copy, = (p for p in files if p.name == source.name)
+            self.assertEqual(guest, "/Data/" + copy.relative_to(home).as_posix())
+            self.assertEqual(copy.read_bytes(), source.read_bytes())
         self.assertEqual(png.read_bytes(), pixel)
 
     def test_background(self):

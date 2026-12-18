@@ -119,14 +119,15 @@ public:
             pickDocument(std::nullopt);
             return response(m, 0);
         }
-        if (m.id == IUWP_PICK_DOCUMENT || m.id == IUWP_PICK_PHOTO) {
+        if (m.id == IUWP_PICK_DOCUMENT || m.id == IUWP_PICK_DOCUMENTS || m.id == IUWP_PICK_PHOTO) {
             if (request.size() != 56 || field<uint32_t>(request.data() + 24) != 0 ||
                 field<uint32_t>(request.data() + 28) != 1) return response(m, badArguments);
             auto types = field<uint64_t>(request.data() + 32);
             auto path = field<uint64_t>(request.data() + 40);
             auto length = field<uint32_t>(request.data() + 48);
             auto capacity = field<uint32_t>(request.data() + 52);
-            if (!pickDocument || !path || capacity != IUWP_DOCUMENT_PATH ||
+            bool multiple = m.id == IUWP_PICK_DOCUMENTS;
+            if (!pickDocument || !path || capacity != (multiple ? sizeof(IuwpDocuments) : IUWP_DOCUMENT_PATH) ||
                 path > UINT64_MAX - capacity || length >= IUWP_DOCUMENT_TYPES ||
                 (length && (!types || types > UINT64_MAX - length))) return response(m, invalidArgument);
             std::string extensions(length, '\0');
@@ -135,12 +136,20 @@ public:
             if (photo ? extensions != IUWP_PHOTO_TYPES : !validDocumentTypes(extensions))
                 return response(m, invalidArgument);
             // Check the complete destination before prompting the user.
-            std::array<char, IUWP_DOCUMENT_PATH> blank{};
-            if (!write(path, blank.data(), capacity)) return response(m, 1);
-            auto result = pickDocument(PickFilter{extensions, photo});
-            if (result && (result->size() >= capacity || !write(path, result->c_str(), result->size() + 1)))
+            std::vector<char> buffer(capacity);
+            if (!write(path, buffer.data(), capacity)) return response(m, 1);
+            auto result = pickDocument(PickFilter{extensions, photo, multiple});
+            if (result.size() > (multiple ? IUWP_DOCUMENT_COUNT : 1u)) return response(m, invalidArgument);
+            for (size_t i = 0; i < result.size(); ++i) {
+                const auto& name = result[i];
+                if (name.empty() || name.size() >= IUWP_DOCUMENT_PATH || name.find('\0') != name.npos)
+                    return response(m, invalidArgument);
+                std::memcpy(buffer.data() + i * IUWP_DOCUMENT_PATH, name.data(), name.size());
+            }
+            if (!result.empty() && !write(path, buffer.data(), result.size() * IUWP_DOCUMENT_PATH))
                 return response(m, 1);
-            const uint32_t count[] = {result ? uint32_t(result->size()) : 0};
+            uint32_t value = multiple || result.empty() ? uint32_t(result.size()) : uint32_t(result.front().size());
+            const uint32_t count[] = {value};
             return response(m, 0, count);
         }
         if (m.id == IUWP_COPY_TEXT || m.id == IUWP_PASTE_TEXT) {

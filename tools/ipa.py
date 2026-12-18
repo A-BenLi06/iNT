@@ -381,8 +381,13 @@ def run(library, identifier, args, dyld, cache=None, sysroot=None, *, host=None,
         # another instance has installed an update since the library was read.
         checked(folder)
         uikit = not embedded_display(folder / record["executable"])
-    if (pick_file is not None or cancel_picker) and (not uikit or not frame or window):
+    # Accept the original single Path from Python callers, or the ordered
+    # list supplied by the command line for one multi-document selection.
+    files = pick_file if isinstance(pick_file, (list, tuple)) else (() if pick_file is None else (pick_file,))
+    if (files or cancel_picker) and (not uikit or not frame or window):
         raise ValueError("--pick-file and --cancel-picker require a UIKit runtime and --frame")
+    if len(files) > 16 or (files and cancel_picker):
+        raise ValueError("use up to 16 --pick-file arguments or --cancel-picker")
     command = [host or default_host(), "--bundle-id", identifier]
     if local_pasteboard:
         if not sysroot or ((window or frame) and not uikit):
@@ -404,7 +409,7 @@ def run(library, identifier, args, dyld, cache=None, sysroot=None, *, host=None,
     steps.extend(EditKey(key) for key in keys)
     for step in steps:
         if step is WAIT_PICKER:
-            if pick_file is None and not cancel_picker:
+            if not files and not cancel_picker:
                 raise ValueError("--wait-picker requires --pick-file or --cancel-picker")
             command.append("--wait-picker")
             continue
@@ -425,8 +430,8 @@ def run(library, identifier, args, dyld, cache=None, sysroot=None, *, host=None,
         else:
             option = "--tap"
         command.extend([option, str(step)])
-    if pick_file is not None:
-        command.extend(["--pick-file", pick_file])
+    for file in files:
+        command.extend(["--pick-file", file])
     if cancel_picker:
         command.append("--cancel-picker")
     for entry in guest_env:
@@ -493,7 +498,8 @@ def main(argv=None):
     launch.add_argument("--display")
     launch.add_argument("--frame", type=Path)
     picker = launch.add_mutually_exclusive_group()
-    picker.add_argument("--pick-file", type=Path, help="supply one local file to a UIKit import in a frame capture")
+    picker.add_argument("--pick-file", type=Path, action="append",
+                        help="supply a local file to a UIKit import, repeat for one selection of up to 16 files")
     picker.add_argument("--cancel-picker", action="store_true", help="capture after cancelling a UIKit import")
     launch.add_argument("--guest-env", action="append", default=[], metavar="NAME=VALUE",
                         help="set one explicit guest environment entry, repeat for multiple entries")

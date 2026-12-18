@@ -35,12 +35,18 @@ def build_scene_probe(folder, sample):
     if sample == "webkit":
         frameworks.append(ROOT / "tests/system/WebKit.tbd")
     ui_stub = guest / ("board.tbd" if sample == "board" else "scroll.tbd")
+    objc_stub = shared / "libobjc.tbd"
+    if sample == "documents":
+        ui_stub = SOURCE / "DocumentPickerProbe/UIKit.tbd"
+        objc_stub = SOURCE / "ControlProbe/libobjc.tbd"  # objc_msgSendSuper2 for the delegate
+        frameworks.extend([SOURCE / "DocumentPickerProbe/UniformTypeIdentifiers.tbd",
+                           SOURCE / "EditProbe/Foundation.tbd"])
     subprocess.run([ZIG, "clang", "-target", "arm64-apple-ios17.0", "-ffreestanding", "-nostdlib",
                     "-fno-stack-protector", "-fblocks", "-O2", "-fobjc-arc", "-c", guest / f"{sample}.m",
                     "-o", obj], check=True)
     subprocess.run([*linker(), "-arch", "arm64", "-platform_version", "ios", "17.0", "17.0",
                     "-fixup_chains", "-e", "_main", "-o", exe, obj, ui_stub, *frameworks,
-                    shared / "libobjc.tbd", shared / "CoreFoundation.tbd", shared / "libSystem.tbd"], check=True)
+                    objc_stub, shared / "CoreFoundation.tbd", shared / "libSystem.tbd"], check=True)
     check_image(exe.read_bytes(), frameworks)
     return exe, info["CFBundleIdentifier"]
 
@@ -215,11 +221,19 @@ class Firmware(unittest.TestCase):
         self.assertIn(b" kr=0 ", copies[0])
         self.assertNotIn(b" mig=5 ndr=", p.stderr)
 
-    def document_picker(self, root, *options):
+    def document_picker(self, root, *options, multiple=False, in_place=False):
         library = root / "apps"
         cli = [sys.executable, ROOT / "tools/ipa.py", "--library", library]
-        install = subprocess.run([*cli, "install", BUILD / "DocumentPickerProbe.ipa"],
-                                 capture_output=True, check=True)
+        ipa = BUILD / "DocumentPickerProbe.ipa"
+        if multiple:
+            exe, _ = build_scene_probe(root, "documents")
+            ipa = root / "Documents.ipa"
+            with zipfile.ZipFile(ipa, "x") as archive:
+                for file in (exe, exe.parent / "Info.plist"):
+                    archive.write(file, f"Payload/{exe.parent.name}/{file.name}")
+            if in_place:
+                options = (*options, "--guest-env", "PROBE_OPEN_IN_PLACE=1")
+        install = subprocess.run([*cli, "install", ipa], capture_output=True, check=True)
         identifier = install.stdout.strip().decode("ascii")
         frame = root / "picker.bmp"
         p = subprocess.run([*cli, "run", "--auto-uikit", "--sysroot", SYSROOT, "--display", "360x780",
@@ -230,8 +244,11 @@ class Firmware(unittest.TestCase):
             self.assertEqual(image.size, (360, 780))
         prefix = b"DocumentPickerProbe: "
         events = [line[len(prefix):] for line in p.stdout.splitlines() if line.startswith(prefix)]
-        self.assertIn(b"open=1 asCopy=1 multiple=0 delegate=1 cancels=0 picks=0", events)
-        self.assertIn(b"initialized=1 open=1", events)
+        if multiple:
+            self.assertIn(f"initialized=1 open=1 multiple=1 asCopy={int(not in_place)}".encode(), events)
+        else:
+            self.assertIn(b"open=1 asCopy=1 multiple=0 delegate=1 cancels=0 picks=0", events)
+            self.assertIn(b"initialized=1 open=1", events)
         callbacks = [line for line in events if line.startswith((b"cancel=", b"pick=", b"copy "))]
         inbox = launcher.location(library, identifier) / "data/tmp/Inbox"
         return callbacks, inbox
@@ -263,6 +280,35 @@ class Firmware(unittest.TestCase):
             self.assertEqual(source.read_bytes(), payload)
             self.assertEqual(source.stat().st_mtime_ns, before.st_mtime_ns)
             self.assertEqual(source.stat().st_file_attributes, before.st_file_attributes)
+
+    def test_document_picker_multiple(self):
+        # The same basename in two folders catches accidental overwrite. Only
+        # the delegate's ordered byte reads can distinguish the two URLs.
+        for multiple, in_place in ((True, False), (False, False), (True, True)):
+            with self.subTest(multiple=multiple, in_place=in_place), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp).resolve()
+                name = "同名 文档.txt"
+                first, second = root / "Z" / name, root / "A" / name
+                data = [b"first\0\xff", b"second\0\xfe"]
+                for source, payload in zip((first, second), data):
+                    source.parent.mkdir()
+                    source.write_bytes(payload)
+                callbacks, inbox = self.document_picker(root, "--pick-file", first, "--pick-file", second,
+                                                        multiple=multiple, in_place=in_place)
+                self.assertEqual([first.read_bytes(), second.read_bytes()], data)
+                if not multiple or in_place:
+                    self.assertEqual(callbacks, [b"cancel=1 open=1 current=1"])
+                    self.assertEqual(list(inbox.rglob("*")), [])
+                    continue
+                expected = [f"copy name={name} length={len(p)} bytes={p.hex()}".encode() for p in data]
+                self.assertEqual(callbacks, [b"pick=1 open=1 current=1 urls=2", *expected])
+                copies = [p for p in inbox.rglob("*") if p.is_file()]
+                self.assertCountEqual([p.read_bytes() for p in copies], data)
+                self.assertEqual(len({p.parent for p in copies}), 2)
+                for copy in copies:
+                    self.assertEqual((copy.parent.parent, copy.name), (inbox, name))
+                    self.assertTrue(copy.stat().st_file_attributes & stat.FILE_ATTRIBUTE_READONLY)
+                    self.assertFalse(copy.samefile(first) or copy.samefile(second))
 
     def photo_picker(self, turns, name=None, payload=None, *, copied=False):
         root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
