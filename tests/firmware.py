@@ -445,14 +445,21 @@ class Firmware(unittest.TestCase):
             folder = Path(tmp)
             exe, identifier = build_scene_probe(folder, sample)
             if sample == "webdom":
+                # A native handler replaces the first document while its
+                # second message is still queued. Only the new page may reply.
+                (exe.parent / "first.html").write_text(
+                    "<!doctype html><script>const h=webkit.messageHandlers.terminal;"
+                    "h.postMessage('next'); h.postMessage('stale');</script>", encoding="utf8")
                 (exe.parent / "index.html").write_text(
                     '<!doctype html><meta name="viewport" content="width=device-width">'
                     '<style>body{background:#19344a;margin:0}#terminal{height:100vh}</style>'
                     '<div id="terminal">ready</div><script src="term.js"></script>', encoding="utf8")
                 (exe.parent / "term.js").write_text(
+                    "const channel = window.webkit.messageHandlers.terminal; channel.postMessage('start');"
                     "const panel = document.getElementById('terminal'); panel.append(' 42');"
-                    "let taps=0; panel.onclick = () => { document.body.style.background = ++taps === 1 ? '#12b479' : 'red';"
-                    "window.webkit.messageHandlers.terminal.postMessage('tap'); };", encoding="utf8")
+                    "let taps=0; panel.onclick = () => { channel.postMessage('tap'); setTimeout(() => {"
+                    "document.body.style.background = ++taps === 1 ? '#12b479' : 'red';"
+                    "channel.postMessage('timer'); }, 50); };", encoding="utf8")
                 options.extend(["--wait-frames", "3", "--tap", "0.5,0.5"])
             runtime = folder / "Runtime"
             runtime.mkdir()
@@ -466,7 +473,7 @@ class Firmware(unittest.TestCase):
             if sample == "webdom":
                 self.assertEqual(p.returncode, 0, (p.stdout, p.stderr[-1000:]))
                 self.assertIn(b"bundle DOM ready", p.stdout)
-                self.assertEqual(p.stdout.count(b"bundle tap"), 1, p.stdout)
+                self.assertEqual(p.stdout.splitlines(), [b"bundle DOM ready", b"bundle tap", b"bundle timer"])
                 with Image.open(folder / "page.bmp") as image:
                     self.assertEqual(image.getpixel((180, 240)), (18, 180, 121), image.getcolors(16))
             else:

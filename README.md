@@ -141,7 +141,7 @@ Windows 10 x64、iOS 27.3、Aidoku v0.9-4 在 390×844 窗口的单次测量如�
 
 对可信本地应用，`--guest-env IUWP_WEBKIT_BUNDLE_DOM=1` 可让 `WKWebView` 在自己的视图中嵌入上述系统页面。应用调用 `loadFileURL:allowingReadAccessToURL:` 时，首个参数须指向主应用包内的 UTF-8 `.html` 文件，第二个参数须为主应用包根目录 URL。只授权单个文件或子目录时桥会拒绝加载。该选项与下方空白页 JS 开关独立。
 
-在 iOS 27.3 上已验证加载状态、导航完成回调、外部脚本、DOM 回读、单击变色和原生消息回调。桥使用 WebKitLegacy 的内部上下文，其他系统版本可能不兼容。返回的导航对象仅用于匹配回调。静止单击按视口比例转换为 DOM `click()`，不生成可信浏览器事件。消息处理器在页面加载完成后接入，在桥执行脚本和点击时转发消息。未覆盖加载期间及定时器主动发送的消息、完整触摸序列或跨页面导航。
+在 iOS 27.3 上已验证加载状态、导航完成回调、外部脚本、DOM 回读、单击变色和原生消息回调。桥使用 WebKitLegacy 的内部上下文，其他系统版本可能不兼容。返回的导航对象仅用于匹配回调。静止单击按视口比例转换为 DOM `click()`，不生成可信浏览器事件。在调用 `loadFileURL` 前注册的消息处理器可以接收主文档初始化脚本、外部脚本和定时器发出的消息。消息在 UIKit 主线程交付。处理器再次调用 `loadFileURL` 时，桥丢弃旧页尚未交付的消息。若系统缺少对应的 WebKitLegacy 窗口回调，桥会尝试在加载完成时接入，可能错过初始化消息。尚未覆盖子框架消息、完整触摸序列、网页自行跳转和历史导航。
 
 **仅用于可信内容。** 这个选项没有 WebContent 进程隔离。入口文件检查不限制页面加载的每个子资源，脚本与客体应用共享文件和网络权限。请勿为不可信应用或包含外部内容的页面开启。
 
@@ -156,7 +156,7 @@ Windows 10 x64、iOS 27.3、Aidoku v0.9-4 在 390×844 窗口的单次测量如�
 
 可信本地应用可显式传入 `--guest-env IUWP_WEBKIT_LOCAL_JS=1`。未导航且没有加载中的页面时，客体桥可在主队列用系统 JavaScriptCore 执行脚本。每个视图有独立的 JSContext，支持字符串、数字、布尔值、null、undefined、普通对象与连续数组。结构化结果限 16 层、1024 个节点，键和字符串合计最多 65536 个 UTF-16 单元。循环引用、稀疏数组、访问器等不支持的结果返回 WKErrorDomain 5。限制只适用于回传值，代理对象仍可能执行脚本。没有 DOM、独立脚本超时或 WebContent 进程隔离，长脚本会阻塞客体主线程。
 
-启用本地脚本后，可通过 `window.webkit.messageHandlers[name].postMessage(body)` 调用普通的 WKUserContentController 消息处理器。每次脚本执行最多发送 16 条消息。桥对象提供 `name`、`body` 和 `webView`，尚未实现完整 WKScriptMessage、frameInfo、隔离脚本环境或带回复的处理器。
+启用本地脚本后，可通过 `window.webkit.messageHandlers[name].postMessage(body)` 调用普通的 WKUserContentController 消息处理器。每个视图最多积压 16 条消息，超出时脚本会收到异常。桥对象提供 `name`、`body` 和 `webView`，尚未实现完整 WKScriptMessage、frameInfo、隔离脚本环境或带回复的处理器。
 
 可信 UIKit 应用若在主程序签名的 XML 权利声明中列出了应用组，可在应用库详情的「显示方式」旁点击「私有应用组」。默认关闭。选一个组并保存后，下次从应用库、开始菜单或快捷方式启动时生效。更新保留选择，只有当前版本仍声明该名称时才启用。关闭后保留已有文件。这里仅提取候选名称，不验证签名信任，也不提供跨应用共享。
 

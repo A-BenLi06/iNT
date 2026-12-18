@@ -1380,3 +1380,9 @@ P4 将系统 WebKitLegacy 路径接入 WKWebView。参考 ioswine 的客体桥�
 样例的原生触摸没有触发网页 click。只将命中桥接页面且无移动的抬起换成按视口定位的 DOM 单击，取消相应 UIKit 触点避免二次激活。脚本改色后 CALayer 仍显示旧缓存，因此在页面子树内标记重绘。未修改第三方源码。
 
 重建客体桥，在 Windows x64 和 iOS 27.3 本地镜像运行 Firmware.test_webcore_dom、test_webkit_agent、test_unmodified_taplamp、test_button_drag，四项通过。网页用独立 term.js 写入文字，检查拒绝单文件授权、URL 和加载状态、主线程回调、DOM 内容、点击仅回传一次消息及截图中心变色。未运行 iSH，未测 Windows ARM64 实机。系统内部上下文与版本有关，缺少 WebContent 隔离和逐资源权限控制，不能用于不可信内容。尚未覆盖页面初始化和定时消息、跨页导航、完整触摸序列或真实终端。
+
+## 2026-12-18 16:33:50 UTC+08:00
+
+推进 P4 网页初始化和异步消息。iOS 27.3 的 UIWebViewWebViewDelegate 会在主文档脚本前执行 didClearWindowObject。保留原回调，只对显式启用包内 DOM 的目标页面提前安装已有的 JavaScriptCore 消息桥。队列从空变为有消息时唤醒主队列，复用原有的结构化复制和 16 条积压限制。信号弱引用视图，页面更换时断开旧信号，回调途中重新导航也会停止投递旧队列。定时消息交付后刷新网页子树。
+
+重建客体桥，Windows x64 和 iOS 27.3 固件运行 Firmware.test_webcore_dom 与 Firmware.test_webkit_agent 通过。复用应用包样例验证初始内联脚本连发消息、处理器换页后丢弃旧消息、新页外部脚本启动、主线程回调顺序、DOM 回读、单击和 50 毫秒定时消息。定时器改色后检查最终像素。未运行 iSH，未验证 Windows ARM64 实机。依赖内部系统回调，其他系统版本可能只能等加载完成再接入。仅适用于可信本地内容，未覆盖子框架、网页自行导航或完整 WebContent 隔离。

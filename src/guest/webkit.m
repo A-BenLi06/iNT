@@ -4,6 +4,9 @@
 extern int snprintf(char *, unsigned long, const char *, ...);
 extern int access(const char *, int);
 extern char *getenv(const char *);
+extern id objc_loadWeak(id *);
+extern id objc_storeWeak(id *, id);
+extern void objc_destroyWeak(id *);
 extern id objc_getAssociatedObject(id, const void *);
 extern void objc_setAssociatedObject(id, const void *, id, unsigned long);
 extern Class objc_getClass(const char *);
@@ -17,6 +20,7 @@ __attribute__((objc_root_class))
 @interface NSObject { Class isa; }
 + (instancetype)new;
 - (id)autorelease;
+- (id)retain;
 - (void)release;
 - (void)dealloc;
 - (id)copy;
@@ -80,6 +84,12 @@ typedef struct { double x, y; } WebPoint;
 @end
 @interface WebView : NSObject
 + (NSString *)_standardUserAgentWithApplicationName:(NSString *)name;
+- (id)mainFrame;
+- (id)frameLoadDelegate;
+@end
+@interface NSObject (FrameContext)
+- (id)javaScriptContext;
+- (void)webView:(id)view didClearWindowObject:(id)window forFrame:(id)frame;
 @end
 
 @interface NSArray : NSObject
@@ -189,11 +199,12 @@ static const char messageScript[] =
     "(copy => {"
     " const {create, defineProperty: define, freeze, setPrototypeOf: setProto} = Object;"
     " const handlers = create(null), api = create(null);"
-    " let names = [], queue = setProto([], null), current;"
+    " let names = [], queue = setProto([], null), current, wake;"
     " define(api, 'messageHandlers', {get: () => current});"
     " if (!globalThis.window) define(globalThis, 'window', {value: globalThis});"
     " define(globalThis, 'webkit', {value: api});"
     " return next => {"
+    "   if (typeof next === 'function') { wake = next; return; }"
     "   if (next === undefined) {"
     "     const old = queue; queue = setProto([], null); return old;"
     "   }"
@@ -205,6 +216,7 @@ static const char messageScript[] =
     "       const body = copy(value);"
     "       if (body === undefined || queue.length >= 16) throw 0;"
     "       queue[queue.length] = setProto([name, body], null);"
+    "       if (wake && queue.length === 1) wake();"
     "     }});"
     "     active[name] = handlers[name];"
     "   }"
@@ -228,9 +240,11 @@ static const char messageScript[] =
 }
 @end
 
-static void deliverMessages(WKWebView *view, id controller, JSValue *bridge) {
+static _Bool deliverMessages(WKWebView *view, id controller, JSValue *bridge) {
     NSArray *queue = [[bridge callWithArguments:0] toObject];
     for (unsigned long i = 0; i < [queue count]; ++i) {
+        // A handler can synchronously start a new navigation.
+        if (objc_getAssociatedObject(view, &messagesKey) != bridge) break;
         NSArray *pair = [queue objectAtIndex:i];
         NSString *name = [pair objectAtIndex:0];
         id handler = [objc_getAssociatedObject(controller, &handlersKey) objectForKey:name];
@@ -242,11 +256,12 @@ static void deliverMessages(WKWebView *view, id controller, JSValue *bridge) {
         [handler userContentController:controller didReceiveScriptMessage:message];
         [message release];
     }
+    return [queue count] != 0;
 }
 
 static char contextKey, copyKey;
 static _Bool localScripts;
-static void bindContext(WKWebView *view, JSContext *context) {
+static void bindContext(id view, JSContext *context) {
     objc_setAssociatedObject(view, &contextKey, context, 1);
     if (context) {
         JSValue *copier = [context evaluateScript:[NSString stringWithUTF8String:copyScript]];
@@ -262,13 +277,14 @@ static void bindContext(WKWebView *view, JSContext *context) {
     }
 }
 
+static NSArray *handlerNames(id controller) {
+    NSArray *names = [objc_getAssociatedObject(controller, &handlersKey) allKeys];
+    return names ? names : [objc_getClass("NSArray") array];
+}
+
 static id syncHandlers(WKWebView *view, JSValue *bridge) {
     id controller = bridge ? [[view configuration] userContentController] : 0;
-    if (bridge) {
-        NSArray *names = [objc_getAssociatedObject(controller, &handlersKey) allKeys];
-        if (!names) names = [objc_getClass("NSArray") array];
-        [bridge callWithArguments:[objc_getClass("NSArray") arrayWithObject:names]];
-    }
+    if (bridge) [bridge callWithArguments:[objc_getClass("NSArray") arrayWithObject:handlerNames(controller)]];
     return controller;
 }
 
@@ -286,6 +302,11 @@ static void runLocal(WKWebView *view, NSString *source, Completion completion) {
     _Bool threw = [context exception] != 0;
     [context setException:0];
     if (bridge) deliverMessages(view, controller, bridge);
+    if (context != objc_getAssociatedObject(view, &contextKey)) {
+        if (completion) completion(0, [NSError errorWithDomain:
+            [NSString stringWithUTF8String:"WKErrorDomain"] code:2 userInfo:0]);
+        return;
+    }
     if (!completion) {
         [context setException:0];
         return;
@@ -319,7 +340,26 @@ static _Bool (*originalLoading)(WKWebView *, SEL);
 - (void)webView:(WKWebView *)view didFinishNavigation:(id)navigation;
 - (void)webView:(WKWebView *)view didFailNavigation:(id)navigation withError:(NSError *)error;
 @end
+// The JavaScript callback keeps only this signal alive. Access owner on
+// the main queue and detach it before the page is replaced or released.
+@interface IUWPPageSignal : NSObject { id _weakOwner; }
+@property(nonatomic, assign) WKWebView *owner;
+@property(nonatomic, retain) NSArray *names;
+@property(atomic, retain) id pending;
+@end
+@implementation IUWPPageSignal
+- (WKWebView *)owner { return objc_loadWeak(&_weakOwner); }
+- (void)setOwner:(WKWebView *)view { objc_storeWeak(&_weakOwner, view); }
+- (void)dealloc {
+    objc_destroyWeak(&_weakOwner);
+    [_pending release];
+    [_names release];
+    [super dealloc];
+}
+@end
+
 @interface IUWPBundlePage : NSObject
+@property(nonatomic, retain) IUWPPageSignal *signal;
 @property(nonatomic, assign) WKWebView *owner;
 @property(nonatomic, retain) UIWebView *page;
 @property(nonatomic, retain) NSURL *url;
@@ -340,6 +380,78 @@ static void invalidatePage(id layer, unsigned depth) {
     NSArray *children = [layer sublayers];
     for (unsigned long i = 0; i < [children count]; ++i)
         invalidatePage([children objectAtIndex:i], depth + 1);
+}
+
+static char signalKey;
+enum { retainAtomic = 01401 }; // OBJC_ASSOCIATION_RETAIN
+static void (*clearWindow)(id, SEL, WebView *, id, id);
+
+// Transfer JavaScriptCore objects from WebKit's frame callback to UIKit.
+// Never ask a WebKit worker to call an application's message delegate.
+static void drainPage(IUWPPageSignal *signal) {
+    WKWebView *view = signal.owner;
+    IUWPBundlePage *page = view ? objc_getAssociatedObject(view, &pageKey) : 0;
+    id pending = signal.pending;
+    if (pending) signal.pending = 0;
+    if (!page || page.signal != signal) return;
+    if (pending) {
+        char *keys[] = {&contextKey, &copyKey, &messagesKey};
+        for (unsigned i = 0; i < 3; ++i)
+            objc_setAssociatedObject(view, keys[i], objc_getAssociatedObject(pending, keys[i]), 1);
+    }
+    JSValue *bridge = objc_getAssociatedObject(view, &messagesKey);
+    if (bridge && deliverMessages(view, [[view configuration] userContentController], bridge) &&
+        signal.owner && !page.loading) {
+        TRACE("bundle async message");
+        invalidatePage([page.page layer], 0);
+    }
+}
+
+static void wakeOnPost(JSValue *bridge, IUWPPageSignal *signal) {
+    if (!bridge) return;
+    id notify = [[^{
+        dispatch_async(&_dispatch_main_q, ^{ drainPage(signal); });
+    } copy] autorelease];
+    [bridge callWithArguments:[objc_getClass("NSArray") arrayWithObject:notify]];
+}
+
+static void pageWindow(id delegate, SEL cmd, WebView *web, id window, id frame) {
+    clearWindow(delegate, cmd, web, window, frame);
+    IUWPPageSignal *signal = objc_getAssociatedObject(web, &signalKey);
+    if (!signal || frame != [web mainFrame] || ![frame respondsToSelector:@selector(javaScriptContext)]) return;
+    JSContext *context = [frame javaScriptContext];
+    if (!context) return;
+    objc_setAssociatedObject(web, &signalKey, 0, retainAtomic);
+    id pending = [[objc_getClass("NSObject") new] autorelease];
+    bindContext(pending, context);
+    JSValue *bridge = objc_getAssociatedObject(pending, &messagesKey);
+    [bridge callWithArguments:[objc_getClass("NSArray") arrayWithObject:signal.names]];
+    wakeOnPost(bridge, signal);
+    signal.pending = pending;
+    // Release the transient context -> block -> signal -> pending cycle
+    // even if navigation was cancelled while the frame was starting.
+    dispatch_async(&_dispatch_main_q, ^{ drainPage(signal); });
+    TRACE("bundle document start");
+}
+
+static void preparePage(IUWPBundlePage *page) {
+    IUWPPageSignal *signal = [[IUWPPageSignal new] autorelease];
+    signal.owner = page.owner;
+    signal.names = handlerNames([[page.owner configuration] userContentController]);
+    page.signal = signal;
+    // Use the system's existing frame delegate. Pages outside this bridge
+    // have no association and continue through the original callback.
+    @try {
+        WebView *web = [page.page valueForKeyPath:[NSString stringWithUTF8String:"documentView.webView"]];
+        Class cls = objc_getClass("UIWebViewWebViewDelegate");
+        SEL selector = @selector(webView:didClearWindowObject:forFrame:);
+        void *method = class_getInstanceMethod(cls, selector);
+        if (!method || ![[web frameLoadDelegate] respondsToSelector:selector]) return;
+        if (!clearWindow) clearWindow = method_setImplementation(method, pageWindow);
+        objc_setAssociatedObject(web, &signalKey, signal, retainAtomic);
+    } @catch (...) {
+        TRACE("bundle document start unavailable");
+    }
 }
 
 @implementation IUWPBundlePage
@@ -366,6 +478,9 @@ static void invalidatePage(id layer, unsigned depth) {
     return 1;
 }
 - (void)dealloc {
+    _signal.owner = 0;
+    _signal.pending = 0;
+    [_signal release];
     [_page setDelegate:0];
     [_page release];
     [_url release];
@@ -375,6 +490,8 @@ static void invalidatePage(id layer, unsigned depth) {
 - (void)webView:(UIWebView *)sender didFailLoadWithError:(NSError *)error {
     if (!_loading || sender != _page) return;
     _loading = 0;
+    _signal.owner = 0;
+    _signal.pending = 0;
     id delegate = [_owner navigationDelegate];
     if ([delegate respondsToSelector:@selector(webView:didFailNavigation:withError:)])
         [delegate webView:_owner didFailNavigation:_token withError:error];
@@ -393,7 +510,14 @@ static void invalidatePage(id layer, unsigned depth) {
             [NSString stringWithUTF8String:"WKErrorDomain"] code:2 userInfo:0]];
         return;
     }
-    bindContext(_owner, context);
+    // A document-start message can replace this page inside its callback.
+    [[self retain] autorelease];
+    drainPage(_signal);
+    if (!_signal.owner) return;
+    if (!objc_getAssociatedObject(_owner, &contextKey)) {
+        bindContext(_owner, context);
+        wakeOnPost(objc_getAssociatedObject(_owner, &messagesKey), _signal);
+    }
     syncHandlers(_owner, objc_getAssociatedObject(_owner, &messagesKey));
     _loading = 0;
     TRACE("bundle DOM ready");
@@ -437,6 +561,8 @@ static id loadBundle(WKWebView *view, SEL cmd, NSURL *url, NSURL *root) {
     UIWebView *page = [[objc_getClass("UIWebView") new] autorelease];
     if (!page) return 0;
     IUWPBundlePage *old = objc_getAssociatedObject(view, &pageKey);
+    old.signal.owner = 0;
+    old.signal.pending = 0;
     [old.page setDelegate:0];
     [old.page removeFromSuperview];
     bindContext(view, 0);
@@ -451,6 +577,7 @@ static id loadBundle(WKWebView *view, SEL cmd, NSURL *url, NSURL *root) {
     [state.page setFrame:[view bounds]];
     [state.page setAutoresizingMask:2 | 16]; // flexible width and height
     [view addSubview:state.page];
+    preparePage(state);
     [state.page loadHTMLString:html baseURL:url];
     return state.token;
 }

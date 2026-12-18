@@ -39,13 +39,21 @@ extern void *pthread_self(void);
 static WKWebView *page;
 static id token, url;
 static void *mainThread;
-static int received;
+static int received, replaced;
 - (void)userContentController:(id)controller didReceiveScriptMessage:(id)message {
-    if ([message webView] != page) exit(7);
-    if (received && [[message body] isEqualToString:@"tap"]) {
-        printf("bundle tap\n");
-        fflush(0);
-    } else if (received || ![[message body] isEqualToString:@"ready 42"]) exit(9);
+    if ([message webView] != page || pthread_self() != mainThread) exit(7);
+    if (!replaced) {
+        if (![[message body] isEqualToString:@"next"]) exit(11);
+        replaced = 1;
+        token = [page loadFileURL:url allowingReadAccessToURL:[[NSBundle mainBundle] bundleURL]];
+        if (!token) exit(12);
+        return;
+    }
+    NSString *expected[] = {@"start", @"ready 42", @"tap", @"timer"};
+    if (received >= 4 || ![[message body] isEqualToString:expected[received]]) exit(9);
+    if (received == 2) printf("bundle tap\n");
+    if (received == 3) printf("bundle timer\n");
+    fflush(0);
     received++;
 }
 - (void)scene:(UIScene *)scene willConnectToSession:(UISceneSession *)session
@@ -62,18 +70,20 @@ static int received;
     url = [[NSBundle mainBundle] URLForResource:@"index" withExtension:@"html"];
     if (!url) exit(4);
     if ([page loadFileURL:url allowingReadAccessToURL:url]) exit(5);
-    token = [page loadFileURL:url allowingReadAccessToURL:[[NSBundle mainBundle] bundleURL]];
+    id first = [[NSBundle mainBundle] URLForResource:@"first" withExtension:@"html"];
+    token = [page loadFileURL:first allowingReadAccessToURL:[[NSBundle mainBundle] bundleURL]];
     if (!token || ![page isLoading]) exit(6);
 }
 - (void)webView:(WKWebView *)sender didFailNavigation:(id)navigation withError:(id)error { exit(1); }
 - (void)webView:(WKWebView *)sender didFinishNavigation:(id)navigation {
     if (sender != page || pthread_self() != mainThread || navigation != token ||
         [page isLoading] || [page URL] != url) exit(2);
+    if (received != 1) exit(10);
     [sender evaluateJavaScript:@"var text = document.querySelector('#terminal').textContent;"
                                 "window.webkit.messageHandlers.terminal.postMessage(text); text"
              completionHandler:^(id text, id error) {
         if (error || ![text isEqualToString:@"ready 42"] || pthread_self() != mainThread) exit(3);
-        if (received != 1) exit(8);
+        if (received != 2) exit(8);
         printf("bundle DOM ready\n");
         fflush(0);
     }];

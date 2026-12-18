@@ -8,8 +8,9 @@ exports:
                _class_getName, _sel_registerName, _class_addMethod, _class_createInstance,
                _class_getClassMethod, _class_getInstanceMethod, _method_setImplementation,
                _objc_terminate, _objc_begin_catch, _objc_end_catch, ___objc_personality_v0,
+               _objc_loadWeak, _objc_storeWeak, _objc_destroyWeak,
                _objc_getAssociatedObject, _objc_setAssociatedObject,
                _imp_implementationWithBlock, _imp_getBlock, _imp_removeBlock,
                _object_dispose, _objc_msgSend, _objc_msgSendSuper2, _objc_autoreleasePoolPush, _objc_autoreleasePoolPop,
-               __objc_empty_cache, _objc_alloc, _objc_retain, _objc_release, _objc_autorelease, _objc_setProperty_nonatomic ]
+               __objc_empty_cache, _objc_alloc, _objc_retain, _objc_release, _objc_autorelease, _objc_getProperty, _objc_setProperty_atomic, _objc_setProperty_nonatomic ]
 ...
