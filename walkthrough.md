@@ -1616,3 +1616,9 @@ Windows x64 Unicorn 重建通过，tests/cache.py SystemRoot 10 项全部通过�
 将 da04636 的 PID 1 客体创建和 wait4 回收集成到主线公共基线。Windows 宿主内部入口同时处理原版 trustd 工作进程与受控 System Mode 子进程。保留应用侧 WSM 信任服务，将参数和环境通过受限的只读启动映射交给使用同一系统加载器的子进程。SystemBoot 入口补充 spawn 客体文件检测。
 
 Windows 10 x64 重建后，SystemRoot 十项、SystemBoot 入口及 trustd 并发证书回放通过。独立客体 Windows 进程验证 argv/env、父 PID、只读系统、退出状态和等待。真实 iOS 27.3 launchd 的启动属性、文件动作与 bootstrap 权利需要继续验证。未运行文件系统维护任务。
+
+## 2026-12-18 23:16:10 UTC+08:00
+
+将当前 Windows 桌面产品显示为 iNT，WPF 管理器名称为 iNT Manager，新建开始菜单入口使用 iNT 文件夹。原来的程序集文件名、数据存储路径、窗口类和 AppUserModelID 承载已安装环境与固定任务栏身份，继续沿用以保持旧快捷方式与容器兼容。UWP 研究分支保留历史名称。
+
+Windows x64 WPF 发布构建成功。tests/library-network.cs 通过，核对新开始菜单目录、同应用快捷方式身份、不同应用分组、既有文件保护和网络/剪贴板交互。实际 Windows Shell 固定项升级和 ARM64 真机未复测。提交前看到完整用户态分支更新至 368c6cf，新的启动任务与退出通知实现将与主线合并后的进程模型对照。

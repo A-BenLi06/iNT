@@ -31,7 +31,7 @@ public record Folders(string Library, string Sysroot)
             }
             catch (Exception ex) when (ex is JsonException or IOException or UnauthorizedAccessException or ArgumentException)
             {
-                MessageBox.Show(App.Text("InvalidSettings"), "iUWP");
+                MessageBox.Show(App.Text("InvalidSettings"), "iNT Manager");
             }
         }
         return new(Path.Combine(Profile, "Apps"), Path.Combine(LibraryClient.Root, ".cache", "sysroot"));
@@ -141,7 +141,7 @@ public sealed class LibraryClient(Folders paths)
         var details = (await stderr).Trim();
         if (child.ExitCode != 0 && !(allowExisting && child.ExitCode == AlreadyInstalled && output.Length > 0))
             throw new InvalidOperationException(string.IsNullOrEmpty(details)
-                ? App.Text("UnexpectedExit", "iUWP", child.ExitCode) : details);
+                ? App.Text("UnexpectedExit", "iNT", child.ExitCode) : details);
         return (child.ExitCode, arguments[0] == "run" ? details : output);
     }
 
@@ -232,7 +232,7 @@ public sealed class LibraryClient(Folders paths)
         var name = string.Concat(app.Name.Split(Path.GetInvalidFileNameChars())).Trim().TrimEnd('.');
         if (string.IsNullOrWhiteSpace(name))
             name = string.Concat(app.Identifier.Split(Path.GetInvalidFileNameChars())).Trim().TrimEnd('.');
-        if (string.IsNullOrWhiteSpace(name)) name = "iUWP";
+        if (string.IsNullOrWhiteSpace(name)) name = "iNT";
         if (name.Length > 96) name = name[..(char.IsHighSurrogate(name[95]) ? 95 : 96)];
         // Windows treats device names as reserved even with an extension.
         if (System.Text.RegularExpressions.Regex.IsMatch(name.Split('.')[0].TrimEnd(),
@@ -246,7 +246,7 @@ public sealed class LibraryClient(Folders paths)
     {
         if (!Path.IsPathFullyQualified(programs) || !Directory.Exists(programs))
             throw new DirectoryNotFoundException(App.Text("MissingPrograms"));
-        var folder = Path.Combine(programs, "iUWP");
+        var folder = Path.Combine(programs, "iNT");
         Directory.CreateDirectory(folder);
         if (File.GetAttributes(folder).HasFlag(FileAttributes.ReparsePoint))
             throw new IOException(App.Text("MissingPrograms"));

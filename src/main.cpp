@@ -655,7 +655,7 @@ int wmain(int argc, wchar_t** argv) {
         };
         if (window) {
             auto name = std::filesystem::path(argv[first]).filename().wstring();
-            return iuwp::runDesktop(L"iUWP · " + name, std::move(paths), run, trace, reuse);
+            return iuwp::runDesktop(L"iNT · " + name, std::move(paths), run, trace, reuse);
         }
         int status = run(paths);
         if (!status && requireFinalFrame && framePath && !done)

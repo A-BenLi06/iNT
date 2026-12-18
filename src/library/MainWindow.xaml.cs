@@ -28,7 +28,7 @@ public partial class MainWindow : Window
         this.client = client;
         InitializeComponent();
         IsolatedOnce.Visibility = LibraryClient.HasIsolatedBoard ? Visibility.Visible : Visibility.Collapsed;
-        Title = "iUWP · " + Text("LibraryTitle");
+        Title = "iNT · " + Text("LibraryTitle");
         Architecture.Text = RuntimeInformation.OSArchitecture.ToString().ToLowerInvariant();
         Display.DisplayMemberPath = "Key";
         Display.SelectedValuePath = "Value";

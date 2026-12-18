@@ -94,7 +94,7 @@ static class LibraryNetwork
 
             var programs = Directory.CreateDirectory(Path.Combine(root, locale)).FullName;
             var shortcut = client.AddToStartMenu(programs, item with { Name = "小/阅读器" }, "360x480");
-            Check(shortcut == Path.Combine(programs, "iUWP", "小阅读器.lnk"), "Start menu path");
+            Check(shortcut == Path.Combine(programs, "iNT", "小阅读器.lnk"), "Start menu path");
             dynamic shell = Activator.CreateInstance(Type.GetTypeFromProgID("WScript.Shell", true)!)!;
             dynamic link = shell.CreateShortcut(shortcut);
             Check(((string)link.IconLocation).Split(',')[0] == icon, "Start menu icon path");
