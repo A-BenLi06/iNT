@@ -2138,3 +2138,9 @@ Windows 10 x64 上，以 88d62b6 对应的缓存预算宿主（SHA-256 fe5329601
 将合入的真实系统启动 ABI 纳入 test.ps1 的 SystemBoot 入口，沿用已有测试，显式列出签名客体、原子替换、独立数据卷、注册段、嵌套 PID 与 Jetsam 所需的夹具。标准入口实跑 13 项 boot-abi 和 1 项 WSM bootstrap 均通过，报告为 build/test-results/ebfdc13a-ea4d-42ce-93c6-dd52dddd6d09/results.json。
 
 重建含应用助手卷身份修复的 Windows x64 和 Windows ARM64 宿主。ARM64 翻译版与实验原生版 PE 头均为 0xaa64，实际执行待真机。用项目现有 24C69 固件的独立副本加同版原版 fsck/mount，创建新的隔离系统数据卷并禁网。主线原版 launchd 创建系统域，实际启动 fsck 客体 PID 2（Windows 29888）和首个 mount 客体 PID 3（Windows 23600），均退出 0。第二个 mount 客体 PID 4（Windows 22568）尝试替换为本地精简系统缺少的 apfs_boot_util，收到 ENOENT 后退出 66。宿主按已验证的关键进程策略回收并返回 125。日志为 build/merged-launchd-tasks-1916850/stderr.log。user/501 的后续原版证据仍来自完整用户态分支。
+
+## 2026-12-19 06:55:00 UTC+08:00 · OpenNotes 页面正文的保存与恢复
+
+在已核对的原版 OpenNotes 0.1.0 (36) 和相同测试容器上继续。Windows 10 x64、原版 iOS 27.3 24C69、Unicorn 缓存预算宿主（88d62b6 对应的构建），390×844 隔离窗口且禁网。PID 29172 用鼠标打开原版 Notebook actions 的 Text box，WM_CHAR 输入 iNT note body 36，然后用原版 Save。来宾纸面显示正文，原版库 JSON 在原页的 text 元素中写出同样的字符串。正常关闭后，从同一容器启动新 PID 14848。在 80×19 正文区域核对 RGB SHA-256 a55839872467289d82c2795a692b64d87b7f7ecf1dce3ee8e2b12d961fc6d884 与保存前一致，第二个窗口同样退出 0。截图见 .cache/roadmap-opennotes/add-content/textdrawn.png 和 verify-content/restored-content.png。[原版文本编辑器](https://github.com/edouaz/OpenNotes/blob/v0.1.0-prototype.36/OpenNotes/Editor/TextElementSheet.swift)
+
+另一次界面操作实测 Write with your finger 点击后菜单收起，原版 fingerDrawing 偏好仍未写入，随后的鼠标拖动未产生任何记录于原版 .drawing 文件的笔迹。因此页面正文写入、渲染及重启已具备直接证据，手写、分享扩展和 Windows ARM64 继续分别验收。
