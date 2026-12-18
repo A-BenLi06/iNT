@@ -29,6 +29,9 @@ int main(int argc, char **argv) {
             return 40;
         for (unsigned n = 0; n < 2; ++n) {
             if (n) {
+                // Widely separated changes in one transparent layer.
+                for (unsigned y = 75; y < 85; ++y)
+                    for (unsigned x = 35; x < 45; ++x) rows[1][y][x] = 0xffffff00;
                 for (unsigned y = 295; y < 305; ++y)
                     for (unsigned x = 155; x < 165; ++x) rows[1][y][x] = 0xff00ff00;
             }

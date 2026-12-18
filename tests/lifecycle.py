@@ -329,6 +329,14 @@ class Lifecycle(unittest.TestCase):
             app.wait(lambda: red(248), "cancel drag preview", 5)
             app.click()
             app.wait(lambda: image().getpixel((160, 300))[0] < 200, "overlay", 5)
+            overlay = image()
+            self.assertEqual(overlay.getpixel((40, 80)), (255, 255, 0))
+            self.assertEqual(overlay.getpixel((160, 300)), (0, 255, 0))
+            self.assertEqual(overlay.getpixel((100, 180)), (255, 255, 255))
+            output = (root / "stderr.log").read_bytes().replace(b"\r\n", b"\n")
+            if b"backend=d2d" in output and b"backend=cpu" not in output:
+                # Two 10x10 BGRA patches, including one across a band boundary.
+                self.assertIn(b"layers=2 backend=d2d upload=800\n", output)
             app.post(0x201, 1, app.point(.5, .7))
             app.post(0x200, 1, app.point(.5, .3))
             app.post(0x202, 0, app.point(.5, .3))

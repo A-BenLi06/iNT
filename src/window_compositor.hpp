@@ -2,6 +2,7 @@
 #pragma once
 #include "display.hpp"
 #include <d2d1.h>
+#include <array>
 #include <bit>
 #include <cstring>
 
@@ -13,9 +14,11 @@ class WindowCompositor {
     ID2D1Factory* factory = nullptr;
     ID2D1DCRenderTarget* target = nullptr;
     bool unavailable = false;
+    // Bound the number of uploads per texture, even for noisy guest frames.
+    using Bands = std::array<D2D1_RECT_U, 8>;
     struct Layer {
         ID2D1Bitmap* bitmap = nullptr;
-        D2D1_RECT_U dirty{};
+        Bands dirty{};
     } cache[IUWP_MAX_LAYERS];
     uint32_t count = 0;
     size_t uploaded = 0;
@@ -25,13 +28,15 @@ class WindowCompositor {
         edges = nullptr;
     }
 
-    static void damage(D2D1_RECT_U& rect, const uint8_t* old, const uint8_t* now,
+    static void damage(Bands& bands, const uint8_t* old, const uint8_t* now,
                        uint32_t width, uint32_t height) {
         size_t pitch = size_t(width) * 4;
+        const uint32_t rows = (height + bands.size() - 1) / bands.size();
         // Merge skipped frames too (e.g. while minimized). Compare whole
         // rows first, then inspect only pixels outside the known bounds.
         for (uint32_t y = 0; y < height; ++y, old += pitch, now += pitch) {
             if (!std::memcmp(old, now, pitch)) continue;
+            auto& rect = bands[y / rows];
             if (!rect.bottom) rect = {width, y, 0, y + 1};
             if (y < rect.top) rect.top = y;
             if (y >= rect.bottom) rect.bottom = y + 1;
@@ -48,6 +53,37 @@ class WindowCompositor {
                 }
             }
         }
+    }
+
+    bool upload(Layer& layer, const uint8_t* pixels, uint32_t width) {
+        auto bytes = [](D2D1_RECT_U r) {
+            return size_t(r.right - r.left) * (r.bottom - r.top) * 4;
+        };
+        auto copy = [&](D2D1_RECT_U r) {
+            auto start = pixels + (size_t(r.top) * width + r.left) * 4;
+            if (FAILED(layer.bitmap->CopyFromMemory(&r, start, width * 4))) return false;
+            uploaded += bytes(r);
+            return true;
+        };
+        D2D1_RECT_U pending{};
+        for (auto r : layer.dirty) {
+            if (!r.bottom) continue;
+            if (pending.bottom) {
+                D2D1_RECT_U combined{std::min(pending.left, r.left), pending.top,
+                                     std::max(pending.right, r.right), r.bottom};
+                // Allow one page of extra traffic to avoid a tiny D2D call.
+                // Dense scrolling and full redraws stay a single upload.
+                if (bytes(combined) <= bytes(pending) + bytes(r) + 4096) {
+                    pending = combined;
+                    continue;
+                }
+                if (!copy(pending)) return false;
+            }
+            pending = r;
+        }
+        if (pending.bottom && !copy(pending)) return false;
+        layer.dirty = {};
+        return true;
     }
 
     void trim(uint32_t keep) {
@@ -133,7 +169,6 @@ public:
         for (uint32_t n = 0; n < frame.layers; ++n) {
             const auto* pixels = frame.bgra.data() + size_t(n) * frame.width * frame.height * 4;
             auto& layer = cache[n];
-            auto& r = layer.dirty;
             if (!layer.bitmap) {
                 if (FAILED(target->CreateBitmap(D2D1::SizeU(frame.width, frame.height), pixels,
                                                 frame.width * 4, props, &layer.bitmap))) {
@@ -142,14 +177,9 @@ public:
                 }
                 ++count;
                 uploaded += size_t(frame.width) * frame.height * 4;
-            } else if (r.bottom) {
-                auto start = pixels + (size_t(r.top) * frame.width + r.left) * 4;
-                if (FAILED(layer.bitmap->CopyFromMemory(&r, start, frame.width * 4))) {
-                    discard();
-                    return false;
-                }
-                uploaded += size_t(r.right - r.left) * (r.bottom - r.top) * 4;
-                r = {};
+            } else if (!upload(layer, pixels, frame.width)) {
+                discard();
+                return false;
             }
         }
         // Upload the extra texture only when a drag actually exposes it.
