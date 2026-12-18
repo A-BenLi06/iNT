@@ -1688,3 +1688,9 @@ Windows x64 重建后，六项 Rust、十二项 SystemRoot、SystemBoot 两项�
 复用完整用户态 87d310d 的 CS_OPS_STATUS、CS_OPS_IDENTITY 和单只读虚拟挂载 getfsstat64 语义。统一使用经逐页验证的 SHA-256 CodeDirectory 与 v2 静态缓存索引。父宿主在子进程启动前打开映像并读取身份，Windows 子进程继承同一个只读文件句柄及同一缓存映射，重新按其实际加载内容计算身份。标识及平台状态通过确实验证的内容得出，不盲目信任路径，也未扩大到普通应用模式。
 
 Windows x64 重建和 13 项 SystemRoot 通过。以测试生成的签名映像和测试缓存验证独立 Windows 子进程取得匹配状态，父查询同一状态，回收后返回 ESRCH。将 24C69 固件文件复制到独立目录后加入同设备清单校验的 StaticTrustCache。原版 launchd 的三次 CS_OPS_STATUS 均返回 0x24000003，后续真实 spawn 请求仍因待支持的 256 字节启动策略返回 ENOTSUP，宿主退出 125。独立目录始终未放入 fsck。未执行真实维护工具、未宣称重现 87d310d 的 fsck/mount 成功路径，完整用户态启动及 Apple 启动约束仍待验证。
+
+## 2026-12-18 23:57:26 UTC+08:00
+
+将 System Mode 的 spawn 属性解析扩展到原版 24C69 的 256 字节布局。对应 libsystem_kernel 的初始化函数分配 0x100 字节，posix_spawn 包装函数提交 0x100 并从 0xc8 至 0xf8 读取七个扩展指针。实测 setter 的进程类型偏移 0x24、崩溃策略 0x94、启动类型 0xa8 和 32 位任务安全策略 0xac。保留公开 XNU 248 字节布局，只接受已实现的中性策略及默认值。拒绝非默认启动类型、进程类型、崩溃策略、任务安全和未建模的扩展，诊断仅记录确定的数字字段和原因。Apple 的 [启动环境约束文档](https://developer.apple.com/documentation/security/defining-launch-environment-and-library-constraints) 将启动类型 1、2 保留给操作系统，不能从静态缓存成员关系推断约束通过。
+
+Windows x64 重建和 13 项 SystemRoot 通过。受控 ARM64 请求用 256 字节结构验证挂起、恢复、进程状态和退出通知。六类非默认字段分别返回 ENOTSUP，且没有消费下一个客体 PID。再次运行原版 24C69 launchd，临时系统目录没有 fsck 或 mount。三次签名状态查询保持 0x24000003，真实请求的标记为 0x408c、进程类型 0x400、崩溃策略 3、启动类型 1、任务安全 0，明确以启动类型未支持返回 ENOTSUP。未启动实际维护程序。追踪和原版 libSystem 的布局核对保留在工作树 build 目录。

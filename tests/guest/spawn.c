@@ -52,7 +52,7 @@ static int suspended_child(char *const *args) {
         {dup_fd, 4, {.to = 5}},
         {close_fd, 4, {0}},
     }};
-    unsigned attrs[62] = {0x4488, 0, (1u << 1) | (1u << 8) | (1u << 16), 0};
+    unsigned attrs[64] = {0x4488, 0, (1u << 1) | (1u << 8) | (1u << 16), 0};
     attrs[14] = 1;
     for (unsigned i = 17; i < 20; ++i) attrs[i] = ~0u;
     for (unsigned i = 28; i < 32; ++i) attrs[i] = ~0u;
@@ -60,6 +60,17 @@ static int suspended_child(char *const *args) {
     char *env[] = {"BASIC_SPAWN=suspended", 0};
     unsigned pid = 0, status = 0xabcd;
     const char *path = "/sbin/spawn-child";
+    // Each field independently requests policy the subsystem cannot enforce.
+    const unsigned unsupportedOffsets[] = {9, 37, 42, 43, 49, 50};
+    for (unsigned i = 0; i < sizeof unsupportedOffsets / sizeof *unsupportedOffsets; ++i) {
+        unsigned index = unsupportedOffsets[i];
+        attrs[index] = 1;
+        if (spawn(&pid, path, desc, args, env) != -45 || pid) return 25 + i;
+        attrs[index] = 0;
+    }
+    // LibSystem does not initialize the alignment bytes after one-byte fields.
+    ((unsigned char *)attrs)[0xa9] = 0x5a;
+    ((unsigned char *)attrs)[0xb2] = 0x5a;
     actions.entries[1].data.open.path[1] = 'C';
     if (spawn(&pid, path, desc, args, env) != -45 || pid) return 8;
     actions.entries[1].data.open.path[1] = 'd';
