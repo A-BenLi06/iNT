@@ -3,12 +3,16 @@
 [CmdletBinding()]
 param(
     [string]$RuntimeBuild = "$PSScriptRoot/../build",
-    [string]$Output = "$PSScriptRoot/../build/iNT-portable-win-x64.zip"
+    [string]$Output,
+    [switch]$IncludeFirmware,
+    [string]$FirmwareBuild = $RuntimeBuild
 )
 
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path -LiteralPath "$PSScriptRoot/..").Path
 $runtime = (Resolve-Path -LiteralPath $RuntimeBuild).Path
+$archiveName = $IncludeFirmware ? 'iNT-portable-win-x64-firmware.zip' : 'iNT-portable-win-x64.zip'
+if (!$Output) { $Output = "$root/build/$archiveName" }
 $outputFile = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Output)
 $build = (New-Item -ItemType Directory -Force -Path "$root/build").FullName
 $downloads = (New-Item -ItemType Directory -Force -Path "$build/portable-input").FullName
@@ -49,6 +53,23 @@ function Copy-PayloadFile([string]$source, [string]$relative) {
 }
 
 try {
+    if ($IncludeFirmware) {
+        $firmware = (Resolve-Path -LiteralPath $FirmwareBuild).Path
+        $metadata = "$firmware/firmware-distribution.json"
+        if (!(Test-Path -LiteralPath $metadata -PathType Leaf)) {
+            throw 'Build a matching extractor with tools/build-firmware.ps1 -PrepareDistribution first'
+        }
+        $firmwareInfo = Get-Content -LiteralPath $metadata -Raw | ConvertFrom-Json -AsHashtable
+        if ($firmwareInfo.schema -ne 1 -or $firmwareInfo.platform -ne 'win-x64') {
+            throw 'Unsupported firmware distribution manifest'
+        }
+        Copy-PayloadFile "$firmware/iuwp-firmware.exe" 'build/iuwp-firmware.exe'
+        Copy-PayloadFile "$firmware/firmware-source.zip" 'source/firmware-source.zip'
+        if ((Get-FileHash -LiteralPath "$payload/build/iuwp-firmware.exe").Hash -ne $firmwareInfo.binarySha256 -or
+            (Get-FileHash -LiteralPath "$payload/source/firmware-source.zip").Hash -ne $firmwareInfo.sourceSha256) {
+            throw 'Firmware binary or source SHA-256 does not match the distribution manifest'
+        }
+    }
     foreach ($relative in 'iuwp.exe', 'Runtime/iUWPUIKit.dylib', 'Runtime/iUWPPasteboard.dylib') {
         Copy-PayloadFile "$runtime/$relative" "build/$relative"
     }
@@ -103,7 +124,7 @@ try {
     if ($LASTEXITCODE -ne 0) { throw "Cannot determine packaging source revision" }
     $workingChanges = & git -C $root status --porcelain --untracked-files=normal
     if ($LASTEXITCODE -ne 0) { throw "Cannot determine packaging source status" }
-    [ordered]@{
+    $manifest = [ordered]@{
         platform = 'win-x64'
         packagingRevision = $revision
         packagingWorkingChanges = [bool]$workingChanges
@@ -112,9 +133,11 @@ try {
         python = $python
         pillow = $pillow
         sha256 = $paths
-    } | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath "$payload/package.json" -Encoding utf8
+    }
+    if ($IncludeFirmware) { $manifest.firmware = $firmwareInfo }
+    $manifest | ConvertTo-Json -Depth 7 | Set-Content -LiteralPath "$payload/package.json" -Encoding utf8
 
-    $archive = "$stage/iNT-portable-win-x64.zip"
+    $archive = "$stage/$archiveName"
     [IO.Compression.ZipFile]::CreateFromDirectory($payload, $archive)
     New-Item -ItemType Directory -Force -Path (Split-Path -Parent $outputFile) | Out-Null
     [IO.File]::Move($archive, $outputFile, $true)

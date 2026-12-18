@@ -1,8 +1,8 @@
 # iNT Windows x64 便携预览
 
-将 ZIP 解压到一个固定目录，打开 `build/Library/iUWP.Library.exe`。在「目录设置」中选择已准备的 iOS 系统目录，然后导入可信的未加密 IPA。Windows 用户目录下的 `%LOCALAPPDATA%\iUWP` 配置及应用库默认路径沿用开发版。已有快捷方式继续指向原位置。移动解压目录后，可在新位置打开 iNT Manager 并重新创建快捷方式。
+将 ZIP 解压到一个固定目录，打开 `build/Library/iUWP.Library.exe`。在「目录设置」中选择已准备的 iOS 系统目录，然后导入可信的未加密 IPA。固件提取器随 firmware 版 ZIP 提供，可在目录设置中选择「从 IPSW 准备…」。Windows 用户目录下的 `%LOCALAPPDATA%\iUWP` 配置及应用库默认路径沿用开发版。已有快捷方式继续指向原位置。移动解压目录后，可在新位置打开 iNT Manager 并重新创建快捷方式。
 
-包内附带自包含的 .NET 10 Windows Desktop Runtime、CPython 和 Pillow。ZIP 只含 Windows x64 应用模式运行所需的文件，例如 Windows 宿主、UIKit 桥和应用内剪贴板组件。固件、IPA、用户数据、构建工具、测试资产和独立进程剪贴板组件均由包之外提供。开发预览只运行可信应用。
+包内附带自包含的 .NET 10 Windows Desktop Runtime、CPython 和 Pillow。Windows x64 应用模式包含 Windows 宿主、UIKit 桥和应用内剪贴板组件。固件、IPA、用户数据、构建工具、测试资产和独立进程剪贴板组件均由包之外提供。开发预览只运行可信应用。
 
 ## 在开发环境打包
 
@@ -14,6 +14,19 @@
 ```
 
 默认输出为 `build/iNT-portable-win-x64.zip`。脚本通过 `dotnet publish` 使用固定版本 10.0.16 的 x64 .NET 和 WPF 运行时，通过对应上游 SHA-256 校验 CPython ZIP 和 Pillow wheel。下载和 NuGet 缓存放在 `build/portable-input`，重复打包会重新核对两个 Python 归档。打包清单 `package.json` 记录构建用 SDK、打包源码状态和包内文件 SHA-256。预编译宿主与桥的精确版本由其文件 SHA-256 标识。
+
+### 可选固件提取器
+
+在开发环境中执行以下命令，生成附带提取器的 iNT 便携包。首次构建或更新提取器后重新生成对应源码归档。可通过 `-CacheDirectory` 复用另一个工作树的 Go SDK、模块和 iDroid 缓存，通过 `-ZigPath` 使用现有的 Zig。若运行时和提取器位于不同构建目录，可指定 `-RuntimeBuild` 和 `-FirmwareBuild`。
+
+```powershell
+./tools/build-firmware.ps1 -PrepareDistribution
+./tools/package-portable.ps1 -IncludeFirmware
+```
+
+默认输出为 `build/iNT-portable-win-x64-firmware.zip`。ZIP 包含 `build/iuwp-firmware.exe`，以及与该二进制绑定的 `source/firmware-source.zip`。源码包提供适配器、Go 模块源码、AEA、所用 Zig 运行时源码、许可证和重建说明。打包时验证两份 SHA-256，`package.json` 记录工具链、上游版本和 `go version -m` 确认的实际链接模块。固件和 IPA 由用户提供，Go 和 Zig 仅用于重建。[Go 许可](https://go.dev/LICENSE) · [iDroid 源码](https://github.com/tiann/iDroid/tree/a64df1cec9600a74c423cf9f0f61a056b09be953/tools/fwprep/aea) · [lzfse-cgo](https://github.com/blacktop/lzfse-cgo/tree/v1.3.0) · [MinGW-w64 许可](https://github.com/ziglang/zig/blob/0.14.1/lib/libc/mingw/COPYING)
+
+### 包内运行时来源
 
 - [.NET 10.0.16 发布记录](https://github.com/dotnet/core/blob/main/release-notes/10.0/10.0.16/10.0.16.md)及 [WPF 源码](https://github.com/dotnet/wpf/tree/v10.0.16)。许可与 notices 位于 `licenses`。
 - [CPython 3.14.11 Windows 版本清单](https://www.python.org/ftp/python/3.14.11/windows-3.14.11.json)。Python 许可位于 `python/LICENSE.txt`。
