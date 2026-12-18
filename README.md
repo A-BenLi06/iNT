@@ -611,7 +611,11 @@ Unicorn 后端直接映射 Windows 文件视图，用于 SQLite WAL 的共享索
 
 同时挂载系统目录和应用数据时，客体 libc 可从只读的虚拟账户文件查到 `mobile`（UID 501，主目录 `/Data`）。原版 Foundation 使用各应用的 `Library/Preferences` 存储偏好。已有域的更新可能延迟落盘，强制退出时最后一次更改可能丢失。
 
-应用可用 `O_EVTONLY` 打开目录并通过 `EVFILT_VNODE` 监听目录项增删、目录改名及删除。宿主每 50 毫秒采样一次元数据，短时间内的多次变化可能合并。普通文件的变更通知尚未实现。
+应用可以用 `O_EVTONLY` 打开目录或普通文件，再通过 libdispatch 的 `DISPATCH_SOURCE_TYPE_VNODE` 监听变化。这类描述符仅可查询元数据，不能读取文件内容。目录支持监听目录项增删、目录改名和删除。普通文件可监听内容写入、长度增加、只读等属性变化、硬链接数变化、改名和删除。文件改名后，监听仍跟随原文件。在旧路径创建新文件不会转移监听。
+
+应用自己写入或截断文件时，宿主按卷和文件标识匹配已注册的监听，写入方无需先关闭文件。Windows 侧的改动通过每 50 毫秒采样一次的元数据发现。短时间内多次变化可能合并，外部程序的同大小写入需等到文件修改时间更新才能发现。尚未覆盖内存映射写入的完整通知语义。
+
+用 `.venv/Scripts/python.exe -B tests/file_watch.py .cache/sysroot -v` 验证 iOS 27.3 的实际 libdispatch 注册、覆盖、追加、改名、删除和取消回调。用 `.venv/Scripts/python.exe -B tests/runtime.py Runtime.test_windows_file_watch` 验证 Windows 进程对同一文件发起的修改。
 
 在 `./build.ps1 -Test` 之后，可使用本机系统目录分别验证 dyld 的直接和嵌套依赖加载、三次独立启动的 Foundation 存档、两个应用间的 NSUserDefaults 隔离，以及 [ioswine 的 SQLite 测试](third_party/ioswine/SQLite/README.md)。最后一项用两个客体连接验证写锁竞争和提交，再用 Python 重开数据库核对记录及完整性。
 

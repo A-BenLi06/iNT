@@ -482,7 +482,11 @@ class Process {
                     int32_t dir = idroid::darwin::AT_FDCWD_) {
         std::string path;
         auto read = copyPath(addr, path);
-        return read.error ? read : files.open(path, flags, metadata, dir);
+        if (read.error) return read;
+        auto result = files.open(path, flags, metadata, dir);
+        if (!result.error && (flags & idroid::darwin::O_TRUNC_))
+            work.fileChanged(files, result.value, VnodeWatch::attributed);
+        return result;
     }
 
     Result changePath(Files::Change operation, uint64_t addr, int32_t dir = idroid::darwin::AT_FDCWD_) {
@@ -736,11 +740,15 @@ class Process {
                 if (!result.value) result = {EIO_, true};
             } else if (offset) result = files.transferAt(fd, writing, *offset + done, chunk, DWORD(count));
             else result = files.transfer(fd, writing, chunk, DWORD(count));
-            if (result.error) return done ? Result{done} : result;
+            if (result.error) {
+                if (!done) return result;
+                break;
+            }
             if (!writing && result.value) memory.write(addr + done, chunk, result.value);
             done += result.value;
             if (result.value < count) break;
         }
+        if (writing && done && !console) work.fileChanged(files, fd, VnodeWatch::written);
         return {done};
     }
 
@@ -1687,7 +1695,11 @@ public:
         case B_pread: case B_pread_nocancel: return transfer(a[0], a[1], a[2], false, &a[3]);
         case B_pwrite: case B_pwrite_nocancel: return transfer(a[0], a[1], a[2], true, &a[3]);
         case B_fsync: case B_fsync_nocancel: return files.sync(a[0]);
-        case B_ftruncate: return files.truncate(a[0], a[1]);
+        case B_ftruncate: {
+            auto result = files.truncate(a[0], a[1]);
+            if (!result.error) work.fileChanged(files, a[0], VnodeWatch::attributed);
+            return result;
+        }
         case B_stat64: case B_lstat64: return statFile(a[0], a[1], true);
         case B_getattrlist: return pathAttributes(a[0], a[1], a[2], a[3], a[4]);
         case B_getattrlistbulk: return pathAttributes(a[0], a[1], a[2], a[3], a[4], true);

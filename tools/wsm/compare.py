@@ -124,13 +124,14 @@ if __name__ == "__main__":
     check("mementry")
     check("remap")
     check("remap", ("x",))
-    # sharedfile opens the data file with O_EXCL. Give each host a clean home.
-    for host in HOSTS:
-        with tempfile.TemporaryDirectory() as folder:
-            p = subprocess.run([host, "--home", folder, BUILD / "sharedfile"], capture_output=True, timeout=10)
-            if (p.returncode, p.stdout, p.stderr) != (0, b"shared file ok\n", b""):
-                raise RuntimeError(f"{host.name} failed sharedfile: {p!r}")
-    print("Matched sharedfile")
+    # Both guests create files with O_EXCL. Give each host a clean home.
+    for name, expected in (("sharedfile", b"shared file ok\n"), ("vnode", b"vnode ok\n")):
+        for host in HOSTS:
+            with tempfile.TemporaryDirectory() as folder:
+                p = subprocess.run([host, "--home", folder, BUILD / name], capture_output=True, timeout=15)
+                if (p.returncode, p.stdout, p.stderr) != (0, expected, b""):
+                    raise RuntimeError(f"{host.name} failed {name}: {p!r}")
+        print(f"Matched {name}")
     check("workinterval")
     check("ports", stdout=b"ipc ok\n")
     for fixture in ("rights", "notifications", "machwait", "portset", "mktimer", "portattrs"):

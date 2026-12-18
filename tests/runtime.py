@@ -1,10 +1,12 @@
 """Black-box tests use actual ARM64 executables built from tests/guest."""
 import argparse
 from pathlib import Path
+import stat
 import struct
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -21,6 +23,48 @@ def run(image, *args):
 
 
 class Runtime(unittest.TestCase):
+    def test_windows_file_watch(self):
+        with tempfile.TemporaryDirectory() as folder:
+            home = Path(folder)
+            source, alias, moved = (home / name for name in ("external", "alias", "moved"))
+            source.write_bytes(b"seed")
+            with subprocess.Popen([HOST, "--home", home, BUILD / "vnode", "windows"],
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE) as guest:
+                def ready(index):
+                    marker = home / f"ready{index}"
+                    deadline = time.monotonic() + 6
+                    while not marker.exists():
+                        if guest.poll() is not None:
+                            self.fail((index, guest.returncode, guest.communicate()))
+                        if time.monotonic() >= deadline:
+                            self.fail(f"guest did not request operation {index}")
+                        time.sleep(0.01)
+                try:
+                    ready(0)
+                    with source.open("r+b") as output:
+                        output.write(b"EDIT")
+                    ready(1)
+                    with source.open("ab") as output:
+                        output.write(b"!")
+                    ready(2)
+                    source.chmod(stat.S_IREAD)
+                    ready(3)
+                    source.chmod(stat.S_IREAD | stat.S_IWRITE)
+                    ready(4)
+                    alias.hardlink_to(source)
+                    ready(5)
+                    alias.unlink()
+                    ready(6)
+                    source.rename(moved)
+                    ready(7)
+                    moved.unlink()
+                    self.assertEqual(guest.communicate(timeout=6), (b"", b""))
+                    self.assertEqual(guest.returncode, 0)
+                finally:
+                    if guest.poll() is None:
+                        guest.kill()
+                        guest.communicate()
+
     def test_vector_io(self):
         with tempfile.TemporaryDirectory() as home:
             p = subprocess.run([HOST, "--home", home, BUILD / "vectorio"], capture_output=True, timeout=10)

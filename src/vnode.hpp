@@ -3,34 +3,56 @@
 #include "files.hpp"
 
 namespace iuwp {
-// EVFILT_VNODE for directories. Borrow only the descriptor's metadata
-// handle; no host path is reopened and O_EVTONLY grants no directory reads.
-struct DirectoryWatch {
-    static constexpr uint32_t removed = 1, written = 2, renamed = 0x20;
-    static constexpr uint32_t supported = removed | written | renamed;
+// EVFILT_VNODE, XNU bsd/sys/event.h. Observe the open file object even
+// across rename or replacement. O_EVTONLY never grants data access.
+struct VnodeWatch {
+    static constexpr uint32_t removed = 1, written = 2, extended = 4, attributed = 8,
+                              linked = 0x10, renamed = 0x20;
+    static constexpr uint32_t supported = removed | written | extended | attributed | linked | renamed;
     static constexpr auto interval = std::chrono::milliseconds(50);
     uint32_t pending = 0;
-    bool gone = false, deleted = false;
-    int64_t lastWrite = 0;
+    bool gone = false, deleted = false, identified = false;
+    FILE_ID_INFO identity{};
+    int64_t lastWrite = 0, length = 0;
+    DWORD attributes = 0, links = 0;
     std::wstring name;
 
-    uint32_t sample(HANDLE handle, uint32_t mask, bool initial) {
+    bool matches(const FILE_ID_INFO& other) const {
+        return identified && identity.VolumeSerialNumber == other.VolumeSerialNumber &&
+               !std::memcmp(&identity.FileId, &other.FileId, sizeof identity.FileId);
+    }
+
+    uint32_t sample(HANDLE handle, uint32_t mask, bool initial, uint32_t hint = 0) {
         using namespace idroid::darwin;
         if (gone || deleted) return 0;
         if (!handle) return EBADF_;
         FILE_STANDARD_INFO info{};
         if (!GetFileInformationByHandleEx(handle, FileStandardInfo, &info, sizeof info)) return EIO_;
-        if (!info.Directory) return ENOTSUP_;
         if (info.DeletePending || !info.NumberOfLinks) {
             deleted = true;
-            pending |= mask & removed;
+            pending |= mask & (removed | linked);
             return 0;
         }
-        if (mask & written) {
+        if (!initial && info.NumberOfLinks != links) pending |= mask & linked;
+        links = info.NumberOfLinks;
+        if (!info.Directory) {
+            if (initial)
+                identified = GetFileInformationByHandleEx(handle, FileIdInfo, &identity, sizeof identity) != 0;
+            if (!initial && info.EndOfFile.QuadPart > length) pending |= mask & extended;
+            if (!initial && !hint && info.EndOfFile.QuadPart != length) pending |= mask & written;
+            length = info.EndOfFile.QuadPart;
+            pending |= mask & hint;
+        }
+        if (mask & (written | attributed)) {
             FILE_BASIC_INFO times{};
             if (!GetFileInformationByHandleEx(handle, FileBasicInfo, &times, sizeof times)) return EIO_;
-            if (!initial && lastWrite != times.LastWriteTime.QuadPart) pending |= written;
+            if (!initial && !hint && lastWrite != times.LastWriteTime.QuadPart) pending |= mask & written;
             lastWrite = times.LastWriteTime.QuadPart;
+            // Windows sets the archive bit on ordinary writes. It does not
+            // correspond to a separate Darwin attribute change.
+            constexpr DWORD visible = FILE_ATTRIBUTE_READONLY | FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM;
+            if (!initial && ((attributes ^ times.FileAttributes) & visible)) pending |= mask & attributed;
+            attributes = times.FileAttributes;
         }
         if (mask & renamed) {
             // FileNameInfo queries the current name of this object even
