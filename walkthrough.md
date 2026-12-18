@@ -1817,3 +1817,11 @@ Windows x64 候选链接和全部 14 项 Cache 回归通过。用相同固件、
 ## 2026-12-19 00:54:50 UTC+08:00
 
 补录 Aidoku 的反向对照。先运行偏移读取宿主，再运行原宿主。两版首次提交前均读取 10,605 页，整页读取累计 365.177 和 1,194.727 毫秒。进程首次观察到客体提交分别为 14.296 和 14.527 秒。沿用现有设置页的稳定画面对照，两版完整 RGB 摘要相同。测量与另一应用运行有重叠，确认约 70% 的整页读取耗时下降，端到端冷启动收益仍待独立验收。原始记录为 build/aidoku-first-frame-cache-ba.log。
+
+## 2026-12-19 00:55:27 +08:00 · 原版 SecIdentity 证书和 RSA 私钥往返
+
+沿用 ioswine XPC/DER 解析器和每客体进程的易失 Keychain。按原版 SecItemAdd 的两条请求存储软件 RSA 证书和 PKCS#1 私钥。查询用证书 pkhh 和私钥 klbl 配对，并核对两侧 DER 中的 RSA 公钥参数，经原版 Security 还原 SecIdentity。只接受受支持的本地条目属性，未处理的访问分组和证书策略均返回错误。私钥代码未写盘，退出清零存储缓冲区，未调整证书信任或 TLS。参考 https://github.com/apple-oss-distributions/Security/blob/main/OSX/sec/Security/SecItem.m
+
+Windows x64 Unicorn 下复用原版 KeychainProbe 验证。仅加入证书时身份查询返回未找到。加入完整身份后可以用查得的私钥签名，并以证书公钥验签，导出的证书 DER 与临时夹具相同。另验证重复登记、拒绝未实现的策略、同一数据目录重启后身份为空，以及原有口令条目隔离。该范围未实现持久化、证书策略过滤或删除。
+
+官方 UTM Remote 5.0.9-2、原版 iOS 27.3 24C69 和显式回环 DNS-SD 夹具，实测证书与私钥两次登记均成功。连接编辑器越过先前的 -4，进入连接等待并发出 mDNSResponder DNSServiceResolve 操作 7。目前操作 7 仍未实现，未到达 TLS 握手，也未验收远程连接。主工作区记录为 .cache/roadmap-app002/utm-native-identity.log 和 utm-native-identity.png。

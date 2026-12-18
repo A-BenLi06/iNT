@@ -47,18 +47,33 @@ def check_pkcs12(source):
     source = source.replace("int main(int argc, char **argv)", "static int probe(int argc, char **argv)", 1)
     return source + r"""
 extern NSString *const kSecImportExportPassphrase, *const kSecImportItemIdentity, *const kSecImportItemTrust;
+extern NSString *const kSecValueRef, *const kSecClassIdentity, *const kSecReturnRef, *const kSecMatchPolicy;
+extern const void *const kSecKeyAlgorithmRSASignatureMessagePKCS1v15SHA256;
 extern int SecPKCS12Import(const void *, const void *, const void **);
 extern int SecIdentityCopyCertificate(const void *, const void **);
+extern int SecIdentityCopyPrivateKey(const void *, const void **);
 extern const void *SecCertificateCopyData(const void *);
+extern const void *SecCertificateCopyKey(const void *);
+extern const void *SecKeyCreateSignature(const void *, const void *, const void *, const void **);
+extern _Bool SecKeyVerifySignature(const void *, const void *, const void *, const void *, const void **);
 extern _Bool SecTrustEvaluateWithError(const void *, const void **);
+extern const void *SecPolicyCreateSSL(_Bool, const void *);
 extern void CFRelease(const void *);
 
 @interface NSData (IdentityFixture)
 - (_Bool)isEqualToData:(NSData *)other;
 @end
 
-int main(void) {
+int main(int argc, char **argv) {
     @autoreleasepool {
+        NSDictionary *query = @{kSecClass:kSecClassIdentity, kSecMatchLimit:kSecMatchLimitOne,
+                                 kSecReturnRef:(__bridge id)kCFBooleanTrue};
+        const void *match = 0;
+        if (!status("no previous identity", SecItemCopyMatching(query, &match), -25300) || match) return 8;
+        if (argc > 1 && !strcmp(argv[1], "isolated")) {
+            printf("KeychainProbe: PASS identity is process-local\n");
+            return 0;
+        }
         NSData *p12 = [NSData dataWithContentsOfFile:@"/Data/Documents/fixture.p12"];
         NSData *expected = [NSData dataWithContentsOfFile:@"/Data/Documents/fixture.der"];
         if (![p12 length] || ![expected length]) return 1;
@@ -76,12 +91,40 @@ int main(void) {
         if (!status("identity certificate", SecIdentityCopyCertificate(
                     (__bridge const void *)identity, &cert), 0) || !cert) return 5;
         NSData *actual = (__bridge_transfer NSData *)SecCertificateCopyData(cert);
-        CFRelease(cert);
         if (![actual isEqualToData:expected]) return 6;
         // Import permits using a local identity. The self-signed fixture has
         // no installed or explicit trust anchor and must fail evaluation.
         if (SecTrustEvaluateWithError((__bridge const void *)trust, 0)) return 7;
         printf("KeychainProbe: PASS imported untrusted identity\n");
+        if (!status("add only certificate", SecItemAdd(@{kSecValueRef:(__bridge id)cert}, 0), 0)) return 9;
+        CFRelease(cert);
+        if (!status("no matching private key", SecItemCopyMatching(query, &match), -25300) || match) return 10;
+        if (!status("add original identity", SecItemAdd(@{kSecValueRef:identity}, 0), 0)) return 11;
+        if (!status("duplicate identity", SecItemAdd(@{kSecValueRef:identity}, 0), -25299)) return 12;
+        if (!status("copy identity", SecItemCopyMatching(query, &match), 0) || !match) return 13;
+        const void *privateKey = 0, *restoredCert = 0;
+        if (SecIdentityCopyPrivateKey(match, &privateKey) || !privateKey ||
+            SecIdentityCopyCertificate(match, &restoredCert) || !restoredCert) return 14;
+        actual = (__bridge_transfer NSData *)SecCertificateCopyData(restoredCert);
+        if (![actual isEqualToData:expected]) return 15;
+        const void *publicKey = SecCertificateCopyKey(restoredCert);
+        const void *algorithm = kSecKeyAlgorithmRSASignatureMessagePKCS1v15SHA256;
+        NSData *message = [NSData dataWithBytes:"roundtrip" length:9];
+        const void *messageData = (__bridge const void *)message;
+        const void *signature = SecKeyCreateSignature(privateKey, algorithm, messageData, 0);
+        if (!signature || !publicKey || !SecKeyVerifySignature(publicKey, algorithm, messageData, signature, 0))
+            return 16;
+        CFRelease(signature);
+        CFRelease(publicKey);
+        CFRelease(restoredCert);
+        CFRelease(privateKey);
+        CFRelease(match);
+        match = 0;
+        id policy = (__bridge_transfer id)SecPolicyCreateSSL(0, 0);
+        NSDictionary *filtered = @{kSecClass:kSecClassIdentity, kSecReturnRef:(__bridge id)kCFBooleanTrue,
+                                    kSecMatchPolicy:policy};
+        if (!status("unsupported identity policy", SecItemCopyMatching(filtered, &match), -4) || match) return 17;
+        printf("KeychainProbe: PASS native identity round trip\n");
         return 0;
     }
 }
@@ -120,12 +163,17 @@ class Keychain(unittest.TestCase):
             data = prepare_data(root)
             make_pkcs12(root, data / "Documents")
             command = [options.host, "--trace", "--network", "off", "--timeout-ms", "30000",
+                       "--instruction-limit", "2000000000",
                        "--sysroot", options.sysroot, "--home", data, app]
             result = subprocess.run(command, capture_output=True, timeout=35)
-            self.assertEqual(result.returncode, 0, result.stderr[-3000:])
-            self.assertEqual(result.stdout.splitlines(), [b"KeychainProbe: PASS imported untrusted identity"])
+            self.assertEqual(result.returncode, 0, (result.stdout, result.stderr[-3000:]))
+            self.assertEqual(result.stdout.splitlines(), [b"KeychainProbe: PASS imported untrusted identity",
+                                                         b"KeychainProbe: PASS native identity round trip"])
             self.assertIn(b"trustd op8 decode=7 certs=1", result.stderr)
             self.assertIn(b"trustd delivered ticket=", result.stderr)
+            result = subprocess.run([*command, "isolated"], capture_output=True, timeout=35)
+            self.assertEqual((result.returncode, result.stdout.splitlines()),
+                             (0, [b"KeychainProbe: PASS identity is process-local"]), result.stderr[-3000:])
 
     def test_identity_missing_and_private_memory_store(self):
         with tempfile.TemporaryDirectory(prefix="int-keychain-") as folder:

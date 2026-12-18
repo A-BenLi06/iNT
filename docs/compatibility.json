@@ -56,7 +56,8 @@
         "UIKit",
         "DNS-SD",
         "original trustd for Basic X.509 during PKCS#12 import",
-        "securityd required for identity storage"
+        "process-local software identity storage",
+        "DNSServiceResolve required for the discovered server"
       ],
       "permissions": [
         "network off for first frame and parallel test",
@@ -67,10 +68,12 @@
         "manual connection editor and hostname input",
         "actual loopback discovery and populated connection editor",
         "parallel window and forced exit",
-        "official client generates an RSA-4096 key and imports its PKCS#12 identity with Security and original trustd"
+        "official client generates an RSA-4096 key and imports its PKCS#12 identity with Security and original trustd",
+        "official client registers both the certificate and private key and initiates Bonjour resolution"
       ],
       "known_issues": [
-        "SecItemAdd for the imported identity reports NSOSStatusErrorDomain -4",
+        "DNSServiceResolve operation 7 is unsupported",
+        "identity storage lasts only for the guest process and copied identities require a query without a policy filter",
         "no verified remote connection or configuration persistence"
       ],
       "performance": {
@@ -87,7 +90,9 @@
         "16aec78",
         "366ad42",
         ".cache/roadmap-app002/utm-native-import.log",
-        ".cache/roadmap-app002/utm-native-import.png"
+        ".cache/roadmap-app002/utm-native-import.png",
+        ".cache/roadmap-app002/utm-native-identity.log",
+        ".cache/roadmap-app002/utm-native-identity.png"
       ]
     },
     "yattee": {
