@@ -2132,3 +2132,9 @@ Windows 10 x64 上，以 88d62b6 对应的缓存预算宿主（SHA-256 fe5329601
 根据已有 Aidoku 空闲采样，制作两份同源 x64 宿主。候选只改变无就绪线程的普通定时等待。六项现有 Mach、线程、执行预算和时钟回归通过，四轮真实窗口按 A B B A 次序运行并核对了完整设置页 RGB。
 
 设置页抬手至提交在两种顺序下都变慢，首帧变化方向不一致。约 12 秒无输入的进程 CPU 中位数减少 0.29 秒，同时一次采样少一个客体提交。候选未保留。记录逐轮时间、帧数及原始日志摘要供后续避免重复实验。
+
+## 2026-12-19 06:55:00 UTC+08:00 · OpenNotes 页面正文的保存与恢复
+
+在已核对的原版 OpenNotes 0.1.0 (36) 和相同测试容器上继续。Windows 10 x64、原版 iOS 27.3 24C69、Unicorn 缓存预算宿主（88d62b6 对应的构建），390×844 隔离窗口且禁网。PID 29172 用鼠标打开原版 Notebook actions 的 Text box，WM_CHAR 输入 iNT note body 36，然后用原版 Save。来宾纸面显示正文，原版库 JSON 在原页的 text 元素中写出同样的字符串。正常关闭后，从同一容器启动新 PID 14848。在 80×19 正文区域核对 RGB SHA-256 a55839872467289d82c2795a692b64d87b7f7ecf1dce3ee8e2b12d961fc6d884 与保存前一致，第二个窗口同样退出 0。截图见 .cache/roadmap-opennotes/add-content/textdrawn.png 和 verify-content/restored-content.png。[原版文本编辑器](https://github.com/edouaz/OpenNotes/blob/v0.1.0-prototype.36/OpenNotes/Editor/TextElementSheet.swift)
+
+另一次界面操作实测 Write with your finger 点击后菜单收起，原版 fingerDrawing 偏好仍未写入，随后的鼠标拖动未产生任何记录于原版 .drawing 文件的笔迹。因此页面正文写入、渲染及重启已具备直接证据，手写、分享扩展和 Windows ARM64 继续分别验收。
