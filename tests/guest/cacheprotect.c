@@ -76,10 +76,31 @@ int main(int argc, char **argv) {
     *last = 'L';
     if (*resident != 42 || *last != 'L') return 5;
 
+    // Map adjacent virtual pages in reverse order, with a third slot
+    // between them. A syscall copyout must respect both pages after
+    // repeated and mixed permission changes.
+    word boundary = base + 256 * page;
+    volatile unsigned *pair = (volatile unsigned *)boundary;
+    pair[0] = 17;
+    *(volatile word *)(boundary + page) = 23;
+    pair[-1] = 19;
+    CHECK(call(-14, task, boundary, page, 0, 1, 0) == 0);
+    CHECK(call(-14, task, boundary, page, 0, 1, 0) == 0);
+    CHECK(call(294, boundary - 4, 0, 0, 0, 0, 0) == -14);
+    CHECK(pair[-1] == 19 && pair[0] == 17);
+    // The first page already has write access. The second must regain it.
+    CHECK(call(-14, task, boundary - page, 2 * page, 0, copyRW, 0) == 0);
+    CHECK(call(294, boundary - 4, 0, 0, 0, 0, 0) == 0);
+    CHECK(pair[-1] == (unsigned)base && pair[0] == (unsigned)(base >> 32));
+    CHECK(*(volatile word *)(boundary + page) == 23 && *resident == 42);
+
     // Regranting write access must fail both before and after the read.
     // shared_region_check_np also tries a real copyout, returning EFAULT.
     word limited = end - 3 * page;
+    CHECK(call(-14, task, limited, page, 0, 1, 0) == 0);
+    // Unchanged current rights must not mask a lower maximum.
     if (call(-14, task, limited, page, 1, 1, 0)) return 6;
+    CHECK(call(-14, task, limited, page, 1, 1, 0) == 0);
     for (int pass = 0; pass < 2; ++pass) {
         if (call(-14, task, limited, page, 0, copyRW, 0) != 2) return 7;
         if (call(294, limited, 0, 0, 0, 0, 0) != -14) return 8;

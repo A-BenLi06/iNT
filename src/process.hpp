@@ -1042,12 +1042,17 @@ class Process {
 
     uint32_t protectPages(uint64_t base, uint64_t size, unsigned prot, bool maximum) {
         // Validate the entire range without faulting in or signing its pages.
+        // Unicorn flushes the virtual TLB and jump cache on protection
+        // changes. A repeated request needs neither a flush nor a page split.
+        bool changed = false;
         for (auto p = base; p < base + size; p += kPage) {
             Page page;
             if (auto it = pages.find(p); it != pages.end()) page = it->second;
             else if (!cachePage(p, page)) return krAddress;
             if (prot & ~page.maximum) return krProtection;
+            changed |= (maximum ? page.maximum : page.prot) != prot;
         }
+        if (!changed) return krSuccess;
         // Downgrading the maximum also clamps current rights. Protect whole
         // runs of like pages: splitting a large bitmap page by page makes
         // Unicorn repeatedly copy its tail and rebuild the address space.
