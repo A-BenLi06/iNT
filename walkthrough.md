@@ -1742,3 +1742,9 @@ Windows x64 主线重建与 SystemBoot 两组通过。原版 24C69 在普通文�
 Windows x64 重建通过，13 项 SystemRoot 全部通过，现有 spawn 夹具增加损坏签名分支。受控缓存类别 0 的签名子进程实际取得 Windows PID，父进程读取客体退出码 37。缓存类别 2 和损坏签名均在创建子进程前拒绝。损坏 DER 权限、损坏父进程约束以及重复约束槽分别通过离线拒绝检查。原版 iPhone14,7 24C69 launchd 的槽 7 和槽 9 核对通过，确认拥有签名保护的 com.apple.private.spawn-panic-crash-behavior，三次签名状态为 0x24000003 并进入系统域。
 
 同版固件在缺少 fsck 和 mount 的隔离根下复测。原版首个 spawn 请求为 spawn-crash=3、spawn-launch=1，仍返回 ENOTSUP。启动约束求值和崩溃策略执行尚待实现，Windows ARM64 真机尚待验证。
+
+## 2026-12-19 00:26:05 +08:00 · SpeedyNote 的客体 hw.machine
+
+复用现有 iDroid 派生的 sysctl 表和 XNU 的只读 CTL_HW/HW_MACHINE 选择器（6,1）。查询返回虚拟 ARM64 的架构名 arm64，未引入具体 Apple 设备型号。沿用现有命名查找、大小查询、数值选择器与只读权限路径。XNU 参考：https://github.com/apple-oss-distributions/xnu/blob/main/bsd/kern/kern_mib.c
+
+Windows 10 x64、Unicorn、禁网和干净的临时应用库验证通过扩展的 tests/guest/sysctl.c。原版 SpeedyNote 1.6.3 IPA（SHA-256 6902b1bbb55ffe455bdb8fe588b67e65103e5beaaf5e93a39d67ebf67528498d）继续使用同一份原版 iOS 27.3 24C69 固件，未改动应用或 PAC。基线日志中两次 hw.machine 名称转 OID 查询均返回 ENOENT，随后的异常展开触发 libunwind 的 BRK 0xc471。修复后两次查询均成功，应用越过该崩溃点并运行 Qt 线程初始化。新阻塞为 pipe(2) 返回 ENOSYS，Qt 报告无法创建线程管道并中止。无首帧，编辑和持久化未验证。日志保存在主工作区的 .cache/roadmap-app004/base-next.log 和 machine-next.log。

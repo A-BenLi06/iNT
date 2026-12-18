@@ -4,6 +4,14 @@
 #define oid_for(key) call(202, (word)lookup, 2, (word)oid, (word)&n, (word)(key), sizeof(key))
 #define query(words, dst) call(202, (word)oid, words, (word)(dst), (word)&n, 0, 0)
 
+static int arm64_machine(const unsigned char* s, word n) {
+    const char expected[] = "arm64";
+    if (n != sizeof expected) return 0;
+    for (word i = 0; i < n; ++i)
+        if (s[i] != expected[i]) return 0;
+    return 1;
+}
+
 int main(void) {
     unsigned lookup[2] = {0, 3}, oid[2] = {0};
     word n = 0, value = 0;
@@ -30,5 +38,12 @@ int main(void) {
     if (named("kern.ostype", caps, &n) != -12 || n != 3 || caps[0] != 'D' || caps[2] != 'r') return 14;
     n = sizeof caps;
     if (named("kern.ostype", caps, &n) || n != 7 || caps[6]) return 15;
+    if (named("hw.machine", 0, &n) || n != 6) return 16;
+    n = sizeof oid;
+    if (oid_for("hw.machine") || n != 8 || oid[0] != 6 || oid[1] != 1) return 17;
+    if (query(2, caps) || !arm64_machine(caps, n)) return 18;
+    n = sizeof caps;
+    if (named("hw.machine", caps, &n) || !arm64_machine(caps, n)) return 19;
+    if (call(274, (word)"hw.machine", 10, 0, 0, (word)"other", 5) != -1) return 20;
     return 0;
 }

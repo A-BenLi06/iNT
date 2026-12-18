@@ -154,15 +154,17 @@
       "verified": [
         "official ARM64 release and digest",
         "original SystemVersion.plist recognized",
-        "original UTF-8 LC_CTYPE read and locale warning cleared"
+          "original UTF-8 LC_CTYPE read and locale warning cleared",
+          "hw.machine identification succeeds and startup passes the previous libunwind trap"
       ],
       "known_issues": [
-        "ARM64 BRK before first frame",
+          "Darwin pipe syscall returns ENOSYS, causing Qt's thread dispatcher to abort before first frame",
         "document editing and persistence unverified"
       ],
       "evidence": [
         "6eaa2f9",
-        "build/speedynote-locale.log"
+          ".cache/roadmap-app004/base-next.log",
+          ".cache/roadmap-app004/machine-next.log"
       ]
     }
   }
