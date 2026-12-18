@@ -4,6 +4,7 @@
 #include "kernel/darwin.h"
 #include "kernel/path.h"
 #include <cstring>
+#include <map>
 
 namespace iuwp {
 namespace mutations {
@@ -81,15 +82,32 @@ inline int open(HANDLE parent, std::wstring_view name, DWORD access, ULONG dispo
     return 0;
 }
 
+// A read-only mount can keep its validated host ancestry pinned for
+// the lifetime of this process. Only mount paths are keys, never names
+// supplied by guest code. Failed resolutions release partial chains.
+class MountRoots {
+    std::map<std::filesystem::path, std::deque<inbox::Entry>> roots;
+public:
+    HANDLE acquire(const std::filesystem::path& base) {
+        auto [it, inserted] = roots.try_emplace(base);
+        if (!inserted) return it->second.back().handle;
+        HANDLE handle = inbox::directory(it->second, base);
+        if (!handle) roots.erase(it);
+        return handle;
+    }
+    void clear() { roots.clear(); }
+};
+
 struct Path {
     std::deque<inbox::Entry> chain;
     HANDLE parent = nullptr;
     std::wstring leaf;
 
-    int resolve(const std::filesystem::path& home, std::string_view relative) {
+    int resolve(const std::filesystem::path& home, std::string_view relative,
+                MountRoots* pinned = nullptr) {
         if (home.empty() || home.relative_path().empty() || relative.empty()) return EACCES_;
         if (relative.size() >= idroid::path::kMax) return ENAMETOOLONG_;
-        parent = inbox::directory(chain, home);
+        parent = pinned ? pinned->acquire(home) : inbox::directory(chain, home);
         if (!parent) return EACCES_;
         for (;;) {
             auto sep = relative.find('/');

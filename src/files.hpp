@@ -127,6 +127,7 @@ class Files {
         {2, {nullptr, false, true, false, 2, "/dev/console", idroid::darwin::O_WRONLY_}}
     };
     Mounts mounts;
+    mutations::MountRoots readOnlyRoots;
     FileLocks fileLocks;
     using FileId = std::pair<uint32_t, uint64_t>;
     std::map<FileId, std::string> known;
@@ -175,6 +176,7 @@ public:
     Files& operator=(const Files&) = delete;
     ~Files() { while (!files.empty()) close(files.begin()->first); }
     void mount(const Mounts& paths) {
+        readOnlyRoots.clear();
         mounts = paths;
         if (hasHome() && !mounts.sysroot.empty()) known[passwdId] = "/etc/passwd";
         if (paths.network != NetworkMode::off) known[hostsId] = "/etc/hosts";
@@ -410,7 +412,11 @@ public:
         DWORD sharing = FILE_SHARE_READ | FILE_SHARE_DELETE | (readOnlyMount && !metadata ? 0 : FILE_SHARE_WRITE);
         if (!path.empty()) {
             mutations::Path item;
-            if (int e = item.resolve(base, path)) return {uint32_t(e), true};
+            // Reuse the host prefix only. Reopen each guest component
+            // and inspect the final handle on every stat/open, even on a hit.
+            auto roots = readOnlyMount && (base == mounts.bundle || base == mounts.runtime ||
+                                          base == mounts.sysroot) ? &readOnlyRoots : nullptr;
+            if (int e = item.resolve(base, path, roots)) return {uint32_t(e), true};
             ULONG disposition = !(flags & O_CREAT_) ? FILE_OPEN : flags & O_EXCL_ ? FILE_CREATE : FILE_OPEN_IF;
             ULONG options = (flags & O_DIRECTORY_) ? FILE_DIRECTORY_FILE : metadata ? 0 : FILE_NON_DIRECTORY_FILE;
             HANDLE h = nullptr;

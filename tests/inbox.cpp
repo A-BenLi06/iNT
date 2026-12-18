@@ -43,6 +43,36 @@ int main() {
     paths.home = home;
     Files guest;
     guest.mount(paths);
+    // A read-only root is pinned across opens, but neither guest path
+    // components nor their metadata may be cached across replacement.
+    auto bundle = root / "Bundle", moved = root / "Moved";
+    auto resources = bundle / "Resources", title = resources / "title";
+    {
+        Files app;
+        Mounts appPaths;
+        appPaths.bundle = bundle;
+        app.mount(appPaths);
+        auto openTitle = [&] { return app.open("/App/Resources/title", idroid::darwin::O_RDONLY_); };
+        CHECK(openTitle().error); // A failed root lookup must be retried.
+        CHECK(fs::create_directories(resources));
+        CHECK(std::ofstream(title) << "first");
+        auto first = openTitle();
+        CHECK(!first.error && !app.close(first.value).error);
+        CHECK(!MoveFileW(bundle.c_str(), moved.c_str()));
+        CHECK(MoveFileW(resources.c_str(), (bundle / "Old").c_str()));
+        CHECK(fs::create_directory(resources));
+        fs::create_hard_link(source, title);
+        auto denied = openTitle();
+        CHECK(denied.error && denied.value == idroid::darwin::EACCES_);
+        CHECK(fs::remove(title));
+        CHECK(std::ofstream(title) << "next");
+        auto next = openTitle();
+        char text[4]{};
+        CHECK(!next.error && !app.readAt(next.value, 0, text, sizeof text).error);
+        CHECK(std::string_view(text, sizeof text) == "next" && !app.close(next.value).error);
+    }
+    CHECK(MoveFileW(bundle.c_str(), moved.c_str()));
+
     constexpr std::string_view prefix = "/Data/tmp/Inbox/r";
     std::string previous;
     for (unsigned pass = 0; pass < 2; ++pass) {

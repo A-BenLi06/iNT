@@ -671,7 +671,7 @@ Unicorn 的 32,768 项跳转缓存按 A64 指令地址折叠索引。一个 16 K
 ./.venv/Scripts/python.exe tools/ipa.py --library build/apps run org.iuwp.counter
 ```
 
-省略 `--library` 时，安装位置为 `%LOCALAPPDATA%\iUWP\Apps`。导入工具复用 iDroid 的 IPA 预检，解析 XML 或二进制 Info.plist，选择未加密的 ARM64 切片。更新时先准备完整的新目录，再切换当前版本记录。旧版本目录暂时保留。导入成功只说明包通过预检，具体应用依赖的框架和系统服务仍需逐项验证。
+省略 `--library` 时，安装位置为 `%LOCALAPPDATA%\iUWP\Apps`。导入工具复用 iDroid 的 IPA 预检，解析 XML 或二进制 Info.plist，选择未加密的 ARM64 切片。更新时先准备完整的新目录，再切换当前版本记录。旧版本目录暂时保留。运行时首次访问只读挂载中的文件后，宿主会保留应用包、系统目录或运行库相应的根目录及上级目录句柄，直到进程退出。此时 Windows 可能拒绝移动或删除这些目录。版本切换仍可写入新目录，应用下次启动使用新版本。导入成功只说明包通过预检，具体应用依赖的框架和系统服务仍需逐项验证。
 
 客体通过 `/App/` 只读访问包内文件，通过 `/Data/` 或相对路径访问按包标识区分的可写目录。支持基本的 open、read、write、lseek、close、pread、stat64、lstat64 和 fstat64。getdirentries64 分批返回 Darwin 格式的目录项，支持 UTF-8 名称、目录定位和结束标志。文件标识、大小和时间取自 Windows，access 和 faccessat 按客体所属用户、挂载方式和文件权限检查访问。当前导入工具直接启动相应架构的桌面宿主，仅用于可信开发包，不提供系统级安全隔离。
 
