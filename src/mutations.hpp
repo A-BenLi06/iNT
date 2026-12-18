@@ -84,16 +84,42 @@ inline int open(HANDLE parent, std::wstring_view name, DWORD access, ULONG dispo
 
 // A read-only mount can keep its validated host ancestry pinned for
 // the lifetime of this process. Only mount paths are keys, never names
-// supplied by guest code. Failed resolutions release partial chains.
+// supplied by guest code. Failed root opens release their partial chains.
 class MountRoots {
-    std::map<std::filesystem::path, std::deque<inbox::Entry>> roots;
+    struct Root {
+        std::deque<inbox::Entry> chain;
+        // Only these fixed firmware directories can become submounts.
+        // Do not pin individual frameworks, app resources or failed lookups.
+        inbox::Entry system, library, frameworks, privateFrameworks, cryptexes;
+    };
+    std::map<std::filesystem::path, Root> roots;
 public:
-    HANDLE acquire(const std::filesystem::path& base) {
+    int acquire(const std::filesystem::path& base, bool firmware, std::string_view& path, HANDLE& parent) {
         auto [it, inserted] = roots.try_emplace(base);
-        if (!inserted) return it->second.back().handle;
-        HANDLE handle = inbox::directory(it->second, base);
-        if (!handle) roots.erase(it);
-        return handle;
+        auto& root = it->second;
+        parent = inserted ? inbox::directory(root.chain, base) : root.chain.back().handle;
+        if (!parent) {
+            roots.erase(it);
+            return EACCES_;
+        }
+        if (!firmware || !path.starts_with("System/")) return 0;
+        auto descend = [&](inbox::Entry& entry, std::wstring_view name) {
+            if (!entry.handle) {
+                BY_HANDLE_FILE_INFORMATION info{};
+                if (int e = open(parent, name, FILE_TRAVERSE, FILE_OPEN, FILE_DIRECTORY_FILE,
+                                 FILE_SHARE_READ | FILE_SHARE_WRITE, entry.handle, info)) return e;
+            }
+            parent = entry.handle;
+            path.remove_prefix(name.size() + 1);
+            return 0;
+        };
+        if (int e = descend(root.system, L"System")) return e;
+        if (path.starts_with("Cryptexes/")) return descend(root.cryptexes, L"Cryptexes");
+        if (!path.starts_with("Library/")) return 0;
+        if (int e = descend(root.library, L"Library")) return e;
+        if (path.starts_with("PrivateFrameworks/")) return descend(root.privateFrameworks, L"PrivateFrameworks");
+        if (path.starts_with("Frameworks/")) return descend(root.frameworks, L"Frameworks");
+        return 0;
     }
     void clear() { roots.clear(); }
 };
@@ -104,11 +130,15 @@ struct Path {
     std::wstring leaf;
 
     int resolve(const std::filesystem::path& home, std::string_view relative,
-                MountRoots* pinned = nullptr) {
+                MountRoots* pinned = nullptr, bool firmware = false) {
         if (home.empty() || home.relative_path().empty() || relative.empty()) return EACCES_;
         if (relative.size() >= idroid::path::kMax) return ENAMETOOLONG_;
-        parent = pinned ? pinned->acquire(home) : inbox::directory(chain, home);
-        if (!parent) return EACCES_;
+        if (pinned) {
+            if (int e = pinned->acquire(home, firmware, relative, parent)) return e;
+        } else {
+            parent = inbox::directory(chain, home);
+            if (!parent) return EACCES_;
+        }
         for (;;) {
             auto sep = relative.find('/');
             auto part = relative.substr(0, sep);

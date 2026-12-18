@@ -73,6 +73,38 @@ int main() {
     }
     CHECK(MoveFileW(bundle.c_str(), moved.c_str()));
 
+    // Only fixed firmware ancestors are pinned. Retry missing components,
+    // and revalidate both the framework and its file on every lookup.
+    auto system = root / "System", frameworks = system / "Library" / "PrivateFrameworks";
+    auto framework = frameworks / "Demo.framework", info = framework / "Info.plist";
+    {
+        Files firmware;
+        Mounts paths;
+        paths.sysroot = root;
+        firmware.mount(paths);
+        auto lookup = [&] {
+            return firmware.open("/System/Library/PrivateFrameworks/Demo.framework/Info.plist",
+                                 idroid::darwin::O_RDONLY_);
+        };
+        CHECK(lookup().error);
+        CHECK(fs::create_directories(framework));
+        CHECK(lookup().error);
+        CHECK(std::ofstream(info) << "info");
+        auto result = lookup();
+        CHECK(!result.error && !firmware.close(result.value).error);
+        CHECK(!MoveFileW(frameworks.c_str(), (root / "MovedFrameworks").c_str()));
+        CHECK(MoveFileW(framework.c_str(), (frameworks / "Old").c_str()));
+        CHECK(fs::create_directory(framework));
+        fs::create_hard_link(source, info);
+        auto denied = lookup();
+        CHECK(denied.error && denied.value == idroid::darwin::EACCES_);
+        CHECK(fs::remove(info));
+        paths.sysroot = moved;
+        firmware.mount(paths);
+        CHECK(lookup().error);
+        CHECK(MoveFileW(frameworks.c_str(), (root / "MovedFrameworks").c_str()));
+    }
+
     constexpr std::string_view prefix = "/Data/tmp/Inbox/r";
     std::string previous;
     for (unsigned pass = 0; pass < 2; ++pass) {

@@ -1386,3 +1386,11 @@ P4 将系统 WebKitLegacy 路径接入 WKWebView。参考 ioswine 的客体桥�
 推进 P4 网页初始化和异步消息。iOS 27.3 的 UIWebViewWebViewDelegate 会在主文档脚本前执行 didClearWindowObject。保留原回调，只对显式启用包内 DOM 的目标页面提前安装已有的 JavaScriptCore 消息桥。队列从空变为有消息时唤醒主队列，复用原有的结构化复制和 16 条积压限制。信号弱引用视图，页面更换时断开旧信号，回调途中重新导航也会停止投递旧队列。定时消息交付后刷新网页子树。
 
 重建客体桥，Windows x64 和 iOS 27.3 固件运行 Firmware.test_webcore_dom 与 Firmware.test_webkit_agent 通过。复用应用包样例验证初始内联脚本连发消息、处理器换页后丢弃旧消息、新页外部脚本启动、主线程回调顺序、DOM 回读、单击和 50 毫秒定时消息。定时器改色后检查最终像素。未运行 iSH，未验证 Windows ARM64 实机。依赖内部系统回调，其他系统版本可能只能等加载完成再接入。仅适用于可信本地内容，未覆盖子框架、网页自行导航或完整 WebContent 隔离。
+
+## 2026-12-18 16:39:07 UTC+08:00
+
+P0 用已有 Aidoku 启动与窗口日志定位重复目录查找。沿用 MountRoots 和原有 NT 句柄检查，仅对系统挂载按需固定 System、System/Library、其下 Frameworks 与 PrivateFrameworks、System/Cryptexes 五个目录。每次仍检查其余路径和最终文件，失败不缓存，重新挂载释放句柄。Windows 在使用期间可能拒绝移动这些目录，已在 README 提醒。
+
+临时回放 build/aidoku-sample-window.log 的 6565 条 /System/ 路径，统一按只读元数据打开，旧新新旧四轮返回码逐条相同。mutations::open 中 NtCreateFile 调用 24268 降到 8054，耗时依次 1.533、0.329、0.342、1.531 秒，计数仅在本地实验副本。Windows 10 x64 和 ARM64 交叉构建、PE 核对通过，ARM64 未上机。inbox 覆盖缺失后重试、框架替换、硬链接拒绝和重挂载释放，IPA 数据目录链接、包内硬链接和挂载镜像链接三项通过。
+
+同一 UIKit 桥、iOS 27.3 和 Aidoku v0.9-4，tests/aidoku_benchmark.py --compare 先旧后新各一次，干净安装首帧 15.231 → 13.538 秒，RGB 均为 2aa48373ea2ce1b3。未清空 Windows 文件缓存，单轮差异不能证明稳定提速，距 5 秒目标仍有差距。

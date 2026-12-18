@@ -344,7 +344,7 @@ public:
             return {fd};
         }
         auto base = mounts.home;
-        bool readOnlyMount = false;
+        bool readOnlyMount = false, firmware = false;
         if (path == "/App" || path.starts_with(Mounts::app)) {
             readOnlyMount = true;
             if (writable || (flags & O_CREAT_)) return {EROFS_, true};
@@ -377,6 +377,7 @@ public:
             if (mounts.sysroot.empty()) return {EACCES_, true};
             if (writable || (flags & O_CREAT_)) return {EROFS_, true};
             base = mounts.sysroot;
+            firmware = true;
             path.remove_prefix(1);
         }
         std::string snapshot;
@@ -412,11 +413,11 @@ public:
         DWORD sharing = FILE_SHARE_READ | FILE_SHARE_DELETE | (readOnlyMount && !metadata ? 0 : FILE_SHARE_WRITE);
         if (!path.empty()) {
             mutations::Path item;
-            // Reuse the host prefix only. Reopen each guest component
-            // and inspect the final handle on every stat/open, even on a hit.
+            // Only the host prefix and fixed firmware roots are pinned.
+            // Reopen and inspect the final handle on every stat/open.
             auto roots = readOnlyMount && (base == mounts.bundle || base == mounts.runtime ||
                                           base == mounts.sysroot) ? &readOnlyRoots : nullptr;
-            if (int e = item.resolve(base, path, roots)) return {uint32_t(e), true};
+            if (int e = item.resolve(base, path, roots, firmware)) return {uint32_t(e), true};
             ULONG disposition = !(flags & O_CREAT_) ? FILE_OPEN : flags & O_EXCL_ ? FILE_CREATE : FILE_OPEN_IF;
             ULONG options = (flags & O_DIRECTORY_) ? FILE_DIRECTORY_FILE : metadata ? 0 : FILE_NON_DIRECTORY_FILE;
             HANDLE h = nullptr;
