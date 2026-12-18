@@ -144,10 +144,69 @@ diff --git a/qemu/include/exec/tb-hash.h b/qemu/include/exec/tb-hash.h
 +            * the offset without changing the page invalidation group. */
 +           | (((pc >> 2) ^ (pc >> (TARGET_PAGE_BITS - TB_JMP_PAGE_BITS))) & TB_JMP_ADDR_MASK));
  }
+diff --git a/include/uc_priv.h b/include/uc_priv.h
+--- a/include/uc_priv.h
++++ b/include/uc_priv.h
+@@ -363,4 +363,5 @@
+     struct list hooks_to_del;
+     int hooks_count[UC_HOOK_MAX];
++    uint32_t *iuwp_budget;
+
+     // hook to count number of instructions for uc_emu_start()
+diff --git a/uc.c b/uc.c
+--- a/uc.c
++++ b/uc.c
+@@ -31,4 +31,11 @@
+ #include "qemu/include/qemu/queue.h"
+ #include "qemu-common.h"
++
++/* Private opt-in for the sole iUWP block hook. The engine owns the
++ * counter and installs it before translating any application code. */
++void iuwp_set_budget_counter(uc_engine *uc, uint32_t *counter)
++{
++    uc->iuwp_budget = counter;
++}
+
+ static void clear_deleted_hooks(uc_engine *uc);
 diff --git a/qemu/accel/tcg/translator.c b/qemu/accel/tcg/translator.c
 --- a/qemu/accel/tcg/translator.c
 +++ b/qemu/accel/tcg/translator.c
-@@ -83,7 +83,21 @@
+@@ -41,4 +41,6 @@
+     TCGOp *prev_op = NULL;
+     bool block_hook = false;
++    TCGOp *budget_charge = NULL;
++    TCGLabel *budget_ok = NULL;
+
+     /* Initialize DisasContext */
+@@ -76,13 +78,48 @@
+     if (HOOK_EXISTS_BOUNDED(uc, UC_HOOK_BLOCK, tb->pc)) {
+         ops->pc_sync(db, cpu);
++        if (uc->iuwp_budget && uc->hooks_count[UC_HOOK_BLOCK_IDX] == 1) {
++            /* Two 15-bit counters, with bit 15 of each half reserved
++             * for overflow. Enter the normal callback before executing
++             * a block which would exceed either allowance. */
++            TCGv_ptr ptr = tcg_const_ptr(tcg_ctx, uc->iuwp_budget);
++            TCGv_i32 value = tcg_temp_new_i32(tcg_ctx);
++            TCGv_i32 charge = tcg_const_i32(tcg_ctx, 0xf8f8f8f8);
++            budget_charge = tcg_last_op(tcg_ctx);
++            budget_ok = gen_new_label(tcg_ctx);
++            tcg_gen_ld_i32(tcg_ctx, value, ptr, 0);
++            tcg_gen_add_i32(tcg_ctx, value, value, charge);
++            tcg_gen_st_i32(tcg_ctx, value, ptr, 0);
++            tcg_gen_andi_i32(tcg_ctx, value, value, 0x80008000u);
++            tcg_gen_brcondi_i32(tcg_ctx, TCG_COND_EQ, value, 0, budget_ok);
++            tcg_temp_free_i32(tcg_ctx, charge);
++            tcg_temp_free_i32(tcg_ctx, value);
++            tcg_temp_free_ptr(tcg_ctx, ptr);
++        }
+         prev_op = tcg_last_op(tcg_ctx);
+         block_hook = true;
+         gen_uc_tracecode(tcg_ctx, 0xf8f8f8f8, UC_HOOK_BLOCK_IDX, uc, db->pc_first);
++        if (budget_ok) {
++            gen_set_label(tcg_ctx, budget_ok);
++        }
+     }
+
      // tcg_dump_ops(tcg_ctx, false, "translator loop");
 
 -    /* Start translating.  */
@@ -170,4 +229,12 @@ diff --git a/qemu/accel/tcg/translator.c b/qemu/accel/tcg/translator.c
 +    }
      // tcg_dump_ops(tcg_ctx, false, "tb start");
 
-     ops->tb_start(db, cpu);
+@@ -168,4 +205,8 @@
+
+         tcg_op->args[1] = db->tb->size;
++        if (budget_charge) {
++            uint32_t insns = db->tb->size / 4;
++            budget_charge->args[1] = (1u << 16) | (insns ? insns : 1);
++        }
+     }
+ }

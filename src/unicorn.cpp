@@ -3,6 +3,8 @@
 #include <chrono>
 #include <thread>
 
+extern "C" void iuwp_set_budget_counter(uc_engine*, uint32_t*);
+
 namespace iuwp {
 namespace {
 class Engine final : public Memory {
@@ -145,8 +147,40 @@ class Engine final : public Memory {
         return saved.synchronization == process.synchronization() ? pc : process.restartPC(pc);
     }
 
+    // One 15-bit allowance per half, with the high bit as an overflow
+    // flag. TCG adds one block and its instruction count before execution.
+    // The counter lives on the engine, never in guest memory or a saved CPU.
+    static constexpr uint32_t exhausted = 0x7fff7fff;
+    uint32_t counter = exhausted, seed = exhausted;
+
+    void finishBatch(uint32_t pending = 0) noexcept {
+        // Without an inline charge (e.g. a generic multi-hook callback)
+        // the caller accounts for the current block in the usual way.
+        if (counter == seed) return;
+        // On overflow the last block has not run. Let countBlock decide
+        // whether to execute it, rotate threads or stop at the current PC.
+        auto used = counter - seed - pending;
+        auto instructions = used & 0xffff;
+        remainingInstructions -= instructions;
+        if (quantumLeft) quantumLeft -= instructions;
+        blocksUntilClockCheck -= used >> 16;
+        counter = seed = exhausted;
+    }
+
+    void startBatch() noexcept {
+        // Unicorn 2.1.4 limits each TB to 512 instructions. Adding even
+        // the largest block to 0x7fff cannot carry into the block count.
+        auto available = std::min<uint64_t>(remainingInstructions, 0x7fff);
+        // The last instruction in a quantum triggers rotation *before*
+        // entering its block, whereas the process budget allows equality.
+        if (quantumLeft) available = std::min(available, quantumLeft - 1);
+        counter = seed = exhausted - (blocksUntilClockCheck << 16) - uint32_t(available);
+    }
+
     static void countBlock(uc_engine* uc, uint64_t, uint32_t bytes, void* data) noexcept {
         auto& engine = *static_cast<Engine*>(data);
+        auto instructions = std::max(1u, bytes / 4);
+        engine.finishBatch((1u << 16) | instructions);
         auto& left = engine.remainingInstructions;
         // Unicorn creates and joins a timeout thread on every timed start.
         // Reuse the mandatory block hook across all guest thread switches.
@@ -160,7 +194,6 @@ class Engine final : public Memory {
         --engine.blocksUntilClockCheck;
         // AArch64 instructions are four bytes. Charge a whole translated
         // block before entering it, even if a fault will interrupt it.
-        auto instructions = std::max(1u, bytes / 4);
         if (instructions > left) {
             left = 0;
             uc_emu_stop(uc);
@@ -170,6 +203,7 @@ class Engine final : public Memory {
         } else {
             left -= instructions;
             if (engine.quantumLeft) engine.quantumLeft -= instructions;
+            engine.startBatch();
         }
     }
 
@@ -233,6 +267,8 @@ class Engine final : public Memory {
     }
 
     void interrupt(uint32_t code) {
+        // A syscall can arm a quantum without returning from uc_emu_start.
+        finishBatch();
         uint32_t instruction;
         if (code != 2) {
             auto pc = reg(UC_ARM64_REG_PC);
@@ -378,6 +414,7 @@ public:
         check(uc_hook_add(uc, &hook, UC_HOOK_INTR, reinterpret_cast<void*>(onInterrupt), this, 1, 0));
         using namespace std::chrono;
         bool system = image.viaDyld && cache;
+        iuwp_set_budget_counter(uc, &counter);
         uc_hook budget;
         check(uc_hook_add(uc, &budget, UC_HOOK_BLOCK, reinterpret_cast<void*>(countBlock), this, 1, 0));
         initial.save(uc);
@@ -403,6 +440,7 @@ public:
                 if (closing()) return 0;
                 if (steady_clock::now() >= deadline) throw std::runtime_error("guest exceeded execution budget");
                 auto result = uc_emu_start(uc, pc, returnPC, 0, 0);
+                finishBatch();
                 if (closing()) return 0;
                 if (trace && (failure || result != UC_ERR_OK)) traceStop();
                 if (failure) std::rethrow_exception(failure);

@@ -208,6 +208,14 @@ class Runtime(unittest.TestCase):
                            capture_output=True, timeout=10)
         self.assertEqual((p.returncode, p.stdout), (125, b""))
         self.assertIn(b"execution budget", p.stderr)
+        exact = 1 + 260 * 130 + 4
+        for limit, expected in ((exact - 1, 125), (exact, 42)):
+            with self.subTest(limit=limit):
+                p = subprocess.run([HOST, "--instruction-limit", str(limit), BUILD / "blockbudget"],
+                                   capture_output=True, timeout=5)
+                self.assertEqual(p.returncode, expected, p.stderr)
+                if limit < exact:
+                    self.assertIn(b"execution budget", p.stderr)
         # An unbroken guest loop must still reach the wall-clock limit.
         p = subprocess.run([HOST, "--timeout-ms", "30", "--instruction-limit",
                             "1000000000000", BUILD / "traps", "loop"], capture_output=True, timeout=5)
