@@ -32,6 +32,8 @@ struct SharedEntry {
 struct BootstrapEndpoint {
     IpcHandle input, output;
     uint32_t name = 0;
+    // The worker's Mach task outlives an individual guest address space.
+    std::shared_ptr<void> attached{};
 };
 
 // Optional WSM IPC client. Only the private session launcher supplies both
@@ -102,8 +104,9 @@ public:
 #endif
     }
     SessionIpc(const SessionIpc&) = delete;
+    std::shared_ptr<void> attached;
     ~SessionIpc() {
-        if (task) close(task);
+        if (task && !attached) close(task);
     }
     bool hasServices() const { return !service.empty() || !extraServices.empty(); }
     bool routes(std::string_view name) const {
@@ -132,13 +135,19 @@ public:
         task = root();
         return task != nullptr;
     }
-    bool bootChild(BootstrapEndpoint endpoint) {
+    bool bootChild(BootstrapEndpoint& endpoint) {
         auto dll = bootBridge();
         if (task || module || hasServices() || !dll) return false;
         auto attach = std::bit_cast<void*(*)(HANDLE, HANDLE, uint32_t)>(GetProcAddress(dll, "phase3_boot_attach"));
         if (!attach || !bind(dll)) return false;
         module = std::shared_ptr<void>(dll, [](void*) {});
-        task = attach(endpoint.input.release(), endpoint.output.release(), endpoint.name);
+        if (!endpoint.attached) {
+            auto child = attach(endpoint.input.release(), endpoint.output.release(), endpoint.name);
+            if (!child) return false;
+            endpoint.attached.reset(child, close);
+        }
+        attached = endpoint.attached;
+        task = attached.get();
         return task != nullptr;
     }
     BootstrapEndpoint copyBootstrap(uint32_t name) {

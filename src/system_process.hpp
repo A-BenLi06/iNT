@@ -20,6 +20,7 @@ using View = std::unique_ptr<const void, UnmapOnExit>;
 
 struct Startup {
     Mounts::Membership membership{};
+    uint32_t registeredBootstrap = 0, nanoAllocator = 0;
     uint32_t pid, parent, group, session;
     uint32_t arguments, environment, textBytes, timeout, descriptorCount, signalMask;
     uint32_t bootstrapName = 0, trustBytes = 0;
@@ -313,7 +314,7 @@ public:
         } catch (const std::runtime_error&) {
             return {8, true}; // Darwin ENOEXEC.
         }
-        if (policy.processType == spawn_abi::daemonInteractive && wantsBootstrap)
+        if (policy.processType == spawn_abi::daemonInteractive && wantsBootstrap && !state.registeredBootstrap)
             return {ENOTSUP_, true};
         if (auto unsupported = policy.unsupportedBehavior()) {
             if (trace) std::fprintf(stderr, " unsupported-spawn-policy=%s", unsupported);

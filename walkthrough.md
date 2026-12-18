@@ -2138,3 +2138,9 @@ Windows 10 x64 上，以 88d62b6 对应的缓存预算宿主（SHA-256 fe5329601
 Fast-forwarded through master 1916850. Validate the signed LWCR self category in addition to the firmware trust category, keeping init constraints separate. Pass resource and Jetsam coalition IDs, roles and effective priority metadata through worker startup and exec. Implement PID coalition lookup, current-thread naming, temporary ownership and send reference tracking for service watchports. Scheduling donation and memory pressure accounting remain incomplete.
 
 Windows x64 passed 39 runtime, 42 IPA and 48 cache tests plus the expanded port attribute probe. Real iPhone14,7 24C69 now launches signed xpcproxy processes in independent workers and requests a direct SpringBoard spawn. The startup checker observed both. The proxies trap in libxpc with a missing bootstrap port, the direct launch still rejects spawn flags, and the runtime ends with 125. No Home frame yet.
+
+## 2026-12-19 07:30:43 UTC+08:00
+
+Keep the registered bootstrap slot distinct from the task special port. Use WSM to copy only a send right from a guarded receive port and keep its attached task alive across image replacement. Support the Nano allocator apple string. Accept combined process subscriptions and deliver observed exits with the requested status. Standalone fork and exec notifications remain pending.
+
+Windows x64 passed 39 runtime, 42 IPA and 49 cache tests including guarded registered-slot round trips. Original 24C69 mount phase two retains the WSM task across exec. Launchd now reaps terminated proxies and starts more workers. The real startup check passed through the direct SpringBoard request. The guest still reaches its budget with exit 125. The proxy now receives a reply but rejects its WSM task number as the Darwin audit PID. SpringBoard needs its credential and resource attributes.

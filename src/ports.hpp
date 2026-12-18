@@ -1655,13 +1655,13 @@ public:
             checkSenders(port);
         }
     }
-    BootstrapEndpoint copyChildBootstrap() {
-        auto it = ports.find(kernel.bootstrapPort);
+    BootstrapEndpoint copyChildBootstrap(bool registered) {
+        auto it = ports.find(registered ? kernel.registered[0] : kernel.bootstrapPort);
         if (it == ports.end() || !it->second.inFlight || !canReceive(it->first)) return {};
         auto& port = it->second;
-        // Promote the existing receive endpoint. A named service, timer or
-        // guest guard has additional ownership rules outside this boot path.
-        if (port.published || port.connectionFor || port.guarded || timers.contains(it->first) ||
+        // Only the send right crosses the worker boundary. The receive
+        // right, including its guard and context, stays in the parent.
+        if (port.published || port.connectionFor || timers.contains(it->first) ||
             !session.bootRoot()) return {};
         bool fresh = !port.shared;
         auto raw = fresh ? session.call(SessionIpc::allocate) : port.shared;
@@ -1685,18 +1685,18 @@ public:
         return child;
     }
 
-    void adoptChildBootstrap(BootstrapEndpoint endpoint) {
+    void adoptChildBootstrap(BootstrapEndpoint& endpoint, bool registered) {
         auto raw = endpoint.name;
-        if (!raw || !session.bootChild(std::move(endpoint)))
+        if (!raw || !session.bootChild(endpoint))
             throw std::runtime_error("cannot attach inherited bootstrap right");
         auto name = create();
         if (!name) throw std::runtime_error("cannot allocate inherited bootstrap right");
         auto& port = ports.at(name);
         port.shared = raw;
         port.transit = UINT32_MAX;
-        port.inFlight = 1; // Task special port retains one send reference.
+        port.inFlight = 1; // The task slot retains one send reference.
         port.bootstrapShadow = true;
-        kernel.bootstrapPort = name;
+        (registered ? kernel.registered[0] : kernel.bootstrapPort) = name;
         sessionPoll = Clock::now();
         if (trace) std::fprintf(stderr, "ipc=boot-adopt port=%x task=%u\n", name, session.call(SessionIpc::pid));
     }
