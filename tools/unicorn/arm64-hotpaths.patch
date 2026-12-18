@@ -610,3 +610,16 @@ diff --git a/qemu/target/arm/translate-a64.c b/qemu/target/arm/translate-a64.c
 +        }
          return false;
      }
+@@ -1510,4 +1517,12 @@
+     tcg_gen_movi_i64(tcg_ctx, tcg_ctx->cpu_exclusive_addr, -1);
+ }
++
++/* Same state change as gen_clrex, only between emulation runs. The
++ * scheduler calls this after restoring the incoming thread's context. */
++void iuwp_clrex(uc_engine *uc)
++{
++    CPUARMState *env = uc->cpu->env_ptr;
++    env->exclusive_addr = UINT64_MAX;
++}
+
+ /* CLREX, DSB, DMB, ISB */
