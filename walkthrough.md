@@ -1586,3 +1586,7 @@ Windows x64 重建默认宿主，tests/public_trust.py .cache/trust-launch-24C69
 Merged c6a899b with its independent trust worker. PID 1 can prepare up to eight direct child images under the read-only sysroot. Each runs in its own translated address space with guest arguments, environment, device open actions, suspension and resume. wait4 and workqueue process watches share the actual child status. General descriptor inheritance and cross-task bootstrap remain incomplete.
 
 Windows x64 passed 33 cache and 40 IPA tests, and 38 runtime tests on rerun after a vnode timing failure. The expanded ARM64 probe verifies child identity, status, a disabled exit watcher re-enabled after reaping, and invalid inputs. The iOS 27.3 24C69 firmware probe confirms creation of suspended PID 2 for /sbin/fsck. The host exits 125 at the platform binary check. This checkpoint does not establish a successful boot.
+
+## 2026-12-18 23:23:30 UTC+08:00
+
+Added bounded extraction of the compressed StaticTrustCache component selected by device class. The SHA-384 digest must match the BuildManifest before writing the IM4P. This checks consistency with the supplied firmware and does not authenticate the manifest. Both Go suites passed, including invalid digest, duplicate entry, device mismatch and oversized member tests. Extracted and verified the d27ap component for iOS 27.3 24C69.

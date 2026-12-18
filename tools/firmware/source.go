@@ -5,7 +5,9 @@ package main
 
 import (
 	"archive/zip"
+	"bytes"
 	"crypto/sha256"
+	"crypto/sha512"
 	"fmt"
 	"io"
 	"net/http"
@@ -212,61 +214,108 @@ type manifest struct {
 	ProductVersion, ProductBuildVersion string
 	BuildIdentities                     []struct {
 		Info     struct{ DeviceClass string }
-		Manifest map[string]struct{ Info struct{ Path string } }
+		Manifest map[string]componentInfo
 	}
 }
 
-func (a *archive) volume(component, device string) (*io.SectionReader, error) {
+type componentInfo struct {
+	Info   struct{ Path string }
+	Digest []byte
+}
+
+func (a *archive) component(component, device string) (*zip.File, []byte, error) {
 	z, err := zip.NewReader(a, a.size)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	f, err := z.Open("BuildManifest.plist")
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	defer f.Close()
 	raw, err := io.ReadAll(io.LimitReader(f, (32<<20)+1))
 	if err != nil || len(raw) > 32<<20 {
-		return nil, fmt.Errorf("invalid BuildManifest.plist")
+		return nil, nil, fmt.Errorf("invalid BuildManifest.plist")
 	}
 	var m manifest
 	if _, err = plist.Unmarshal(raw, &m); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	name := ""
+	var chosen componentInfo
 	for _, id := range m.BuildIdentities {
 		if device != "" && !strings.EqualFold(id.Info.DeviceClass, device) {
 			continue
 		}
-		p := id.Manifest[component].Info.Path
-		if p == "" {
+		entry := id.Manifest[component]
+		if entry.Info.Path == "" {
 			continue
 		}
-		if name != "" && name != p {
-			return nil, fmt.Errorf("ambiguous %s volume, supply -device", component)
+		if chosen.Info.Path != "" && (chosen.Info.Path != entry.Info.Path || !bytes.Equal(chosen.Digest, entry.Digest)) {
+			return nil, nil, fmt.Errorf("ambiguous %s component, supply -device", component)
 		}
-		name = p
+		chosen = entry
 	}
+	name := chosen.Info.Path
 	if name == "" {
-		return nil, fmt.Errorf("no %s volume for that device in manifest", component)
+		return nil, nil, fmt.Errorf("no %s for that device in manifest", component)
 	}
+	var file *zip.File
 	for _, item := range z.File {
 		if item.Name != name {
 			continue
 		}
-		if item.Method != zip.Store || item.Flags&1 != 0 || item.CompressedSize64 != item.UncompressedSize64 {
-			return nil, fmt.Errorf("expected stored, seekable IPSW volume")
+		if file != nil {
+			return nil, nil, fmt.Errorf("duplicate IPSW member %s", name)
 		}
-		offset, err := item.DataOffset()
-		if err != nil {
-			return nil, err
-		}
-		if offset < 0 || offset > a.size || item.UncompressedSize64 > uint64(a.size-offset) {
-			return nil, fmt.Errorf("invalid ZIP volume bounds")
-		}
-		fmt.Fprintf(os.Stderr, "%s (%s) %s %s\n", m.ProductVersion, m.ProductBuildVersion, component, name)
-		return io.NewSectionReader(a, offset, int64(item.UncompressedSize64)), nil
+		file = item
 	}
-	return nil, fmt.Errorf("missing IPSW member %s", name)
+	if file == nil {
+		return nil, nil, fmt.Errorf("missing IPSW member %s", name)
+	}
+	fmt.Fprintf(os.Stderr, "%s (%s) %s %s\n", m.ProductVersion, m.ProductBuildVersion, component, name)
+	return file, chosen.Digest, nil
+}
+
+func (a *archive) volume(component, device string) (*io.SectionReader, error) {
+	item, _, err := a.component(component, device)
+	if err != nil {
+		return nil, err
+	}
+	if item.Method != zip.Store || item.Flags&1 != 0 || item.CompressedSize64 != item.UncompressedSize64 {
+		return nil, fmt.Errorf("expected stored, seekable IPSW volume")
+	}
+	offset, err := item.DataOffset()
+	if err != nil {
+		return nil, err
+	}
+	if offset < 0 || offset > a.size || item.UncompressedSize64 > uint64(a.size-offset) {
+		return nil, fmt.Errorf("invalid ZIP volume bounds")
+	}
+	return io.NewSectionReader(a, offset, int64(item.UncompressedSize64)), nil
+}
+
+func (a *archive) staticTrustCache(device string) ([]byte, error) {
+	file, expected, err := a.component("StaticTrustCache", device)
+	if err != nil {
+		return nil, err
+	}
+	const limit = 16 << 20
+	if len(expected) != sha512.Size384 || file.Flags&1 != 0 || file.UncompressedSize64 == 0 ||
+		file.UncompressedSize64 > limit || file.CompressedSize64 > limit || !file.Mode().IsRegular() {
+		return nil, fmt.Errorf("invalid StaticTrustCache member or missing SHA-384 digest")
+	}
+	f, err := file.Open()
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, limit+1))
+	if err != nil {
+		return nil, err
+	}
+	sum := sha512.Sum384(data)
+	if len(data) > limit || !bytes.Equal(sum[:], expected) {
+		return nil, fmt.Errorf("StaticTrustCache SHA-384 mismatch")
+	}
+	return data, nil
 }
