@@ -195,7 +195,26 @@ static uint32_t editingKey(std::wstring_view name) {
     return 0;
 }
 
+static int inspectSystem(const wchar_t* directory) {
+    try {
+        if (!std::filesystem::is_directory(directory))
+            throw std::runtime_error("expected an extracted system directory");
+        const auto root = std::filesystem::canonical(directory);
+        const auto interpreter = iuwp::systemInterpreter(root, "/usr/lib/dyld");
+        const auto image = iuwp::readImage(interpreter);
+        iuwp::parse(image, iuwp::LoadMode::linker, idroid::vm::kGuestLo);
+        std::string guestPath;
+        const auto cachePath = iuwp::systemCache(root, guestPath);
+        iuwp::SharedCache cache(cachePath);
+        return 0;
+    } catch (const std::exception& error) {
+        std::fprintf(stderr, "%s\n", error.what());
+        return 125;
+    }
+}
+
 int wmain(int argc, wchar_t** argv) {
+    if (argc == 3 && std::wstring_view(argv[1]) == L"--check-system") return inspectSystem(argv[2]);
 #ifndef IUWP_NATIVE_BACKEND
     if (argc > 1 && std::wstring_view(argv[1]) == L"--trust-worker") return iuwp::runTrust(argc, argv);
 #endif

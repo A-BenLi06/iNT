@@ -25,6 +25,30 @@ public partial class SettingsWindow : Window
     }
     private void BrowseLibrary(object sender, RoutedEventArgs e) => Browse(LibraryPath, "AppsDirectory");
     private void BrowseSystem(object sender, RoutedEventArgs e) => Browse(SystemPath, "SysDirectory");
+    private void SystemPathChanged(object sender, TextChangedEventArgs e)
+    {
+        if (SystemCheckStatus != null) SystemCheckStatus.Text = "";
+    }
+    private async void CheckSystem(object sender, RoutedEventArgs e)
+    {
+        var system = SystemPath.Text.Trim();
+        CheckSystemButton.IsEnabled = false;
+        SystemCheckStatus.Text = App.Text("CheckingSystem");
+        try
+        {
+            await LibraryClient.CheckSystem(system);
+            if (SystemPath.Text.Trim() == system) SystemCheckStatus.Text = App.Text("SystemCheckPassed");
+        }
+        catch (Exception ex)
+        {
+            if (SystemPath.Text.Trim() == system) SystemCheckStatus.Text = ex.Message;
+        }
+        finally
+        {
+            CheckSystemButton.IsEnabled = true;
+            if (SystemPath.Text.Trim() != system) SystemCheckStatus.Text = "";
+        }
+    }
     private void Save(object sender, RoutedEventArgs e)
     {
         try

@@ -12,7 +12,13 @@
     <TextBlock Text="{StaticResource SysDirectory}" FontWeight="SemiBold"/>
     <DockPanel Margin="0,8,0,16">
       <Button DockPanel.Dock="Right" Click="BrowseSystem" Content="{StaticResource Browse}" Margin="8,0,0,0"/>
-      <TextBox x:Name="SystemPath" VerticalContentAlignment="Center" Padding="7,0" BorderBrush="{StaticResource Line}"/>
+      <TextBox x:Name="SystemPath" TextChanged="SystemPathChanged" VerticalContentAlignment="Center" Padding="7,0" BorderBrush="{StaticResource Line}"/>
+    </DockPanel>
+    <DockPanel Margin="0,0,0,12">
+      <Button x:Name="CheckSystemButton" DockPanel.Dock="Right" Click="CheckSystem"
+              Content="{StaticResource CheckSystem}" Margin="8,0,0,0" VerticalAlignment="Top"/>
+      <TextBlock x:Name="SystemCheckStatus" TextWrapping="Wrap"
+                 Style="{StaticResource Label}" FontSize="13" AutomationProperties.LiveSetting="Polite"/>
     </DockPanel>
     <TextBlock Text="{StaticResource SettingsHint}" TextWrapping="Wrap" Style="{StaticResource Label}" FontSize="13"/>
     <TextBlock Text="{StaticResource Trust}" TextWrapping="Wrap" Style="{StaticResource Label}" Margin="0,6,0,0" FontSize="13"/>

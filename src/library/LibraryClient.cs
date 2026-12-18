@@ -159,11 +159,44 @@ public sealed class LibraryClient(Folders paths)
         Invoke(name == null ? ["private-group", "--clear", "--", identifier]
                             : ["private-group", "--name", name, "--", identifier]);
 
+    static string HostPath => Path.Combine(Root, "build",
+        RuntimeInformation.OSArchitecture == System.Runtime.InteropServices.Architecture.Arm64
+            ? "iuwp-arm64.exe" : "iuwp.exe");
+
+    public static async Task CheckSystem(string system)
+    {
+        if (!Path.IsPathFullyQualified(system))
+            throw new ArgumentException(App.Text("MissingSystem"));
+        var bridge = Path.Combine(Root, "build", "Runtime", "iUWPUIKit.dylib");
+        if (!File.Exists(HostPath))
+            throw new FileNotFoundException(App.Text("MissingTools", HostPath));
+        var start = new ProcessStartInfo(HostPath) {
+            UseShellExecute = false, CreateNoWindow = true,
+            RedirectStandardError = true, StandardErrorEncoding = Encoding.UTF8,
+            ArgumentList = { "--check-system", system }
+        };
+        using var child = Process.Start(start)!;
+        var stderr = ReadPipe(child.StandardError, 2048);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        try { await child.WaitForExitAsync(timeout.Token); }
+        catch (OperationCanceledException) {
+            try { child.Kill(); }
+            catch (InvalidOperationException) when (child.HasExited) { }
+            await child.WaitForExitAsync();
+            await stderr;
+            throw new TimeoutException(App.Text("SystemCheckTimeout"));
+        }
+        var details = await stderr;
+        if (child.ExitCode != 0)
+            throw new InvalidOperationException(string.IsNullOrEmpty(details)
+                ? App.Text("UnexpectedExit", "iNT", child.ExitCode) : details);
+        if (!File.Exists(bridge))
+            throw new FileNotFoundException(App.Text("MissingTools", bridge));
+    }
+
     public static async Task<bool> Activate(string data)
     {
-        var host = RuntimeInformation.OSArchitecture == System.Runtime.InteropServices.Architecture.Arm64
-            ? "iuwp-arm64.exe" : "iuwp.exe";
-        var start = new ProcessStartInfo(Path.Combine(Root, "build", host)) {
+        var start = new ProcessStartInfo(HostPath) {
             UseShellExecute = false, CreateNoWindow = true,
             ArgumentList = { "--activate-window", data }
         };

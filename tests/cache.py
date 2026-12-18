@@ -233,6 +233,21 @@ class SystemRoot(unittest.TestCase):
         return subprocess.run([HOST, "--sysroot", self.root, BUILD / exe, *args],
                               capture_output=True, timeout=10)
 
+    def test_runtime_inspection(self):
+        command = [HOST, "--check-system", self.root]
+        good = subprocess.run(command, capture_output=True, timeout=10)
+        self.assertEqual((good.returncode, good.stderr), (0, b""))
+        content = self.cache.read_bytes()
+        self.cache.write_bytes(b"invalid cache")
+        invalid = subprocess.run(command, capture_output=True, timeout=10)
+        self.assertEqual(invalid.returncode, 125)
+        self.assertTrue(invalid.stderr)
+        self.cache.write_bytes(content)
+        self.dyld.unlink()
+        incomplete = subprocess.run(command, capture_output=True, timeout=10)
+        self.assertEqual(incomplete.returncode, 125)
+        self.assertIn(b"missing system interpreter", incomplete.stderr)
+
     def install_init(self):
         image = self.root / "sbin/launchd"
         image.parent.mkdir()
