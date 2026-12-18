@@ -22,12 +22,10 @@ uint32_t sharedService(const idroid::ipc::MsgArgs& m, bool checkIn) {
         return deliverService(m.local, ioswine::xpc::reply(code), true);
     };
     if (!session.connect()) return failed(3);
-    auto raw = session.call(checkIn ? SessionIpc::allocate : SessionIpc::lookup);
-    if (!raw) return failed(checkIn ? 3 : 113);
-    if (checkIn && session.call(SessionIpc::publish, raw)) {
-        session.call(SessionIpc::destroy, raw);
-        return failed(16);
-    }
+    // Atomic check-in can claim an existing receive right. Old bridges
+    // return KERN_INVALID_ARGUMENT (4) for an unknown control operation.
+    auto raw = session.call(checkIn ? SessionIpc::checkIn : SessionIpc::lookup);
+    if (!raw || raw == 4) return failed(checkIn ? 16 : 113);
     uint32_t name = 0;
     if (!checkIn) for (auto& [n, p] : ports) if (p.shared == raw) {
         name = n;

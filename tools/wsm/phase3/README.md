@@ -16,6 +16,7 @@ pwsh -NoProfile -File tools/wsm/phase3/build.ps1
 ## 接入与边界
 
 - [WSM 875f781](https://github.com/teamCreating/wsm/tree/875f7815d13b744dede55eb4701d214bb811a7cf) 归档以 SHA-256 校验。脚本在 `.cache/wsm-phase3` 内编译上游 session、ipc（含 kernel、queue、message）、shared、vm 和 wsm-sessiond 入口。sender.patch 让内核在入队时附加会话任务号，接收时传给 audit trailer。DLL 与守护进程需要一起更新。
+- `restart.patch` 在同一 WSM 内核中增加原子 CheckIn。守护进程可用 `IUWP_KEEP_SERVICE` 指定一个完全匹配的服务名。接收任务断开时，若仍有其他任务，守护进程暂存该服务的接收权和原队列。其他端口正常销毁，显式销毁服务端口不触发保留。重复登记和携带同一端口别名的接管请求会失败。最后一个任务离开时递归释放队列和在途权利。该功能要求宿主、DLL、sessiond 一同更新。服务名限制不验证新监听者的身份，只能在互信的专用会话内使用。
 - 每次运行由 Session 启动服务，Session::configure 为子宿主传入临时 WSM_SESSION。只有同时指定 IUWP_IPC_SERVICE 且客体请求的服务名与之完全一致时，宿主才加载 DLL 并连接。不要将会话参数写入命令行或日志。服务名限 127 字节以内的 ASCII 字母、数字、点、连字符和下划线，排除 com.apple 系统服务和宿主显示服务。仅限可信程序。共享会话不提供不可信包的隔离边界。
 - 复用 iUWP 的 launchd check-in、lookup、mach_msg、mach_msg2、端口集、kqueue、接收超时和 MIG 连接归属检查。各进程独立分配客体端口名，WSM 处理跨任务权利与传输。服务端通过消息获得连接的接收权，客户端保留发送权。常规本地消息沿用原本的队列。支持普通内联消息、一次性回复和 XPC 握手的端口描述符。共享端口每 3 毫秒非阻塞轮询，非零发送超时由 WSM 处理。暂未覆盖任意辅助向量、完整通知语义或 Windows ARM64。
 - 自带 echo.c 不使用私有 SVC。它通过任务特殊端口获取 bootstrap，发送 ioswine 格式的注册和查找字典，跨进程交换不同长度的消息，校验私有回环、端口类型、发送者和一次性权利消费。Unicorn 和 Dynarmic 各自承担服务端及客户端角色。verify.exe 还会等待未读的跨进程消息同时持有 OOL 映射与接收权，再强制结束服务端。客体经端口集接收一次 MACH_NOTIFY_DEAD_NAME，查询未订阅的转移端口并复用取消订阅时取回的一次性回复权。验证器检查任务、端口、消息、映射和等待者计数回到基线，并核对 sessiond 句柄数没有增加。

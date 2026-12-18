@@ -1508,3 +1508,11 @@ Windows x64 运行 unittest discover -s tests -p ipa.py -k Launcher，25 项通�
 补齐未订阅端口的死亡状态查询。旧路径只在轮询 backup 或通知订阅时检查远端，强退后孤立队列中的接收权已被 WSM 清理，发送方查询却仍显示 TYPE_SEND。新测试复现退出码 43。现按端口操作向 WSM 查询并转换本地别名，保留无订阅时的低轮询开销。一次性回复权也计入名额。按 WSM runtime/mach.rs 的 sync 语义处理已经死亡的端口，失败保留一次性目标，立即登记时送出通知并增加死名引用。
 
 Windows x64 复用上游 phase3_ipc 的强退场景，Unicorn 与 Dynarmic 双向执行标准 ARM64 陷入。待未读队列含 OOL 映射和接收权才强退服务端，核对端口集仅收到一次 72、取消登记并复用返回的一次性权利、未订阅的孤立权利转为死名、释放两份死名引用。两轮会话资源计数恢复且 sessiond 句柄未增加。原 16 MiB OOL 和本地 notifications、portset、portattrs、machwait 通过。主线程联测 Foundation --restart-server，原服务 PID 2264、客户端 19528、新服务 9212，任务 100、101、102。原客户端一次中断并完成两轮握手、请求和回复。
+
+## 2026-12-18 21:42:28 UTC+08:00
+
+P3 服务重启时保留原 Foundation 代理。观察到原 libxpc 在服务端强退后复用已查询的服务端口重新握手。为 WSM 875f781 加入原子 CheckIn，守护进程可按单个精确服务名暂存接收权，复用原内核队列、转移和销毁路径。普通端口保持原行为，最后一个任务离开时排空未交付权利。检查远端用户态分支 9c3b4fa 发现 Envelope 末尾字段冲突，将本线会话字段集中在原有本地权利字段之前。
+
+Windows x64 重建宿主、桥和 sessiond。ioswine NamedListenerProbe --keep-service 最终联测中 PID 18928 只查询一次服务，PID 10464 强退后收到一次中断，使用原 NSXPCConnection 与代理，在新监听进程 15336 启动前成功排入第二轮握手和请求。任务 100、101、102 双轮随机数、发送者与 52/232/104 字节消息均匹配。--restart-server、--kill-client、--other-service 通过。Rust 验证重复登记拒绝、无关服务销毁、未接管队列与在途接收权回收、最大权限检查通过。
+
+仅验证同一可信私有会话内的主动重启，尚未提供新监听者身份验证、自动启动、丢失请求重放或 ARM64 宿主验证。

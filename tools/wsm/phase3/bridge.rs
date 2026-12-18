@@ -60,6 +60,10 @@ pub unsafe extern "C" fn phase3_v2_control(task: &mut Task, op: u32, port: u32, 
         9 => client.pid(),
         10 => client.status(port).map(|s| s[6]).unwrap_or(0),
         11 => client.last_sender(),
+        12 => std::env::var("IUWP_IPC_SERVICE")
+            .ok()
+            .and_then(|key| client.check_in(&key).ok())
+            .unwrap_or(0),
         _ => INVALID,
     }
 }

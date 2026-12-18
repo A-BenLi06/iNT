@@ -1,0 +1,87 @@
+--- a/ipc.rs
++++ b/ipc.rs
+@@ -35,4 +35,5 @@
+     Notify(u32, u32, u32, bool),
+     Publish(String, u32),
++    CheckIn(String),
+     Lookup(String),
+     CreateSemaphore(i32, i32),
+@@ -196,4 +197,7 @@
+     pub fn publish(&mut self, key: &str, port: u32) -> u32 {
+         self.code(Request::Publish(key.into(), port))
++    }
++    pub fn check_in(&mut self, key: &str) -> Kr<u32> {
++        self.value(Request::CheckIn(key.into()))
+     }
+     pub fn lookup(&mut self, key: &str) -> Kr<u32> {
+--- a/ipc/kernel.rs
++++ b/ipc/kernel.rs
+@@ -18,4 +18,6 @@
+     ports: BTreeMap<Id, Port>,
+     services: BTreeMap<String, Id>,
++    // Only the session owner may designate a persistent bootstrap endpoint.
++    parked: Option<Id>,
+ }
+ #[derive(Default)]
+@@ -324,4 +326,7 @@
+                 continue;
+             };
++            if self.parked == Some(id) {
++                self.parked = None;
++            }
+             self.services.retain(|_, v| *v != id);
+             for msg in p.queue {
+@@ -474,4 +479,23 @@
+                 s.notify(n, target, d)
+             }
++            Request::CheckIn(key) => {
++                let id = match self.services.get(&key).copied() {
++                    Some(id) if self.parked == Some(id) => {
++                        // Never merge an existing send alias into a fresh host name.
++                        if self.space(t).names.values().any(|r| r.object() == Some(id)) {
++                            return Err(INVALID_RIGHT);
++                        }
++                        self.parked = None;
++                        id
++                    }
++                    Some(_) => return Err(13),
++                    None => {
++                        let id = self.port(Port::default());
++                        self.services.insert(key, id);
++                        id
++                    }
++                };
++                Ok(self.space(t).grant(Transfer { id, kind: 16 }))
++            }
+             Request::Publish(key, n) => {
+                 let id = s.get(n)?.receiver()?;
+@@ -568,4 +592,7 @@
+     }
+     pub(crate) fn detach(&self, t: Id) {
++        self.detach_with_service(t, std::env::var("IUWP_KEEP_SERVICE").ok().as_deref());
++    }
++    fn detach_with_service(&self, t: Id, keep: Option<&str>) {
+         let mut state = self.state.lock().unwrap();
+         if let Some(task) = state.tasks.remove(&t) {
+@@ -584,4 +611,16 @@
+                     sem.ready.remove(&t);
+                 }
++            }
++            // Keep the designated service queue across worker loss, but
++            // destroy its per-connection receive rights as usual. Dropping
++            // the last task also drains undelivered transfers and mappings.
++            if state.tasks.is_empty() {
++                dead.extend(state.parked.take());
++            } else if let Some(key) = keep
++                && let Some(&id) = state.services.get(key)
++                && dead.contains(&id)
++            {
++                dead.retain(|&other| other != id);
++                state.parked = Some(id);
+             }
+             state.kill(dead);
+@@ -738 +777,4 @@
+ mod queue;
++#[cfg(test)]
++#[path = "../restart_tests.rs"]
++mod restart_tests;

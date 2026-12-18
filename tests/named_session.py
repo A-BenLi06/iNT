@@ -23,10 +23,11 @@ def split_roles(text):
 
     change("int main(void)", "    @autoreleasepool", """static int echo_round(char mode) {
     static int interruptions;
-    int restart = mode == 'r';
+    int restart = mode == 'r' || mode == 'p';
     int listening = mode == 's';
 """)
     change("        delegate = ", "        [client setRemoteObjectInterface", """        if (!interface) return 11;
+        id<NamedListenerEcho> proxy = 0;
         if (listening) {
             delegate = [EchoDelegate new];
             listener = [[NSXPCListener alloc] initWithMachServiceName:service];
@@ -60,6 +61,15 @@ def split_roles(text):
 - (void)setInvalidationHandler:(void (^)(void))handler;
 - (void)invalidate;
 """)
+    # Keep the original proxy alive across an interruption. Re-enter only
+    # the upstream echo and run-loop code, without recreating the connection.
+    text = text.replace("id<NamedListenerEcho> proxy = [client", "proxy = [client")
+    text = text.replace('        LOG("client sends', """        }
+        int code;
+        for (;;) {
+        if (!listening) {
+        LOG("client sends""")
+    text = text.replace("        int code;\n        while", "        while")
     # The forced-exit case must leave the connection intact. Only signal
     # the parent once Foundation actually invoked the validated reply block.
     text = text.replace('        LOG("%s code=', r"""
@@ -76,13 +86,20 @@ def split_roles(text):
                 if (mach_absolute_time() - nonce >= timeoutTicks) return 19;
                 @autoreleasepool { [loop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.05]]; }
                 if (!__atomic_load_n(&interruptions, __ATOMIC_ACQUIRE)) continue;
+                if (mode == 'p') break;
                 int fd = open("/Data/restart-ready", 0);
                 if (fd < 0) continue;
                 close(fd);
                 break;
             }
-            // A failed immediate reconnect can invalidate the old proxy.
-            // Wait until the replacement checks in before creating another.
+            if (mode == 'p') {
+                restart = 0;
+                nonce = mach_absolute_time();
+                __atomic_store_n(&outcome, -1, __ATOMIC_RELEASE);
+                continue;
+            }
+        }
+        break;
         }
         if (!listening) [client invalidate];
         LOG("%s code=""")
@@ -99,7 +116,7 @@ int main(int argc, char **argv) {
     return text.replace("20.0 * NSEC_PER_SEC", "60.0 * NSEC_PER_SEC")
 
 
-def run(host, daemon, sysroot, program, work, private, kill_client, other_service, restart):
+def run(host, daemon, sysroot, program, work, private, kill_client, other_service, restart, persistent):
     # Mirror WSM Session::start and Drop. Keep the endpoint in the private
     # pipe and child environments only, never in argv or diagnostics.
     with ExitStack() as cleanup:
@@ -123,8 +140,12 @@ def run(host, daemon, sysroot, program, work, private, kill_client, other_servic
         env = os.environ.copy()
         env.pop("WSM_SESSION", None)
         env.pop("IUWP_IPC_SERVICE", None)
+        env.pop("IUWP_KEEP_SERVICE", None)
         if not private:
-            session = start(daemon, stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=env)
+            daemon_env = env.copy()
+            if persistent:
+                daemon_env["IUWP_KEEP_SERVICE"] = SERVICE
+            session = start(daemon, stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=daemon_env)
             ready = queue.Queue(maxsize=1)
             threading.Thread(target=lambda: ready.put(session.stdout.readline(64)), daemon=True).start()
             try:
@@ -135,7 +156,9 @@ def run(host, daemon, sysroot, program, work, private, kill_client, other_servic
                 raise RuntimeError("WSM session failed to start")
             env.update(WSM_SESSION=endpoint.decode(), IUWP_IPC_SERVICE=SERVICE)
         actors = {}
-        client_mode = "restart" if restart else "hold" if kill_client else "client"
+        client_mode = "hold" if kill_client else "client"
+        if restart:
+            client_mode = "persistent" if persistent else "restart"
 
         def launch(role):
             home = work / role
@@ -185,8 +208,18 @@ def run(host, daemon, sysroot, program, work, private, kill_client, other_servic
             victim.wait(timeout=5)
             print(f"terminated PID={victim.pid} after Foundation verified nonce={verified[1].decode()}", flush=True)
             if restart:
+                if persistent:
+                    # Prove the existing send right works while no listener
+                    # is running. The guest gets no readiness signal.
+                    deadline = time.monotonic() + 20
+                    while len(re.findall(rb"ipc=send port=[0-9a-f]+ id=10000000 size=\d+ kr=0\b",
+                                         trace.read_bytes())) < 2:
+                        if child.poll() is not None or time.monotonic() >= deadline:
+                            raise RuntimeError("proxy failed to queue the second request during restart")
+                        time.sleep(.05)
                 launch("server")
-                (work / "client" / "restart-ready").touch()
+                if not persistent:
+                    (work / "client" / "restart-ready").touch()
         tasks = {}
         routes = {}
         for role in (("original", "client", "server") if restart else ("client", "server")):
@@ -259,8 +292,13 @@ def run(host, daemon, sysroot, program, work, private, kill_client, other_servic
         if restart:
             log = actors["client"][2].read_bytes()
             if (client.count(b"client interrupted") != 1 or b"ipc=port-destroyed" not in log
-                    or log.count(b"ipc=lookup name=" + SERVICE.encode() + b" ") != 2):
+                    or log.count(b"ipc=lookup name=" + SERVICE.encode() + b" ") != (1 if persistent else 2)):
                 raise RuntimeError("missing interruption or replacement service lookup")
+            if persistent:
+                ports = re.findall(rb"ipc=send port=([0-9a-f]+) id=77303074 size=52 kr=0\b", log)
+                if (client.count(b"client resume") != 1 or len(ports) != 2 or ports[0] != ports[1]
+                        or b"restart-ready" in log):
+                    raise RuntimeError("expected one connection and two handshakes on the same service port")
             received.insert(0, verified[1])
         if (len(set(sent)) != (2 if restart else 1) or sent != received
                 or sent != re.findall(rb"client reply nonce=(\d+)", client)):
@@ -274,6 +312,7 @@ if __name__ == "__main__":
     parser.add_argument("--host", type=Path, default=default_host())
     parser.add_argument("--daemon", type=Path, default=ROOT / ".cache/wsm-phase3/bin/release/phase3-sessiond.exe")
     mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--keep-service", action="store_true", help="reuse the proxy while the listener restarts")
     mode.add_argument("--restart-server", action="store_true", help="restart the listener after one reply")
     mode.add_argument("--kill-client", action="store_true", help="terminate the client before it can invalidate")
     mode.add_argument("--other-service", action="store_true", help="grant the client a different service name")
@@ -286,4 +325,4 @@ if __name__ == "__main__":
             args.logs.mkdir()
         program = build(args.ioswine.resolve(), folder, NAME, adapt_source=split_roles)
         run(args.host.resolve(), args.daemon.resolve(), args.sysroot.resolve(), program, args.logs or folder,
-            args.private, args.kill_client, args.other_service, args.restart_server)
+            args.private, args.kill_client, args.other_service, args.restart_server or args.keep_service, args.keep_service)

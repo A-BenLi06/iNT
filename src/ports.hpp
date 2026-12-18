@@ -32,11 +32,12 @@ class Ports {
         bool bootstrap = false;
         std::vector<uint8_t> outOfLine{};
         Sender sender = Sender::normal;
-        bool holdsDestinationSend = false;
-        uint32_t memoryReply = 0;
+        // Session metadata and leases live until copyout or queue disposal.
         uint32_t senderTask = 0;
         std::vector<std::shared_ptr<void>> sections{};
         size_t sectionBytes = 0;
+        bool holdsDestinationSend = false;
+        uint32_t memoryReply = 0;
     };
     struct Vector { uint64_t data, receive; uint32_t sendSize, receiveSize; };
     static_assert(sizeof(Vector) == 24);
