@@ -1464,3 +1464,9 @@ Aidoku 0.9-4 --window-settings --wheel-inflight 通过，偏移、布局、绘�
 WSM Phase 3 独立验证将内联收发改走标准 mach_msg 和 mach_msg2 陷入，复用 Ports 解析后的参数和本地名字分配器，只有注册、查找与共享端口分配仍用实验接口。回复成功后移除一次性别名，后续 MOVE_SEND_ONCE 按原宿主规则返回 INVALID_RIGHT。拒绝把本地回复权带到共享会话。
 
 Windows x64 验证两个方向的真实 ARM64 进程请求和回复、本地回环、零超时、混用权利拒绝、会话资源恢复。两套临时宿主的 machwait 均通过，未复跑上游测试。当前限固定长度内联消息和同步等待，未改正式宿主。
+
+## 2026-12-18 21:21:13 UTC+08:00
+
+P3 复用 WSM 875f781 的每连接任务命名空间，增加 sender.patch，固定补丁 LF 以适配 Windows 检出。会话服务在入队时从已分配的任务取发送者编号，并随接收结果交付，不采信消息正文或应用自报身份。内核产生的死名通知为 0，每次 mach_msg 清空上一条身份，仅在成功拷出并确认收取后提供 Client::last_sender()。它是会话内的任务编号，不是 Windows PID 或可信签名。客户端和守护进程需要一同重建。
+
+隔离目录 git apply 检查、Windows x64 Rust release 编译和 maximum_protection 回归通过。此提交只提供补丁，接入构建及正式 Ports 另行提交。核对 darlinghq/darlingserver ae6f63dd58d04d0397b8722eeb79101108b05f00 的 src/process.cpp 和 src/server.cpp，文件标注 GPL-3.0-or-later。其 notifyDead 先标记退出再释放锁异步清理，监视及唤醒依赖 Linux pidfd、epoll、eventfd，Windows 继续使用 WSM 的连接断开与任务拆除，未引入第二套内核。
