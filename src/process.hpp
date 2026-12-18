@@ -111,7 +111,7 @@ class Process {
     Ulocks locks;
     size_t current = 0;
     std::unique_ptr<system_process::Table> children;
-    std::filesystem::path processRoot;
+    std::filesystem::path processRoot, processSystemData;
     const Mounts* application = nullptr;
     std::shared_ptr<const codesign::BootTrust> processTrust;
     std::optional<Mounts::Signing> processSigning;
@@ -726,7 +726,7 @@ class Process {
                     return {EACCES_, true};
             }
         }
-        auto child = children->create(processRoot, path, state, args, env, descriptors,
+        auto child = children->create(processRoot, processSystemData, path, state, args, env, descriptors,
                                       [this] { return ports.copyChildBootstrap(); }, processTrust, application,
                                       suspended, !application && ports.kernel.bootstrapPort != 0,
                                       policy, ports.trace);
@@ -853,7 +853,7 @@ class Process {
             if (attrs.common & device) words[next++] = uint32_t(info.dev);
             if (attrs.common & fsid) {
                 words[next++] = uint32_t(info.dev);
-                words[next++] = 1; // Matches volumeInfo().f_fsid
+                words[next++] = files.fileSystemIdType();
             }
             if (attrs.common & type) {
                 // VREG, VDIR and VCHR are the vnode types exposed by Files.
@@ -1761,6 +1761,7 @@ public:
             children = std::make_unique<system_process::Table>();
             if (!paths.init) application = &paths;
             processRoot = paths.sysroot;
+            processSystemData = paths.systemData;
             processTrust = paths.bootTrust;
             childInstructions = paths.instructionLimit;
             childTimeout = paths.timeoutMs;
@@ -2056,19 +2057,23 @@ public:
             return copyOut(a[2], &flags, sizeof flags) ? Result{0} : Result{EFAULT_, true};
         }
         case B_getfsstat64: {
-            // System Mode exposes one read-only directory-backed mount.
             if (!processSigning) return {ENOSYS_, true};
             if (a[2] > 2) return {EINVAL_, true};
-            if (!a[0]) return {1};
+            const std::array<std::string_view, 2> names{"/", Mounts::systemDataRoot};
+            size_t count = files.hasSystemData() ? names.size() : 1;
+            if (!a[0]) return {count};
             if (int32_t(a[1]) < 0) return {EINVAL_, true};
-            if (uint32_t(a[1]) < sizeof(VolumeInfo)) return {0};
-            auto fd = files.open("/", O_DIRECTORY_, true);
-            if (fd.error) return fd;
-            VolumeInfo info{};
-            auto status = files.volume(fd.value, ports.kernel.uid, info);
-            files.close(fd.value);
-            if (status.error) return status;
-            return copyOut(a[0], &info, sizeof info) ? Result{1} : Result{EFAULT_, true};
+            count = std::min(count, uint32_t(a[1]) / sizeof(VolumeInfo));
+            for (size_t i = 0; i < count; ++i) {
+                auto fd = files.open(names[i], O_DIRECTORY_, true);
+                if (fd.error) return fd;
+                VolumeInfo info{};
+                auto status = files.volume(fd.value, ports.kernel.uid, info);
+                files.close(fd.value);
+                if (status.error) return status;
+                if (!copyOut(a[0] + i * sizeof info, &info, sizeof info)) return {EFAULT_, true};
+            }
+            return {count};
         }
         case B_statfs64: case B_fstatfs64: {
             auto fd = number == B_statfs64 ? openFile(a[0], 0, true) : Result{a[0]};

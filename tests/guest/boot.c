@@ -89,12 +89,52 @@ static int session(long pid) {
     return 0;
 }
 
+static int verify_system_data_child(void) {
+    if (call(20, 0, 0, 0, 0, 0, 0) <= 1 || call(39, 0, 0, 0, 0, 0, 0) != 1 ||
+        call(24, 0, 0, 0, 0, 0, 0) || call(347, 0, 0, 2, 0, 0, 0) != 2) return 69;
+    char bytes[5] = {0};
+    long fd = call(5, (word)"/private/var/probe", 0, 0, 0, 0, 0);
+    if (fd < 0 || call(3, fd, (word)bytes, 4, 0, 0, 0) != 4 || !equal(bytes, "data") ||
+        call(6, fd, 0, 0, 0, 0, 0)) return 70;
+    if (call(5, (word)"/sbin/launchd", 1, 0, 0, 0, 0) != -30 ||
+        call(5, (word)"/var/../outside", 0x201, 0600, 0, 0, 0) != -13) return 71;
+    fd = call(5, (word)"/var/probe", 1, 0, 0, 0, 0);
+    if (fd < 0 || output(fd, "seen", 4) != 4 || call(6, fd, 0, 0, 0, 0, 0)) return 72;
+    return 0;
+}
+
+static int boot_volumes(void) {
+    // Darwin statfs64 fields from the two returned mount records.
+    char volume[2][2168];
+    long count = call(347, 0, 0, 2, 0, 0, 0);
+    if ((count != 1 && count != 2) ||
+        call(347, (word)volume, sizeof volume[0] - 1, 2, 0, 0, 0) ||
+        call(347, (word)volume, sizeof volume[0], 2, 0, 0, 0) != 1 ||
+        call(347, (word)volume, sizeof volume, 2, 0, 0, 0) != count ||
+        !equal(volume[0] + 72, "apfs") || !equal(volume[0] + 88, "/") || !(volume[0][64] & 1) ||
+        volume[0][48] != 1 || volume[0][52] != 0x1a ||
+        call(347, 1, sizeof volume, 2, 0, 0, 0) != -14) return 64;
+    if (count == 1) return 0;
+    if (!equal(volume[1] + 72, "apfs") || !equal(volume[1] + 88, "/private/var") ||
+        (volume[1][64] & 1) || volume[1][48] != 2 || volume[1][52] != 0x1a) return 65;
+    // Write through the short alias and read back through the mount point.
+    long fd = call(5, (word)"/var/probe", 0x201, 0600, 0, 0, 0);
+    if (fd < 0 || output(fd, "data", 4) != 4 || call(6, fd, 0, 0, 0, 0, 0)) return 66;
+    char bytes[5] = {0};
+    fd = call(5, (word)"/private/var/probe", 0, 0, 0, 0, 0);
+    if (fd < 0 || call(3, fd, (word)bytes, 4, 0, 0, 0) != 4 || !equal(bytes, "data") ||
+        call(6, fd, 0, 0, 0, 0, 0) || output(1, bytes, 4) != 4) return 67;
+
+    unsigned attrs[64] = {0x4000}; // POSIX_SPAWN_CLOEXEC_DEFAULT.
+    word desc[18] = {sizeof attrs, (word)attrs};
+    char *args[] = {"launchd", "--system-data-child", 0};
+    unsigned pid = 0, status = ~0u;
+    if (call(244, (word)&pid, (word)"/sbin/launchd", (word)desc, (word)args, 0, 0) || pid != 2 ||
+        call(7, pid, (word)&status, 0, 0, 0, 0) != pid || status) return 68;
+    return 0;
+}
+
 static int boot_files(long executable) {
-    unsigned char volume[2168];
-    if (call(347, 0, 0, 2, 0, 0, 0) != 1 ||
-        call(347, (word)volume, sizeof volume - 1, 2, 0, 0, 0) ||
-        call(347, (word)volume, sizeof volume, 2, 0, 0, 0) != 1 ||
-        !equal((char *)volume + 88, "/") || call(347, 1, sizeof volume, 2, 0, 0, 0) != -14) return 64;
     long root = call(5, (word)"/", 0, 0, 0, 0, 0);
     word flags = ~0UL;
     if (root < 0 || call(242, (word)"/", 0x40084a6a, (word)&flags, 0, 0, 0) || flags ||
@@ -111,6 +151,7 @@ static int boot_files(long executable) {
 
 int main(int argc, char **argv, char **envp, char **apple) {
     (void)envp;
+    if (argc == 2 && equal(argv[1], "--system-data-child")) return verify_system_data_child();
     if (argc != 1 || !argv[0] || argv[1]) return 1;
     long pid = call(20, 0, 0, 0, 0, 0, 0);
     int init = pid == 1;
@@ -142,6 +183,7 @@ int main(int argc, char **argv, char **envp, char **apple) {
     if (fd < 3 || call(92, fd, 50, (word)path, 0, 0, 0) || !equal(path, argv[0])) return 10;
     if (call(5, (word)path, 1, 0, 0, 0, 0) != -30) return 11;
     if (init && call(5, (word)"/App", 0, 0, 0, 0, 0) != -2) return 12;
+    if (init && (error = boot_volumes())) return error;
     if (init && (error = boot_files(fd))) return error;
     return output(1, &pid, sizeof pid) == sizeof pid ? 0 : 13;
 }

@@ -201,7 +201,8 @@ public:
     }
 
     template<class BootstrapGrant>
-    Result create(const std::filesystem::path& root, std::string_view guest, Startup state,
+    Result create(const std::filesystem::path& root, const std::filesystem::path& systemData,
+                  std::string_view guest, Startup state,
                   const std::vector<std::string>& argv, const std::vector<std::string>& env,
                   std::span<const BootDescriptor> descriptors, BootstrapGrant grantBootstrap,
                   const std::shared_ptr<const codesign::BootTrust>& trust, const Mounts* application,
@@ -339,6 +340,7 @@ public:
         auto rootArgument = root.empty() ? std::wstring{} : (root / L".").wstring();
         auto command = L"iuwp --system-child " + std::to_wstring(uintptr_t(shared.get())) + L" " +
             std::to_wstring(bytes) + L" \"" + rootArgument + (trace ? L"\" 1" : L"\" 0");
+        if (!systemData.empty()) command += L" \"" + (systemData / L".").wstring() + L"\"";
         wchar_t system[MAX_PATH]{};
         length = GetSystemWindowsDirectoryW(system, MAX_PATH);
         if (!length || length >= MAX_PATH) return {EIO_, true};

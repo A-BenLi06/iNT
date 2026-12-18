@@ -82,9 +82,28 @@ static int runApplicationChild(Mounts& paths, bool trace, std::span<const std::s
     return run(image, file, args, paths);
 }
 
+static bool overlap(const fs::path& first, const fs::path& second) {
+    auto contains = [](const fs::path& root, fs::path item) {
+        for (;;) {
+            if (fs::equivalent(root, item)) return true;
+            if (item == item.root_path()) return false;
+            item = item.parent_path();
+        }
+    };
+    return contains(first, second) || contains(second, first);
+}
+
+static void mountSystemData(Mounts& paths, const wchar_t* directory) {
+    paths.systemData = fs::canonical(directory);
+    const auto driveRoot = paths.systemData.root_path();
+    if (!fs::is_directory(paths.systemData) || paths.systemData == driveRoot ||
+        GetDriveTypeW(driveRoot.c_str()) == DRIVE_REMOTE || overlap(paths.systemData, paths.sysroot))
+        throw std::runtime_error("system data must be a local directory separate from the system root");
+}
+
 static int runSystemChild(int argc, wchar_t** argv) {
     using namespace system_process;
-    if (argc != 6) return 125;
+    if (argc != 6 && argc != 7) return 125;
     try {
         auto length = std::stoul(argv[3]);
         if (length <= sizeof(Startup) || length > maxStartup) return 125;
@@ -100,7 +119,7 @@ static int runSystemChild(int argc, wchar_t** argv) {
             bool(state.trustMapping) != bool(state.trustBytes) ||
             length != sizeof state + fileBytes + state.textBytes) return 125;
         if (state.applicationChild) {
-            if (state.parent <= 1 || state.trustMapping || state.bootstrapName ||
+            if (argc != 6 || state.parent <= 1 || state.trustMapping || state.bootstrapName ||
                 state.networkMode > uint32_t(NetworkMode::client)) return 125;
         } else if (state.parent != 1 || state.networkMode) return 125;
         inbox::Entry program;
@@ -131,7 +150,10 @@ static int runSystemChild(int argc, wchar_t** argv) {
             if (!paths.home.is_absolute() || !paths.bundle.is_absolute() || paths.home.filename() != L"data" ||
                 paths.home.parent_path() != paths.bundle.parent_path() || paths.bundleIdentifier.empty()) return 125;
             paths.network = NetworkMode(state.networkMode);
-        } else if (paths.sysroot.empty()) return 125;
+        } else {
+            if (paths.sysroot.empty()) return 125;
+            if (argc == 7) mountSystemData(paths, argv[6]);
+        }
         paths.systemPid = state.pid;
         paths.systemParent = state.parent;
         paths.systemGroup = state.group;
@@ -328,7 +350,7 @@ int wmain(int argc, wchar_t** argv) {
     bool editing = false, transferBoard = false, isolatedPasteboard = false;
     uint64_t instructions = 0;
     uint32_t timeout = 0;
-    const wchar_t *dyld = nullptr, *home = nullptr, *cache = nullptr, *sysroot = nullptr;
+    const wchar_t *dyld = nullptr, *home = nullptr, *cache = nullptr, *sysroot = nullptr, *systemData = nullptr;
     while (first < argc) {
         auto arg = std::wstring_view(argv[first]);
         if (arg == L"--boot" && !boot) { boot = true; ++first; continue; }
@@ -513,12 +535,21 @@ int wmain(int argc, wchar_t** argv) {
             first += 2;
             continue;
         }
+        if (arg == L"--system-data") {
+            if (systemData || ++first == argc || !*argv[first]) return 125;
+            systemData = argv[first++];
+            continue;
+        }
         if (arg != L"--dyld" && arg != L"--home" && arg != L"--cache" && arg != L"--sysroot") break;
         if (++first == argc) break;
         if (arg == L"--dyld") dyld = argv[first++];
         else if (arg == L"--home") home = argv[first++];
         else if (arg == L"--sysroot") sysroot = argv[first++];
         else cache = argv[first++];
+    }
+    if (systemData && !boot) {
+        std::fprintf(stderr, "--system-data requires --boot\n");
+        return 125;
     }
     if (boot && (!sysroot || !*sysroot || first != argc || dyld || cache || home || runtime || !spawnHelpers.empty() ||
                  !bundleIdentifier.empty() || window || reuse || display.available() || framePath ||
@@ -577,6 +608,7 @@ int wmain(int argc, wchar_t** argv) {
         if (sysroot) paths.sysroot = std::filesystem::canonical(sysroot);
         if (boot) {
             paths.init = true;
+            if (systemData) iuwp::mountSystemData(paths, systemData);
             paths.executableName = "/sbin/launchd";
             paths.instructionLimit = instructions;
             paths.timeoutMs = timeout;
@@ -762,14 +794,7 @@ int wmain(int argc, wchar_t** argv) {
             args[0] = paths.executableName;
         }
         if (!paths.home.empty() && !paths.sysroot.empty()) {
-            auto contains = [](const std::filesystem::path& root, std::filesystem::path item) {
-                for (;;) {
-                    if (std::filesystem::equivalent(root, item)) return true;
-                    if (item == item.root_path()) return false;
-                    item = item.parent_path();
-                }
-            };
-            if (contains(paths.home, paths.sysroot) || contains(paths.sysroot, paths.home))
+            if (iuwp::overlap(paths.home, paths.sysroot))
                 throw std::runtime_error("application home and system directory must not overlap");
         }
 #ifndef IUWP_NATIVE_BACKEND

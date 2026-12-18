@@ -324,6 +324,39 @@ class SystemRoot(unittest.TestCase):
         self.assertEqual(p.returncode, 0, p.stderr)
         self.assertGreater(struct.unpack("<q", p.stdout)[0], 1)
 
+    def test_boot_system_data(self):
+        self.install_init()
+        data = self.root.parent / "可写数据"
+        data.mkdir()
+        original = self.root / "private/var/probe"
+        original.parent.mkdir(parents=True)
+        original.write_bytes(b"firmware")
+        p = subprocess.run([HOST, "--boot", "--sysroot", self.root, "--system-data", data, "--trace"],
+                           capture_output=True, timeout=10)
+        self.assertEqual((p.returncode, p.stdout), (0, b"data" + struct.pack("<q", 1)), p.stderr)
+        self.assertRegex(p.stderr, rb"pid=2 host-pid=\d+ suspended=0")
+        self.assertEqual((data / "probe").read_bytes(), b"seen")
+        self.assertEqual(original.read_bytes(), b"firmware")
+        self.assertFalse((data.parent / "outside").exists())
+
+    def test_system_data_requires_separate_boot_directory(self):
+        image = self.install_init()
+        folder = self.root.parent / "data"
+        folder.mkdir()
+        missing = self.root.parent / "missing"
+        regular = self.root.parent / "regular"
+        regular.write_bytes(b"not a directory")
+        for path in (missing, regular, self.root, self.root.parent, self.root / "sbin", Path(self.root.anchor)):
+            with self.subTest(path=path):
+                command = [HOST, "--boot", "--sysroot", self.root, "--system-data", path]
+                p = subprocess.run(command, capture_output=True, timeout=10)
+                self.assertEqual((p.returncode, p.stdout), (125, b""), p.stderr)
+        self.assertFalse(missing.exists())
+        p = subprocess.run([HOST, "--sysroot", self.root, "--system-data", folder, image],
+                           capture_output=True, timeout=10)
+        self.assertEqual((p.returncode, p.stdout), (125, b""), p.stderr)
+        self.assertIn(b"--boot", p.stderr)
+
     def test_boot_spawns_and_waits_for_child(self):
         image = self.root / "sbin/launchd"
         image.parent.mkdir()

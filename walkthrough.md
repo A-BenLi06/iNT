@@ -1978,3 +1978,9 @@ fetch 复核完整用户态远端 9062f8b。该分支复用主线共享任务、
 复用既有 Windows 宿主线程上下文采样与匹配 PDB，按 UIKit 标记分段。Aidoku 抬手至合成在 3,454 个宿主 PC 样本中有 604 个 PAC 辅助、151 个虚拟地址参数及 49 个 QARMA 样本。沿用 Unicorn 2.1.4 的地址范围、TSZ 与 TBI/TBID 计算，将其共享给页表遍历和 PAC 指令。PAC 路径省去页粒度、EPD 与 HPD 处理。保留原版密钥、缓存、认证和故障语义。
 
 3,145,728 种原版与候选地址参数组合一致。Windows x64 五项既有缓存回归与 ARM64e 三种 ABI、认证返回、AUTDA/AUTDB 标签和坏签名探针通过。同一宿主前端的四次 Aidoku 设置页 RGB 摘要一致。两种顺序中抬手至提交分别观察到 14.691→12.650 和 14.047→13.163 秒，首帧差值方向相反。同期长测 PID 35232 在 4 秒内消耗 1.11 CPU 秒，稳定端到端收益与 ARM64 真机仍待验收。本地原始记录为 build/aidoku-native-pc.json、build/aidoku-pac-va-ab.log 和 build/aidoku-pac-va-ba.log。
+
+## 2026-12-19 02:07:39 +08:00 · System Mode 的 APFS 卷与私有数据目录
+
+从完整用户态分支 9062f8b 复用 APFS 卷元数据、VFS 路由、getfsstat64 和已有启动用例。可选 --system-data 指向已存在的本机目录，进入 System Mode 后通过 /private/var 和 /var 映射给 PID 1 及其 Windows 子进程。客体看到稳定的系统卷与数据卷 fsid，Windows 固件目录继续只读。拒绝系统目录父子重叠、Windows 卷根和远程目录。只写虚拟数据目录，继续通过现有 Windows 目录句柄检查路径和链接。App Mode 包内助手沿用自己的 /App 和 /Data。本次移植保持主线的签名、崩溃、进程类型以及 WSM 授权检查。
+
+Windows 10 x64 重建并通过 16 项 SystemRoot，另通过 ipa.Installation.test_installed_app_spawns_own_helper。沿用 boot.c 的卷探针，核对 APFS 类型、大小、fsid、挂载点和读写标志。受控启动进程写 /var/probe，独立 Windows 客体子进程从 /private/var/probe 读回，验证系统根只读及拒绝数据目录遍历，再写回同一文件。客体 wait4 正常收集退出。固件中的同名文件保持原内容。目录缺失、文件误作数据目录、与系统根重叠、卷根和 App Mode 的参数误用均由定向用例拒绝。未运行原版维护工具，真正设备挂载、后续系统服务及 Windows ARM64 真机仍待验证。
