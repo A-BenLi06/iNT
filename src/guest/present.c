@@ -74,19 +74,29 @@ enum {
 
 static int exchange(Message *message, uint32_t id, uint32_t send_size, uint32_t reply_size) {
     if (!bootstrap_port || !mach_task_self_) return -1;
-    uint32_t server = 0;
-    int status = bootstrap_look_up(bootstrap_port, IUWP_DISPLAY_SERVICE, &server);
-    if (status) return status;
-    if (!server) return -1;
-    uint32_t reply = mach_reply_port();
-    if (!reply) {
-        mach_port_deallocate(mach_task_self_, server);
-        return -1;
+    // The host reserves this kernel service for the lifetime of the task.
+    // Retain one send right across COPY_SENDs, including idle input polls.
+    // Leave failures uncached and release any competing first lookup.
+    static uint32_t display;
+    uint32_t server = __atomic_load_n(&display, __ATOMIC_ACQUIRE);
+    if (!server) {
+        int lookup = bootstrap_look_up(bootstrap_port, IUWP_DISPLAY_SERVICE, &server);
+        if (lookup) return lookup;
+        if (!server) return -1;
+        uint32_t expected = 0;
+        if (!__atomic_compare_exchange_n(&display, &expected, server, 0,
+                                         __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+            mach_port_deallocate(mach_task_self_, server);
+            server = expected;
+        }
     }
+    // A late response must never be consumed by a later request.
+    uint32_t reply = mach_reply_port();
+    if (!reply) return -1;
 
     message->request.header = (Header){copy_send | (make_send_once << 8), send_size, server, reply, 0, id};
-    status = mach_msg(message, send_msg | receive_msg | receive_timeout, send_size,
-                      sizeof *message, reply, 1000, 0);
+    int status = mach_msg(message, send_msg | receive_msg | receive_timeout, send_size,
+                          sizeof *message, reply, 1000, 0);
     if (!status) {
         const Header *h = &message->reply.header;
         if (h->id != id + 100 || h->size < sizeof(Reply) ||
@@ -96,9 +106,7 @@ static int exchange(Message *message, uint32_t id, uint32_t send_size, uint32_t 
         else status = message->reply.result;
     }
     int release = mach_port_mod_refs(mach_task_self_, reply, receive_right, -1);
-    int deallocate = mach_port_deallocate(mach_task_self_, server);
-    if (status) return status;
-    return release ? release : deallocate;
+    return status ? status : release;
 }
 
 int iuwp_submit_frame(const void *bgra, unsigned width, unsigned height, unsigned stride) {

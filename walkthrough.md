@@ -1268,3 +1268,9 @@ Windows x64、iOS 27.3，独立 .cache/p4 UIKit 桥与宿主，Firmware.test_web
 P1 为 NSFileManager 的 containerURLForSecurityApplicationGroupIdentifier: 增加可选兼容桥，参考 ioswine libsystem_kernel/src/containermanager.h 的私有 AppGroups 布局。仅加载 UIKit 桥且显式传入 --guest-env IUWP_PRIVATE_APP_GROUP=group.app.ish.iSH 等有效单个组名时安装。组名以 group. 开头，限 127 个 ASCII 字符，仅允许字母、数字、点、下划线和短横线，拒绝连续点和尾点。只返回显式配置的精确名称，路径始终从配置构造，使用当前安装自己的 /Data/Library/SharedResources/AppGroups，不读取 IPA 声明授权、不增加宿主挂载、不共享其他应用的数据。未实现 containermanagerd、跨应用 App Group、扩展进程或 NSUserDefaults suite。
 
 Windows x64、iOS 27.3，复用 ioswine ControlProbe 清单和现有桥构建脚本，用 .cache/p1 独立宿主和桥运行 tests/groups.py。可信 ARM64 客体在未注册桥的对照组退出 12，注册后五次启动验证首次写入、重开读取、默认不开启、错误配置拒绝、另一安装同组名独立写入，另测未授权名称和路径穿越查询。未运行 iSH，未在 ARM64 实机测试。
+
+## 2026-12-18 14:54:35 UTC+08:00
+
+在客体复用 org.iuwp.display 的 Mach 发送权。宿主在创建任务时固定该端口，轮询和每次提交无需再经 bootstrap 查询。原子发布成功的查询结果，释放并发重复取得的权利，查找失败可重试。继续按请求创建和销毁回复端口，隔离超时后迟到的回复。曾尝试降低 UIKit 窗口检查频率，实测未见收益，已撤掉。README 补充私有应用组、WebKit 消息和 trustd 回复边界。
+
+Windows x64 重建含 P1/P4 的客体桥。Lifecycle.test_print_client 通过，验证 ioswine TapLamp 缩放、点击、退出期间只有一次显示服务查询。关宿主追踪、开客体帧计时，同一版本桥只更换 submit.o，首帧后 8 秒两次均记录到累计 14 帧，进程 CPU 用时旧版 1.594 秒、新版 0.469 秒，单次对照仅供参考。Aidoku v0.9-4 真窗口测试通过，首帧 16.778 秒，点击设置至提交 13.809 秒，松开至开始合成 12.695 秒。滚轮两向预览 33/40 毫秒，实际提交 443/400 毫秒。未达到启动、点击或持续滚动目标，未测 ARM64 实机。

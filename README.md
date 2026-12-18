@@ -141,6 +141,10 @@ Windows 10 x64、iOS 27.3、Aidoku v0.9-4 在 390×844 窗口的单次测量如�
 
 可信本地应用可显式传入 `--guest-env IUWP_WEBKIT_LOCAL_JS=1`。未导航且没有加载中的页面时，客体桥可在主队列用系统 JavaScriptCore 执行脚本。每个视图有独立的 JSContext，支持字符串、数字、布尔值、null、undefined、普通对象与连续数组。结构化结果限 16 层、1024 个节点，键和字符串合计最多 65536 个 UTF-16 单元。循环引用、稀疏数组、访问器等不支持的结果返回 WKErrorDomain 5。限制只适用于回传值，代理对象仍可能执行脚本。没有 DOM、独立脚本超时或 WebContent 进程隔离，长脚本会阻塞客体主线程。
 
+启用本地脚本后，可通过 `window.webkit.messageHandlers[name].postMessage(body)` 调用普通的 WKUserContentController 消息处理器。每次脚本执行最多发送 16 条消息。桥对象提供 `name`、`body` 和 `webView`，尚未实现完整 WKScriptMessage、frameInfo、隔离脚本环境或带回复的处理器。
+
+需要私有应用组目录的可信应用可显式指定一个组名，例如 `--guest-env IUWP_PRIVATE_APP_GROUP=group.app.ish.iSH`。客体的 NSFileManager 将该名称映射到当前安装的 `/Data/Library/SharedResources/AppGroups/<组名>`，沿用 ioswine 的目录布局。不同安装使用各自的数据目录，即使组名相同也不会共享数据。这项设置不授予系统权限，也不代表 iSH 已能运行。
+
 ## 从桌面应用库打开 IPA
 
 在 Windows 上准备 PowerShell 7、Git、uv、.NET 10 SDK 和下文的 iOS 系统目录。桌面宿主没有系统级沙箱，请只导入来源可信的未加密开发包。
@@ -533,7 +537,7 @@ Windows x64 上，未修改的 [ioswine NetProbe](https://github.com/dipa-studio
 
 当前桥接只接受内联的 SSL 服务端评估请求。应用可以同时提交多个请求，`trustd` 按顺序评估。等待回复的线程可以让出 CPU，其他来宾线程继续运行。每个应用最多保留 16 份未取回的请求，每份从提交开始计时，期限为 30 秒。进程本身的执行期限仍然生效。
 
-应用侧保留各自的 Mach 单次发送权。服务结束后，调度器把结果放入对应的回复端口，再交给原有的 Mach 接收和 kqueue 路径。端口已销毁时丢弃该份回复。服务异常、超时或遇到不支持的消息时返回错误，不会切换到宿主验证路径。系统目录不含 `trustd` 时可使用下述私有 CA 模式。
+应用侧保留各自的 Mach 单次发送权。服务结束后，调度器把结果放入对应的回复端口，再交给原有的 Mach 接收和 kqueue 路径。端口已销毁时丢弃该份回复。服务关闭或后续请求超时时，仍按顺序交付此前已按时完成的回复。服务异常、超时或遇到不支持的消息时，对未完成的请求返回错误，不会切换到宿主验证路径。系统目录不含 `trustd` 时可使用下述私有 CA 模式。
 
 先运行 `./build.ps1 -Test`。以下两条 Git 命令用于第一次准备上游源码。测试只读取固定提交，默认离线校验资源、构建 NetProbe 并将 IPA 安装到临时应用库。加上 `--live` 才通过 `tools/ipa.py run` 启动应用并发起公网请求。响应内容由外部服务提供，可能变化。
 

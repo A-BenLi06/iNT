@@ -399,6 +399,8 @@ class Lifecycle(unittest.TestCase):
             output = app.close()
         self.assertEqual(output.count("touchUpInside"), 1)
         self.assertIn("TapLamp: touchUpInside -> ON", output)
+        # Frame uploads, pointer polls and shutdown share a task-local send right.
+        self.assertEqual((root / "stderr.log").read_bytes().count(b" lookup=org.iuwp.display"), 1)
 
     def test_dialog_actions(self):
         root, _, cmd = self.installed("DialogProbe", "360x780")
