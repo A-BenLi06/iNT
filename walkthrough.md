@@ -2260,3 +2260,9 @@ Windows 10 x64 重建宿主和两个 ARM64 夹具。25 项 SystemRoot 通过，�
 合入 9ef64a2。私有 WSM 使用宿主分配的客体 PID 和当前客体 UID/GID 绑定任务，并在消息入队时快照。在相同 24C69 固件、独立 guest /var 和禁网下，Windows 10 x64 候选的原版 xpcproxy 请求分别报告审计 PID 8 和 9，原版 launchd 回复报告 PID 1。接收方同时保留可诊断的 WSM task 100。代理在本轮 20 亿指令预算内没有出现对照构建的旧 libxpc 断点，完成常驻服务登记仍未见证据。启动到达相同 SpringBoard 请求，仍拒绝未实现的凭据与资源属性。宿主返回 125。日志为 build/boot-audit-9ef64a2/startup.stderr.log，SHA-256 为 2d8ad10569bddc156fd587e198ce4307f023470528aebc9e9021a7e9502d86bb。
 
 在主线合并树重新构建匹配的 WSM DLL 与两个翻译宿主。七项 Rust 定向测试、15 项 SystemBoot ABI 和两项 WSM 启动测试通过。由普通 TCP 会话承载的两个原版 Foundation 命名服务通过客户共享和限权校验，受限查询返回 113。测试报告为 build/test-results/cfd1b2a8-c654-4012-be31-223246f1bbcc/results.json，服务日志为 build/boot-audit-9ef64a2/merged/catalog.log。ARM64 PE 为 0xaa64，未运行真机。当前审计会话和 exec 后的 PID 版本仍是临时语义，普通应用授权不依赖这条私有启动通道。
+
+## 2026-12-19 07:58:38 UTC+08:00 · 缩短 Unicorn 翻译块键匹配
+
+Aidoku 的既有采样将约 12% 的抬手后样本定位在翻译块查找。现有 x64 对象已内联完整的键比较。将非空翻译块的 PC、CS base、状态、跟踪配置和编译标志差异按位合并，x64 热路径在空块保护后判断完整键只需一次条件跳转。失效标志纳入比较，未匹配的块继续走完整查找。
+
+Windows x64 双构建各通过分支、执行限额、可执行重映射和内存访问故障四项已有测试。直接提取实际 C 函数检查命中、空块和逐位差异，共 226 万项。Windows ARM64 的两个受影响翻译单元交叉编译通过。以同一宿主前端完成原版 Aidoku 的四次无采样交替运行，两种顺序下设置响应均缩短，抬手至提交中位数为 12.990→11.537 秒，完整设置页 RGB 一致，四轮均正常退出。首帧差值随顺序变化，交互目标和 ARM64 真机仍待验收。构建、测试及计时摘要见 docs/PERFORMANCE.md。

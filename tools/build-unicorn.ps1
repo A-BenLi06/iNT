@@ -23,6 +23,8 @@ $dispatchCost = "$PSScriptRoot/unicorn/dispatch-cost.patch"
 $key += " $((Get-FileHash -LiteralPath $dispatchCost).Hash)"
 $btypeLookup = "$PSScriptRoot/unicorn/btype-lookup.patch"
 $key += " $((Get-FileHash -LiteralPath $btypeLookup).Hash)"
+$tbMatch = "$PSScriptRoot/unicorn/tb-match.patch"
+$key += " $((Get-FileHash -LiteralPath $tbMatch).Hash)"
 $pacVaLayout = "$PSScriptRoot/unicorn/pac-va-layout.patch"
 $key += " $((Get-FileHash -LiteralPath $pacVaLayout).Hash)"
 if ($Architecture -eq 'x64') {
@@ -91,6 +93,9 @@ try {
     (Get-Content -LiteralPath $btypeLookup -Raw).Replace("`r`n", "`n") |
         git -C $repo apply --cached --whitespace=error -
     if ($LASTEXITCODE) { throw 'Cannot reuse Unicorn A64 branch-type flags' }
+    (Get-Content -LiteralPath $tbMatch -Raw).Replace("`r`n", "`n") |
+        git -C $repo apply --cached --whitespace=error -
+    if ($LASTEXITCODE) { throw 'Cannot adapt Unicorn jump cache comparison' }
     (Get-Content -LiteralPath $pacVaLayout -Raw).Replace("`r`n", "`n") |
         git -C $repo apply --cached --whitespace=error -
     if ($LASTEXITCODE) { throw 'Cannot reuse Unicorn A64 layout for pointer authentication' }

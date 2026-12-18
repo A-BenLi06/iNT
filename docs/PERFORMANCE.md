@@ -267,6 +267,25 @@ PC 按当前指令及内联符号分类。该方法未展开调用栈，内存�
 
 无采样对照原始记录 `build/wsm-vector-aidoku-ab.log` 的 SHA-256 为 `4b7dbd5de011fbb59722a56c29d94616a91a57aa2544063f1b980bd0290acb78`。共同的宿主 EXE 为 `3a118fd766bd9be2edff104d16e82000ebae17508f645eeeb7dd7ecec59b6cf1`，旧版 DLL 为 `f69dd043df78e8c2e89687c52932fdad58f561091c593ebe4c76a3afea1adaf6`，候选 DLL 为 `7f29a4d92ba5117eeec8918cc93aa40c7808cb1ce85eba347c9cdc279d79f031`。
 
+### Unicorn 翻译块键的合并比较实验
+
+早先 Aidoku 的抬手至合成样本中，翻译块查找约占 12.25%，其中翻译块键比较 `iuwp_tb_match` 为 231 / 3,454 个样本。检查 `14ea777` 现有 x64 宿主对象，编译器已内联该函数。实验将非空块的 PC、CS base、状态、跟踪配置和编译标志的差异按位合并。x64 热路径验证键的条件跳转从五次变为一次。空块、失效标志、权限、调试状态和慢路径仍按原定义处理。
+
+从两版实际 C 头提取匹配函数。用 10,000 个不同的键检查正常命中、空块和每一位单独不同，共 2,260,000 项。两版 Windows x64 宿主均通过既有分支、指令和时间上限、可执行重映射和客体读写／取指故障测试。
+
+在同一 Windows 10 22H2 x64 工作站，以原版 Aidoku 0.9-4、iOS 27.3 24C69、同一 UIKit 桥和 390×844 隔离窗口复测。两版复用同一组桌面宿主对象与其余 Unicorn 对象，仅用同配置重编 `cpu-exec.c` 和 `tcg-runtime.c`。四次分别建立临时应用库，关闭采样和跟踪，沿用自然文件缓存和默认显示路径。
+
+| 顺序 | 版本 | 启动至观察到首次提交 | 点击送达客体至设置页提交 | 客体抬手至合成 | 客体抬手至提交 |
+| --- | --- | ---: | ---: | ---: | ---: |
+| 1 | 原路径 | 16.174 s | 13.183 s | 12.050 s | 12.422 s |
+| 2 | 合并比较 | 13.080 s | 12.281 s | 11.219 s | 11.603 s |
+| 3 | 合并比较 | 13.598 s | 12.144 s | 11.104 s | 11.472 s |
+| 4 | 原路径 | 13.397 s | 14.229 s | 13.174 s | 13.559 s |
+
+两种运行顺序下，设置抬手后的合成和提交均提前。抬手至提交中位数从 12.990 秒降至 11.537 秒（11.2%）。首帧差值随顺序变号，冷启动收益尚待复测。四轮正常退出，完整设置页 RGB 逐点一致（摘要前缀 `e8644945aac7fcf9`）。Windows ARM64 的两个翻译单元交叉编译通过，真机表现及 0.5 的端到端延迟仍待验收。
+
+复测运行 `tests/aidoku_benchmark.py $sysroot $ipa --window-settings --compare $before --host $after --repeat 2`。原始日志为独立工作树 `build/dispatch-analysis/aidoku-abba.log`，SHA-256 为 `856cbded3a6db52a2dab44368c460ccdb217b8936bae84a6fa638d1b773bd606`。原路径和候选的宿主 SHA-256 分别为 `072739639abb5c80945905807c8314002086aa61bdc696e0c19075cca17ca384`、`b8d5fc8f907359c87f1531cffdfea4adb192b1d43e2fdd2a0cded4099c4b1410`。
+
 ### Windows Shell 快捷方式唤回
 
 Windows 10 22H2 x64 在 `e8190bc` 宿主和 iOS 27.3 24C69 上安装原版 Calculator 1.1.1（3）。用 `tools/desktop-shortcut.ps1` 为隔离应用库创建 Unicode `.lnk`。Shell 读取到安装对应的 `AppUserModelID`。在隔离桌面进程调用 Windows Shell 的 `open`，实测同一 390×844 窗口最小化后的恢复。记录窗口可见和数字区域读回时刻。三次 Shell 唤回和三次直接调用 `--activate-window` 均保持原 PID、HWND 及数字区域，最后正常退出。
