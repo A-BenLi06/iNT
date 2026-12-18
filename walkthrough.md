@@ -1972,3 +1972,9 @@ Windows 10 x64 宿主编译及现有 14 项 SystemRoot 回归通过。在可丢�
 将 Calculator 原版 1.1.1 的 Win32 鼠标运算和重启历史记为 B，ClassiPod 2.1.0 的 Flutter Metal 启动故障记为 D。官方 BlindRSS 0.1.36 以 24C69、独立 Win32 窗口和临时应用库验证。用户操作的回环订阅收到 HTTP 200，原版 SwiftData 保存订阅和文章。默认点击文章触发原版 ImagePlayground BRK，禁网重启后仍显示文章清单。应用关闭前的正文读取无验收，兼容表记 C。另核验了官方 0.1.16 的发布摘要，该版本保存了同一受控 RSS 内容，随后达到 16,384 页的共享缓存上限。仅记录本地样本、日志和摘要。
 
 fetch 复核完整用户态远端 9062f8b。该分支复用主线共享任务、WSM 和独立可写客体 /var，证据显示原版 fsck 和首个 mount 完成，第二个 mount 调用 execve apfs_boot_util 后退出 69。主线 2f731bb 的固定信任缓存和 PID 1 校验已通过原版 fsck 启动类型，当前拒绝未完成的崩溃策略。两条分支的实际进度分别记录。iUWP 研究分支仍为 e6216e7。
+
+## 2026-12-19 01:58:38 UTC+08:00
+
+复用既有 Windows 宿主线程上下文采样与匹配 PDB，按 UIKit 标记分段。Aidoku 抬手至合成在 3,454 个宿主 PC 样本中有 604 个 PAC 辅助、151 个虚拟地址参数及 49 个 QARMA 样本。沿用 Unicorn 2.1.4 的地址范围、TSZ 与 TBI/TBID 计算，将其共享给页表遍历和 PAC 指令。PAC 路径省去页粒度、EPD 与 HPD 处理。保留原版密钥、缓存、认证和故障语义。
+
+3,145,728 种原版与候选地址参数组合一致。Windows x64 五项既有缓存回归与 ARM64e 三种 ABI、认证返回、AUTDA/AUTDB 标签和坏签名探针通过。同一宿主前端的四次 Aidoku 设置页 RGB 摘要一致。两种顺序中抬手至提交分别观察到 14.691→12.650 和 14.047→13.163 秒，首帧差值方向相反。同期长测 PID 35232 在 4 秒内消耗 1.11 CPU 秒，稳定端到端收益与 ARM64 真机仍待验收。本地原始记录为 build/aidoku-native-pc.json、build/aidoku-pac-va-ab.log 和 build/aidoku-pac-va-ba.log。

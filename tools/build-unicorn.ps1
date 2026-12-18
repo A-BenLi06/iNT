@@ -23,6 +23,8 @@ $dispatchCost = "$PSScriptRoot/unicorn/dispatch-cost.patch"
 $key += " $((Get-FileHash -LiteralPath $dispatchCost).Hash)"
 $btypeLookup = "$PSScriptRoot/unicorn/btype-lookup.patch"
 $key += " $((Get-FileHash -LiteralPath $btypeLookup).Hash)"
+$pacVaLayout = "$PSScriptRoot/unicorn/pac-va-layout.patch"
+$key += " $((Get-FileHash -LiteralPath $pacVaLayout).Hash)"
 if ($Architecture -eq 'x64') {
     $simd = "$PSScriptRoot/unicorn/pauth-ssse3.h"
     $key += " $((Get-FileHash -LiteralPath $simd).Hash)"
@@ -89,6 +91,9 @@ try {
     (Get-Content -LiteralPath $btypeLookup -Raw).Replace("`r`n", "`n") |
         git -C $repo apply --cached --whitespace=error -
     if ($LASTEXITCODE) { throw 'Cannot reuse Unicorn A64 branch-type flags' }
+    (Get-Content -LiteralPath $pacVaLayout -Raw).Replace("`r`n", "`n") |
+        git -C $repo apply --cached --whitespace=error -
+    if ($LASTEXITCODE) { throw 'Cannot reuse Unicorn A64 layout for pointer authentication' }
     if ($Architecture -eq 'arm64') {
         # Only modify the temporary index. Upstream emits x86 instructions
         # for both Windows hosts, including _WIN64 on ARM64.
