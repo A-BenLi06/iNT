@@ -7,6 +7,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import zipfile
 from hashlib import sha256
 from pathlib import Path
 from ipa import HOST, package
@@ -562,6 +563,20 @@ class SystemRoot(unittest.TestCase):
         p = subprocess.run([*cmd, "run", "--sysroot", self.root, "org.iuwp.system"],
                            capture_output=True, timeout=10)
         self.assertEqual((p.returncode, p.stdout, p.stderr), (0, b"dyld_v1", b""))
+
+    def test_installed_app_helper_uses_application_volume_types(self):
+        ipa = self.root.parent / "helper.ipa"
+        identifier = "org.iuwp.volume"
+        probe = (BUILD / "spawn").read_bytes()
+        package(ipa, identifier, image=probe)
+        with zipfile.ZipFile(ipa, "a") as archive:
+            archive.writestr("Payload/Counter.app/Helpers/app-child", probe)
+        cmd = [sys.executable, BUILD.parent / "tools/ipa.py", "--library", self.root.parent / "apps"]
+        subprocess.run([*cmd, "install", ipa], capture_output=True, check=True)
+        p = subprocess.run([*cmd, "run", "--host", HOST, "--sysroot", self.root, "--network", "off", "--trace",
+                            identifier, "--app-parent", "/outside"], capture_output=True, timeout=15)
+        self.assertEqual((p.returncode, p.stdout), (0, b""), p.stderr)
+        self.assertRegex(p.stderr, rb"statfs64\[345\].* path=/ -> 0")
 
     def test_missing_files(self):
         self.cache.unlink()

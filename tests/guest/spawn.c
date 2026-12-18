@@ -263,6 +263,23 @@ static int critical_child(char *mode, unsigned expected, unsigned policy) {
     return 0;
 }
 
+static int app_volume_types(void) {
+    struct {
+        unsigned short count, reserved;
+        unsigned common, volume, directory, file, fork;
+    } attr = {5, 0, 4, 0, 0, 0, 0}; // ATTR_CMN_FSID
+    const char *paths[] = {"/", "/App", "/Data"};
+    for (unsigned n = 0; n < sizeof paths / sizeof *paths; ++n) {
+        unsigned fs[2168 / 4], identity[3];
+        long status = call(345, (word)paths[n], (word)fs, 0, 0, 0, 0); // statfs64
+        if (n == 0 && status == -13) continue; // This application has no system directory.
+        if (status || fs[13] != 1 || fs[15] != 1 ||
+            call(220, (word)paths[n], (word)&attr, (word)identity, sizeof identity, 0, 0) ||
+            identity[0] != sizeof identity || identity[1] != fs[12] || identity[2] != fs[13]) return 52;
+    }
+    return 0;
+}
+
 static int app_helper(void) {
     if (call(24, 0, 0, 0, 0, 0, 0) != 501 || call(47, 0, 0, 0, 0, 0, 0) != 501 ||
         call(39, 0, 0, 0, 0, 0, 0) <= 1) return 41;
@@ -271,6 +288,8 @@ static int app_helper(void) {
     if (fd < 0 || call(3, fd, (word)&parent, sizeof parent, 0, 0, 0) != sizeof parent ||
         call(39, 0, 0, 0, 0, 0, 0) != parent) return 42;
     if (call(97, 2, 1, 0, 0, 0, 0) != -78) return 51; // Parent launched with network off.
+    int volumes = app_volume_types();
+    if (volumes) return volumes;
     call(6, fd, 0, 0, 0, 0, 0);
     fd = call(5, (word)"/Data/tmp/spawn-reply", 0x601, 0600, 0, 0, 0);
     if (fd < 0 || output(fd, "b", 1) != 1 || call(6, fd, 0, 0, 0, 0, 0)) return 43;
