@@ -16,9 +16,14 @@ fn main() {
     let baseline = observer.stats().unwrap();
     for (server, client) in [("./uc.exe", "./probe.exe"), ("./probe.exe", "./uc.exe")] {
         let run = |host, role| Worker(session.configure(&mut Command::new(host))
-            .arg("echo-arm64").arg(role).spawn().unwrap());
-        let mut actors = [run(server, "server"), run(client, "client")];
+            .env("IUWP_IPC_SERVICE", "org.iuwp.echo").arg("echo-arm64").arg(role).spawn().unwrap());
         let start = Instant::now();
+        let listener = run(server, "server");
+        while observer.stats().unwrap().ports == baseline.ports {
+            assert!(start.elapsed().as_secs() < 5, "listener startup timeout");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let mut actors = [listener, run(client, "client")];
         for (actor, expected) in actors.iter_mut().zip([77, 78]) {
             loop {
                 if let Some(status) = actor.0.try_wait().unwrap() {

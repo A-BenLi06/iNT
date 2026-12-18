@@ -1470,3 +1470,9 @@ Windows x64 验证两个方向的真实 ARM64 进程请求和回复、本地回�
 P3 复用 WSM 875f781 的每连接任务命名空间，增加 sender.patch，固定补丁 LF 以适配 Windows 检出。会话服务在入队时从已分配的任务取发送者编号，并随接收结果交付，不采信消息正文或应用自报身份。内核产生的死名通知为 0，每次 mach_msg 清空上一条身份，仅在成功拷出并确认收取后提供 Client::last_sender()。它是会话内的任务编号，不是 Windows PID 或可信签名。客户端和守护进程需要一同重建。
 
 隔离目录 git apply 检查、Windows x64 Rust release 编译和 maximum_protection 回归通过。此提交只提供补丁，接入构建及正式 Ports 另行提交。核对 darlinghq/darlingserver ae6f63dd58d04d0397b8722eeb79101108b05f00 的 src/process.cpp 和 src/server.cpp，文件标注 GPL-3.0-or-later。其 notifyDead 先标记退出再释放锁异步清理，监视及唤醒依赖 Linux pidfd、epoll、eventfd，Windows 继续使用 WSM 的连接断开与任务拆除，未引入第二套内核。
+
+## 2026-12-18 21:25:47 UTC+08:00
+
+正式 Windows x64 宿主增加按会话和精确服务名选择的 WSM IPC。使用已有 bootstrap、ioswine XPC 字典、MIG 连接归属、端口集、kqueue、接收等待和超时。共享名由宿主分配，WSM 负责跨任务入队、握手端口转移、回复权与发送方身份。只禁止转移不可移动接收权，仍允许向这类接收端口发放发送权。未参与的端口保持本地路径。去掉了私有 SVC 和源码副本注入。-RuntimeOnly 构建会话服务和 DLL，可脱离 Dynarmic 原生库。
+
+Windows x64 实测无固件 ARM64 注册、查询、不同长度消息、普通及打包陷入、一次性回复权与资源回收，Unicorn 和 Dynarmic 两个方向均通过。trust_ports 既有三组回归通过。与主线程联测真实 Foundation NamedListenerProbe，WSM 任务 100 与 101 握手、请求、回复的 audit sender 和随机值对应，断连完成。仅限可信包，当前共享队列尚不接收 OOL、任意辅助向量或全部端口通知。
