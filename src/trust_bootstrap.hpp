@@ -21,6 +21,25 @@ inline bool dictionary(std::span<const uint8_t> body, ioswine::trust::detail::xw
            ioswine::trust::detail::scan(reader, root) && reader.bytes.empty() && root.type == wire::dictionary;
 }
 
+// Identify the wire operation for diagnostics. Policy validation is independent.
+inline std::optional<uint64_t> requestOperation(std::span<const uint8_t> body) {
+    using namespace ioswine::trust::detail;
+    xw_value root;
+    xw_dict_iter it;
+    if (body.size() > ioswine::trust::TRUST_MAX_WIRE || !dictionary(body, root) ||
+        xw_dict_iter_init_v(&root, &it)) return {};
+    std::optional<uint64_t> operation;
+    while (it.left) {
+        const char* key;
+        xw_value value;
+        if (xw_dict_next(&it, &key, &value) != 1) return {};
+        if (std::strcmp(key, "operation")) continue;
+        if (operation || value.type != wire::unsignedInt) return {};
+        operation = value.u64;
+    }
+    return operation;
+}
+
 // scan() already bounds nesting and rejects Mach types. The trust bridge
 // interprets data over 16 KiB as a memory entry even if inline bytes follow.
 inline bool inlineValue(ioswine::trust::detail::xw_value v) {
