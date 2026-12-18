@@ -1966,3 +1966,11 @@ Windows x64 构建通过。现有缓存探针在已编译客体库中触发真�
 Windows 10 x64 宿主编译及现有 14 项 SystemRoot 回归通过。在可丢弃的只读虚拟根禁网运行原版 launchd，未配置任何客体磁盘设备。首个 /sbin/fsck 请求通过 PID 1 身份、256 字节属性、三个合成描述符动作和目标类别 3，随后返回 ENOTSUP。单独用原版 mount 镜像检查同一目标认证入口，确认类别 12 同样通过。替换无可信签名的测试目标、改动静态缓存 UUID 各有一次拒绝对照，分别记录 system-service-image 和 launch-type-firmware。四次均未启动 Windows 子进程，本地日志为 build/launchd-system-policy-24C69.log、build/launchd-system-policy-category12.log、build/launchd-system-policy-untrusted.log 及 build/launchd-system-policy-different-policy-cache.log。
 
 原版 fsck 请求的 0x3 崩溃策略和 DAEMON_INTERACTIVE 进程类型 0x400 尚未实现，拒绝发生在崩溃策略检查。待落实真实客体崩溃状态和 Mach importance 后，才能验证实际执行 fsck、mount、后续 fork 及服务通信。该固件验证限定于系统模式 x64。
+
+## 2026-12-19 01:55:42 +08:00 · 客体终止信号及子进程退出状态
+
+沿用 System Mode 和同包应用助手共用的 Windows 子进程表。在既有包装器私有退出值中单独编码客体信号。Unicorn 仅在异常号和 AArch64 BRK 指令编码同时匹配时记录 SIGTRAP，保留原有 PC、指令、LR 和共享缓存组件诊断。现有 abort_with_payload 在 SIGABRT 未屏蔽时记录 SIGABRT，保留退出原因。客体 wait4 和 NOTE_EXIT 报告对应 Darwin 状态。包装器及未分类失败仍走原有 SIGKILL 后备，签名授权的 0x2 仍只触发于确实正常退出且状态非零的客体子进程。[XNU abort_with_payload](https://github.com/apple-oss-distributions/xnu/blob/main/bsd/kern/kern_exit.c#L1248-L1324)
+
+Windows 10 x64 重建通过，SystemRoot 14 项通过。扩展既有签名 spawn 夹具，确证 BRK 为 5，abort_with_payload 为 6，非 Darwin SVC 的包装器错误仍为 9。wait4 与禁用后重新启用的 NOTE_EXIT 返回相同状态。保留正常退出 0、关键子进程非零退出 37 和无签名权限的拒绝回归。复用已有工作队列登记代码后再次运行两个定向用例通过。
+
+本次未开放 0x1 崩溃策略。其他客体异常、完整信号投递和 DAEMON_INTERACTIVE 的 Mach importance 仍需落实。未启动原版维护程序。

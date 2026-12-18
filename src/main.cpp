@@ -165,6 +165,9 @@ static int runSystemChild(int argc, wchar_t** argv) {
         int status = paths.applicationChild ? runApplicationChild(paths, trace, arguments, program) :
             runSystemProcess(paths, trace, arguments, &program);
         return status >= 0 && status <= 255 ? int(guestExitTag) | status : 0x100;
+    } catch (const SignaledExit& error) {
+        std::fprintf(stderr, "system child: %s\n", error.what());
+        return int(guestSignalTag) | int(error.signal);
     } catch (const std::exception& error) {
         std::fprintf(stderr, "system child: %s\n", error.what());
         return 0x100;

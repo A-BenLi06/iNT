@@ -363,6 +363,9 @@ class Engine final : public Memory {
                     // Invalid or incomplete cache metadata must preserve the original fault.
                 }
             }
+            // Unicorn reports AArch64 BRK as exception 7 at the instruction.
+            if (code == 7 && (instruction & 0xffe0001fU) == 0xd4200000U)
+                throw system_process::SignaledExit(system_process::GuestSignal::trap, message + context);
             throw std::runtime_error(message + context);
         }
         auto pc = reg(UC_ARM64_REG_PC) - 4;

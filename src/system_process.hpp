@@ -65,10 +65,16 @@ inline Handle duplicate(HANDLE original) {
     return Handle(copy);
 }
 
-// The system child wrapper distinguishes a completed guest from Windows or
-// wrapper failures. The tag is private to this inherited process relationship.
-inline constexpr DWORD guestExitTag = 0x200;
+// The private child status distinguishes a normal guest exit, a known
+// guest signal, and a Windows or wrapper failure.
+inline constexpr DWORD guestExitTag = 0x200, guestSignalTag = 0x300;
 inline constexpr bool isGuestExit(DWORD code) { return (code & ~DWORD(255)) == guestExitTag; }
+
+enum class GuestSignal : uint8_t { trap = 5, abort = 6 }; // Darwin signal.h.
+struct SignaledExit : std::runtime_error {
+    GuestSignal signal;
+    SignaledExit(GuestSignal signal, const std::string& message) : std::runtime_error(message), signal(signal) {}
+};
 
 struct CriticalExit {
     uint32_t pid, code;
@@ -98,7 +104,9 @@ struct Child {
         auto code = exitCode();
         if (!code) return {};
         if (auto fatal = criticalExit(*code)) throw fatal->failure();
-        return isGuestExit(*code) ? int((*code & 255) << 8) : 9;
+        if (isGuestExit(*code)) return int((*code & 255) << 8);
+        if ((*code & ~DWORD(255)) == guestSignalTag) return int(*code & 255);
+        return 9; // Report unexpected host termination to the guest as SIGKILL.
     }
 };
 

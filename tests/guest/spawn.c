@@ -32,6 +32,12 @@ static void unexpected_worker(void) {
     __builtin_trap();
 }
 
+static long register_worker(void) {
+    word registration[7] = {56, 0, 0, 64, 16};
+    return call(366, (word)unexpected_worker, (word)unexpected_worker, 16384,
+                (word)registration, sizeof registration, 0);
+}
+
 struct file_action {
     int kind, fd;
     union {
@@ -88,9 +94,7 @@ static int suspended_child(char *const *args) {
         call(169, pid, 0, 1, sizeof flags, 0, 0) != -14 ||
         call(169, pid, 0, (word)&flags, sizeof flags - 1, 0, 0) != -22) return 23;
 
-    word registration[7] = {56, 0, 0, 64, 16};
-    if (call(366, (word)unexpected_worker, (word)unexpected_worker, 16384,
-             (word)registration, sizeof registration, 0) < 0) return 13;
+    if (register_worker() < 0) return 13;
     enum { add = 1, enable = 4, disable = 8, oneshot = 16, clear = 32, eof = 0x8000 };
     const unsigned exit_status = 0x84000000;
     struct proc_event watch = {pid, -5, add | disable, 0, 123, exit_status, 0, -1, {0}};
@@ -107,7 +111,7 @@ static int suspended_child(char *const *args) {
     return 0;
 }
 
-static int critical_child(char *mode) {
+static int critical_child(char *mode, unsigned signal) {
     unsigned attrs[64] = {0}, child = 0, status = ~0u;
     attrs[37] = 2; // POSIX_SPAWN_PANIC_ON_NON_ZERO_EXIT.
     word desc[18] = {sizeof attrs, (word)attrs};
@@ -120,7 +124,14 @@ static int critical_child(char *mode) {
         call(111, 0, 0, 0, 0, 0, 0); // Wait without reaping in the parent.
         return 33;
     }
-    if (call(7, child, (word)&status, 0, 0, 0, 0) != child || status) return 34;
+    if (signal && register_worker() < 0) return 35;
+    enum { add = 1, enable = 4, disable = 8 };
+    struct proc_event watch = {child, -5, add | disable, 0, 0, 0x84000000, 0, 0, {0}};
+    struct proc_event event;
+    if (signal && poll_exit(&watch, &event)) return 35;
+    if (call(7, child, (word)&status, 0, 0, 0, 0) != child || status != signal) return 34;
+    watch.flags = enable;
+    if (signal && (poll_exit(&watch, &event) != 1 || event.ident != child || event.data != signal)) return 36;
     output(1, "reaped child\n", 13);
     return 0;
 }
@@ -167,12 +178,21 @@ int main(int argc, char **argv, char **envp, char **apple) {
     const long pid = call(20, 0, 0, 0, 0, 0, 0);
     if (pid == 1) {
         for (char **entry = envp; *entry; ++entry) {
-            if (same(*entry, "SPAWN_CRITICAL=zero")) return critical_child("critical-zero");
-            if (same(*entry, "SPAWN_CRITICAL=nonzero")) return critical_child("critical-nonzero");
+            if (same(*entry, "SPAWN_CRITICAL=zero")) return critical_child("critical-zero", 0);
+            if (same(*entry, "SPAWN_CRITICAL=nonzero")) return critical_child("critical-nonzero", 0);
+            if (same(*entry, "SPAWN_CRITICAL=trap")) return critical_child("critical-trap", 5);
+            if (same(*entry, "SPAWN_CRITICAL=abort")) return critical_child("critical-abort", 6);
+            if (same(*entry, "SPAWN_CRITICAL=error")) return critical_child("critical-error", 9);
         }
     } else if (argc == 2) {
         if (same(argv[1], "critical-zero")) return 0;
         if (same(argv[1], "critical-nonzero")) return 37;
+        if (same(argv[1], "critical-trap")) __builtin_trap();
+        if (same(argv[1], "critical-abort")) return call(521, 1, 42, 0, 0, (word)"spawn probe", 0);
+        if (same(argv[1], "critical-error")) {
+            __asm__ volatile("svc #0");
+            return 0;
+        }
     }
     unsigned flags = ~0u;
     if (call(169, 0, 0, (word)&flags, sizeof flags, 0, 0) || flags) return 24;

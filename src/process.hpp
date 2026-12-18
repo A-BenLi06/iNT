@@ -1958,8 +1958,12 @@ public:
                 if (!copyIn(a[4] + i, &ch, 1) || !ch) break;
                 reason.push_back(static_cast<unsigned char>(ch) < 32 ? ' ' : ch);
             }
-            throw std::runtime_error("guest abort (namespace " + std::to_string(uint32_t(a[0])) +
-                ", code " + std::to_string(a[1]) + ") " + reason);
+            auto message = "guest abort (namespace " + std::to_string(uint32_t(a[0])) +
+                ", code " + std::to_string(a[1]) + ") " + reason;
+            constexpr auto signal = system_process::GuestSignal::abort;
+            if (!(threads[current].signalMask & (1u << (uint32_t(signal) - 1))))
+                throw system_process::SignaledExit(signal, message);
+            throw std::runtime_error(message);
         }
         case B_csops: {
             if (!processSigning) return {ENOSYS_, true};

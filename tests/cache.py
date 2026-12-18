@@ -365,7 +365,10 @@ class SystemRoot(unittest.TestCase):
                        check=True, capture_output=True, timeout=15)
         raw = linked.read_bytes()
         cases = (
-            ("zero", True, 0, True, b"reaped child\n"),
+            ("zero", True, 0, True, b""),
+            ("trap", True, 0, True, b"unexpected ARM64 exception 7"),
+            ("abort", True, 0, True, b"guest abort (namespace 1, code 42) spawn probe"),
+            ("error", True, 0, True, b"expected Darwin svc #0x80"),
             ("nonzero", True, 125, True, b"guest boot stopped: required child 2 exited with status 37"),
             ("nonzero", False, 0, False, b"unsupported-spawn-policy=crash-entitlement"),
         )
@@ -379,7 +382,8 @@ class SystemRoot(unittest.TestCase):
                                    capture_output=True, timeout=10)
                 self.assertEqual(p.returncode, status, p.stderr)
                 self.assertEqual(b"host-pid=" in p.stderr, spawned, p.stderr)
-                self.assertIn(marker, p.stdout if mode == "zero" else p.stderr)
+                self.assertIn(marker, p.stderr)
+                self.assertEqual(p.stdout, b"reaped child\n" if spawned and status == 0 else b"")
 
     def test_boot_inherits_bootstrap_send_right(self):
         if not HOST.resolve().with_name("iuwp_phase3.dll").is_file():
