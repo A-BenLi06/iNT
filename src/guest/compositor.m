@@ -257,7 +257,7 @@ static UIScrollView *activeList(UIWindow *window) {
 
 static char topKey;
 
-_Bool iuwp_wheel(void *win, const IuwpInput *event) {
+_Bool iuwp_wheel(void *win, const IuwpInput *event, _Bool refill) {
     UIWindow *window = win;
     if (!event->wheel || [[window rootViewController] presentedViewController]) return 0;
     // The preview needs a full-screen opaque list. Actual scrolling only
@@ -294,9 +294,12 @@ _Bool iuwp_wheel(void *win, const IuwpInput *event) {
     if (y == bounds.y) return 0;
     if (event->wheel > 0 && bounds.y == minY && !expanded)
         objc_setAssociatedObject(list, &topKey, [objc_getClass("NSNumber") numberWithDouble:minY], 1);
-    if (event->wheel < 0 && y == minY && expanded)
-        objc_setAssociatedObject(list, &topKey, 0, 0);
-    _Bool expanding = y < -inset.top;
+    _Bool returning = event->wheel < 0 && y == minY && expanded;
+    if (returning) objc_setAssociatedObject(list, &topKey, 0, 0);
+    // A rapid reversal may reach the remembered top before UIKit has
+    // committed the first change to the title's adjusted inset.
+    _Bool earlyReturn = refill && returning && y == -inset.top;
+    _Bool expanding = y < -inset.top || earlyReturn;
     if (expanding) [[list retain] autorelease];
     [list setContentOffset:(Point){bounds.x, y} animated:0];
     if (expanding) {
@@ -306,6 +309,15 @@ _Bool iuwp_wheel(void *win, const IuwpInput *event) {
         [window layoutIfNeeded];
         Rect current = [list bounds];
         double top = -[list adjustedContentInset].top;
+        // If layout pinned the list to a newly collapsed title, replay
+        // the requested top once with that inset, then clamp overscroll.
+        if (earlyReturn && current.y == top && top > y && ![list isDragging] && ![list isDecelerating]) {
+            [list setContentOffset:(Point){current.x, y} animated:0];
+            [objc_getClass("CATransaction") flush];
+            [window layoutIfNeeded];
+            current = [list bounds];
+            top = -[list adjustedContentInset].top;
+        }
         if (current.y < top && ![list isDragging] && ![list isDecelerating])
             [list setContentOffset:(Point){current.x, top} animated:0];
     }

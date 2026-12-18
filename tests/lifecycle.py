@@ -105,10 +105,10 @@ class Window:
         user.GetClassNameW(hwnd, name, len(name))
         return name.value == "iUWP.Desktop"
 
-    def wait(self, ready, stage, timeout=180):
+    def wait(self, ready, stage, timeout=180, poll_ms=50):
         end = time.monotonic() + timeout
         while not ready():
-            if _winapi.WaitForSingleObject(self.process.handle, 50) == 0:
+            if _winapi.WaitForSingleObject(self.process.handle, poll_ms) == 0:
                 raise AssertionError(f"guest exited during {stage}")
             if time.monotonic() >= end:
                 raise TimeoutError(stage)

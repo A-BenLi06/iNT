@@ -7,7 +7,7 @@
 #include "runloop.h"
 
 extern _Bool iuwp_capture_edges;
-extern _Bool iuwp_wheel(void *window, const IuwpInput *event);
+extern _Bool iuwp_wheel(void *window, const IuwpInput *event, _Bool refill);
 extern IuwpList iuwp_list_bounds(void *, double, unsigned, void **);
 extern IuwpList (*iuwp_list_hint)(void *, double, unsigned, void **);
 extern int iuwp_compose_windows(_Bool *animating, _Bool preview, _Bool yieldToWheel);
@@ -176,20 +176,32 @@ static void tick(CFRunLoopTimerRef timer, void *context) {
             pending = 0;
         }
         _Bool wheel = status > 0 && event.key == IUWP_KEY_WHEEL;
+        _Bool refilled = 0;
         if (wheel) {
             deliveringKey = 1;
-            _Bool changed = interactive && !contact && iuwp_wheel(window, &event);
+            _Bool changed = interactive && !contact && iuwp_wheel(window, &event, 0);
+            if (iuwp_frame_marker) frameMarker(changed ? "wheel" : "wheel-ignored");
+            // The offset callback itself can outlast several trackpad samples.
+            // Like move history, take at most one refill before layout. This
+            // timer is the only consumer and deliveringKey guards re-entry.
+            if (changed && !yieldedWheel && !background && iuwp_wheel_waiting() == 1 &&
+                iuwp_key_window() == window && iuwp_poll_input(&event) > 0) {
+                if (event.key == IUWP_KEY_WHEEL) {
+                    refilled = 1;
+                    if (iuwp_frame_marker) frameMarker("input");
+                    _Bool moved = iuwp_wheel(window, &event, 1);
+                    if (iuwp_frame_marker) frameMarker(moved ? "wheel" : "wheel-ignored");
+                } else {
+                    pending = 1;
+                }
+            }
             deliveringKey = 0;
             if (changed) {
-                if (iuwp_frame_marker) frameMarker("wheel");
                 // Wheel offsets are synchronous and have no inertial tail.
                 // Keep one refresh for layout changes and list-edge capture,
                 // preserving any pending tap/keyboard refreshes.
                 if (!followups) followups = 1;
-            } else {
-                if (iuwp_frame_marker) frameMarker("wheel-ignored");
-                if (!yieldedWheel) return;
-            }
+            } else if (!yieldedWheel) return;
             needsFrame = 1;
         } else if (status > 0) {
             if (event.key) {
@@ -296,7 +308,7 @@ static void tick(CFRunLoopTimerRef timer, void *context) {
         // A non-animated wheel offset is already in the model. Submit it
         // at full scale, then inspect any resulting animations on refresh.
         // Always paint after one deferral, even if the next delta cancels.
-        int result = iuwp_compose_windows(sample && !wheel ? &motion : 0, 0, wheel && !yieldedWheel);
+        int result = iuwp_compose_windows(sample && !wheel ? &motion : 0, 0, wheel && !yieldedWheel && !refilled);
         if (result == IUWP_DEFER_WHEEL) yieldedWheel = 1;
         else if (!result) yieldedWheel = 0;
         iuwp_capture_edges = 0;
