@@ -44,6 +44,7 @@ user.EnumDesktopWindows.argtypes = [wt.HDESK, enum_proc, wt.LPARAM]
 user.GetWindowThreadProcessId.argtypes = [wt.HWND, ct.POINTER(wt.DWORD)]
 user.GetClassNameW.argtypes = [wt.HWND, wt.LPWSTR, ct.c_int]
 user.GetClientRect.argtypes = [wt.HWND, ct.POINTER(wt.RECT)]
+user.ClientToScreen.argtypes = [wt.HWND, ct.POINTER(wt.POINT)]
 user.GetWindowRect.argtypes = [wt.HWND, ct.POINTER(wt.RECT)]
 user.SetWindowPos.argtypes = [wt.HWND, wt.HWND, ct.c_int, ct.c_int, ct.c_int, ct.c_int, wt.UINT]
 user.IsIconic.argtypes = [wt.HWND]
@@ -177,6 +178,13 @@ class Window:
         point = self.point(x, y)
         self.post(0x201, 1, point)  # WM_LBUTTONDOWN, MK_LBUTTON
         self.post(0x202, 0, point)  # WM_LBUTTONUP
+
+    def wheel(self, delta, x=.5, y=.5):
+        w, h = self.client_size()
+        point = wt.POINT(int(x*w), int(y*h))
+        if not user.ClientToScreen(self.hwnd, ct.byref(point)):
+            raise ct.WinError(ct.get_last_error())
+        self.post(0x20a, (delta & 65535) << 16, ((point.y & 65535) << 16) | (point.x & 65535))
 
     def drag(self, start, end, *, duration=.35, before_up=None):
         self.post(0x201, 1, self.point(*start))

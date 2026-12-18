@@ -4,6 +4,8 @@
 // The bitmap renderer has no render server for live backdrop filters.
 #include "present.h"
 extern Class objc_getClass(const char *);
+extern id objc_getAssociatedObject(id, const void *);
+extern void objc_setAssociatedObject(id, const void *, id, unsigned long);
 extern Class object_getClass(id);
 extern void *class_getInstanceMethod(Class, SEL);
 extern double CACurrentMediaTime(void);
@@ -14,12 +16,19 @@ typedef struct { double x, y, width, height; } Rect;
 __attribute__((objc_root_class))
 @interface NSObject
 - (_Bool)isKindOfClass:(Class)cls;
+- (instancetype)retain;
+- (instancetype)autorelease;
+@end
+@interface NSNumber : NSObject
++ (instancetype)numberWithDouble:(double)value;
+- (double)doubleValue;
 @end
 @interface NSArray : NSObject
 - (unsigned long)count;
 - (id)objectAtIndex:(unsigned long)index;
 @end
 @interface CATransaction : NSObject
++ (void)flush;
 + (void)begin;
 + (void)setDisableActions:(_Bool)disabled;
 + (void)commit;
@@ -43,6 +52,7 @@ __attribute__((objc_root_class))
 - (long)userInterfaceStyle;
 @end
 @interface UIView : NSObject
+- (void)layoutIfNeeded;
 - (NSArray *)subviews;
 - (UITraitCollection *)traitCollection;
 - (CALayer *)layer;
@@ -50,14 +60,18 @@ __attribute__((objc_root_class))
 - (double)alpha;
 @end
 typedef struct { double width, height; } Size;
+typedef struct { double x, y; } Point;
 typedef struct { double top, left, bottom, right; } Insets;
 @interface UIView (ListGeometry)
 - (Rect)bounds;
 - (Rect)convertRect:(Rect)rect toView:(UIView *)view;
 - (_Bool)isUserInteractionEnabled;
+- (UIView *)superview;
+- (UIView *)hitTest:(Point)point withEvent:(id)event;
 @end
 @interface UIScrollView : UIView
 - (Size)contentSize;
+- (void)setContentOffset:(Point)offset animated:(_Bool)animated;
 - (Insets)adjustedContentInset;
 - (_Bool)isScrollEnabled;
 - (_Bool)isPagingEnabled;
@@ -232,13 +246,74 @@ static UIScrollView *findList(UIView *view, UIWindow *window, Rect screen, unsig
     return 0;
 }
 
-IuwpList iuwp_list_bounds(void *win, double scale, unsigned height, void **layer) {
-    UIWindow *window = win;
-    if ([[window rootViewController] presentedViewController]) return (IuwpList){0};
+static UIScrollView *activeList(UIWindow *window) {
+    if ([[window rootViewController] presentedViewController]) return 0;
     unsigned left = 64;
     UIScrollView *list = findList(window, window, [window bounds], 0, &left);
     if (!list || ![list isScrollEnabled] || [list isPagingEnabled] ||
-        [list isDecelerating] || [list isDragging]) return (IuwpList){0};
+        [list isDecelerating] || [list isDragging]) return 0;
+    return list;
+}
+
+_Bool iuwp_wheel(void *win, const IuwpInput *event) {
+    UIWindow *window = win;
+    if (!event->wheel || [[window rootViewController] presentedViewController]) return 0;
+    // The preview needs a full-screen opaque list. Actual scrolling only
+    // requires the nearest live scroll ancestor under the cursor.
+    Rect screen = [window bounds];
+    Point cursor = {screen.x + event->pointer.x * screen.width, screen.y + event->pointer.y * screen.height};
+    UIView *hit = [window hitTest:cursor withEvent:0];
+    Class scroll = objc_getClass("UIScrollView");
+    for (unsigned i = 0; hit && i < 64 && ![hit isKindOfClass:scroll]; ++i)
+        hit = [hit superview];
+    if (![hit isKindOfClass:scroll]) return 0;
+    UIScrollView *list = (UIScrollView *)hit;
+    if (![list isScrollEnabled] || [list isPagingEnabled] || [list isDecelerating] || [list isDragging])
+        return 0;
+    Insets inset = [list adjustedContentInset];
+    Rect bounds = [list bounds];
+    Size size = [list contentSize];
+    double minY = -inset.top, maxY = size.height + inset.bottom - bounds.height;
+    if (size.width != bounds.width) return 0;
+    // Collapsing a large navigation title can reduce the adjusted top
+    // inset enough that a short list no longer has any scroll range.
+    // Remember the expanded position on this list only, until we return.
+    static char topKey;
+    NSNumber *expanded = objc_getAssociatedObject(list, &topKey);
+    if (event->wheel < 0 && expanded && [expanded doubleValue] < minY) {
+        minY = [expanded doubleValue];
+        if (maxY < bounds.y) maxY = bounds.y;
+    }
+    if (!(minY < maxY && bounds.y >= minY && bounds.y <= maxY)) return 0;
+    double page = bounds.height - inset.top - inset.bottom;
+    if (!(page > 0)) return 0;
+    double dy = event->wheel * screen.height;
+    double y = bounds.y + (dy < -page ? -page : dy > page ? page : dy);
+    y = y < minY ? minY : y > maxY ? maxY : y;
+    if (y == bounds.y) return 0;
+    if (event->wheel > 0 && bounds.y == minY && !expanded)
+        objc_setAssociatedObject(list, &topKey, [objc_getClass("NSNumber") numberWithDouble:minY], 1);
+    if (event->wheel < 0 && y == minY && expanded)
+        objc_setAssociatedObject(list, &topKey, 0, 0);
+    _Bool expanding = y < -inset.top;
+    if (expanding) [[list retain] autorelease];
+    [list setContentOffset:(Point){bounds.x, y} animated:0];
+    if (expanding) {
+        // UIKit may shift the offset again while restoring the title.
+        // Correct only overscroll, after the new safe area is known.
+        [objc_getClass("CATransaction") flush];
+        [window layoutIfNeeded];
+        Rect current = [list bounds];
+        double top = -[list adjustedContentInset].top;
+        if (current.y < top && ![list isDragging] && ![list isDecelerating])
+            [list setContentOffset:(Point){current.x, top} animated:0];
+    }
+    return 1;
+}
+
+IuwpList iuwp_list_bounds(void *win, double scale, unsigned height, void **layer) {
+    UIScrollView *list = activeList(win);
+    if (!list) return (IuwpList){0};
     Insets inset = [list adjustedContentInset];
     Rect bounds = [list bounds];
     Size size = [list contentSize];

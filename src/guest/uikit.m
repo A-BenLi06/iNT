@@ -7,6 +7,7 @@
 #include "runloop.h"
 
 extern _Bool iuwp_capture_edges;
+extern _Bool iuwp_wheel(void *window, const IuwpInput *event);
 extern IuwpList iuwp_list_bounds(void *, double, unsigned, void **);
 extern IuwpList (*iuwp_list_hint)(void *, double, unsigned, void **);
 extern int iuwp_compose_windows(_Bool *animating, _Bool preview);
@@ -172,6 +173,20 @@ static void tick(CFRunLoopTimerRef timer, void *context) {
         if (status > 0) {
             if (iuwp_frame_marker) frameMarker("input");
             pending = 0;
+        }
+        if (status > 0 && event.key == IUWP_KEY_WHEEL) {
+            deliveringKey = 1;
+            _Bool changed = interactive && !contact && iuwp_wheel(window, &event);
+            deliveringKey = 0;
+            if (changed) {
+                if (iuwp_frame_marker) frameMarker("wheel");
+                followups = 2;
+            } else {
+                if (iuwp_frame_marker) frameMarker("wheel-ignored");
+                return;
+            }
+            needsFrame = 1;
+        } else if (status > 0) {
             if (event.key) {
                 deliveringKey = 1;
                 _Bool handled = iuwp_deliver_key(contact ? iuwp_key_window() : window, &event);

@@ -110,6 +110,25 @@ public:
         return pushAt(phase, id, position, timestamp());
     }
 
+    bool wheel(PointerPosition point, float delta) {
+        std::lock_guard lock(mutex);
+        if (active || !std::isfinite(delta) || !delta) return false;
+        auto* last = count ? &events[(head + count - 1) % capacity] : nullptr;
+        // Trackpads may send many partial detents between two UIKit ticks.
+        // Coalesce only consecutive events over the same target.
+        if (last && last->key == IUWP_KEY_WHEEL && last->pointer.x == point.x && last->pointer.y == point.y) {
+            last->wheel = std::clamp(last->wheel + delta, -1.f, 1.f);
+            return true;
+        }
+        if (count == capacity) return false;
+        auto& entry = append();
+        entry.key = IUWP_KEY_WHEEL;
+        entry.pointer.x = point.x;
+        entry.pointer.y = point.y;
+        entry.wheel = std::clamp(delta, -1.f, 1.f);
+        return true;
+    }
+
     // Replay a complete, already sampled 350 ms gesture. Capture scripts
     // start it only on an empty queue. A slow render cannot stretch it.
     bool swipe(PointerPosition from, PointerPosition to) {

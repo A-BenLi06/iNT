@@ -84,6 +84,25 @@ class Benchmark(InstalledAidoku):
             compose = max(t for p, t in events if p == b"compose" and release <= t <= submit)
             image = app.client_image().resize((390, 844))
             self.check_tab(image, 3, "window settings")
+            if args.wheel:
+                for delta in (-120, 120):
+                    events.clear()
+                    app.wheel(delta)
+                    app.wait(lambda: reached(b"wheel"), "UIKit wheel offset", 10)
+                    applied = next(t for p, t in events if p == b"wheel")
+                    received = next(t for p, t in events if p == b"input")
+                    app.wait(lambda: reached(b"submitted", 3, applied), "wheel redraw", 15)
+                    rendered = next(t for p, t in events if p == b"submitted" and t >= applied)
+                    current = app.client_image().resize(image.size)
+                    self.check_tab(current, 3, "after wheel")
+                    diff = ImageChops.difference(image, current).crop((20, 160, 370, 735)).convert("L")
+                    changed = sum(diff.histogram()[24:])
+                    if delta < 0:
+                        self.assertGreater(changed, 1000)
+                    else:
+                        self.assertLess(changed, 1000)
+                    print(f"{host.name} wheel={delta} input-to-offset={(applied-received)/1e6:.3f}s "
+                          f"input-to-submit={(rendered-received)/1e6:.3f}s changed={changed}", flush=True)
             if args.scroll:
                 events.clear()
 
@@ -212,6 +231,7 @@ if __name__ == "__main__":
                       help="Time a Win32 settings tap from UIKit release to the next frame submission")
     parser.add_argument("--profile-guest", action="store_true", help="Sample Unicorn guest PCs by dyld image")
     parser.add_argument("--reactivate", action="store_true", help="Measure reopening minimized Settings")
+    parser.add_argument("--wheel", action="store_true", help="Scroll Settings down and back with WM_MOUSEWHEEL")
     parser.add_argument("--scroll", action="store_true", help="Drag the Win32 settings list after the tap")
     parser.add_argument("--drag-ms", type=int, default=350, help="Duration of the ten-step scroll gesture")
     parser.add_argument("--repeat", type=int, default=1)
@@ -222,6 +242,8 @@ if __name__ == "__main__":
         os.environ["IUWP_PROFILE_GUEST"] = "1"
     if args.reactivate and not args.window_settings:
         parser.error("--reactivate requires --window-settings")
+    if args.wheel and not args.window_settings:
+        parser.error("--wheel requires --window-settings")
     if args.scroll and not args.window_settings:
         parser.error("--scroll requires --window-settings")
     if args.drag_ms < 1:

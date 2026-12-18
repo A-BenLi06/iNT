@@ -237,6 +237,34 @@ struct Desktop {
         if (GetCapture() == window) ReleaseCapture();
     }
 
+    void wheel(WPARAM buttons, LPARAM location) {
+        if (!usesUIKit || finished || closing || image.bgra.empty() ||
+            (GET_KEYSTATE_WPARAM(buttons) & (MK_CONTROL | MK_SHIFT | MK_LBUTTON))) return;
+        const auto& list = image.list;
+        POINT pos{GET_X_LPARAM(location), GET_Y_LPARAM(location)};
+        if (!ScreenToClient(window, &pos)) return;
+        auto r = viewport();
+        LONG w = r.right - r.left, h = r.bottom - r.top;
+        auto point = mapPointer(w, h, w, h, pos.x - r.left, pos.y - r.top, false);
+        if (!point) return;
+        UINT lines = 3;
+        SystemParametersInfoW(SPI_GETWHEELSCROLLLINES, 0, &lines, 0);
+        // Keep a line the same size when a large navigation title collapses.
+        float delta = -float(GET_WHEEL_DELTA_WPARAM(buttons)) / WHEEL_DELTA * std::min(lines, 40u) / 40;
+        if (!pointers.wheel(*point, delta)) return;
+        if (point->y * image.height < list.top || point->y * image.height >= list.bottom) return;
+        // The guest owns the final position. Reuse the bounded list texture
+        // until UIKit can lay out and submit the newly visible cells.
+        int limit = int(list.bottom - list.top) / 12;
+        int target = std::clamp(shift - int(std::lround(delta * image.height)),
+                                -std::min(limit, int(list.up)), std::min(limit, int(list.down)));
+        if (target == shift) return;
+        shift = target;
+        InvalidateRect(window, nullptr, FALSE);
+        if (!shift) KillTimer(window, 2);
+        else if (!SetTimer(window, 2, 1200, nullptr)) endPreview();
+    }
+
     void mouse(UINT message, WPARAM buttons, LPARAM location) {
         if (finished || image.bgra.empty()) return;
         bool press = message == WM_LBUTTONDOWN;
@@ -357,6 +385,9 @@ struct Desktop {
             case WM_CHAR: case WM_IME_CHAR: case WM_UNICHAR:
                 if (message == WM_UNICHAR && w == UNICODE_NOCHAR) return TRUE;
                 self->character(message, w, l);
+                return 0;
+            case WM_MOUSEWHEEL:
+                self->wheel(w, l);
                 return 0;
             // DefWindowProc also promotes the primary touchscreen contact to
             // these mouse messages, avoiding a second copy of the same gesture.

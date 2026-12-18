@@ -33,8 +33,18 @@ int main() {
 
     PointerQueue q;
     CHECK(!q.poll() && !q.contact());
+    CHECK(!q.wheel(*point, 0) && !q.wheel(*point, std::numeric_limits<float>::infinity()));
+    CHECK(q.wheel(*point, .125f) && q.wheel(*point, .25f));
+    CHECK(q.pushKey(IUWP_KEY_DELETE));
+    CHECK(q.wheel(*point, -2) && q.wheel(*origin, 2));
+    auto wheel = q.pollInput();
+    CHECK(wheel && wheel->key == IUWP_KEY_WHEEL && !wheel->pointer.phase && !wheel->length);
+    CHECK(wheel->pointer.x == point->x && wheel->pointer.y == point->y && wheel->wheel == .375f);
+    CHECK(matches(q.pollInput(), IUWP_KEY_DELETE));
+    CHECK(q.pollInput()->wheel == -1 && q.pollInput()->wheel == 1 && q.empty());
     CHECK(!q.push(IUWP_POINTER_MOVE, 1, *point));
     CHECK(q.push(IUWP_POINTER_DOWN, 1, *origin));
+    CHECK(!q.wheel(*point, .25f));
     CHECK(!q.push(IUWP_POINTER_DOWN, 2, *origin));
     CHECK(!q.push(IUWP_POINTER_CANCEL, 2) && q.contact() == 1);
     for (unsigned i = 1; i <= 1000; ++i)
@@ -82,7 +92,7 @@ int main() {
         CHECK(q.push(IUWP_POINTER_UP, taps, *origin));
         CHECK(++taps < 1024);
     }
-    CHECK(taps && !q.contact());
+    CHECK(taps && !q.contact() && !q.wheel(*point, .25f));
     CHECK(q.poll() && q.poll());
     CHECK(q.push(IUWP_POINTER_DOWN, taps, *origin));
     CHECK(q.push(IUWP_POINTER_MOVE, taps, *point));

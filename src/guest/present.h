@@ -57,6 +57,9 @@ typedef struct {
 // Unlike editing keys these do not require or modify a first responder.
 #define IUWP_KEY_EXPORT_BOARD 9u
 #define IUWP_KEY_IMPORT_BOARD 10u
+// Wheel events use pointer.x/y for the cursor and a signed fraction of
+// the viewport height for the content offset. Positive scrolls down.
+#define IUWP_KEY_WHEEL 11u
 
 #define IUWP_CLIPBOARD_UNITS 16384u
 #define IUWP_DOCUMENT_PATH 1024u
@@ -67,10 +70,18 @@ typedef struct {
 
 // Exactly one of pointer.phase and key is nonzero for a queued event.
 // A text event contains length UTF-16 code units, without a terminator.
-typedef struct {
+typedef struct IuwpInput {
     IuwpPointer pointer;
     uint32_t key, length;
-    uint16_t text[64];
+    union {
+#ifdef __cplusplus
+        // The host transmits all 160 bytes, including unused text storage.
+        uint16_t text[64]{};
+#else
+        uint16_t text[64];
+#endif
+        float wheel;
+    };
 } IuwpInput;
 
 #ifdef __cplusplus
