@@ -112,6 +112,8 @@ class Process {
     size_t current = 0;
     std::unique_ptr<system_process::Table> children;
     std::filesystem::path processRoot;
+    std::shared_ptr<const codesign::BootTrust> processTrust;
+    std::optional<Mounts::Signing> processSigning;
     uint64_t childInstructions = 0;
     uint32_t childTimeout = 0;
     struct ThreadState {
@@ -697,7 +699,7 @@ class Process {
         const bool needsBootstrap = ports.kernel.bootstrapPort && !bootstrap.name;
         if (needsBootstrap && !suspended) return {ENOTSUP_, true};
         auto child = children->create(processRoot, path, state, args, env, descriptors,
-                                      std::move(bootstrap), suspended, needsBootstrap, ports.trace);
+                                      std::move(bootstrap), processTrust, suspended, needsBootstrap, ports.trace);
         if (child.error) return child;
         const auto pid = uint32_t(child.value);
         if (a[0]) memory.write(a[0], &pid, sizeof pid);
@@ -1720,6 +1722,7 @@ public:
             ports.selfPid = 1;
             if (memory.supportsChildWait()) children = std::make_unique<system_process::Table>();
             processRoot = paths.sysroot;
+            processTrust = paths.bootTrust;
             childInstructions = paths.instructionLimit;
             childTimeout = paths.timeoutMs;
         }
@@ -1729,6 +1732,7 @@ public:
         ports.kernel = {image.allImages, bool(image.auth), ports.selfPid};
         if (paths.init || paths.systemParent) {
             ports.kernel.uid = ports.kernel.gid = 0;
+            processSigning = paths.signing;
             ports.kernel.parentPid = paths.systemParent;
             threads[0].signalMask = paths.systemSignalMask;
             ports.kernel.bootstrapPort = 0;
@@ -1913,6 +1917,27 @@ public:
             throw std::runtime_error("guest abort (namespace " + std::to_string(uint32_t(a[0])) +
                 ", code " + std::to_string(a[1]) + ") " + reason);
         }
+        case B_csops: {
+            if (!processSigning) return {ENOSYS_, true};
+            auto pid = uint32_t(a[0]);
+            const auto* signing = pid && pid != ports.selfPid ?
+                (children ? children->signing(pid) : nullptr) : &*processSigning;
+            if (!signing) return {ESRCH_, true};
+            if (!a[1]) { // CS_OPS_STATUS
+                if (a[3] < sizeof signing->flags) return {EINVAL_, true};
+                if (ports.trace) std::fprintf(stderr, " flags=%x", signing->flags);
+                return copyOut(a[2], &signing->flags, sizeof signing->flags) ? Result{0} : Result{EFAULT_, true};
+            }
+            if (a[1] != 11) return {ENOTSUP_, true}; // CS_OPS_IDENTITY
+            if (signing->identifier.empty()) return {ENOENT_, true};
+            const auto length = uint32_t(signing->identifier.size()) + 9;
+            const uint32_t header[] = {0, _byteswap_ulong(length)};
+            if (a[3] < sizeof header) return {ERANGE_, true};
+            if (!copyOut(a[2], header, sizeof header)) return {EFAULT_, true};
+            if (a[3] < length) return {ERANGE_, true};
+            return copyOut(a[2] + sizeof header, signing->identifier.c_str(), signing->identifier.size() + 1)
+                ? Result{0} : Result{EFAULT_, true};
+        }
         case B_posix_spawn: return spawn(a);
         case B_kill: case B_pid_resume: return signalChild(a, number == B_pid_resume);
         case B_wait4: case B_wait4_nocancel:
@@ -1985,6 +2010,21 @@ public:
             if (std::string_view(info.f_mntonname) != "/") return {ENOTSUP_, true};
             uint64_t flags = 0;
             return copyOut(a[2], &flags, sizeof flags) ? Result{0} : Result{EFAULT_, true};
+        }
+        case B_getfsstat64: {
+            // System Mode exposes one read-only directory-backed mount.
+            if (!processSigning) return {ENOSYS_, true};
+            if (a[2] > 2) return {EINVAL_, true};
+            if (!a[0]) return {1};
+            if (int32_t(a[1]) < 0) return {EINVAL_, true};
+            if (uint32_t(a[1]) < sizeof(VolumeInfo)) return {0};
+            auto fd = files.open("/", O_DIRECTORY_, true);
+            if (fd.error) return fd;
+            VolumeInfo info{};
+            auto status = files.volume(fd.value, ports.kernel.uid, info);
+            files.close(fd.value);
+            if (status.error) return status;
+            return copyOut(a[0], &info, sizeof info) ? Result{1} : Result{EFAULT_, true};
         }
         case B_statfs64: case B_fstatfs64: {
             auto fd = number == B_statfs64 ? openFile(a[0], 0, true) : Result{a[0]};

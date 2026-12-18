@@ -1,10 +1,57 @@
-#include "../src/codesign.hpp"
+#include "../src/static_trust.hpp"
+#include "../src/link.hpp"
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <iomanip>
+
+static int verifyTrustCache(const std::filesystem::path& cachePath, const std::filesystem::path& imagePath) {
+    constexpr auto maxCacheBytes = 16 << 20;
+    std::ifstream input(cachePath, std::ios::binary | std::ios::ate);
+    auto size = input.tellg();
+    if (size <= 0 || size > maxCacheBytes) {
+        std::cerr << "Cannot read StaticTrustCache IM4P or it exceeds the size limit\n";
+        return 2;
+    }
+    std::vector<uint8_t> data(static_cast<size_t>(size));
+    if (!input.seekg(0).read(reinterpret_cast<char*>(data.data()), size)) return 2;
+    auto cache = iuwp::codesign::StaticTrustIndex::parse(data);
+    if (!cache) {
+        std::cerr << "Invalid or unsupported StaticTrustCache IM4P\n";
+        return 3;
+    }
+    auto bytes = iuwp::readImage(imagePath);
+    auto code = iuwp::codesign::verifiedCodeDirectory(bytes);
+    if (!code) {
+        std::cerr << "Mach-O SHA-256 CodeDirectory or signed pages failed verification\n";
+        return 4;
+    }
+    auto entry = cache->find(code->hash);
+    if (!entry || entry->hashType != 2) {
+        std::cerr << "Verified CodeDirectory is absent from the supplied SHA-256 trust cache entries\n";
+        return 5;
+    }
+    std::cout << "CDHash ";
+    for (auto byte : code->hash) std::cout << std::hex << std::setfill('0') << std::setw(2) << unsigned(byte);
+    std::cout << std::dec << " matches the supplied trust cache (" << cache->size()
+              << " entries, constraint category " << unsigned(entry->constraintCategory)
+              << ", flags " << unsigned(entry->flags) << ")\n"
+              << "Verified " << code->bytes << " signed bytes\n";
+    return 0;
+}
 
 int wmain(int argc, wchar_t** argv) {
-    if (argc != 2) return 1;
+    if (argc == 4 && std::wstring_view(argv[1]) == L"--static-trust") {
+        try { return verifyTrustCache(argv[2], argv[3]); }
+        catch (const std::exception& error) {
+            std::cerr << error.what() << '\n';
+            return 2;
+        }
+    }
+    if (argc != 2) {
+        std::cerr << "usage: codesign signed-image | --static-trust StaticTrustCache.im4p Mach-O\n";
+        return 1;
+    }
     std::ifstream in(std::filesystem::path(argv[1]), std::ios::binary | std::ios::ate);
     auto size = in.tellg();
     if (size <= 0 || size > std::streamoff(iuwp::maxMapped)) return 2;

@@ -69,6 +69,10 @@ static int suspended_child(char *const *args) {
     if (spawn(&pid, path, desc, args, env) || pid != 3) return 10;
     if (call(7, pid, (word)&status, 1, 0, 0, 0) || status != 0xabcd) return 11;
     if (call(37, pid, 0, 0, 0, 0, 0)) return 12;
+    unsigned flags = ~0u;
+    if (call(169, pid, 0, (word)&flags, sizeof flags, 0, 0) || flags ||
+        call(169, pid, 0, 1, sizeof flags, 0, 0) != -14 ||
+        call(169, pid, 0, (word)&flags, sizeof flags - 1, 0, 0) != -22) return 23;
 
     word registration[7] = {56, 0, 0, 64, 16};
     if (call(366, (word)unexpected_worker, (word)unexpected_worker, 16384,
@@ -91,6 +95,8 @@ static int suspended_child(char *const *args) {
 
 int main(int argc, char **argv, char **envp, char **apple) {
     const long pid = call(20, 0, 0, 0, 0, 0, 0);
+    unsigned flags = ~0u;
+    if (call(169, 0, 0, (word)&flags, sizeof flags, 0, 0) || flags) return 24;
     int mib[] = {1, 6}, maxproc = 0;
     word bytes = sizeof maxproc;
     if (call(202, (word)mib, 2, (word)&maxproc, (word)&bytes, 0, 0) || maxproc != 9) return 22;

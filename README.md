@@ -456,7 +456,10 @@ The x64 Unicorn host creates translated system children with guest PIDs separate
 
 ```powershell
 ./build/iuwp-firmware.exe -static-trust-cache -device d27ap -out .cache/StaticTrustCache.im4p $ipsw
+./build/codesign.exe --static-trust .cache/StaticTrustCache.im4p .cache/sysroot/sbin/launchd
 ```
+
+系统启动模式从可信系统目录的 `StaticTrustCache` 读取匹配固件的原版 IM4P。宿主使用实际加载的映像检查签名页和缓存条目，报告 CS_OPS_STATUS 与 CS_OPS_IDENTITY。Windows 子进程通过继承的只读句柄读取同一映像和缓存映射。可用 `./build.ps1 -Test` 构建独立诊断工具。缓存验证没有实现完整启动约束，也不独立验证 Apple 信任链。
 
 若要使用系统信任根，再从同一份 IPSW 加入 [trustd 和证书资源](tools/firmware/trust.paths)。下例使用 iPhone14,7 的 iOS 27.3 24C69。最后一步仅适用于这一构建，校验可执行文件、服务配置和证书包的本地摘要，并交叉核对 152 个系统根的索引。不会修改 Windows 证书库，也不验证整套系统的 Apple 签名。请使用可信系统目录，并将它和可写的应用数据目录分开，两者不能互相包含。
 

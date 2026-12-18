@@ -1682,3 +1682,9 @@ Windows x64 宿主和 WPF 应用库重建通过，应用库网络/剪贴板与�
 集成 codex/int-bootstrap 的 8e41244 与 aba0ed3。System Mode 仍用独立 Windows 子进程。父客体已经持有的 bootstrap 发送权由 WSM 复制给经继承管道认证的唯一子任务，子客体用标准 TASK_BOOTSTRAP_PORT 获得自己的名字，发送标准 Mach 请求并接收一次性回复。保持多服务目录的显式命名授权，与只读系统挂载共存。复用进程句柄生命周期与原始端口权，未授予新的来宾平台身份。
 
 Windows x64 重建后，六项 Rust、十二项 SystemRoot、SystemBoot 两项、现有随机设备和数据操作以及 Services 四项通过。首次 Services 的目录样例已完成两次 XPC 回包，测试只捕捉到一条启动日志。协调器改为将每条启动记录组装后一次写入，随后目录独立复跑和完整 Services 复跑均通过。原版 24C69 launchd 已用 Apple IPSW 的原始文件在只读目录实际重跑。UUID ED03D231-C47D-3F71-BEC8-D9A7D8A6E2BC，完成系统域创建，首个 /sbin/fsck 请求的属性为 256 字节、动作 3128 字节，当前返回 ENOTSUP。真实 fsck 文件未放入系统根，未执行维护工具。真实启动仍待补验证的 ABI、平台校验和系统服务。
+
+## 2026-12-18 23:51:46 UTC+08:00
+
+复用完整用户态 87d310d 的 CS_OPS_STATUS、CS_OPS_IDENTITY 和单只读虚拟挂载 getfsstat64 语义。统一使用经逐页验证的 SHA-256 CodeDirectory 与 v2 静态缓存索引。父宿主在子进程启动前打开映像并读取身份，Windows 子进程继承同一个只读文件句柄及同一缓存映射，重新按其实际加载内容计算身份。标识及平台状态通过确实验证的内容得出，不盲目信任路径，也未扩大到普通应用模式。
+
+Windows x64 重建和 13 项 SystemRoot 通过。以测试生成的签名映像和测试缓存验证独立 Windows 子进程取得匹配状态，父查询同一状态，回收后返回 ESRCH。将 24C69 固件文件复制到独立目录后加入同设备清单校验的 StaticTrustCache。原版 launchd 的三次 CS_OPS_STATUS 均返回 0x24000003，后续真实 spawn 请求仍因待支持的 256 字节启动策略返回 ENOTSUP，宿主退出 125。独立目录始终未放入 fsck。未执行真实维护工具、未宣称重现 87d310d 的 fsck/mount 成功路径，完整用户态启动及 Apple 启动约束仍待验证。
