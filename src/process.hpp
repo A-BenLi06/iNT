@@ -9,6 +9,7 @@
 #include "network.hpp"
 #include "codesign.hpp"
 #include "system_process.hpp"
+#include "spawn_abi.hpp"
 #include "kernel/commpage.h"
 #include <bcrypt.h>
 #include <array>
@@ -552,38 +553,179 @@ class Process {
         return {7, true}; // Darwin E2BIG.
     }
 
+    Result spawnAttributes(spawn_abi::Block block, system_process::Startup& state,
+                           bool& closeUnlisted, bool& suspended) {
+        using namespace idroid::darwin;
+        namespace abi = spawn_abi;
+        if (!block.size) return {0};
+        if (block.size != abi::attributeBytes) return {ENOTSUP_, true};
+        std::array<uint8_t, abi::scalarAttributeBytes> bytes{};
+        if (!copyIn(block.pointer, bytes.data(), bytes.size())) return {EFAULT_, true};
+        abi::Attributes attr;
+        std::memcpy(&attr, bytes.data(), sizeof attr);
+        if (ports.trace) std::fprintf(stderr, " spawn-flags=%x", unsigned(attr.flags));
+        constexpr uint16_t supported = abi::resetIds | abi::setGroup | abi::setSignalDefault |
+            abi::setSignalMask | abi::startSuspended | abi::setSession | abi::closeUnlisted;
+        if (attr.flags & ~supported || !abi::defaultExtensions(bytes))
+            return {ENOTSUP_, true};
+        if ((attr.flags & abi::setGroup) && attr.group < 0) return {EINVAL_, true};
+        if (attr.flags & abi::setGroup) {
+            if (!attr.group) state.group = system_process::childIdentity;
+            else if (uint32_t(attr.group) == groupId || children->liveGroup(attr.group, sessionId))
+                state.group = uint32_t(attr.group);
+            else return {EPERM_, true};
+        }
+        if (attr.flags & abi::setSession) {
+            if (state.group == system_process::childIdentity) return {EPERM_, true};
+            state.group = state.session = system_process::childIdentity;
+        }
+        if (attr.flags & abi::setSignalMask)
+            state.signalMask = attr.signalMask & ~((1u << 8) | (1u << 16));
+        // The guest currently has no signal dispositions to inherit, and PID 1's
+        // real and effective identities are both root.
+        suspended = (attr.flags & abi::startSuspended) != 0;
+        closeUnlisted = (attr.flags & abi::closeUnlisted) != 0;
+        return {0};
+    }
+
+    Result spawnFiles(spawn_abi::Block block, bool closeUnlisted, std::vector<BootDescriptor>& output) {
+        using namespace idroid::darwin;
+        namespace abi = spawn_abi;
+        if (!files.spawnAtRoot()) return {ENOTSUP_, true};
+        auto table = files.spawnFiles();
+        if (block.size) {
+            abi::ActionHeader header{};
+            if (block.size < sizeof header) return {EINVAL_, true};
+            if (!copyIn(block.pointer, &header, sizeof header)) return {EFAULT_, true};
+            if (header.count <= 0 || header.capacity < header.count ||
+                block.size != sizeof header + uint64_t(header.count) * sizeof(abi::FileAction))
+                return {EINVAL_, true};
+            if (header.count > 128) return {ENOTSUP_, true};
+            for (size_t i = 0; i < size_t(header.count); ++i) {
+                abi::FileAction action{};
+                const auto pointer = block.pointer + sizeof header + i * sizeof action;
+                if (!copyIn(pointer, &action, sizeof action)) return {EFAULT_, true};
+                if (ports.trace) std::fprintf(stderr, " spawn-action=%d/%d", action.kind, action.fd);
+                if (auto result = applySpawnFileAction(table, action); result.error) return result;
+            }
+        }
+        for (auto& [fd, file] : table) {
+            if ((file.flags & O_CLOEXEC_) || (closeUnlisted && !file.explicitInherit)) continue;
+            if (!file.synthetic || file.guarded || output.size() == maxBootDescriptors) return {ENOTSUP_, true};
+            output.push_back({fd, file.flags & uint32_t(O_ACCMODE_ | O_NONBLOCK_), file.console});
+        }
+        return {0};
+    }
+
+    static Result applySpawnFileAction(std::map<uint32_t, Files::SpawnFile>& table,
+                                       const spawn_abi::FileAction& action) {
+        using namespace idroid::darwin;
+        namespace abi = spawn_abi;
+        const auto fd = uint32_t(action.fd);
+        if (fd >= Files::spawnDescriptorLimit()) return {EBADF_, true};
+        auto currentFile = table.find(fd);
+        if (action.kind == abi::openFile) {
+            auto& open = action.argument.open;
+            auto end = std::find(std::begin(open.path), std::end(open.path), '\0');
+            if (end == std::end(open.path)) return {ENAMETOOLONG_, true};
+            std::string_view path(open.path, size_t(end - open.path));
+            if (path != "/dev/null" && path != "/dev/console") return {ENOTSUP_, true};
+            if (open.flags & ~(O_ACCMODE_ | O_NONBLOCK_ | O_NOCTTY_) || (open.flags & O_ACCMODE_) == O_ACCMODE_)
+                return {ENOTSUP_, true};
+            if (currentFile != table.end() && currentFile->second.guarded) return {EPERM_, true};
+            table.insert_or_assign(fd, Files::SpawnFile{open.flags, uint8_t(path == "/dev/console" ? 2 : 0),
+                                                       true, false, true});
+            return {0};
+        }
+        if (action.kind != abi::closeFile && action.kind != abi::duplicateFile && action.kind != abi::inheritFile)
+            return {ENOTSUP_, true};
+        if (currentFile == table.end()) return {EBADF_, true};
+        if (currentFile->second.guarded) return {EPERM_, true};
+        if (action.kind == abi::closeFile) {
+            table.erase(currentFile);
+        } else if (action.kind == abi::inheritFile) {
+            currentFile->second.flags &= ~O_CLOEXEC_;
+            currentFile->second.explicitInherit = true;
+        } else {
+            const auto to = uint32_t(action.argument.destination);
+            if (to >= Files::spawnDescriptorLimit()) return {EBADF_, true};
+            auto existing = table.find(to);
+            if (existing != table.end() && existing->second.guarded) return {EPERM_, true};
+            auto duplicate = currentFile->second;
+            if (fd != to) duplicate.flags &= ~O_CLOEXEC_;
+            duplicate.explicitInherit = true;
+            table.insert_or_assign(to, duplicate);
+        }
+        return {0};
+    }
+
     Result spawn(const Args& a) {
         using namespace idroid::darwin;
         if (!children) return {ENOSYS_, true};
         if (a[0] && !accessible(a[0], sizeof(uint32_t), 2)) return {EFAULT_, true};
-        if (a[2]) {
-            // XNU spawn_internal.h, nine 64-bit size/pointer pairs.
-            std::array<uint64_t, 18> desc{};
-            if (!copyIn(a[2], desc.data(), sizeof desc)) return {EFAULT_, true};
-            if (std::ranges::any_of(desc, [](uint64_t value) { return value != 0; })) return {ENOTSUP_, true};
-        }
-        if (!files.defaultSpawnFiles() || threads[current].signalMask || ports.kernel.bootstrapPort)
-            return {ENOTSUP_, true};
         std::string path;
         if (auto result = copyPath(a[1], path); result.error) return result;
+        system_process::Startup state{};
+        state.parent = ports.selfPid;
+        state.group = groupId;
+        state.session = sessionId;
+        state.timeout = childTimeout;
+        state.instructions = childInstructions;
+        state.signalMask = threads[current].signalMask;
+        spawn_abi::Descriptor desc{};
+        bool closeUnlisted = false, suspended = false;
+        if (a[2]) {
+            if (!copyIn(a[2], &desc, sizeof desc)) return {EFAULT_, true};
+            if (ports.trace) std::fprintf(stderr, " spawn-attr=%llu spawn-files=%llu",
+                                          (unsigned long long)desc.attributes.size, (unsigned long long)desc.actions.size);
+            if (!desc.attributes.valid() || !desc.actions.valid()) return {EINVAL_, true};
+            if (auto result = spawnAttributes(desc.attributes, state, closeUnlisted, suspended); result.error) return result;
+            for (size_t i = 0; i < desc.extensions.size(); ++i) {
+                auto extension = desc.extensions[i];
+                if (!extension.valid()) return {EINVAL_, true};
+                if (extension.size) {
+                    if (ports.trace) std::fprintf(stderr, " unsupported-spawn-extension=%zu/%llu",
+                                                  i, (unsigned long long)extension.size);
+                    return {ENOTSUP_, true};
+                }
+            }
+        }
+        // A stopped child has not started dyld. Keep it stopped until its
+        // parent can grant the real bootstrap right through a shared session.
+        const bool needsBootstrap = ports.kernel.bootstrapPort != 0;
+        if (needsBootstrap && !suspended) return {ENOTSUP_, true};
+        std::vector<BootDescriptor> descriptors;
+        if (auto result = spawnFiles(desc.actions, closeUnlisted, descriptors); result.error) return result;
         std::vector<std::string> args, env;
         size_t remaining = system_process::maxText - path.size() - 1;
         if (auto result = spawnStrings(a[3], args, remaining); result.error) return result;
         if (auto result = spawnStrings(a[4], env, remaining); result.error) return result;
-        system_process::Startup startup{ports.selfPid, groupId, sessionId, 0, 0, 0, childTimeout, childInstructions};
-        auto child = children->create(processRoot, path, startup, args, env, ports.trace);
+        auto child = children->create(processRoot, path, state, args, env, descriptors,
+                                      suspended, needsBootstrap, ports.trace);
         if (child.error) return child;
         const auto pid = uint32_t(child.value);
         if (a[0]) memory.write(a[0], &pid, sizeof pid);
         return {0};
     }
 
+    bool hasChild(uint32_t pid) { return children && children->has(pid); }
+    std::optional<int> childStatus(uint32_t pid) {
+        return children ? children->status(pid) : std::nullopt;
+    }
+    Result signalChild(const Args& a, bool resume) {
+        using namespace idroid::darwin;
+        if (!children) return {ENOSYS_, true};
+        return children->signal(uint32_t(a[0]), resume ? 19 : int32_t(a[1]));
+    }
+
     std::optional<Result> waitChild(const Args& a) {
         using namespace idroid::darwin;
         if (a[2] & ~1ull || a[3]) return Result{ENOTSUP_, true};
         if (!children) return Result{ECHILD_, true};
-        return children->wait(int32_t(a[0]), groupId, bool(a[2]), [&](uint32_t status) {
-            return !a[1] || copyOut(a[1], &status, sizeof status);
+        return children->wait(int32_t(a[0]), groupId, bool(a[2]), [&](uint32_t pid, int status) {
+            if (a[1] && !copyOut(a[1], &status, sizeof status)) return false;
+            work.childExited(pid, status);
+            return true;
         });
     }
 
@@ -1585,12 +1727,14 @@ public:
             childInstructions = paths.instructionLimit;
             childTimeout = paths.timeoutMs;
         }
+        if (paths.systemPid) ports.selfPid = paths.systemPid;
         sessionId = paths.init ? 0 : paths.systemParent ? paths.systemSession : 1;
         groupId = paths.init ? 0 : paths.systemParent ? paths.systemGroup : 1;
         ports.kernel = {image.allImages, bool(image.auth), ports.selfPid};
         if (paths.init || paths.systemParent) {
             ports.kernel.uid = ports.kernel.gid = 0;
             ports.kernel.parentPid = paths.systemParent;
+            threads[0].signalMask = paths.systemSignalMask;
             ports.kernel.bootstrapPort = 0;
         }
         // A system application holds framework resources while allocating
@@ -1606,7 +1750,8 @@ public:
                 throw std::runtime_error("shared cache overlaps commpage");
             auto data = idroid::commpage::page(address == kCommpage, ports.kernel.memorySize,
                                                 bool(image.auth), memory.hasThreadPointer());
-            if (address == kCommpage) sysctls.configure(data, bool(image.auth));
+            if (address == kCommpage)
+                sysctls.configure(data, bool(image.auth), children || paths.systemPid ? system_process::Table::processLimit : 1);
             reserve(address, kPage, 1, data, false);
         }
         for (auto s : image.segments) {
@@ -1665,7 +1810,7 @@ public:
         pointers.push_back(0);
         auto appleIndex = pointers.size();
         if (image.viaDyld && !args.empty()) {
-            auto path = "executable_path=" + args.front();
+            auto path = "executable_path=" + (paths.systemPid ? paths.executableName : args.front());
             pointers.push_back(push(path.c_str(), path.size() + 1));
             if (image.auth && !image.arm64e) {
                 constexpr char policy[] = "ptrauth_disabled=1";
@@ -1772,6 +1917,7 @@ public:
                 ", code " + std::to_string(a[1]) + ") " + reason);
         }
         case B_posix_spawn: return spawn(a);
+        case B_kill: case B_pid_resume: return signalChild(a, number == B_pid_resume);
         case B_wait4: case B_wait4_nocancel:
             if (auto result = waitChild(a)) return *result;
             threads[current].childWait = a;

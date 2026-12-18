@@ -32,9 +32,16 @@ struct Result {
     bool error = false;
 };
 
+// Boot children pass only synthetic descriptors. This table never grants a host handle.
+struct BootDescriptor {
+    uint32_t fd, flags, console;
+};
+inline constexpr size_t maxBootDescriptors = 64;
+
 struct Mounts {
     bool init = false;
-    uint32_t systemParent = 0, systemGroup = 0, systemSession = 0;
+    uint32_t systemPid = 0, systemParent = 0, systemGroup = 0, systemSession = 0, systemSignalMask = 0;
+    std::vector<BootDescriptor> systemFiles;
     trust::Client systemTrust;
     trust::Channel* trustServer = nullptr;
     std::filesystem::path home;
@@ -183,6 +190,18 @@ public:
         readOnlyRoots.clear();
         mounts = paths;
         cwd = hasHome() ? "/Data" : "/";
+        if (paths.systemParent) {
+            using namespace idroid::darwin;
+            if (!validBootFiles(paths.systemFiles)) throw std::runtime_error("invalid inherited guest descriptors");
+            files.clear();
+            for (auto file : paths.systemFiles) {
+                auto mode = file.flags & O_ACCMODE_;
+                File entry{nullptr, mode != O_WRONLY_, mode != O_RDONLY_, false, uint8_t(file.console),
+                           file.console ? "/dev/console" : "/dev/null", file.flags};
+                entry.description->nonblocking = (file.flags & O_NONBLOCK_) != 0;
+                files.emplace(file.fd, std::move(entry));
+            }
+        }
         if (hasHome() && !mounts.sysroot.empty()) known[passwdId] = "/etc/passwd";
         if (paths.network != NetworkMode::off) known[hostsId] = "/etc/hosts";
         for (auto name : mounts.runtimeLibraries)
@@ -192,15 +211,39 @@ public:
             executableInode = remember(mounts.executable, mounts.executableName).second;
         }
     }
-    bool defaultSpawnFiles() const {
-        using namespace idroid::darwin;
-        return cwd == "/" && files.contains(0) && files.contains(1) && files.contains(2) &&
-            files.at(0).name == "/dev/null" && files.at(1).console == 1 && files.at(2).console == 2 &&
-            std::ranges::all_of(files, [](const auto& entry) {
-                return entry.first <= 2 ? !(entry.second.flags & (O_CLOFORK_ | O_CLOEXEC_)) :
-                    (entry.second.flags & (O_CLOFORK_ | O_CLOEXEC_));
-            });
+    struct SpawnFile {
+        uint32_t flags;
+        uint8_t console;
+        bool synthetic, guarded, explicitInherit = false;
+    };
+    std::map<uint32_t, SpawnFile> spawnFiles() const {
+        std::map<uint32_t, SpawnFile> snapshot;
+        for (auto& [fd, file] : files) {
+            if (file.flags & idroid::darwin::O_CLOFORK_) continue;
+            bool synthetic = !file.handle && !file.guardFlags &&
+                (file.name == "/dev/null" || file.name == "/dev/console");
+            uint32_t flags = file.flags & ~idroid::darwin::O_NONBLOCK_;
+            if (file.description->nonblocking) flags |= idroid::darwin::O_NONBLOCK_;
+            snapshot.emplace(uint32_t(fd), SpawnFile{flags, file.console, synthetic, file.guardFlags != 0});
+        }
+        return snapshot;
     }
+    bool spawnAtRoot() const { return cwd == "/"; }
+    static bool validBootFiles(std::span<const BootDescriptor> descriptors) {
+        using namespace idroid::darwin;
+        if (descriptors.size() > maxBootDescriptors) return false;
+        uint32_t last = 0;
+        bool first = true;
+        for (auto file : descriptors) {
+            if ((!first && file.fd <= last) || file.fd >= descriptorLimit || file.console > 2 ||
+                (file.flags & ~(O_ACCMODE_ | O_NONBLOCK_)) ||
+                (file.flags & O_ACCMODE_) == O_ACCMODE_) return false;
+            first = false;
+            last = file.fd;
+        }
+        return true;
+    }
+    static constexpr uint32_t spawnDescriptorLimit() { return descriptorLimit; }
     bool hasHome() const { return !mounts.home.empty(); }
     bool standaloneApp() const {
         return mounts.bundle.empty() && !mounts.executable.empty() && mounts.executableName.starts_with(Mounts::app);

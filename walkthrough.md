@@ -1628,3 +1628,9 @@ Windows x64 WPF 发布构建成功。tests/library-network.cs 通过，核对新
 集成 codex/int-utm 的 4ba0e61。复用 ioswine 6abc931e 在 UIApplication 基类选择本地渲染上下文的行为，使 SwiftUI 保持原有应用入口仍可通过原版 UIKit 创建本地 CAContext。现有 Mach 服务和远程绘制协议无需改动。
 
 原始 UTM Remote 5.0.9 (132) 三次新装首帧 13.303、17.631、15.436 秒，RGB SHA-256 761470da9d0a06b628d89517e6417d0ccaf468fe42479d5678e61c44f918bb54。Windows x64 合入重建 UIKit 桥后，Firmware.test_webkit_agent 通过，独立分支另通过 TapLamp。已验证服务器选择页，DNS-SD 浏览和远程连接还未完成。状态表补录完整用户态远端 368c6cf 的挂起客体 PID 2 检查点和后续平台二进制失败。
+
+## 2026-12-18 23:21:58 UTC+08:00
+
+在 Windows 作业对象管理的子进程上接入完整用户态分支 368c6cf 的客体 PID、挂起启动、SIGCONT、wait4 与 EVFILT_PROC NOTE_EXIT。真实 Windows 进程在挂起时尚未运行翻译器。按 XNU f6217f8 的 ARM64 spawn ABI 核对进程组、会话、信号掩码与 CLOEXEC_DEFAULT，并按顺序应用合成控制台和空设备描述符动作。描述符方案不会给客体增加 Windows 文件句柄。未建模的属性、端口动作和真实文件继承返回错误。依赖父 bootstrap 权利的挂起客体在跨任务权利移交实现前保持挂起。BOOT 模式报告进程容量 9，普通应用维持现有 sysctl 值。
+
+本地 Windows x64 独立重建 368c6cf 并复跑其九项 SystemRoot，另重建本线并通过十项 SystemRoot。受控 ARM64 客体验证 PID 2/3、原始可执行路径、进程组及会话、信号掩码、描述符白名单、WNOHANG、SIGCONT 与退出码 37。禁用的 NOTE_EXIT 在父进程回收后重新启用，仍只返回一次对应状态。368c6cf 的实机记录确认原版 24C69 launchd 可创建挂起的 fsck PID 2，随后停在平台二进制检查。本轮未重新运行原版 launchd 或实际维护工具。ARM64 宿主、跨任务 bootstrap 和真实系统守护服务尚待验证。

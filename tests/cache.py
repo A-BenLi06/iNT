@@ -258,7 +258,7 @@ class SystemRoot(unittest.TestCase):
         (image.parent / "invalid-child").write_bytes(b"invalid executable")
         p = subprocess.run([HOST, "--boot", "--sysroot", self.root, "--timeout-ms", "10000"],
                            capture_output=True, timeout=15)
-        self.assertEqual((p.returncode, p.stdout, p.stderr), (0, b"spawn child\n", b""))
+        self.assertEqual((p.returncode, p.stdout, p.stderr), (0, b"spawn child\nspawn child\n", b""))
 
     def test_boot_requires_system_image(self):
         command = [HOST, "--boot", "--sysroot", self.root]
