@@ -53,7 +53,7 @@ def check_startup(trace, identifiers):
         ("FIPS process", r"posix_spawn\[244\].* path=/usr/libexec/cc_fips_test .* pid=\d+ host-pid=\d+ suspended=1 -> 0\b"),
         ("corecrypto self-test", r"FIPSPOST_USER .*all tests PASSED"),
         ("FIPS exit", r"exit\[1\] 0 -> 0\b"),
-        ("directory cleanup", r"posix_spawn\[244\].* path=/usr/libexec/dirs_cleaner .*system-service-image-category=1 pid=\d+ host-pid=\d+ suspended=1 -> 0\b"),
+        ("directory cleanup", r"posix_spawn\[244\].* path=/usr/libexec/dirs_cleaner .*system-service-image-category=1 ipc=boot-copy port=[0-9a-f]+ task=\d+ pid=\d+ host-pid=\d+ suspended=1 -> 0\b"),
         ("cleaner exit", r"exit\[1\] 0 -> 0\b"),
         ("launchd configuration", r"open\[5\].* path=/System/Library/xpc/launchd\.plist -> [0-9a-f]+$"),
         ("shared memory entry", r"memory-entry=.*permission=400043 mig=4817 .* kr=0 -> 0\b"),
@@ -72,7 +72,7 @@ def check_startup(trace, identifiers):
         ("logical write limit", r"coalition_ledger\[532\] 1 .* -> 0\b"),
         ("jetsam coalition", r"coalition\[458\] 1 .* -> 0\b"),
         ("coalition name", r"coalition_info\[459\] 2 .* -> 0\b"),
-        ("system service proxy", r"posix_spawn\[244\].* path=/usr/libexec/xpcproxy .*system-service-image-category=3 pid=\d+ host-pid=\d+ suspended=0 -> 0\b"),
+        ("system service proxy", r"posix_spawn\[244\].* path=/usr/libexec/xpcproxy .*system-service-image-category=3 ipc=boot-copy port=[0-9a-f]+ task=\d+ pid=\d+ host-pid=\d+ suspended=0 -> 0\b"),
         ("direct SpringBoard spawn request", r"posix_spawn\[244\].* path=/System/Library/CoreServices/SpringBoard\.app/SpringBoard spawn-attr="),
     ]
     lines = iter(trace.splitlines())
@@ -87,6 +87,11 @@ def check_startup(trace, identifiers):
 
 
 def main():
+    # Interleaved worker diagnostics can contain undecodable bytes. Keep
+    # reporting the boot outcome even on a legacy Windows console code page.
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(errors="backslashreplace")
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("sysroot", type=Path)
     parser.add_argument("--host", type=Path, default=default_host())

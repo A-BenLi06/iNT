@@ -63,6 +63,7 @@ struct Mounts {
         int32_t jetsamPriority = -1;
     };
     Membership membership{};
+    bool registeredBootstrap = false, nanoAllocator = false;
     bool init = false;
     uint32_t systemPid = 0, systemParent = 0, systemGroup = 0, systemSession = 0, systemSignalMask = 0;
     using Login = std::array<char, 256>;

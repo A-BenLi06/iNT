@@ -80,6 +80,7 @@ static int runSystemProcess(Mounts& paths, bool trace, std::span<const std::stri
         auto& target = next.mounts;
         target = paths;
         target.replaceImage = {};
+        target.nanoAllocator = false;
         target.executableName = request.path;
         auto resolved = system_process::executable(paths.sysroot, request.path, target.executable);
         if (resolved.error) return resolved;
@@ -245,6 +246,8 @@ static int runSystemChild(int argc, wchar_t** argv) {
         paths.systemSession = state.session;
         paths.systemSignalMask = state.signalMask;
         paths.membership = state.membership;
+        paths.registeredBootstrap = state.registeredBootstrap;
+        paths.nanoAllocator = state.nanoAllocator;
         if (state.trustMapping)
             paths.bootTrust = codesign::BootTrust::adopt(reinterpret_cast<HANDLE>(state.trustMapping), state.trustBytes);
         paths.systemFiles.resize(state.descriptorCount);

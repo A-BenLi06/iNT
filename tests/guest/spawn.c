@@ -100,8 +100,18 @@ static int suspended_child(char *const *args) {
     struct proc_event watch = {pid, -5, add | disable, 0, 123, exit_status, 0, -1, {0}};
     struct proc_event event;
     if (poll_exit(&watch, &event)) return 14;
+    // The same child also has launchd's EV_DISPATCH2 subscription. Its
+    // eventual exit must not be reported as a fork or an exec.
+    enum { dispatch2 = 0x180 };
+    struct proc_event combined = {pid, -5, add | enable | clear | dispatch2, 0x800008ff, 456,
+                                  0xe0000000, 0, 0, {0}};
+    struct proc_event observed;
+    if (poll_exit(&combined, &observed)) return 89;
     if (call(37, pid, 19, 0, 0, 0, 0)) return 15;
     if (call(7, pid, (word)&status, 0, 0, 0, 0) != pid || status != (37 << 8)) return 16;
+    if (poll_exit(0, &observed) != 1 || observed.ident != pid || observed.filter != -5 ||
+        observed.flags != (dispatch2 | eof | oneshot | clear) || observed.fflags != 0x80000000 ||
+        observed.data || observed.udata != 456 || poll_exit(0, &observed)) return 90;
     if (poll_exit(0, &event)) return 17;
     watch.flags = enable;
     if (poll_exit(&watch, &event) != 1 || event.ident != pid || event.filter != -5 ||

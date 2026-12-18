@@ -42,7 +42,8 @@ private:
     };
     static constexpr uint32_t trigger = 0x01000000, dataMask = 0x00ffffff;
     static constexpr int16_t proc = -5; // EVFILT_PROC
-    static constexpr uint32_t noteExit = 0x80000000, noteExitStatus = 0x04000000;
+    static constexpr uint32_t noteExit = 0x80000000, noteFork = 0x40000000,
+                              noteExec = 0x20000000, noteExitStatus = 0x04000000;
     struct Config {
         uint32_t version, flags;
         uint64_t serialOffset, labelOffset;
@@ -64,6 +65,8 @@ private:
         bool network() const { return event.filter == -1 || event.filter == -2 || event.filter == -13; }
         void exited(int status) {
             // XNU filt_procevent records the raw wait status under NOTE_PDATAMASK.
+            // Keep subscription bits separate from observed child transitions.
+            pending |= event.fflags & (noteExit | noteExitStatus);
             event.data = (event.fflags & noteExitStatus) ? (uint32_t(status) & 0x000fffff) : 0;
             event.flags |= oneshot | 0x8000; // EV_EOF
             active = true;
@@ -294,7 +297,10 @@ private:
             return 0;
         }
         if (e.filter == proc && (e.flags & add)) {
-            if (!(e.fflags & noteExit) || (e.fflags & ~(noteExit | noteExitStatus))) return ENOTSUP_;
+            // launchd subscribes to all three transitions together. The child
+            // table currently exposes exits only, so require NOTE_EXIT.
+            if (!(e.fflags & noteExit) || (e.fflags & ~(noteExit | noteFork | noteExec | noteExitStatus)))
+                return ENOTSUP_;
             if ((e.flags & vanished) && (e.flags & dispatch2) != dispatch2) return EINVAL_;
             if (e.ident > INT32_MAX || !p.hasChild(uint32_t(e.ident))) return ESRCH_;
             if (it == notes.end() && notes.size() >= 4096) return ENOMEM_;
@@ -573,6 +579,10 @@ private:
             auto& n = *current;
             if (n.loop != loop || !active(n, p) || (!loop && eventClass(n.event.qos) != c)) continue;
             auto& e = events.emplace_back(n.event);
+            if (e.filter == proc) {
+                e.fflags = n.pending;
+                n.pending = 0;
+            }
             if (n.network()) {
                 e.data = n.bytes;
                 e.flags &= ~add;

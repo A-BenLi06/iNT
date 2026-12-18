@@ -610,7 +610,8 @@ class Process {
         if (ports.trace) std::fprintf(stderr, " spawn-flags=%x spawn-type=%x spawn-crash=%x spawn-launch=%u spawn-security=%x",
             unsigned(attr.flags), policy.processType, policy.crashBehavior, unsigned(policy.launchType), policy.taskSecurity);
         constexpr uint16_t supported = abi::resetIds | abi::setGroup | abi::setSignalDefault |
-            abi::setSignalMask | abi::startSuspended | abi::setSession | abi::closeUnlisted;
+            abi::setSignalMask | abi::startSuspended | abi::nanoAllocator | abi::setSession | abi::closeUnlisted;
+        state.nanoAllocator = (attr.flags & abi::nanoAllocator) != 0;
         const char* unsupported = nullptr;
         if (policy.launchType && !policy.systemService()) unsupported = "launch-type";
         else if (policy.taskSecurity) unsupported = "task-security";
@@ -766,6 +767,9 @@ class Process {
             if (!groups.valid() || (groups.size && !desc.attributes.size)) return {EINVAL_, true};
             if (ports.trace) std::fprintf(stderr, " spawn-ports=%llu spawn-groups=%llu",
                 (unsigned long long)actions.size, (unsigned long long)groups.size);
+            if (ports.trace) for (size_t i = 1; i < desc.extensions.size(); ++i)
+                if (i != 2 && desc.extensions[i].size)
+                    std::fprintf(stderr, " spawn-extension[%zu]=%llu", i, (unsigned long long)desc.extensions[i].size);
             if (auto result = spawnAttributes(desc.attributes, actions, groups, state, closeUnlisted, suspended, policy);
                 result.error) return result;
             if (actions.size) {
@@ -776,7 +780,7 @@ class Process {
                 if (header.count <= 0 || header.capacity < header.count ||
                     actions.size != sizeof header + uint64_t(header.count) * sizeof(spawn_abi::PortAction))
                     return {EINVAL_, true};
-                if (header.count > 32) return {ENOTSUP_, true};
+                if (header.count > 128) return {ENOTSUP_, true};
                 std::vector<spawn_abi::PortAction> requests(header.count);
                 if (!copyIn(actions.pointer + sizeof header, requests.data(), actions.size - sizeof header))
                     return {EFAULT_, true};
@@ -824,9 +828,17 @@ class Process {
                     return {EACCES_, true};
             }
         }
+        // The WSM child endpoint transports one inherited right. A port
+        // action that supplies registered memory replaces the inherited slot.
+        if (!application && !registered) {
+            if (ports.kernel.registered[1] || ports.kernel.registered[2]) return {ENOTSUP_, true};
+            state.registeredBootstrap = ports.kernel.registered[0] != 0;
+            if (state.registeredBootstrap && ports.kernel.bootstrapPort) return {ENOTSUP_, true};
+        }
         auto child = children->create(processRoot, systemData, path, state, args, env, descriptors,
-                                      [this] { return ports.copyChildBootstrap(); }, processTrust, application,
-                                      suspended, !application && ports.kernel.bootstrapPort != 0,
+                                      [&] { return ports.copyChildBootstrap(state.registeredBootstrap); },
+                                      processTrust, application,
+                                      suspended, !application && (state.registeredBootstrap || ports.kernel.bootstrapPort),
                                       policy, ports.trace, registered);
         if (child.error) return child;
         const auto pid = uint32_t(child.value);
@@ -1962,7 +1974,8 @@ public:
             if (paths.registeredMemory) ports.adoptRegisteredEntry(paths.registeredMemory);
             if (!paths.applicationChild) {
                 ports.kernel.bootstrapPort = 0;
-                if (paths.systemBootstrap) ports.adoptChildBootstrap(std::move(*paths.systemBootstrap));
+                if (paths.systemBootstrap)
+                    ports.adoptChildBootstrap(*paths.systemBootstrap, paths.registeredBootstrap);
             }
         }
         // A system application holds framework resources while allocating
@@ -2045,6 +2058,10 @@ public:
         if (image.viaDyld && !args.empty()) {
             auto path = "executable_path=" + (paths.systemPid ? paths.executableName : args.front());
             pointers.push_back(push(path.c_str(), path.size() + 1));
+            if (paths.nanoAllocator) {
+                constexpr char engage[] = "MallocNanoZone=1";
+                pointers.push_back(push(engage, sizeof engage));
+            }
             if (image.auth && !image.arm64e) {
                 constexpr char policy[] = "ptrauth_disabled=1";
                 pointers.push_back(push(policy, sizeof policy));

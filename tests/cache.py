@@ -514,6 +514,12 @@ class SystemRoot(unittest.TestCase):
         self.assertRegex(p.stderr, rb"execve\[59\].* path=/sbin/replacement -> errno 2d")
 
     def test_boot_inherits_bootstrap_send_right(self):
+        self.check_boot_ipc(b"boot IPC OK\n")
+
+    def test_boot_inherits_registered_send_right(self):
+        self.check_boot_ipc(b"registered IPC OK\n", "--guest-env", "BOOT_REGISTERED=1")
+
+    def check_boot_ipc(self, expected, *options):
         if not HOST.resolve().with_name("iuwp_phase3.dll").is_file():
             self.skipTest("build the matching x64 WSM IPC bridge to test cross-process bootstrap")
         image = self.root / "sbin/launchd"
@@ -521,7 +527,7 @@ class SystemRoot(unittest.TestCase):
         probe = (BUILD / "bootipc").read_bytes()
         image.write_bytes(probe)
         (image.parent / "boot-ipc-child").write_bytes(probe)
-        with subprocess.Popen([HOST, "--boot", "--sysroot", self.root, "--trace", "--timeout-ms", "10000"],
+        with subprocess.Popen([HOST, "--boot", "--sysroot", self.root, "--trace", "--timeout-ms", "10000", *options],
                               stdout=subprocess.PIPE, stderr=subprocess.PIPE) as proc:
             try:
                 out, trace = proc.communicate(timeout=15)
@@ -529,7 +535,7 @@ class SystemRoot(unittest.TestCase):
                 proc.kill()
                 proc.communicate()
                 raise
-        self.assertEqual((proc.returncode, out), (0, b"boot IPC OK\n"), trace[-2800:])
+        self.assertEqual((proc.returncode, out), (0, expected), trace[-2800:])
         launched = re.findall(rb" pid=(\d+) host-pid=(\d+) suspended=0", trace)
         self.assertEqual([int(pid) for pid, _ in launched], [2, 3])
         self.assertEqual(len({proc.pid, *(int(host) for _, host in launched)}), 3)

@@ -2224,3 +2224,17 @@ Windows 10 x64 主线 f4ab28b 宿主、独立空数据卷、客体禁网。原�
 使用同版官方 24C69 固件和新的独立 guest /var 再跑原版启动。PID 1 成功执行 task_set_special_port（3410）选择器 4、name=0，并继续设置宿主特殊端口。该次跟踪未看到 PID 1 为任务 bootstrap 槽设置非零端口，也没有看到 xpcproxy 工作用进程查询该任务槽。原版代理仍在 libxpc.dylib+0x2cf14 中止。启动检查仍通过到直接 SpringBoard 请求，宿主随后返回 125。实际代理会合机制尚待确认。没有变更权利规则或由宿主代授 bootstrap 权。
 
 日志是 build/boot-special-trace/startup.stderr.log，SHA-256 为 52e065e5fcd19edb96e04afde2396d66e1b3923b24e263ef8afec9e40e357e6b。
+
+## 2026-12-19 07:30:43 UTC+08:00
+
+Keep the registered bootstrap slot distinct from the task special port. Use WSM to copy only a send right from a guarded receive port and keep its attached task alive across image replacement. Support the Nano allocator apple string. Accept combined process subscriptions and deliver observed exits with the requested status. Standalone fork and exec notifications remain pending.
+
+Windows x64 passed 39 runtime, 42 IPA and 49 cache tests including guarded registered-slot round trips. Original 24C69 mount phase two retains the WSM task across exec. Launchd now reaps terminated proxies and starts more workers. The real startup check passed through the direct SpringBoard request. The guest still reaches its budget with exit 125. The proxy now receives a reply but rejects its WSM task number as the Darwin audit PID. SpringBoard needs its credential and resource attributes.
+
+## 2026-12-19 07:37:29 UTC+08:00 合入原版 launchd 注册槽与 WSM 跨 exec 会话
+
+将完整用户态分支 990b970 合入主线，保留现有签名身份快照和特殊端口跟踪。使用现有私有 WSM 管道在注册槽传递真实发送权。接收权和 guard 保留在父任务，合法 exec 保留已绑定的 WSM 连接。原版 spawn 可通过 applev 启用 Nano 分配器。进程事件仅报告已发生的退出，原版 launchd 能回收代理工作进程。
+
+Windows 10 x64 重建宿主和两个 ARM64 夹具。25 项 SystemRoot 通过，包含 WSM 特殊槽、带 guard 的注册槽、跨 exec、退出监听、签名身份和只读系统根。单独运行的应用助手测试通过。主线合并树使用原版 24C69 固件、独立 guest /var 和客体禁网。第二次挂载用 Windows PID 35224、WSM task 103 跨 exec 执行 apfs_boot_util。原版 xpcproxy（客体 PID 8/9 对应 Windows 12184/34524）继承真实发送权。日志中原版 launchd 收到消息 0x40000388，发送 112 字节的 0x20000000 回复，代理扩大缓冲后成功读取，审计发送者仍为 WSM task 100。代理随后在 libxpc.dylib+0x3c2d0 处中止。直接 SpringBoard 请求已通过 0x460c flags 校验，停在附加凭据和资源属性。当前没有 SpringBoard 进程、可见桌面或原版常驻服务成功登记。
+
+启动检查逐项通过至直接 SpringBoard 请求，宿主在预算耗尽时返回 125。日志是 build/merged-registered-990b970/startup.stderr.log，SHA-256 为 2ea67d445237971c705e4d5cd3f76cedf379e6043d687375e964660939bfb1fa。ARM64 真机尚待验证。
