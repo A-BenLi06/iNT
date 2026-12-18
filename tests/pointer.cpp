@@ -1,4 +1,7 @@
-#include "../src/pointer.hpp"
+#define WINVER 0x0a00
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include "../src/window_pointer.hpp"
 #include <limits>
 #include <string>
 
@@ -30,6 +33,70 @@ int main() {
     CHECK(!mapPointer(0, 100, 100, 100, 1, 2, true));
     CHECK(!mapPointer(200, 100, 100, 0, 1, 2, true));
     CHECK(!mapPointer(200, 100, 100, 100, 0, std::numeric_limits<double>::quiet_NaN(), true));
+
+    // Window on a monitor to the left of the primary display.
+    PointerQueue native;
+    RECT rect{-300, 20, -100, 420};
+    constexpr WORD primary = POINTER_MESSAGE_FLAG_PRIMARY | POINTER_MESSAGE_FLAG_INCONTACT |
+                             POINTER_MESSAGE_FLAG_FIRSTBUTTON;
+    auto message = [&](UINT msg, WORD id, WORD flags, int x, int y) {
+        return windowPointer(native, rect, msg, MAKEWPARAM(id, flags), MAKELPARAM(x, y),
+                             [](UINT32, UINT32*, POINTER_INFO*) { return false; });
+    };
+    CHECK(!message(WM_POINTERDOWN, 7, primary, -310, 220));
+    CHECK(!message(WM_POINTERDOWN, 8, POINTER_MESSAGE_FLAG_FIRSTBUTTON, -200, 220));
+    auto begin = message(WM_POINTERDOWN, 7, primary, -200, 220);
+    CHECK(begin && begin->point.x == .5f && begin->point.y == .5f);
+    CHECK(!message(WM_POINTERUP, 8, 0, -200, 220));
+    CHECK(!message(WM_POINTERCAPTURECHANGED, 8, 0, 0, 0));
+    CHECK(!native.push(IUWP_POINTER_UP, 1, *edge));
+    auto readHistory = [](UINT32 id, UINT32* count, POINTER_INFO* data) {
+        for (UINT32 i = 0; i < *count; ++i) {
+            data[i] = {};
+            data[i].pointerId = id;
+            data[i].ptPixelLocation = {-200, LONG(120 + i)};
+        }
+        *count = 90; // Windows reports more samples than the buffer holds.
+        return true;
+    };
+    auto moved = windowPointer(native, rect, WM_POINTERUPDATE, MAKEWPARAM(7, primary), 0, readHistory);
+    CHECK(moved && moved->point.y == .25f);
+    CHECK(native.poll()->phase == IUWP_POINTER_DOWN);
+    for (int i : {63, 62, 1, 0}) {
+        auto sample = native.poll();
+        CHECK(sample && sample->phase == IUWP_POINTER_MOVE && sample->y == (100 + i) / 400.f);
+    }
+    CHECK(message(WM_POINTERCAPTURECHANGED, 7, 0, 0, 0));
+    CHECK(native.poll()->phase == IUWP_POINTER_CANCEL && !native.contact());
+    CHECK(!message(WM_POINTERUP, 7, 0, -200, 220));
+    CHECK(message(WM_POINTERDOWN, 7, primary, -200, 220));
+    CHECK(message(WM_POINTERUP, 7, POINTER_MESSAGE_FLAG_CANCELED, -200, 220));
+    CHECK(native.poll()->phase == IUWP_POINTER_DOWN && native.poll()->phase == IUWP_POINTER_CANCEL);
+    CHECK(message(WM_POINTERDOWN, 7, primary, -200, 220));
+    auto end = message(WM_POINTERUP, 7, 0, -400, 500);
+    CHECK(end && end->phase == IUWP_POINTER_UP && end->point.x == 0 && end->point.y == 1);
+
+    PointerQueue touch;
+    constexpr uint32_t finger = 0x10001;
+    const PointerQueue::Sample press[] = {{*origin, 80'000'000}};
+    const PointerQueue::Sample history[] = {
+        {{.6f, .5f}, 0}, {{.5f, .5f}, 10'000'000}, {{.4f, .5f}, 20'000'000},
+        {{.3f, .5f}, 30'000'000}, {{.2f, .5f}, 40'000'000}, {{.1f, .5f}, 50'000'000}};
+    CHECK(!touch.pushHistory(IUWP_POINTER_DOWN, finger, history));
+    CHECK(touch.pushHistory(IUWP_POINTER_DOWN, finger, press));
+    CHECK(!touch.pushHistory(IUWP_POINTER_MOVE, finger + 1, history));
+    CHECK(touch.pushHistory(IUWP_POINTER_MOVE, finger, history));
+    CHECK(touch.push(IUWP_POINTER_CANCEL, finger));
+    CHECK(touch.poll()->phase == IUWP_POINTER_DOWN);
+    uint64_t start = 0;
+    for (unsigned i : {1, 2, 5, 6}) {
+        auto move = touch.poll();
+        CHECK(move && move->id == finger && move->phase == IUWP_POINTER_MOVE);
+        if (!start) start = move->time_ns;
+        CHECK(move->x == i / 10.f && move->time_ns - start == (i - 1) * 10'000'000ull);
+    }
+    auto lost = touch.poll();
+    CHECK(lost && lost->phase == IUWP_POINTER_CANCEL && lost->x == .6f && touch.empty());
 
     PointerQueue q;
     CHECK(!q.poll() && !q.contact());

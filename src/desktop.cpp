@@ -3,11 +3,10 @@
 #endif
 #include "desktop.hpp"
 #include "files.hpp"
-#include "pointer.hpp"
+#include "window_pointer.hpp"
 #include "clipboard.hpp"
 #include "document.hpp"
 #include "document_dialog.hpp"
-#include <windowsx.h>
 #include "window_compositor.hpp"
 #include <atomic>
 #include <bit>
@@ -133,7 +132,7 @@ struct Desktop {
     }
 
     // The guest worker publishes the last consumed position with its frame.
-    // The OS reuses pointer id 1, so distinguish consecutive presses too.
+    // Contact IDs can be reused, so distinguish consecutive presses too.
     struct DragSample {
         uint64_t press = 0;
         IuwpPointer point{};
@@ -389,10 +388,24 @@ struct Desktop {
         }
     }
 
+    void pointer(UINT message, WPARAM flags, LPARAM location) {
+        if (finished || closing || image.bgra.empty()) return;
+        auto r = viewport();
+        POINT origin{};
+        if (!ClientToScreen(window, &origin)) return cancelContact();
+        OffsetRect(&r, origin.x, origin.y);
+        if (auto change = windowPointer(pointers, r, message, flags, location, GetPointerInfoHistory)) {
+            highSurrogate = 0;
+            if (change->phase == IUWP_POINTER_CANCEL) endPreview();
+            else preview(change->phase, change->point);
+        }
+    }
+
     void mouse(UINT message, WPARAM buttons, LPARAM location) {
         if (finished || image.bgra.empty()) return;
         bool press = message == WM_LBUTTONDOWN;
-        bool active = pointers.contact().has_value();
+        auto active = pointers.contact();
+        if (active && *active != 1) return;
         if ((press && active) || (!press && !active)) return;
         highSurrogate = 0;
         if (message == WM_MOUSEMOVE && !(buttons & MK_LBUTTON)) return cancelContact();
@@ -514,8 +527,12 @@ struct Desktop {
             case WM_MOUSEWHEEL:
                 self->wheel(w, l);
                 return 0;
-            // DefWindowProc also promotes the primary touchscreen contact to
-            // these mouse messages, avoiding a second copy of the same gesture.
+            // Consume the pointer stream consistently so DefWindowProc
+            // does not promote the same touch into a second mouse gesture.
+            case WM_POINTERENTER: case WM_POINTERLEAVE: return 0;
+            case WM_POINTERDOWN: case WM_POINTERUPDATE: case WM_POINTERUP: case WM_POINTERCAPTURECHANGED:
+                self->pointer(message, w, l);
+                return 0;
             case WM_LBUTTONDOWN: case WM_LBUTTONUP: case WM_MOUSEMOVE:
                 self->mouse(message, w, l);
                 return 0;
@@ -533,9 +550,10 @@ struct Desktop {
                 [[fallthrough]];
             case WM_CANCELMODE:
                 self->endPreview();
-                [[fallthrough]];
-            case WM_CAPTURECHANGED:
                 self->cancelContact();
+                break;
+            case WM_CAPTURECHANGED:
+                if (self->pointers.contact() == 1) self->cancelContact();
                 break;
             case WM_SIZE:
                 self->endPreview();

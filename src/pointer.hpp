@@ -4,6 +4,7 @@
 #include <array>
 #include <chrono>
 #include <mutex>
+#include <span>
 #include <string_view>
 #include <utility>
 
@@ -111,6 +112,21 @@ public:
     bool push(uint32_t phase, uint32_t id, PointerPosition position = {}) {
         std::lock_guard lock(mutex);
         return pushAt(phase, id, position, timestamp());
+    }
+
+    struct Sample { PointerPosition point; uint64_t ageNs; };
+
+    // GetPointerInfoHistory returns the newest sample first. Publish a
+    // whole batch before the guest can poll it, keeping the hardware timing
+    // and the same pan/velocity compaction rules as individual mouse moves.
+    bool pushHistory(uint32_t phase, uint32_t id, std::span<const Sample> history) {
+        std::lock_guard lock(mutex);
+        if (history.empty() || (phase != IUWP_POINTER_MOVE && history.size() != 1)) return false;
+        auto now = timestamp();
+        for (auto it = history.rbegin(); it != history.rend(); ++it) {
+            if (!pushAt(phase, id, it->point, now - std::min(it->ageNs, now))) return false;
+        }
+        return true;
     }
 
     bool wheel(PointerPosition point, float delta, WheelBatch* batch = nullptr) {
