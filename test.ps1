@@ -85,8 +85,8 @@ try {
     $bootAbi = @(
         'tests/cache.py', '-k', 'boot_identity', '-k', 'boot_spawns', '-k', 'boot_requires',
         '-k', 'boot_rejects', '-k', 'boot_system_data', '-k', 'system_data_requires_separate',
-        '-k', 'boot_nested_spawn', '-k', 'boot_child_execve', '-k', 'boot_registered_memory',
-        '-k', 'boot_jetsam_profile'
+        '-k', 'boot_nested_spawn', '-k', 'boot_child_execve', '-k', 'boot_observes_child_identity',
+        '-k', 'boot_registered_memory', '-k', 'boot_jetsam_profile', '-k', 'boot_spawn_coalitions'
     )
     $bootFixtures = @($hostFile, 'build/boot', 'build/linker-probe', 'build/spawn', 'build/spawn.o', 'build/signed-probe')
     Invoke-RegressionCase SystemBoot boot-abi $bootAbi $bootFixtures $bootMissing

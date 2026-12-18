@@ -1,9 +1,38 @@
-#include "../src/boot_policy.hpp"
-#include "../src/link.hpp"
+#include "../src/boot_signing.hpp"
 #include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <iomanip>
+
+static bool checkSelfConstraint() {
+    using namespace iuwp::codesign;
+    // LWCR v1, category 1, with no additional requirements.
+    std::array<uint8_t, 40> der{
+        0x70, 38, 2, 1, 1, 0xb0, 33,
+        0x30, 9, 12, 4, 'c','c','a','t', 2, 1, 1,
+        0x30, 9, 12, 4, 'c','o','m','p', 2, 1, 1,
+        0x30, 9, 12, 4, 'v','e','r','s', 2, 1, 1
+    };
+    if (!requiresSystemServiceFromInit(der) || requiresKernelParent(der)) return false;
+    for (auto& byte : der) {
+        byte ^= 1;
+        if (requiresSystemServiceFromInit(der)) return false;
+        byte ^= 1;
+    }
+    BootSigning signedService{};
+    signedService.identity.flags = bootStatusPlatform | bootStatusValid | bootStatusSigned;
+    signedService.embedded = EmbeddedLaunchPolicy::systemServiceFromInit;
+    signedService.member = StaticTrustEntry{2, 0, 3};
+    if (!signedService.allowsSystemService(1) || signedService.allowsSystemService(2)) return false;
+    signedService.member->flags = 1;
+    if (signedService.allowsSystemService(1)) return false;
+    signedService.member->flags = 0;
+    signedService.member->constraintCategory = 2;
+    if (signedService.allowsSystemService(1)) return false;
+    signedService.member->constraintCategory = 3;
+    signedService.identity.flags &= ~bootStatusPlatform;
+    return !signedService.allowsSystemService(1);
+}
 
 static int verifyTrustCache(const std::filesystem::path& cachePath, const std::filesystem::path& imagePath) {
     constexpr auto maxCacheBytes = 16 << 20;
@@ -42,6 +71,8 @@ static int verifyTrustCache(const std::filesystem::path& cachePath, const std::f
         if (!policy->empty()) std::cout << "Verified signature special slot " << uint32_t(slot) << '\n';
         if (slot == iuwp::codesign::SpecialSlot::launchParent && iuwp::codesign::requiresKernelParent(*policy))
             std::cout << "Verified signed kernel-parent requirement\n";
+        if (slot == iuwp::codesign::SpecialSlot::launchSelf && iuwp::codesign::requiresSystemServiceFromInit(*policy))
+            std::cout << "Verified signed category-1 self constraint\n";
     }
     if (iuwp::codesign::verifiedBooleanEntitlement(*code, iuwp::codesign::panicCrashEntitlement))
         std::cout << "Verified signed panic-on-crash entitlement\n";
@@ -55,6 +86,7 @@ static int verifyTrustCache(const std::filesystem::path& cachePath, const std::f
 }
 
 int wmain(int argc, wchar_t** argv) {
+    if (!checkSelfConstraint()) return 11;
     if (argc == 4 && std::wstring_view(argv[1]) == L"--static-trust") {
         try { return verifyTrustCache(argv[2], argv[3]); }
         catch (const std::exception& error) {

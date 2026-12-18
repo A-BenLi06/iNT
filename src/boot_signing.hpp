@@ -66,7 +66,7 @@ public:
 inline constexpr uint32_t bootStatusValid = 0x1, bootStatusAdHoc = 0x2,
     bootStatusPlatform = 0x04000000, bootStatusSigned = 0x20000000;
 
-enum class EmbeddedLaunchPolicy { none, kernelParent, unsupported };
+enum class EmbeddedLaunchPolicy { none, kernelParent, systemServiceFromInit, unsupported };
 
 struct BootSigning {
     Mounts::Signing identity;
@@ -83,7 +83,11 @@ struct BootSigning {
         // The caller checks launch type 1, verified init and the firmware
         // profile. Category 1 additionally requires an init parent, unlike
         // categories 3 and 12. All three require platform validation.
-        if (embedded != EmbeddedLaunchPolicy::none || !(identity.flags & bootStatusPlatform)) return false;
+        if (!(identity.flags & bootStatusPlatform)) return false;
+        // The signed category-1 self constraint narrows the trust-cache
+        // category. Both policies must permit this same service launch.
+        if (embedded != EmbeddedLaunchPolicy::none &&
+            !(embedded == EmbeddedLaunchPolicy::systemServiceFromInit && parent == 1)) return false;
         return (parent == 1 && matchesSystemCategory(1)) ||
             matchesSystemCategory(3) || matchesSystemCategory(12);
     }
@@ -100,13 +104,19 @@ inline BootSigning bootSigning(const Image& image, Bytes file, const BootTrust* 
     if (entry) flags |= bootStatusPlatform | bootStatusValid;
     Mounts::Signing identity{flags, std::move(code->identifier),
         bool(entry) && verifiedBooleanEntitlement(*code, panicCrashEntitlement)};
-    for (auto slot : {SpecialSlot::launchSelf, SpecialSlot::launchResponsible, SpecialSlot::libraryConstraint}) {
+    for (auto slot : {SpecialSlot::launchResponsible, SpecialSlot::libraryConstraint}) {
         auto policy = verifiedSpecialSlot(*code, slot);
         if (!policy || !policy->empty()) return {std::move(identity), EmbeddedLaunchPolicy::unsupported, entry};
     }
     auto parent = verifiedSpecialSlot(*code, SpecialSlot::launchParent);
-    if (!parent || (!parent->empty() && !requiresKernelParent(*parent)))
+    auto self = verifiedSpecialSlot(*code, SpecialSlot::launchSelf);
+    if (!parent || !self || (!parent->empty() && !requiresKernelParent(*parent)))
         return {std::move(identity), EmbeddedLaunchPolicy::unsupported, entry};
+    if (!self->empty()) {
+        const bool understood = parent->empty() && requiresSystemServiceFromInit(*self);
+        return {std::move(identity), understood ? EmbeddedLaunchPolicy::systemServiceFromInit :
+            EmbeddedLaunchPolicy::unsupported, entry};
+    }
     return {std::move(identity), parent->empty() ? EmbeddedLaunchPolicy::none : EmbeddedLaunchPolicy::kernelParent,
             entry};
 }

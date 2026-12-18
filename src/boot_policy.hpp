@@ -81,29 +81,37 @@ inline bool verifiedBooleanEntitlement(const VerifiedCodeDirectory& code, std::s
     return value.value_or(false);
 }
 
-// The 24C69 launchd parent slot uses this LWCR v1 conjunction with
-// constraint category zero. Keep additional facts or formats unsupported.
+inline std::optional<Bytes> constraintField(Bytes& entries, std::string_view name, uint8_t tag) {
+    auto pair = derField(entries, 0x30);
+    if (!pair) return {};
+    auto key = derField(*pair, 0x0c);
+    if (!key || !derKeyIs(*key, name)) return {};
+    auto value = derField(*pair, tag);
+    if (!value || !pair->empty()) return {};
+    return value;
+}
+
+inline bool constraintByte(Bytes& entries, std::string_view name, uint8_t tag, uint8_t expected) {
+    auto value = constraintField(entries, name, tag);
+    return value && value->size() == 1 && value->front() == expected;
+}
+
+// LWCR v1. Consume the entire dictionary so extra facts, duplicate keys,
+// or a different constraint language version remain unsupported.
 inline bool requiresKernelParent(Bytes input) {
     auto dictionary = coreEntitlementsDictionary(input);
-    if (!dictionary) return false;
-    auto take = [](Bytes& entries, std::string_view name, uint8_t tag) -> std::optional<Bytes> {
-        auto pair = derField(entries, 0x30);
-        if (!pair) return {};
-        auto key = derField(*pair, 0x0c);
-        if (!key || !derKeyIs(*key, name)) return {};
-        auto value = derField(*pair, tag);
-        if (!value || !pair->empty()) return {};
-        return value;
-    };
-    auto singleByte = [](const std::optional<Bytes>& field, uint8_t expected) {
-        return field && field->size() == 1 && field->front() == expected;
-    };
-    if (!singleByte(take(*dictionary, "ccat", 0x02), 0) ||
-        !singleByte(take(*dictionary, "comp", 0x02), 1)) return false;
-    auto requirements = take(*dictionary, "reqs", 0xb0);
-    return requirements &&
-        singleByte(take(*requirements, "is-kernel-proc", 0x01), 0xff) && requirements->empty() &&
-        singleByte(take(*dictionary, "vers", 0x02), 1) && dictionary->empty();
+    if (!dictionary || !constraintByte(*dictionary, "ccat", 0x02, 0) ||
+        !constraintByte(*dictionary, "comp", 0x02, 1)) return false;
+    auto requirements = constraintField(*dictionary, "reqs", 0xb0);
+    return requirements && constraintByte(*requirements, "is-kernel-proc", 0x01, 0xff) &&
+        requirements->empty() && constraintByte(*dictionary, "vers", 0x02, 1) && dictionary->empty();
+}
+
+inline bool requiresSystemServiceFromInit(Bytes input) {
+    auto dictionary = coreEntitlementsDictionary(input);
+    return dictionary && constraintByte(*dictionary, "ccat", 0x02, 1) &&
+        constraintByte(*dictionary, "comp", 0x02, 1) &&
+        constraintByte(*dictionary, "vers", 0x02, 1) && dictionary->empty();
 }
 
 inline constexpr std::string_view panicCrashEntitlement = "com.apple.private.spawn-panic-crash-behavior";

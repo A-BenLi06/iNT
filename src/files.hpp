@@ -57,6 +57,12 @@ struct BootDescriptor {
 inline constexpr size_t maxBootDescriptors = 64;
 
 struct Mounts {
+    struct Membership {
+        std::array<uint64_t, 2> ids{};
+        std::array<uint32_t, 2> roles{};
+        int32_t jetsamPriority = -1;
+    };
+    Membership membership{};
     bool init = false;
     uint32_t systemPid = 0, systemParent = 0, systemGroup = 0, systemSession = 0, systemSignalMask = 0;
     using Login = std::array<char, 256>;

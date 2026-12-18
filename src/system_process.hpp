@@ -20,6 +20,7 @@ struct UnmapOnExit {
 using View = std::unique_ptr<const void, UnmapOnExit>;
 
 struct Startup {
+    Mounts::Membership membership{};
     uint32_t pid, parent, group, session;
     uint32_t arguments, environment, textBytes, timeout, descriptorCount, signalMask;
     uint32_t bootstrapName = 0, trustBytes = 0;
@@ -167,6 +168,7 @@ struct CriticalExit {
 };
 
 struct Child {
+    Mounts::Membership membership;
     uint32_t pid, group, session;
     Handle process, suspendedThread;
     bool needsBootstrap;
@@ -242,6 +244,16 @@ public:
 
     bool full() const { return children.size() == processLimit - 1; }
     bool has(uint32_t pid) { return child(pid) != nullptr; }
+    const Mounts::Membership* membership(uint32_t pid) {
+        auto record = child(pid);
+        return record ? &record->membership : nullptr;
+    }
+    bool liveMember(uint64_t id) const {
+        return std::ranges::any_of(children, [=](const Child& record) {
+            auto& ids = record.membership.ids;
+            return std::ranges::find(ids, id) != ids.end() && !record.exitCode();
+        });
+    }
     Result signing(uint32_t pid, QueryIdentity& output, bool wantIdentifier) {
         auto record = child(pid);
         if (!record) return {idroid::darwin::ESRCH_, true};
@@ -522,7 +534,7 @@ public:
         if (!CreateProcessW(host.c_str(), command.data(), nullptr, nullptr, TRUE, flags,
                             environment.data(), system, &startup.StartupInfo, &process)) return {EAGAIN_, true};
         Handle thread(process.hThread);
-        children.push_back({state.pid, state.group, state.session, Handle(process.hProcess),
+        children.push_back({state.membership, state.pid, state.group, state.session, Handle(process.hProcess),
                             suspended ? std::move(thread) : Handle{}, needsBootstrap, policy.crashBehavior,
                             std::move(signing), std::move(identityView)});
         if (trace) {

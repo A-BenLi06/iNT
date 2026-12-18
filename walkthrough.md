@@ -2186,3 +2186,17 @@ Windows 10 x64、Unicorn（88d62b6 对应宿主）、390×844 独立 Win32 窗�
 系统子进程沿用 Startup 句柄清单和 Windows Job。父宿主持有匿名 section 的只读视图，子宿主只继承自身的写视图权限。原客体引擎结束并提交已验证替换后，新身份发布到另一份缓冲，再原子切换代次。读取时复核代次，子进程在发布前终止时仍有上一次已提交内容。查询页用于 CS_OPS_STATUS 和 CS_OPS_IDENTITY。启动授权继续由实际映像验证，应用助手沿用原入口。超出 32 KiB 的已替换远程标识报告实际长度并返回 ERANGE。进程被回收时，查询视图与子进程记录一并释放。
 
 Windows x64 通过 8 项定向回归。现有 spawn 探针中的三次独立子运行检查失败替换后原身份、签名替换后的新身份、无签名替换后的零状态和无标识，并与客体自身读取交叉核对，释放进程后同一 PID 返回 ESRCH。旧宿主到达已替换映像的就绪标记后，父端保留旧标识并触发对照探针失败 92。普通 exec、未识别固件的类别 2 拒绝、嵌套 PID、共享段、WSM bootstrap、关键退出及应用助手回归通过。ARM64 交叉编译和 0xAA64 PE 核验通过，真机运行仍待验收。
+
+## 2026-12-19 07:09:15 UTC+08:00
+
+Fast-forwarded through master 1916850. Validate the signed LWCR self category in addition to the firmware trust category, keeping init constraints separate. Pass resource and Jetsam coalition IDs, roles and effective priority metadata through worker startup and exec. Implement PID coalition lookup, current-thread naming, temporary ownership and send reference tracking for service watchports. Scheduling donation and memory pressure accounting remain incomplete.
+
+Windows x64 passed 39 runtime, 42 IPA and 48 cache tests plus the expanded port attribute probe. Real iPhone14,7 24C69 now launches signed xpcproxy processes in independent workers and requests a direct SpringBoard spawn. The startup checker observed both. The proxies trap in libxpc with a missing bootstrap port, the direct launch still rejects spawn flags, and the runtime ends with 125. No Home frame yet.
+
+## 2026-12-19 07:16:52 UTC+08:00 · 合入原版服务代理和客体进程身份同步
+
+合入 1d05297 时保留该分支的 system service 自身签名约束、coalition 成员关系、优先级元数据和 Mach 监视端口，也保留 b269546 的每子进程只读身份视图。父进程的 Darwin csops 在成功 exec 时切换到新映像的真实身份，失败时保留原身份。此视图提供查询，宿主启动授权继续核验实际映像。
+
+Windows 10 x64 的 15 项 boot-abi、1 项 WSM bootstrap、Mach 端口、应用助手卷身份与签名拒绝回归通过。Windows ARM64 翻译宿主交叉构建通过并核对 0xaa64 PE。报告位于 build/test-results/c1124244-f984-48e3-bcea-6ad5268d3712。用已有原版 24C69 基础固件根和新数据目录再跑启动。原版 fsck 对应 Windows PID 8824，首个 mount 对应 PID 33968，二者都退出 0。精简根仍缺 apfs_boot_util，第二个 mount 在 ENOENT 后以 66 退出，宿主按关键任务策略返回 125。日志位于 build/merged-proxies-1d05297/startup.stderr.log。原版 xpcproxy 和 SpringBoard 请求继续由完整用户态分支的实际记录给出，尚未形成图形会话。
+
+同版本 10bf655 的 x64 便携宿主也复跑了 Downloader 的禁网重启。与先前相同的完成项 RGB 和文件摘要均一致，窗口正常退出 0。其运行环境使用补齐原版 Foundation 资源的独立系统目录。

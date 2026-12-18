@@ -119,6 +119,7 @@ class Process {
         std::array<char, 32> name{}; // THREAD_GROUP_MAXNAME
     };
     std::map<uint64_t, Coalition> coalitions;
+    Mounts::Membership membership{};
     uint64_t nextCoalition = 2; // COALITION_ID_KERNEL is reserved.
     std::filesystem::path processRoot;
     const Mounts* application = nullptr;
@@ -132,6 +133,7 @@ class Process {
         uint64_t tsd = 0, qos = 0, stack = 0;
         uint32_t port = 0;
         uint64_t workInterval = 0, identifier = 0;
+        std::array<char, 64> name{}; // XNU MAXTHREADNAMESIZE, including the terminator
         uint32_t signalMask = 0;
         bool bsdSemaphore = false, signalWait = false;
         std::optional<Args> childWait;
@@ -562,7 +564,8 @@ class Process {
         return {7, true}; // Darwin E2BIG.
     }
 
-    Result spawnAttributes(spawn_abi::Block block, spawn_abi::Block actions, system_process::Startup& state,
+    Result spawnAttributes(spawn_abi::Block block, spawn_abi::Block actions, spawn_abi::Block groups,
+                           system_process::Startup& state,
                            bool& closeUnlisted, bool& suspended, spawn_abi::Policy& policy) {
         using namespace idroid::darwin;
         namespace abi = spawn_abi;
@@ -577,6 +580,28 @@ class Process {
         if (actions.size) {
             const size_t offset = input.size() - 7 * sizeof(uint64_t);
             if (field<uint64_t>(input.data() + offset) != actions.pointer) return {EINVAL_, true};
+            std::ranges::fill(input.subspan(offset, sizeof(uint64_t)), 0);
+        }
+        if (groups.size) {
+            const size_t offset = input.size() - 5 * sizeof(uint64_t);
+            std::array<abi::Coalition, 2> entries{};
+            if (groups.size != sizeof entries || field<uint64_t>(input.data() + offset) != groups.pointer)
+                return {EINVAL_, true};
+            if (application || ports.selfPid != 1 || ports.kernel.uid) return {EPERM_, true};
+            if (!copyIn(groups.pointer, &entries, sizeof entries)) return {EFAULT_, true};
+            for (size_t type = 0; type < entries.size(); ++type) {
+                auto& entry = entries[type];
+                if (ports.trace) std::fprintf(stderr, " coalition[%zu]=%llu/%u", type,
+                                              (unsigned long long)entry.id, entry.role);
+                if (entry.reserved || entry.padding || entry.role > 3 || (!entry.id && entry.role))
+                    return {EINVAL_, true};
+                if (!entry.id) continue;
+                auto it = coalitions.find(entry.id);
+                if (it == coalitions.end() || it->second.terminated) return {ESRCH_, true};
+                if (((it->second.flags >> 4) & 15) != type) return {EINVAL_, true};
+                state.membership.ids[type] = entry.id;
+                state.membership.roles[type] = entry.role;
+            }
             std::ranges::fill(input.subspan(offset, sizeof(uint64_t)), 0);
         }
         abi::Attributes attr;
@@ -599,6 +624,16 @@ class Process {
             (!processSigning || !processSigning->panicCrashEntitled)) unsupported = "crash-entitlement";
         if (!unsupported && !policy.systemService()) unsupported = policy.unsupportedBehavior();
         if (!unsupported && (attr.flags & ~supported)) unsupported = "flags";
+        // Only verified system launches may set an effective priority. Memory
+        // limits still need their own accounting and must remain at default.
+        if (!unsupported && policy.systemService() &&
+            field<uint16_t>(input.data() + 0x40) == (abi::jetsamSet | abi::useEffectivePriority) &&
+            field<int32_t>(input.data() + 0x48) == -1 && field<int32_t>(input.data() + 0x4c) == -1) {
+            state.membership.jetsamPriority = field<int32_t>(input.data() + 0x44);
+            if (ports.trace) std::fprintf(stderr, " jetsam-priority=%d", state.membership.jetsamPriority);
+            std::ranges::fill(input.subspan(0x40, 2), 0);
+            std::ranges::fill(input.subspan(0x44, 4), 0);
+        }
         if (!unsupported && !abi::defaultExtensions(input, policy)) {
             unsupported = "additional-attributes";
             if (ports.trace)
@@ -709,6 +744,7 @@ class Process {
         if (auto result = copyPath(a[1], path); result.error) return result;
         system_process::Startup state{};
         state.parent = ports.selfPid;
+        state.membership.ids = membership.ids;
         state.group = groupId;
         state.session = sessionId;
         state.timeout = childTimeout;
@@ -717,6 +753,7 @@ class Process {
         spawn_abi::Descriptor desc{};
         bool closeUnlisted = false, suspended = false;
         spawn_abi::Policy policy;
+        std::vector<uint32_t> watchPorts;
         std::shared_ptr<SharedEntry> registered;
         if (a[2]) {
             if (!copyIn(a[2], &desc, sizeof desc)) return {EFAULT_, true};
@@ -725,21 +762,44 @@ class Process {
             if (!desc.attributes.valid() || !desc.actions.valid()) return {EINVAL_, true};
             auto actions = desc.extensions[0];
             if (!actions.valid() || (actions.size && !desc.attributes.size)) return {EINVAL_, true};
-            if (auto result = spawnAttributes(desc.attributes, actions, state, closeUnlisted, suspended, policy);
+            auto groups = desc.extensions[2];
+            if (!groups.valid() || (groups.size && !desc.attributes.size)) return {EINVAL_, true};
+            if (ports.trace) std::fprintf(stderr, " spawn-ports=%llu spawn-groups=%llu",
+                (unsigned long long)actions.size, (unsigned long long)groups.size);
+            if (auto result = spawnAttributes(desc.attributes, actions, groups, state, closeUnlisted, suspended, policy);
                 result.error) return result;
             if (actions.size) {
-                struct Request { spawn_abi::ActionHeader header; spawn_abi::PortAction action; } request{};
-                if (application || actions.size != sizeof request) return {ENOTSUP_, true};
-                if (!copyIn(actions.pointer, &request, sizeof request)) return {EFAULT_, true};
-                if (request.header.count != 1 || request.header.capacity < 1) return {EINVAL_, true};
-                auto& action = request.action;
-                if (action.type != 4 || action.mask || action.behavior || action.flavor || action.which)
-                    return {ENOTSUP_, true}; // PSPA_REGISTERED_PORTS, first slot only.
-                registered = ports.registeredEntry(action.name);
-                if (!registered) return {ENOTSUP_, true};
-                if (ports.trace) std::fprintf(stderr, " spawn-registered-memory=%x", action.name);
+                spawn_abi::ActionHeader header{};
+                if (application) return {ENOTSUP_, true};
+                if (actions.size < sizeof header) return {EINVAL_, true};
+                if (!copyIn(actions.pointer, &header, sizeof header)) return {EFAULT_, true};
+                if (header.count <= 0 || header.capacity < header.count ||
+                    actions.size != sizeof header + uint64_t(header.count) * sizeof(spawn_abi::PortAction))
+                    return {EINVAL_, true};
+                if (header.count > 32) return {ENOTSUP_, true};
+                std::vector<spawn_abi::PortAction> requests(header.count);
+                if (!copyIn(actions.pointer + sizeof header, requests.data(), actions.size - sizeof header))
+                    return {EFAULT_, true};
+                if (ports.trace) for (auto& r : requests)
+                    std::fprintf(stderr, " spawn-port=%u/%x/%x/%x/%x/%u", r.type, r.mask, r.name, r.behavior,
+                                 r.flavor, r.which);
+                for (auto& action : requests) {
+                    if (action.mask || action.behavior || action.flavor || action.which)
+                        return {ENOTSUP_, true};
+                    if (action.type == 3) { // PSPA_IMP_WATCHPORTS, COPY_SEND
+                        if (!ports.canWatch(action.name) ||
+                            std::ranges::find(watchPorts, action.name) != watchPorts.end())
+                            return {EINVAL_, true};
+                        watchPorts.push_back(action.name);
+                    } else if (action.type == 4 && !registered) { // PSPA_REGISTERED_PORTS, first slot only
+                        registered = ports.registeredEntry(action.name);
+                        if (!registered) return {ENOTSUP_, true};
+                        if (ports.trace) std::fprintf(stderr, " spawn-registered-memory=%x", action.name);
+                    } else return {ENOTSUP_, true};
+                }
             }
             for (size_t i = 1; i < desc.extensions.size(); ++i) {
+                if (i == 2) continue;
                 auto extension = desc.extensions[i];
                 if (!extension.valid()) return {EINVAL_, true};
                 if (extension.size) {
@@ -770,6 +830,7 @@ class Process {
                                       policy, ports.trace, registered);
         if (child.error) return child;
         const auto pid = uint32_t(child.value);
+        for (auto name : watchPorts) ports.watch(name, pid);
         if (a[0]) memory.write(a[0], &pid, sizeof pid);
         return {0};
     }
@@ -795,7 +856,9 @@ class Process {
 
     bool hasChild(uint32_t pid) { return children && children->has(pid); }
     std::optional<int> childStatus(uint32_t pid) {
-        return children ? children->status(pid) : std::nullopt;
+        auto status = children ? children->status(pid) : std::nullopt;
+        if (status) ports.unwatch(pid);
+        return status;
     }
     Result signalChild(const Args& a, bool resume) {
         using namespace idroid::darwin;
@@ -810,6 +873,7 @@ class Process {
         return children->wait(int32_t(a[0]), groupId, bool(a[2]), [&](uint32_t pid, int status) {
             if (a[1] && !copyOut(a[1], &status, sizeof status)) return false;
             work.childExited(pid, status);
+            ports.unwatch(pid);
             return true;
         });
     }
@@ -1878,6 +1942,7 @@ public:
         if (paths.systemPid) ports.selfPid = paths.systemPid;
         sessionId = paths.init ? 0 : paths.systemParent ? paths.systemSession : 1;
         groupId = paths.init ? 0 : paths.systemParent ? paths.systemGroup : 1;
+        membership = paths.membership;
         ports.kernel = {image.allImages, bool(image.auth), ports.selfPid};
         if (paths.bootTrust && (paths.signing.flags & codesign::bootStatusPlatform)) {
             ports.enableIOKit();
@@ -2207,7 +2272,7 @@ public:
                 if (it->second.terminated) return {EALREADY_, true};
                 it->second.terminated = true;
             } else {
-                if (!it->second.terminated) return {EBUSY_, true};
+                if (!it->second.terminated || (children && children->liveMember(id))) return {EBUSY_, true};
                 coalitions.erase(it);
             }
             return {0};
@@ -2404,7 +2469,26 @@ public:
         case B___mac_syscall: return queryPolicy(a);
         case B_issetugid: return {0}; // no set-ID exec in this namespace
         case B_proc_info: {
+            if (a[0] == 5 && a[2] == 2) { // PROC_INFO_CALL_SETCONTROL / PROC_SELFSET_THREADNAME
+                if (uint32_t(a[1]) != ports.selfPid) return {EINVAL_, true};
+                // pthread_setname_np supplies a byte count without the trailing NUL.
+                // As in XNU proc_setcontrol, only publish the new name after copyin.
+                decltype(ThreadState::name) name{};
+                auto size = uint32_t(a[5]);
+                if (size >= name.size()) return {ENAMETOOLONG_, true};
+                if (size && !copyIn(a[4], name.data(), size)) return {EFAULT_, true};
+                threads[current].name = name;
+                return {0};
+            }
             if (a[0] != 2) return {ENOTSUP_, true}; // PROC_INFO_CALL_PIDINFO
+            if (a[2] == 20) { // PROC_PIDCOALITIONINFO
+                auto pid = uint32_t(a[1]);
+                auto record = pid == ports.selfPid ? &membership : children ? children->membership(pid) : nullptr;
+                if (!record) return {ESRCH_, true};
+                std::array<uint64_t, 5> info{record->ids[0], record->ids[1]};
+                if (a[5] < sizeof info) return {ENOMEM_, true};
+                return copyOut(a[4], &info, sizeof info) ? Result{sizeof info} : Result{EFAULT_, true};
+            }
             if (uint32_t(a[1]) != ports.selfPid) return {ESRCH_, true};
             if (a[2] == 17) { // PROC_PIDUNIQIDENTIFIERINFO
                 if (a[5] < sizeof uniqueInfo) return {ENOMEM_, true};
