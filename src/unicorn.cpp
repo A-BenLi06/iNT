@@ -6,6 +6,7 @@
 
 extern "C" void iuwp_clrex(uc_engine*);
 extern "C" uint32_t* iuwp_attach_budget(uc_engine*, uint32_t, uint64_t, uint64_t);
+extern "C" void iuwp_translation_stats(uc_engine*, uint64_t[3]);
 
 namespace iuwp {
 namespace {
@@ -14,6 +15,54 @@ class Engine final : public Memory {
     Process process{*this};
     std::exception_ptr failure;
     bool trace = false;
+    struct CpuTiming {
+        uint64_t translation[3]{};
+        uint64_t start = 0, emuStart = 0, emu = 0;
+        uint64_t interruptStart = 0, interrupts = 0;
+        uint64_t scheduler = 0, waits = 0;
+    } cpuTiming;
+
+    static uint64_t ns() {
+        using namespace std::chrono;
+        return uint64_t(duration_cast<nanoseconds>(steady_clock::now().time_since_epoch()).count());
+    }
+
+    // Use just the controlled UIKit marker names. Keep guest text, addresses
+    // and other output out of the CPU timing records.
+    void recordPhase(int32_t trap, const Args& args) {
+        using namespace idroid::gen;
+        if ((trap != B_write && trap != B_write_nocancel) || args[0] != 2 ||
+            !args[2] || args[2] >= 96) return;
+        char line[96];
+        const auto address = args[1], length = args[2];
+        // The bridge formats these markers on the guest stack. Don't
+        // prefetch MMIO, shared cache or inaccessible buffers for timing.
+        if (!range_in_guest(address, length) || (cache && cache->overlaps(address, length))) return;
+        for (auto page = round_down(address); page < address + length; page += kPage)
+            if (!(process.pageProtection(page).value_or(0) & UC_PROT_READ)) return;
+        if (uc_mem_read(uc, address, line, length) != UC_ERR_OK) return;
+        std::string_view marker(line, args[2]);
+        constexpr std::string_view prefix = "iUWPFrame ";
+        if (!marker.starts_with(prefix) || marker.back() != '\n') return;
+        marker.remove_prefix(prefix.size());
+        marker.remove_suffix(1);
+        auto sep = marker.find(' ');
+        if (sep == std::string_view::npos || sep == 0 ||
+            marker.substr(0, sep).find_first_not_of("0123456789") != std::string_view::npos) return;
+        auto phase = marker.substr(sep + 1);
+        if (phase != "submitted" && phase != "input" && phase != "released" &&
+            phase != "compose" && phase != "deferred") return;
+        const auto now = ns();
+        const auto& t = cpuTiming;
+        const auto emu = t.emu + (t.emuStart ? now - t.emuStart : 0);
+        const auto intr = t.interrupts + (t.interruptStart ? now - t.interruptStart : 0);
+        std::fprintf(stderr, "iNTCpuPhase %.*s %llu %llu %llu %llu %llu %llu %llu %llu\n",
+                     int(phase.size()), phase.data(),
+                     (unsigned long long)(now - t.start), (unsigned long long)emu,
+                     (unsigned long long)t.translation[0], (unsigned long long)intr,
+                     (unsigned long long)t.scheduler, (unsigned long long)t.waits,
+                     (unsigned long long)t.translation[1], (unsigned long long)t.translation[2]);
+    }
     // The cache's physical pages live in a dense pool inside its reserved
     // address range. Guest accesses go through Unicorn's virtual TLB. The
     // physical slots are never exposed as guest mappings by identity.
@@ -82,7 +131,9 @@ class Engine final : public Memory {
             }
             if (!ready.empty()) return resume(next);
             if (closing()) return 0;
+            const auto waitStart = cpuTiming.start ? ns() : 0;
             process.waitForEvent(next, deadline, bool(cancelled));
+            if (waitStart) cpuTiming.waits += ns() - waitStart;
             next = collect();
         }
         auto pthread = process.newPthread();
@@ -298,6 +349,7 @@ class Engine final : public Memory {
         Args args;
         for (int i = 0; i < int(args.size()); ++i) args[i] = reg(UC_ARM64_REG_X0 + i);
         auto number = int32_t(reg(UC_ARM64_REG_X16));
+        if (cpuTiming.start) recordPhase(number, args);
         auto result = process.invoke(pc, number, args);
         setResult(result);
         if (process.waiting()) action = Switch::wait;
@@ -310,13 +362,19 @@ class Engine final : public Memory {
             quantumLeft = 65536;
         if (process.exited || action != Switch::none) check(uc_emu_stop(uc));
     }
+    template<bool timing>
     static void onInterrupt(uc_engine* uc, uint32_t code, void* data) noexcept {
         auto self = static_cast<Engine*>(data);
+        if constexpr (timing) self->cpuTiming.interruptStart = ns();
         try {
             self->interrupt(code);
         } catch (...) {
             self->failure = std::current_exception();
             uc_emu_stop(uc);
+        }
+        if constexpr (timing) {
+            self->cpuTiming.interrupts += ns() - self->cpuTiming.interruptStart;
+            self->cpuTiming.interruptStart = 0;
         }
     }
     static bool onFill(uc_engine* uc, uint64_t address, uc_mem_type type, uc_tlb_entry* entry, void* data) noexcept {
@@ -416,6 +474,9 @@ public:
 
     int execute(const Image& image, Bytes file, std::span<const std::string> args, const Mounts& paths) {
         trace = image.trace;
+        const auto timeSetting = std::getenv("IUWP_PROFILE_TRANSLATION");
+        const bool timed = timeSetting && std::string_view(timeSetting) == "1";
+        if (timed) cpuTiming.start = ns();
         // Set the translation granule before Unicorn initializes its CPU.
         // Each mapping, cache slot and protection boundary is a Darwin page.
         if (image.cache) check(uc_ctl_set_page_size(uc, uint32_t(kPage)));
@@ -431,10 +492,12 @@ public:
         cancelled = paths.cancelled;
         process.load(image, file, args, paths);
         uc_hook hook;
-        check(uc_hook_add(uc, &hook, UC_HOOK_INTR, reinterpret_cast<void*>(onInterrupt), this, 1, 0));
+        auto interrupt = timed ? onInterrupt<true> : onInterrupt<false>;
+        check(uc_hook_add(uc, &hook, UC_HOOK_INTR, reinterpret_cast<void*>(interrupt), this, 1, 0));
         using namespace std::chrono;
         bool system = image.viaDyld && cache;
         counter = iuwp_attach_budget(uc, seed, cache ? cache->base() : 0, cache ? cache->end() : 0);
+        if (timed) iuwp_translation_stats(uc, cpuTiming.translation);
         uc_hook budget;
         auto setting = std::getenv("IUWP_PROFILE_GUEST");
         bool profile = setting && std::string_view(setting) == "1";
@@ -463,7 +526,12 @@ public:
             while (true) {
                 if (closing()) return 0;
                 if (steady_clock::now() >= deadline) throw std::runtime_error("guest exceeded execution budget");
+                if (timed) cpuTiming.emuStart = ns();
                 auto result = uc_emu_start(uc, pc, returnPC, 0, 0);
+                if (timed) {
+                    cpuTiming.emu += ns() - cpuTiming.emuStart;
+                    cpuTiming.emuStart = 0;
+                }
                 finishBatch();
                 if (closing()) return 0;
                 if (trace && (failure || result != UC_ERR_OK)) traceStop();
@@ -471,7 +539,9 @@ public:
                 check(result);
                 if (steady_clock::now() >= deadline) throw std::runtime_error("guest exceeded execution budget");
                 if (process.exited || action == Switch::none) break;
+                const auto begin = timed ? ns() : 0;
                 pc = schedule();
+                if (timed) cpuTiming.scheduler += ns() - begin;
             }
             if (trace && system) std::fprintf(stderr, "cache_pages=%zu instructions_left=%llu\n",
                 slots.size(), (unsigned long long)remainingInstructions);

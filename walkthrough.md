@@ -1688,3 +1688,11 @@ Windows x64 重建后，六项 Rust、十二项 SystemRoot、SystemBoot 两项�
 集成 codex/int-utm 的 0285d8f。复用 mDNSResponder 的查询与回调布局，接收授权回环提供器的原始 TXT，只允许查询同一连接中未撤回的已发现实例。保持默认禁网和无提供器行为，取消时清理订阅。用机器可读兼容表记录 Aidoku、UTM Remote、Yattee 和 iSH 的版本、摘要、覆盖范围及限制，Windows 并行真实应用的回归从记录读取固定发布身份。
 
 Windows x64 重建通过，Network.test_local_dns_service 与 Network.test_local_dns_browse_and_cancel 通过，验证二进制 TXT、未知实例拒绝、撤回、取消和原路径兼容。原版 UTM Remote 已显示真实回环监听发现行，并在点击后打开预填表单。原版 Security 查询 com.apple.securityd 返回 -25291，未发生 SRV 解析、TCP/TLS、远程桌面和持久化。Aidoku、UTM Remote 的新记录摘要与本地验证包吻合，双应用现有回归核心操作不变。远端完整用户态 87d310d 记录启动原版 fsck 和 mount，主线当前的独立 Windows 客体进程路径仍拒绝未验收的真实 spawn 策略。
+
+## 2026-12-18 23:53:55 UTC+08:00
+
+集成 codex/int-cpu-cost 的 db5bb35。复用 Unicorn 2.1.4 的 tb_gen_code 和 QEMU 计时，通过现有 UIKit 阶段标记拆分翻译生成、仿真执行和分派、中断、调度及等待。默认不开启。构建时只替换变化的头文件，避免在 Windows 覆盖正在被映射的等同文件。第一次重新构建遇到这一复制错误，修改后 x64 构建通过。
+
+分支的 Aidoku 单轮：首帧前 17.679 秒含翻译 4.698 秒，点击到提交 15.610 秒中约 12% 为翻译。松开至合成 14.316 秒中执行与分派占 11.993 秒。结果用于归因，不作为提速、真实上屏或插桩开销证据。Windows x64 主线重建后开启诊断运行执行限制、故障和可执行重映射三项通过。ARM64 翻译宿主交叉构建及 Platform 的 PE 与 x64 运行通过，ARM64 未实机运行。
+
+相同条件下分别启用全帧和增量模式，Aidoku 设置页 390×844 的 329,160 个 RGB 像素完全相同，SHA-256 均为 e8644945aac7fcf95cc4452e1a47eb2031efce019d0b2517c4f9ad25ee71c0b8。原始帧位于本地 build/aidoku-layer-reference-32656。实际滚动帧率和 30% 点击降幅仍待验证。

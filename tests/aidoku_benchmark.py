@@ -64,6 +64,50 @@ def report_profile(host, log):
                   f"peak-pc={pc:#x} peak-hits={peak}", flush=True)
 
 
+def report_translation(host, log):
+    rows = {}
+    with log.open("rb") as stream:
+        for line in stream:
+            fields = line.split()
+            if len(fields) != 10 or fields[0] != b"iNTCpuPhase":
+                continue
+            phase = fields[1]
+            sample = tuple(map(int, fields[2:]))
+            if phase == b"submitted" and "first" not in rows:
+                rows["first"] = sample
+            elif phase == b"input" and "first" in rows and "tap" not in rows:
+                rows["tap"] = sample
+            elif phase == b"released" and "tap" in rows and "released" not in rows:
+                rows["released"] = sample
+            elif phase == b"compose" and "released" in rows:
+                rows["compose"] = sample
+            elif phase == b"submitted" and "compose" in rows:
+                rows["settings"] = sample
+                break
+    anchors = ["first", "tap", "released", "compose", "settings"]
+    if not all(key in rows for key in anchors):
+        raise AssertionError(f"missing Unicorn translation timings: {set(anchors) - rows.keys()}")
+    sections = [
+        ("launch", (0,) * 8, rows["first"]),
+        ("tap-to-release", rows["tap"], rows["released"]),
+        ("release-to-compose", rows["released"], rows["compose"]),
+        ("compose-to-submit", rows["compose"], rows["settings"]),
+    ]
+    for stage, a, b in sections:
+        total, emu, translate, intr, sched, waits, blocks, unwound = [y - x for x, y in zip(a, b)]
+        other = total - emu - sched
+        dispatch = emu - translate - intr
+        schedule = sched - waits
+        if min(total, translate, intr, dispatch, waits, schedule, other, blocks, unwound) < 0:
+            raise AssertionError(f"overlapping CPU timing intervals in {stage}: {a} {b}")
+        def ms(ns):
+            return f"{ns / 1e6:.3f}ms"
+        print(f"{host.name} cpu stage={stage} wall={ms(total)} translate={ms(translate)} "
+              f"translate-share={translate / total:.1%} blocks={blocks} unwound={unwound} "
+              f"dispatch-execution={ms(dispatch)} traps={ms(intr)} wait={ms(waits)} "
+              f"scheduler={ms(schedule)} other-host={ms(other)}", flush=True)
+
+
 def peak_commit_mib(handle):
     import ctypes as ct
     from ctypes import wintypes as wt
@@ -345,6 +389,8 @@ class Benchmark(InstalledAidoku):
             app.close()
             if args.profile_guest:
                 report_profile(host, self.work / "stderr.log")
+            if args.profile_translation:
+                report_translation(host, self.work / "stderr.log")
         delay = (submit - release) / 1e6
         digest = hashlib.sha256(image.tobytes()).hexdigest()
         print(f"{host.name} first={first:.3f}s tap-to-release={(release-tap)/1e6:.3f}s "
@@ -423,7 +469,10 @@ if __name__ == "__main__":
     mode.add_argument("--tabs", action="store_true", help="Switch tabs three times after launch")
     mode.add_argument("--window-settings", action="store_true",
                       help="Time a Win32 settings tap from UIKit release to the next frame submission")
-    parser.add_argument("--profile-guest", action="store_true", help="Sample Unicorn guest PCs by dyld image")
+    profile = parser.add_mutually_exclusive_group()
+    profile.add_argument("--profile-guest", action="store_true", help="Sample Unicorn guest PCs by dyld image")
+    profile.add_argument("--profile-translation", action="store_true",
+                         help="Record Unicorn translation, execution, traps and waits by launch/tap phase")
     parser.add_argument("--shortcut", type=Path, help="Also reopen through the published iUWP.Library.exe")
     parser.add_argument("--reactivate", action="store_true", help="Measure reopening minimized Settings")
     parser.add_argument("--wheel-inflight", action="store_true",
@@ -438,6 +487,10 @@ if __name__ == "__main__":
     parser.add_argument("--drag-ms", type=int, default=350, help="Duration of the ten-step scroll gesture")
     parser.add_argument("--repeat", type=int, default=1)
     args = parser.parse_args()
+    if args.profile_translation:
+        if not args.window_settings:
+            parser.error("--profile-translation requires --window-settings")
+        os.environ["IUWP_PROFILE_TRANSLATION"] = "1"
     if args.profile_guest:
         if not args.window_settings:
             parser.error("--profile-guest requires --window-settings")
