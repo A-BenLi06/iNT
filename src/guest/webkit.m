@@ -41,12 +41,12 @@ __attribute__((objc_root_class))
 + (NSString *)_standardUserAgentWithApplicationName:(NSString *)name;
 @end
 
+@interface NSArray : NSObject
++ (instancetype)arrayWithObject:(id)value;
+@end
 @interface JSValue : NSObject
 - (_Bool)isUndefined;
-- (_Bool)isNull;
-- (_Bool)isString;
-- (_Bool)isNumber;
-- (_Bool)isBoolean;
+- (JSValue *)callWithArguments:(NSArray *)args;
 - (id)toObject;
 @end
 @interface JSContext : NSObject
@@ -63,30 +63,78 @@ static _Bool trace;
 // Explicit opt-in for trusted local applications only. A guest JSContext
 // has no DOM, networking or process isolation. Neither the context nor
 // native JSValue wrappers may cross the WKWebView completion boundary.
-static char contextKey;
+// Capture intrinsics privately before any application script runs. Copy
+// plain data, never pass arbitrary graphs or accessors to JSValue.toObject.
+// Budget repeated references independently so a diamond cannot amplify.
+static const char copyScript[] =
+    "(() => {"
+    "const {create, getPrototypeOf: proto, getOwnPropertyDescriptor: desc,"
+    "       setPrototypeOf: setProto, prototype: plain} = Object;"
+    "const isArray = Array.isArray;"
+    "return root => {"
+    "  let left = 1024, keys = 1024, chars = 65536;"
+    "  const ancestors = create(null);"
+    "  function copy(v, depth) {"
+    "    if (--left < 0 || depth > 16) throw 0;"
+    "    if (v === null || typeof v === 'boolean' || typeof v === 'number') return v;"
+    "    if (typeof v === 'string' && (chars -= v.length) >= 0) return v;"
+    "    if (typeof v !== 'object') throw 0;"
+    "    for (let i = 0; i < depth; ++i) if (ancestors[i] === v) throw 0;"
+    "    ancestors[depth] = v;"
+    "    const array = isArray(v);"
+    "    if (!array && proto(v) !== plain && proto(v) !== null) throw 0;"
+    "    const out = array ? setProto([], null) : create(null);"
+    "    const length = array ? desc(v, 'length').value : 0;"
+    "    if (length > left) throw 0;"
+    "    for (const key in v) {"
+    "      if (--keys < 0 || (chars -= key.length) < 0) throw 0;"
+    "      const d = desc(v, key);"
+    "      if (!d || !d.enumerable) continue;"
+    "      if (!desc(d, 'value')) throw 0;"
+    "      if (array && key !== '' + out.length) throw 0;"
+    "      out[key] = copy(d.value, depth + 1);"
+    "    }"
+    "    if (array && out.length !== length) throw 0;"
+    "    return out;"
+    "  }"
+    "  try { return copy(root, 0); } catch (_) { return undefined; }"
+    "};"
+    "})()";
+
+static char contextKey, copyKey;
 static _Bool localScripts;
 static void runLocal(WKWebView *view, NSString *source, Completion completion) {
     JSContext *context = objc_getAssociatedObject(view, &contextKey);
     if (!context) {
         context = [objc_getClass("JSContext") new];
         objc_setAssociatedObject(view, &contextKey, context, 1);
+        JSValue *copier = [context evaluateScript:[NSString stringWithUTF8String:copyScript]];
+        objc_setAssociatedObject(view, &copyKey, copier, 1);
         [context release];
     }
     [context setException:0];
     JSValue *value = [context evaluateScript:source];
+    if (!completion) {
+        [context setException:0];
+        return;
+    }
     enum { WKErrorWebContentProcessTerminated = 2, WKErrorJavaScriptExceptionOccurred = 4,
            WKErrorJavaScriptResultTypeIsUnsupported = 5 };
     long failure = 0;
     id result = 0;
     if (!context) failure = WKErrorWebContentProcessTerminated;
     else if ([context exception]) failure = WKErrorJavaScriptExceptionOccurred;
-    else if ([value isNull] || [value isString] || [value isNumber] || [value isBoolean])
-        result = [value toObject];
-    else if (![value isUndefined]) failure = WKErrorJavaScriptResultTypeIsUnsupported;
+    else if (value && ![value isUndefined]) {
+        JSValue *copier = objc_getAssociatedObject(view, &copyKey);
+        JSValue *safe = [copier callWithArguments:[objc_getClass("NSArray") arrayWithObject:value]];
+        if ([context exception]) failure = WKErrorJavaScriptExceptionOccurred;
+        else if (!safe || [safe isUndefined]) failure = WKErrorJavaScriptResultTypeIsUnsupported;
+        else result = [safe toObject];
+    }
     [context setException:0];
     NSError *error = failure ? [NSError errorWithDomain:[NSString stringWithUTF8String:"WKErrorDomain"]
                                                     code:failure userInfo:0] : 0;
-    if (completion) completion(result, error);
+    completion(result, error);
 }
 
 static void query(WKWebView *view, SEL cmd, NSString *script, Completion completion) {

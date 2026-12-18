@@ -9,6 +9,16 @@ extern void *pthread_self(void);
 - (BOOL)isEqualToString:(NSString *)string;
 - (unsigned long)length;
 @end
+@interface NSArray : NSObject
+- (id)objectAtIndex:(unsigned long)index;
+- (unsigned long)count;
+@end
+@interface NSDictionary : NSObject
+- (id)objectForKey:(NSString *)key;
+@end
+@interface NSNumber : NSObject
+- (int)intValue;
+@end
 @interface NSError : NSObject
 - (long)code;
 - (NSString *)domain;
@@ -21,6 +31,34 @@ extern void *pthread_self(void);
 static WKWebView *view;
 static int phase;
 static void *mainThread;
+
+static void checkResult(unsigned step) {
+    NSString *cases[] = {
+        @"var a={}; a.self=a; a",
+        @"Array(1000000)",
+        @"Array.from({length:20}).reduce(a=>[a],0)",
+        @"'x'.repeat(65537)",
+        @"var touched = false; ({ get key(){ touched=true; return 42; }})",
+        @"Array(31).fill(Array(34).fill(1))",
+        @"Object.getOwnPropertyDescriptor = () => { throw 0 }; Array.isArray = () => false; "
+         "var shared = {score:subtotal}; ({rows:[shared, shared], ok:!touched})"
+    };
+    unsigned count = sizeof cases / sizeof cases[0];
+    [view evaluateJavaScript:cases[step] completionHandler:^(id result, NSError *error) {
+        if (pthread_self() != mainThread) exit(12);
+        if (step + 1 < count) {
+            if (result || [error code] != 5) exit(13 + step);
+            checkResult(step + 1);
+            return;
+        }
+        if (error || ![[result objectForKey:@"ok"] intValue]) exit(21);
+        NSArray *rows = [result objectForKey:@"rows"];
+        if ([rows count] != 2) exit(19);
+        for (unsigned i = 0; i < 2; ++i)
+            if ([[[rows objectAtIndex:i] objectForKey:@"score"] intValue] != 10) exit(20);
+        exit(42);
+    }];
+}
 
 @interface WebAppDelegate : UIResponder <UIApplicationDelegate>
 @end
@@ -60,7 +98,7 @@ static void *mainThread;
                         WKWebView *other = [WKWebView new];
                         [other evaluateJavaScript:@"typeof subtotal" completionHandler:^(id type, NSError *err) {
                             if (err || ![type isEqualToString:@"undefined"]) exit(11);
-                            exit(42);
+                            checkResult(0);
                         }];
                     }];
                 }];
