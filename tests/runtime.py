@@ -23,6 +23,10 @@ def run(image, *args):
 
 
 class Runtime(unittest.TestCase):
+    def test_anonymous_pipe_with_network_off(self):
+        p = subprocess.run([HOST, "--network", "off", BUILD / "pipe"], capture_output=True, timeout=10)
+        self.assertEqual((p.returncode, p.stdout, p.stderr), (0, b"", b""))
+
     def test_windows_file_watch(self):
         with tempfile.TemporaryDirectory() as folder:
             home = Path(folder)

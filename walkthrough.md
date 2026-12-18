@@ -1730,3 +1730,11 @@ Windows x64 主线重建与 SystemBoot 两组通过。原版 24C69 在普通文�
 复用现有 iDroid 派生的 sysctl 表和 XNU 的只读 CTL_HW/HW_MACHINE 选择器（6,1）。查询返回虚拟 ARM64 的架构名 arm64，未引入具体 Apple 设备型号。沿用现有命名查找、大小查询、数值选择器与只读权限路径。XNU 参考：https://github.com/apple-oss-distributions/xnu/blob/main/bsd/kern/kern_mib.c
 
 Windows 10 x64、Unicorn、禁网和干净的临时应用库验证通过扩展的 tests/guest/sysctl.c。原版 SpeedyNote 1.6.3 IPA（SHA-256 6902b1bbb55ffe455bdb8fe588b67e65103e5beaaf5e93a39d67ebf67528498d）继续使用同一份原版 iOS 27.3 24C69 固件，未改动应用或 PAC。基线日志中两次 hw.machine 名称转 OID 查询均返回 ENOENT，随后的异常展开触发 libunwind 的 BRK 0xc471。修复后两次查询均成功，应用越过该崩溃点并运行 Qt 线程初始化。新阻塞为 pipe(2) 返回 ENOSYS，Qt 报告无法创建线程管道并中止。无首帧，编辑和持久化未验证。日志保存在主工作区的 .cache/roadmap-app004/base-next.log 和 machine-next.log。
+
+## 2026-12-19 00:33:23 +08:00 · SpeedyNote 的 Darwin 匿名管道
+
+按 iDroid a64df1c 的 kernel/bsd_fs.cpp 和 XNU sys_pipe.c 实现 pipe 与 pipe2 的双寄存器返回。复用原有客体流队列和描述符等待，在现有 FD 表中保留单向读写端点、独立访问模式、关闭时的 EOF/EPIPE、非阻塞状态、select/poll 和 512 字节原子写入语义。匿名管道可用于禁网进程，未打开宿主套接字，也未增加跨进程共享。XNU 参考：https://github.com/apple-oss-distributions/xnu/blob/main/bsd/kern/sys_pipe.c
+
+Windows x64 构建通过。定向验证覆盖禁网管道、双 FD 回传、读写权限、select/poll、复制关闭、EOF/EPIPE、短空间原子写入和描述符耗尽回滚，已有 AF_UNIX socketpair 回归通过。Windows ARM64 实验性原生宿主交叉编译通过，未在 ARM64 实机运行。管道跨进程继承、kqueue 和 SIGPIPE 投递尚未覆盖。
+
+官方 SpeedyNote 1.6.3 IPA、iOS 27.3 24C69、Windows x64 Unicorn 与临时应用库。两次 pipe 调用成功后 Qt 进入帧提交和退出流程，单帧与等待八次额外更新后均以 0 退出。两次 1024×768 捕获均为全黑，未验证可见界面、编辑或持久化。日志见主工作区 .cache/roadmap-app004/pipe-next.log 和 pipe-wait.log，后者请求八次额外更新并记录 Metal IOMainPort 和 IOSurface 事件注册失败。Qt 6.9.3 的 iOS 插件使用 QRhiBackingStore，启用 Metal 时将 RasterSurface 提升为 MetalSurface。源码参考：https://github.com/qt/qtbase/blob/v6.9.3/src/plugins/platforms/ios/qioswindow.mm
