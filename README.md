@@ -40,6 +40,7 @@ $apps = '.cache/aidoku-local/desktop'
 
 - 书库与设置检查核对原始主程序、Info.plist 和 AsyncDisplayKit。三个进程依次打开书库、开启 Incognito Mode、重启后回到设置。无窗口抓帧时，开关变绿可能早于偏好落盘，因此点击后额外等待一帧。检查偏好文件、开关颜色、SQLite WAL、数据库完整性与存储标识。截图写入 `build/aidoku-check-{library,toggle,settings}.png`。
 - 窗口设置检查在全新安装中确认开关初始关闭，投递鼠标消息开启无痕模式，发送 `WM_CLOSE` 并等待 UIKit 退后台和终止。重开后只进入设置，核对开关仍为绿色、偏好仍为真，两份数据库标识不变。窗口截图写入 `build/aidoku-check-window-settings.png`。
+- 设置页还检查底部五个标签图标是否可见，以及下方列表的图标和文字是否穿透标签栏。CPU 绘制暂时用纯色替代系统默认标签栏的背景模糊，仅在系统背景效果可见时生效。滚动边缘的透明状态、应用设置的背景图片和自定义底色保留原样。
 - 添加书源面板检查从真实窗口读取 Browse 页，点击加号，核对导入按钮和四个 GET 按钮，点击 × 后逐像素比对 Browse 页，再进入设置。面板截图写入 `build/aidoku-check-add-source.png`。这项检查覆盖打开和关闭后的状态，中间帧另用 [ModalProbe](#弹窗和模态转场) 验证。
 - 滑动检查用客体 UIKit 生成三页 CBZ。第一次启动添加本地书源，第二次打开章节并向右滑动一次，点 × 后只读核对 SQLite 中的第 2 页、未读完标记和阅读时间。第三次重新进入同一章节，不发送滑动或指定页码，核对缓存图片和第二页正文的像素。截图写入 `build/aidoku-check-{swipe-sources,swipe-closed,swipe-resumed}.png`。
 - 关窗检查使用同样的三页样本。第二次启动在不可见桌面上创建真实窗口，投递鼠标消息打开章节并向右拖动。保持阅读器打开，发送 `WM_CLOSE`，等 UIKit 退后台和终止，然后核对数据库。第三次启动后核对续读页面。截图写入 `build/aidoku-check-{window-sources,window-resumed}.png`。

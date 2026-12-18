@@ -94,6 +94,15 @@ class Aidoku(InstalledAidoku):
             self.assertGreater(green, 300, stage)
         else:
             self.assertLess(green, 30, stage)
+        # The Downloads row scrolls underneath the bar. A missing
+        # backdrop makes its blue icon and black text overlap the tabs.
+        icons = image.crop((0, 796, 390, 829))
+        colors = icons.getcolors(icons.width * icons.height)
+        self.assertLess(sum(n for n, (r, g, b) in colors if b - r > 110 and b - g > 20), 20, stage)
+        self.assertLess(sum(icons.convert("L").histogram()[:80]), 20, stage)
+        for i in range(5):
+            self.assertGreater(self.pink_pixels(icons, (78 * i, 0, 78 * (i + 1), icons.height)), 80,
+                               (stage, i))
 
     def test_launch_and_switch_tabs(self):
         cli, identifier, home = self.install(args.ipa)

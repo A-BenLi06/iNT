@@ -45,10 +45,27 @@ __attribute__((objc_root_class))
 - (NSArray *)subviews;
 - (UITraitCollection *)traitCollection;
 - (CALayer *)layer;
+- (_Bool)isHidden;
+- (double)alpha;
+@end
+@interface UITabBarAppearance : NSObject
+- (id)backgroundEffect;
+- (id)backgroundImage;
+- (id)backgroundColor;
+@end
+@interface UITabBar : UIView
+- (UITabBarAppearance *)standardAppearance;
+- (UITabBarAppearance *)scrollEdgeAppearance;
+- (_Bool)isTranslucent;
+- (id)backgroundImage;
+- (id)barTintColor;
 @end
 @interface UIViewController : NSObject
 - (UIViewController *)presentedViewController;
 - (UIView *)viewIfLoaded;
+@end
+@interface UITabBarController : UIViewController
+- (UITabBar *)tabBar;
 @end
 @interface UIAlertController : UIViewController
 - (long)preferredStyle;
@@ -108,24 +125,61 @@ static void collect(UIView *view, Materials *m, unsigned depth) {
         collect([children objectAtIndex:i], m, depth + 1);
 }
 
-static void drawDialog(CALayer *root, UIAlertController *alert, void *context) {
+// The classic tab bar uses a full-width effect under the buttons.
+// On iOS 27.3 its public effect property can be nil even when the bar's
+// standard appearance requests blur. At the scroll edge UIKit fades the
+// effect out. Leave custom appearances and the button effects untouched.
+static UIView *tabBackdrop(UIWindow *window) {
+    UITabBarController *controller = (UITabBarController *)[window rootViewController];
+    if (![controller isKindOfClass:objc_getClass("UITabBarController")] || ![controller viewIfLoaded]) return 0;
+    UITabBar *bar = [controller tabBar];
+    if ([bar isHidden] || ![bar isTranslucent] || [bar backgroundImage] || [bar barTintColor] ||
+        [bar scrollEdgeAppearance] || [[bar layer] backgroundColor]) return 0;
+    UITabBarAppearance *style = [bar standardAppearance];
+    if ([style backgroundColor] || [style backgroundImage] ||
+        ![[style backgroundEffect] isKindOfClass:objc_getClass("UIBlurEffect")]) return 0;
+    NSArray *parts = [bar subviews];
+    for (unsigned long i = 0; i < [parts count]; ++i) {
+        UIView *background = [parts objectAtIndex:i];
+        if (![background isKindOfClass:objc_getClass("_UIBarBackground")] ||
+            [background isHidden] || [[background layer] backgroundColor]) continue;
+        Rect box = [[background layer] bounds];
+        NSArray *children = [background subviews];
+        for (unsigned long j = 0; j < [children count]; ++j) {
+            UIView *effect = [children objectAtIndex:j];
+            if (![effect isKindOfClass:objc_getClass("UIVisualEffectView")] ||
+                [effect isHidden] || [effect alpha] <= 0 || [[effect layer] backgroundColor]) continue;
+            Rect area = [[effect layer] bounds];
+            if (area.width == box.width && area.height == box.height) return effect;
+        }
+    }
+    return 0;
+}
+
+static void *materialColor(_Bool dark) {
+    return [[objc_getClass("UIColor") colorWithWhite:dark ? .11 : .95 alpha:1] CGColor];
+}
+
+static void drawMaterials(CALayer *root, UIAlertController *alert, UIView *tab, void *context) {
     Materials m = {.backdrop = objc_getClass("_UIDimmingKnockoutBackdropView"), .remaining = 512};
     UIView *view = [alert viewIfLoaded];
     if (m.backdrop) collect(view, &m, 0);
-    if (!m.count) {
+    if (!m.count && !tab) {
         [root renderInContext:context];
         return;
     }
     // The CPU renderer paints the action sheet's vibrant header white,
     // including in light mode. Normal alerts inherit their appearance.
-    _Bool dark = [alert preferredStyle] == 0 || [[view traitCollection] userInterfaceStyle] == 2;
-    void *color = [[objc_getClass("UIColor") colorWithWhite:dark ? .11 : .95 alpha:1] CGColor];
+    void *color = m.count ? materialColor([alert preferredStyle] == 0 ||
+                                         [[view traitCollection] userInterfaceStyle] == 2) : 0;
     Class tx = objc_getClass("CATransaction");
     [tx begin];
     [tx setDisableActions:1];
+    if (tab) [[tab layer] setBackgroundColor:materialColor([[tab traitCollection] userInterfaceStyle] == 2)];
     for (unsigned i = 0; i < m.count; ++i) [m.layers[i] setBackgroundColor:color];
     [root renderInContext:context];
     for (unsigned i = 0; i < m.count; ++i) [m.layers[i] setBackgroundColor:0];
+    if (tab) [[tab layer] setBackgroundColor:0];
     [tx commit];
 }
 
@@ -153,7 +207,8 @@ static void *sampleWindow(void *window) {
 static void drawWindow(void *window, void *context) {
     CALayer *root = [(UIWindow *)window layer];
     UIAlertController *alert = alertForWindow(window);
-    if (alert) drawDialog(root, alert, context);
+    UIView *tab = tabBackdrop(window);
+    if (alert || tab) drawMaterials(root, alert, tab, context);
     else [root renderInContext:context];
 }
 
