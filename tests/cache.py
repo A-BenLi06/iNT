@@ -502,6 +502,9 @@ class CachedLibrary(unittest.TestCase):
                 for section in range(pos + 72, pos + size, 80):
                     addr = struct.unpack_from("<Q", self.sub, section + 32)[0]
                     struct.pack_into("<Q", self.sub, section + 32, addr + self.address)
+                    if self.sub[section:section + 7] == b"__text\0":
+                        self.code_address = addr
+                        self.code_offset = struct.unpack_from("<I", self.sub, section + 48)[0]
                 if self.sub[pos + 8:pos + 18] == b"__LINKEDIT":
                     self.assertEqual(va, PAGE * 3)
                     struct.pack_into("<Q", self.sub, pos + 40, PAGE)
@@ -531,6 +534,13 @@ class CachedLibrary(unittest.TestCase):
     def test_compiled_initializers(self):
         self.assertEqual(self.launch(), b"")
         self.assertEqual(self.launch(), b"")
+
+    def test_exception_identifies_cached_image(self):
+        # An actual BRK in the compiled library still terminates the guest.
+        struct.pack_into("<I", self.sub, PAGE + self.code_offset, 0xd4200020)
+        diagnostic = self.launch(125)
+        self.assertIn(b"unexpected ARM64 exception", diagnostic)
+        self.assertIn(f"in libcached.dylib+{self.code_address:#x}".encode(), diagnostic)
 
     def test_ipa(self):
         self.save()

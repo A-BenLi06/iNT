@@ -63,6 +63,10 @@ static class LibraryNetwork
                 if not Path('hold').exists():
                     break
                 time.sleep(.01)
+            if Path('diagnostic').exists():
+                print('startup log ' * 4096, file=sys.stderr)
+                print('iuwp: unexpected ARM64 exception at ImagePlayground+0x4e960', file=sys.stderr)
+                sys.exit(125)
             sys.exit(int(Path('fail').exists()))
             """);
 
@@ -73,6 +77,21 @@ static class LibraryNetwork
         foreach (var file in new[] { "phase3-sessiond.exe", "iuwp_phase3.dll", "Runtime/iUWPPasted" })
             File.WriteAllText(Path.Combine(root, "build", file), "");
         var client = new LibraryClient(new Folders(Path.Combine(root, "apps"), root));
+        var diagnostic = Path.Combine(root, "diagnostic");
+        File.WriteAllText(diagnostic, "");
+        try
+        {
+            await client.Run("org.diagnostic", null);
+            throw new Exception("expected a guest failure");
+        }
+        catch (InvalidOperationException error)
+        {
+            Check(error.Message.Length <= 2048 && error.Message.EndsWith(
+                "iuwp: unexpected ARM64 exception at ImagePlayground+0x4e960", StringComparison.Ordinal),
+                "keep the bounded final guest diagnostic after verbose startup output");
+        }
+        File.Delete(diagnostic);
+        File.Delete(Path.Combine(root, "runs"));
         foreach (var locale in new[] { "en", "zh" })
         {
             foreach (var pair in strings[locale]) app.Resources[pair.Key] = pair.Value;

@@ -108,7 +108,7 @@ public sealed class LibraryClient(Folders paths)
         new[] { "phase3-sessiond.exe", "iuwp_phase3.dll", "Runtime/iUWPPasted" }
             .All(file => File.Exists(Path.Combine(Root, "build", file)));
 
-    internal static async Task<string> ReadPipe(StreamReader reader, int limit)
+    internal static async Task<string> ReadPipe(StreamReader reader, int limit, bool keepTail = false)
     {
         // Drain both pipes throughout the app's lifetime, including output we
         // don't display. Guest logs must not grow the library's working set.
@@ -116,7 +116,14 @@ public sealed class LibraryClient(Folders paths)
         var buffer = new char[4096];
         int n;
         while ((n = await reader.ReadAsync(buffer).ConfigureAwait(false)) != 0)
-            kept.Append(buffer, 0, Math.Min(n, limit - kept.Length));
+        {
+            if (keepTail)
+            {
+                kept.Append(buffer, 0, n);
+                if (kept.Length > limit) kept.Remove(0, kept.Length - limit);
+            }
+            else kept.Append(buffer, 0, Math.Min(n, limit - kept.Length));
+        }
         return kept.ToString().Trim();
     }
 
@@ -136,15 +143,16 @@ public sealed class LibraryClient(Folders paths)
         foreach (var arg in new[] { "-B", "-X", "utf8", tool, "--library", Paths.Library }.Concat(arguments))
             start.ArgumentList.Add(arg);
         using var child = Process.Start(start)!;
-        var stdout = ReadPipe(child.StandardOutput, arguments[0] == "run" ? 0 : int.MaxValue);
-        var stderr = ReadPipe(child.StandardError, 2048);
+        bool guest = arguments[0] == "run";
+        var stdout = ReadPipe(child.StandardOutput, guest ? 0 : int.MaxValue);
+        var stderr = ReadPipe(child.StandardError, 2048, keepTail: guest);
         await child.WaitForExitAsync();
         var output = await stdout;
         var details = (await stderr).Trim();
         if (child.ExitCode != 0 && !(allowExisting && child.ExitCode == AlreadyInstalled && output.Length > 0))
             throw new InvalidOperationException(string.IsNullOrEmpty(details)
                 ? App.Text("UnexpectedExit", "iNT", child.ExitCode) : details);
-        return (child.ExitCode, arguments[0] == "run" ? details : output);
+        return (child.ExitCode, guest ? details : output);
     }
 
     public async Task<Catalog> List()
