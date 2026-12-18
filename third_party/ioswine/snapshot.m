@@ -273,7 +273,9 @@ retry:
         CGContextRelease(ctx);
         IuwpList list = {0};
         void *layer = 0;
-        if (screen && !preview && iuwp_list_hint && (split || count == 1))
+        // A reduced live pan can still supply list geometry. Presentation
+        // layer animations must never use the model's scroll bounds.
+        if (screen && (!motion || !*motion) && iuwp_list_hint && (split || count == 1))
             list = iuwp_list_hint(entries[0].view, scale, height, &layer);
         unsigned above = iuwp_edge_rows(list, height, 1), below = iuwp_edge_rows(list, height, 0);
         size_t extra = (size_t)(above + below) * stride;

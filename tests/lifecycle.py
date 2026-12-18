@@ -300,6 +300,28 @@ class Lifecycle(unittest.TestCase):
                 self.assertIn(b"layers=3 backend=d2d upload=4\n", output.replace(b"\r\n", b"\n"))
             app.close()
 
+    def test_live_drag(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        cmd = [args.host, "--window", "--trace", "--display", "320x480", "--sysroot", args.sysroot,
+               BUILD / "present", "viewport", "live"]
+        with desktop_window(cmd, root) as app:
+            def red(y):
+                r, g, b = app.client_image().resize((320, 480)).getpixel((160, y))
+                return r > 240 and max(g, b) < 15
+
+            app.wait(lambda: red(248), "initial list", 20)
+            app.post(0x201, 1, app.point(.5, .7))
+            app.post(0x200, 1, app.point(.5, .5))
+            app.wait(lambda: red(208), "live frame without double movement", 5)
+            # Still above the initial press, but below the acknowledged move.
+            app.post(0x200, 1, app.point(.5, .6))
+            app.wait(lambda: red(226), "reverse from guest position", 3)
+            app.post(0x200, 1, app.point(.5, .35))
+            app.wait(lambda: red(184), "continued upward preview", 3)
+            app.post(0x1F)
+            app.wait(lambda: red(208), "cancel restores latest frame", 3)
+            app.close()
+
     def test_list_preview(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         cmd = [args.host, "--window", "--trace", "--display", "320x480", "--sysroot", args.sysroot,

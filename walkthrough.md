@@ -1216,3 +1216,11 @@ P1 连接式 UDP 客户端。参考 ioswine libsystem_kernel/src/bsd_sock.c 的 
 P4 复用 ioswine 在客体内安装 WebKit 桥的方式和系统已加载的 JavaScriptCore。仅对显式设置 IUWP_WEBKIT_LOCAL_JS=1 的可信应用，在 URL 为空且未加载的 WKWebView 中使用每个视图独立的 JSContext。主队列异步执行，保留用户代理查询，支持标量结果、无回调脚本、异常及后续恢复。没有 DOM、网页加载、WebContent 隔离或独立脚本超时，耗时脚本会阻塞客体主线程。
 
 实测 iOS 27.3 的 JavaScriptCore 读取 CNTVCT_EL0 时，Unicorn 的 EL0 模式抛出异常 1。仅对该异常下的两个指定 MRS 编码返回 iDroid commpage 同源的 24 MHz 计数及频率。不会改变无陷阱的直接模式计数器。独立 x64 宿主、客体桥构建在 .cache/p4，Firmware.test_webkit_agent 通过了时钟与 Darwin trap 一致性、异步标识查询、脚本求值 42、异常后恢复、双视图隔离。Runtime 的故障、预算和 commpage 回归均通过，临时非法 MRS 仍返回 125。ARM64 未实机运行。
+
+## 2026-12-18 14:42:13 UTC+08:00
+
+P0 持续拖动。复用 ioswine 窗口分层与原有指针队列，随提交画面发布客体取走的触点和按下序号。按住期间按新画面的已处理位置重新计算未绘制位移，半尺寸拖动画面也报告列表范围。动画、遮挡和取消手势仍结束预览。Aidoku 设置列表初始上行程只有 33 像素，折叠大标题后曾丢失反向行程，现与滚轮共用展开时的顶部记录，越界后只预览返回方向。
+
+原 eb6b972 在半尺寸帧后反向拖动超时，新版通过反向、向上、取消以及原有列表遮挡测试。Windows x64 和 ARM64 宿主、UIKit 桥已整合构建，ARM64 未上机。正式 x64 宿主在 iOS 27.3 Aidoku 0.9-4 的 --window-settings --drag-preview 中，在下一帧到来前 48 毫秒读回反向位移 +58 像素。包含 35 毫秒主动等待和读图，不能推断显示器帧率。首帧 16.855 秒，设置点击到提交 14.152 秒，仍未达到目标。
+
+P1、P3、P4 并行提交已整合，重建 internet 和 netcheck。主线通过连接式 UDP、网络权限、应用包外硬链接拒绝、WebKit 客体执行与计时器检查。P3 保护首次整合拦截了测试系统中的 libobjc-trampolines.dylib。保留保护，将 .cache/sysroot 的 49 个非 dyld 缓存多重硬链接共 374458315 字节逐个复制并比较 SHA-256 后换成独立副本，未改其他目录的链接内容。更新 README 记录只读挂载要求、可信应用脚本开关和拖动测量范围。

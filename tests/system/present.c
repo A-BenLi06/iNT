@@ -42,6 +42,21 @@ int main(int argc, char **argv) {
             do {
                 status = iuwp_poll_pointer(&p);
                 if (status < 0) return 39;
+                if (argc > 2 && status && p.phase == IUWP_POINTER_MOVE) {
+                    // A single half-size live pan frame with a new row position.
+                    // Later movement must preview relative to this sample.
+                    static uint32_t live[240][160];
+                    for (unsigned y = 0; y < 240; ++y)
+                        for (unsigned x = 0; x < 160; ++x)
+                            live[y][x] = y < 30 || y >= 210 ? 0xff0000ff :
+                                y >= 100 && y < 108 ? 0xffff0000 : 0xffffffff;
+                    if (iuwp_submit_list(live, 160, 240, 1, (IuwpList){30,210,12,9})) return 41;
+                    do {
+                        status = iuwp_poll_pointer(&p);
+                        if (status < 0) return 42;
+                    } while (!status || p.phase != IUWP_POINTER_CANCEL);
+                    return 0;
+                }
             } while (!status || p.phase != IUWP_POINTER_UP);
         }
         return 0;

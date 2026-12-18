@@ -251,7 +251,7 @@ static UIScrollView *activeList(UIWindow *window) {
     unsigned left = 64;
     UIScrollView *list = findList(window, window, [window bounds], 0, &left);
     if (!list || ![list isScrollEnabled] || [list isPagingEnabled] ||
-        [list isDecelerating] || [list isDragging]) return 0;
+        [list isDecelerating]) return 0;
     return list;
 }
 
@@ -321,10 +321,20 @@ IuwpList iuwp_list_bounds(void *win, double scale, unsigned height, void **layer
     double top = inset.top * scale, bottom = height - inset.bottom * scale;
     double up = (size.height + inset.bottom - bounds.height - bounds.y) * scale;
     double down = (bounds.y + inset.top) * scale;
+    // A held pan may have stretched past an endpoint. Only preview
+    // movement back into the list, never amplify the overscroll.
+    if ((up < 0 || down < 0) && [list isDragging]) {
+        if (up < 0) up = 0;
+        if (down < 0) down = 0;
+    }
     // A collapsed title may be the only remaining upward scroll. Keep
     // preview geometry in sync with the wheel path for the return trip.
     if (down == 0) {
         NSNumber *expanded = objc_getAssociatedObject(list, &topKey);
+        // A drag can collapse the title without passing through iuwp_wheel.
+        // Remember the resting top only when there is real upward travel.
+        if (up > 0 && !expanded && ![list isDragging])
+            objc_setAssociatedObject(list, &topKey, [objc_getClass("NSNumber") numberWithDouble:bounds.y], 1);
         if (expanded && [expanded doubleValue] < bounds.y) {
             down = (bounds.y - [expanded doubleValue]) * scale;
             if (up < 0) up = 0;

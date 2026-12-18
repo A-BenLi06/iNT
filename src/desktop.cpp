@@ -132,8 +132,19 @@ struct Desktop {
         return {x, y, x + w, y + h};
     }
 
-    // Only the HWND thread moves cached pixels. UIKit receives the original
-    // pointer history and the next submitted frame always wins.
+    // The guest worker publishes the last consumed position with its frame.
+    // The OS reuses pointer id 1, so distinguish consecutive presses too.
+    struct DragSample {
+        uint64_t press = 0;
+        IuwpPointer point{};
+        void consume(IuwpPointer p) {
+            if (p.phase == IUWP_POINTER_DOWN) ++press;
+            point = p;
+        }
+    };
+    DragSample polledDrag, pendingDrag;
+    uint64_t currentPress = 0;
+    PointerPosition latestPoint{};
     std::optional<PointerPosition> listStart;
     int shift = 0;
     struct WheelMotion {
@@ -167,6 +178,20 @@ struct Desktop {
                image.width == next.width && image.height == next.height &&
                a.top == b.top && a.bottom == b.bottom && a.up == b.up && a.down == b.down;
     }
+    bool continueDrag(const Frame& next, const DragSample& drag) {
+        if (!listStart || (!next.list.up && !next.list.down)) return false;
+        // A refresh from before DOWN can only preserve the same viewport.
+        if (drag.press != currentPress)
+            return image.width == next.width && image.height == next.height &&
+                   image.list.top == next.list.top && image.list.bottom == next.list.bottom &&
+                   image.list.up == next.list.up && image.list.down == next.list.down;
+        if (drag.point.phase != IUWP_POINTER_DOWN && drag.point.phase != IUWP_POINTER_MOVE)
+            return false;
+        // Rebase to the guest's position, never apply its movement twice.
+        // Normalized coordinates also work on half-size live pan frames.
+        listStart = PointerPosition{drag.point.x, drag.point.y};
+        return true;
+    }
     void advanceWheel() {
         if (!wheelMotion) return; // a timer message may already be queued
         using namespace std::chrono;
@@ -184,7 +209,9 @@ struct Desktop {
     }
     void preview(unsigned phase, PointerPosition point) {
         const auto& list = image.list;
+        latestPoint = point;
         if (phase == IUWP_POINTER_DOWN) {
+            ++currentPress;
             endPreview();
             float y = point.y * image.height;
             if (y >= list.top && y < list.bottom && point.x > .08f && point.x < .92f)
@@ -612,17 +639,23 @@ struct Desktop {
             std::lock_guard lock(mutex);
             std::swap(pending, frame);
             pendingWheels = polledWheels;
+            pendingDrag = polledDrag;
         }
         SetEvent(changed);
     }
 
     int run(Mounts paths, std::function<int(const Mounts&)> guest) {
         paths.present = [this](Frame frame) { submit(std::move(frame)); };
-        paths.pollPointer = [this] { return pointers.poll(); };
+        paths.pollPointer = [this] {
+            auto point = pointers.poll();
+            if (point) polledDrag.consume(*point);
+            return point;
+        };
         paths.inputWaiting = [this] { return !pointers.empty(); };
         paths.pollInput = [this] {
             auto input = pointers.pollInput();
             if (input && input->key == IUWP_KEY_WHEEL) ++polledWheels;
+            if (input && !input->key) polledDrag.consume(input->pointer);
             return input;
         };
         if (!paths.home.empty() && !paths.runtime.empty()) {
@@ -661,11 +694,13 @@ struct Desktop {
                 bool done = finished.load();
                 Frame next{};
                 uint64_t wheels;
+                DragSample drag;
                 std::optional<PickerRequest> picker;
                 {
                     std::lock_guard lock(mutex);
                     std::swap(next, pending);
                     wheels = pendingWheels;
+                    drag = pendingDrag;
                     picker = request;
                 }
                 if (!next.bgra.empty()) {
@@ -675,10 +710,12 @@ struct Desktop {
                     // when the aspect ratio changes.
                     if (uint64_t(next.width) * image.height != uint64_t(next.height) * image.width)
                         cancelContact();
-                    if (!keepWheelPreview(next, wheels)) endPreview();
+                    bool held = continueDrag(next, drag);
+                    if (!held && !keepWheelPreview(next, wheels)) endPreview();
                     shownWheels = wheels;
                     compositor.replace(image, next);
                     image = std::move(next);
+                    if (held) preview(IUWP_POINTER_MOVE, latestPoint);
                     InvalidateRect(window, nullptr, FALSE);
                     UpdateWindow(window);
                 }

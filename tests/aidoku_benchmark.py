@@ -187,7 +187,32 @@ class Benchmark(InstalledAidoku):
                           f"submissions in {time.perf_counter()-drag_start:.3f}s", flush=True)
 
                 drag_start = time.perf_counter()
-                app.drag((.5, .75), (.5, .30), duration=args.drag_ms / 1000, before_up=before_up)
+                if args.drag_preview:
+                    # Hold after two moves until UIKit draws the new list.
+                    app.post(0x201, 1, app.point(.5, .75))
+                    for y in (.70, .62):
+                        time.sleep(.04)
+                        app.post(0x200, 1, app.point(.5, y))
+                    app.wait(lambda: reached(b"preview"), "live drag preview", 15)
+                    live = next(t for p, t in events if p == b"preview")
+                    app.wait(lambda: reached(b"submitted", since=live), "live drag frame", 15)
+                    time.sleep(.04)
+                    held = app.client_image().resize(image.size)
+                    started = time.perf_counter()
+                    # Only 33 px of upward travel on this short list. Reverse
+                    # while held instead of asking for more overscroll.
+                    app.post(0x200, 1, app.point(.5, .69))
+                    time.sleep(.035)
+                    moved = app.client_image().resize(image.size)
+                    observed = time.perf_counter() - started
+                    self.assertFalse(reached(b"submitted", 2, live), "another UIKit frame arrived")
+                    shift = wheel_shift(held, moved)
+                    print(f"{host.name} continued drag shift={shift} observed-at={observed:.3f}s", flush=True)
+                    self.assertGreater(shift, 5, "movement stopped at the live drag frame")
+                    before_up()
+                    app.post(0x202, 0, app.point(.5, .30))
+                else:
+                    app.drag((.5, .75), (.5, .30), duration=args.drag_ms / 1000, before_up=before_up)
                 app.wait(lambda: reached(b"released"), "scroll release")
                 drag_release = next(t for p, t in events if p == b"released")
                 drag_input = next(t for p, t in events if p == b"input")
@@ -317,6 +342,8 @@ if __name__ == "__main__":
                         help="Reverse during the first wheel refresh and check preview continuity")
     parser.add_argument("--wheel-preview", action="store_true", help="Also check host motion before UIKit redraws")
     parser.add_argument("--wheel", action="store_true", help="Scroll Settings down and back with WM_MOUSEWHEEL")
+    parser.add_argument("--drag-preview", action="store_true",
+                        help="Verify movement continues after a live pan frame while held")
     parser.add_argument("--scroll", action="store_true", help="Drag the Win32 settings list after the tap")
     parser.add_argument("--drag-ms", type=int, default=350, help="Duration of the ten-step scroll gesture")
     parser.add_argument("--repeat", type=int, default=1)
@@ -337,6 +364,8 @@ if __name__ == "__main__":
         args.wheel = True
     if args.wheel and not args.window_settings:
         parser.error("--wheel requires --window-settings")
+    if args.drag_preview:
+        args.scroll = True
     if args.scroll and not args.window_settings:
         parser.error("--scroll requires --window-settings")
     if args.drag_ms < 1:

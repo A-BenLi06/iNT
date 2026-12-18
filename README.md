@@ -98,6 +98,8 @@ Windows 还会用最近一次画面做短距离拖动预览。UIKit 桥提供全
 
 在 Windows x64 的 Aidoku 设置列表中，350 毫秒快滑松手前，Library 图标由 y=297 移到 264，窗口变化仅在 y=148 至 794。此时客体提交数仍为零，宿主预览不计入 UIKit 帧率。可用 `tests/lifecycle.py <sysroot> Lifecycle.test_list_preview` 验证限幅、固定栏、反向拖动、透明混合、取消和遮挡。
 
+用 `--window-settings --drag-preview` 可验证持续拖动时的反向移动。收到 UIKit 的半尺寸画面后，窗口以客体取走的最后一个触点为基准，预览后续尚未绘制的移动。若列表已到边界，预览只允许向列表内部返回。取消手势会恢复最近的客体画面。该测试在下一帧提交前读回图标列的位移，耗时包含主动等待和读图，不代表上屏帧率。
+
 窗口拖动时，每轮最多处理两批同一触点的移动记录。收到至少两个移动点后可在同一轮派发紧邻的抬手并开始重绘。`input-to-release` 和 `input-to-first-submit` 都从 UIKit 桥取到拖动的首个输入开始，分别到完成抬手和首次提交。持续拖动时，首次提交可能早于抬手。这两项都不含宿主排队或上屏时间。
 
 Windows 10 x64、iOS 27.3、Aidoku v0.9-4 在 390×844 窗口的单次测量如下。各次设置页 RGB 一致。数据来自不同轮次的开发，未控制 Windows 文件缓存和机器负载。
@@ -133,7 +135,9 @@ Windows 10 x64、iOS 27.3、Aidoku v0.9-4 在 390×844 窗口的单次测量如�
 - **外部书源**使用 [Aidoku 官方 Rust 开发包](tests/aidoku_plugin/README.md) 构建测试书源。启动参数指定索引和语言，应用在添加书源页自行下载和解包 `.aix`。测试核对已安装的 `main.wasm`，再重启应用，通过该模块请求书目、详情、章节和两页图片。
 - 两项测试都检查 SQLite、HTTP 请求和每页图片的缓存文件，并将阅读器显示的第一页与原图缩放后的像素比对。截图保存在 `build/aidoku-check-suwayomi.png` 和 `build/aidoku-check-plugin-reader.png`。另一次实测中，应用重启后能从缓存加载图片，并滑动到第二页。
 
-部分应用会在发起图片请求前，用空白 `WKWebView` 查询 `navigator.userAgent`。显示桥只处理这条查询，优先采用应用指定的值，必要时调用系统 WebCore 的默认生成器。回调在主队列异步执行。尚未实现 WebContent 服务、通用网页渲染和网页登录流程。
+部分应用会在发起图片请求前，用空白 `WKWebView` 查询 `navigator.userAgent`。显示桥默认只处理这条查询，优先采用应用指定的值，必要时调用系统 WebCore 的默认生成器。回调在主队列异步执行。尚未实现 WebContent 服务、通用网页渲染和网页登录流程。
+
+可信本地应用可显式传入 `--guest-env IUWP_WEBKIT_LOCAL_JS=1`。未导航且没有加载中的页面时，客体桥可在主队列用系统 JavaScriptCore 执行脚本。每个视图有独立的 JSContext，支持字符串、数字、布尔值、null 和 undefined。没有 DOM、独立脚本超时或 WebContent 进程隔离，长脚本会阻塞客体主线程。
 
 ## 从桌面应用库打开 IPA
 
@@ -146,7 +150,7 @@ Windows 10 x64、iOS 27.3、Aidoku v0.9-4 在 390×844 窗口的单次测量如�
 
 ARM64 机器使用 `build/Library-arm64/iUWP.Library.exe`。只构建 x64 时可省略 `-Arm64`。应用库依赖相应架构的 .NET 10 Windows Desktop 运行时、项目内的 Python 环境和桌面宿主。只改动 WPF 界面时可用 `./tools/build-library.ps1 -Arm64` 重新发布。
 
-1. 在「目录设置」中选应用库和系统目录。默认使用 `%LOCALAPPDATA%\iUWP\Apps` 和项目内的 `.cache/sysroot`。设置保存在 `%LOCALAPPDATA%\iUWP\library.json`。应用库请选择普通目录，避免目录联接和符号链接。
+1. 在「目录设置」中选应用库和系统目录。默认使用 `%LOCALAPPDATA%\iUWP\Apps` 和项目内的 `.cache/sysroot`。设置保存在 `%LOCALAPPDATA%\iUWP\library.json`。应用库请选择普通目录，避免目录联接和符号链接。客体文件打开路径还会拒绝多重硬链接，包括应用包、运行库和系统目录中的文件。制作本地测试目录时请使用独立副本。
 2. 点击「导入 IPA」或把文件拖到窗口中。也可以把 IPA 路径作为程序参数。导入后选中应用，双击或点击「打开」。按 Ctrl+F 搜索名称或标识，按 F5 刷新。
    应用默认离线。需要联网时，先勾选「仅本次启动允许联网」。这会允许访问局域网和互联网。切换应用或启动时勾选自动清除，启动失败也不会保留。快捷方式不继承这个选项。
    UIKit 应用还可以勾选「仅本次启动使用应用内剪贴板」。它与联网选项相互独立，同样只对本次启动有效。[应用内剪贴板](#应用内剪贴板)的内容在进程退出时清空。
