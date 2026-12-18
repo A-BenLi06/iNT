@@ -71,21 +71,34 @@ pub unsafe extern "C" fn phase3_v2_control(task: &mut Task, op: u32, port: u32, 
 
 /// # Safety
 /// Caller supplies an exclusive task and an initialized host buffer of len bytes.
+/// The disjoint auxiliary vector has aux_len readable bytes on send,
+/// or 1024 writable bytes on receive. Its length is returned separately.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn phase3_v2_message(
+pub unsafe extern "C" fn phase3_v3_message(
     task: &mut Task, port: u32, ptr: *mut u8, len: u32, timeout: u32,
+    extra: *mut u8, aux_len: &mut u32,
 ) -> u32 {
+    if *aux_len > 1024 || (*aux_len > 0 && extra.is_null()) || (port != 0 && *aux_len != 1024) {
+        return INVALID;
+    }
+    let mut aux = Vec::new();
     if !(24..=65536).contains(&len) || ptr.is_null() { return INVALID; }
     let data = unsafe { std::slice::from_raw_parts_mut(ptr, len as usize) };
     let Task(client, vm) = task;
     if port == 0 {
         if !vm.guest_write_bytes(BUF, data) { return INVALID; }
-        return client.mach_msg(vm, BUF, len, 0, 0, 0, 0x11, timeout);
+        if *aux_len != 0 {
+            aux.extend_from_slice(unsafe { std::slice::from_raw_parts(extra, *aux_len as usize) });
+        }
+        return client.mach_msg_aux(vm, BUF, len, 0, 0, 0, 0x11, timeout, &mut aux);
     }
     // WSM adds a minimal trailer. The host constructs the requested trailer
     // at delivery, after resolving guest names and the local context.
-    let result = client.mach_msg(vm, 0, 0, BUF, len + 8, port, 0x102, 0);
+    let result = client.mach_msg_aux(vm, 0, 0, BUF, len + 8, port, 0x102, 0, &mut aux);
     if result != 0 { return result; }
+    if aux.len() > *aux_len as usize { return INVALID; }
+    *aux_len = aux.len() as u32;
+    unsafe { std::ptr::copy_nonoverlapping(aux.as_ptr(), extra, aux.len()) };
     let size = vm.read_u32(BUF + 4).unwrap_or(0);
     if !(24..=len).contains(&size) || !vm.guest_read_bytes(BUF, &mut data[..size as usize]) {
         return INVALID;

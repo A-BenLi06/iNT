@@ -15,7 +15,7 @@ class SessionIpc {
     void* task = nullptr;
     void (*close)(void*) = nullptr;
     uint32_t (*control)(void*, uint32_t, uint32_t, uint32_t) = nullptr;
-    uint32_t (*message)(void*, uint32_t, void*, uint32_t, uint32_t) = nullptr;
+    uint32_t (*message)(void*, uint32_t, void*, uint32_t, uint32_t, void*, uint32_t*) = nullptr;
     void* (*section)(void*, uint64_t*, uint32_t, const void**) = nullptr;
     void (*releaseSection)(void*, uint64_t, uint32_t, const void*) = nullptr;
 public:
@@ -45,7 +45,7 @@ public:
         auto open = std::bit_cast<void*(*)()>(GetProcAddress(dll, "phase3_open"));
         close = std::bit_cast<decltype(close)>(GetProcAddress(dll, "phase3_close"));
         control = std::bit_cast<decltype(control)>(GetProcAddress(dll, "phase3_v2_control"));
-        message = std::bit_cast<decltype(message)>(GetProcAddress(dll, "phase3_v2_message"));
+        message = std::bit_cast<decltype(message)>(GetProcAddress(dll, "phase3_v3_message"));
         section = std::bit_cast<decltype(section)>(GetProcAddress(dll, "phase3_section"));
         releaseSection = std::bit_cast<decltype(releaseSection)>(GetProcAddress(dll, "phase3_release_section"));
         if (open && close && control && message && section && releaseSection) task = open();
@@ -56,11 +56,16 @@ public:
     uint32_t call(Action op, uint32_t port = 0, uint32_t arg = 0) {
         return control(task, op, port, arg);
     }
-    uint32_t send(std::vector<uint8_t>& bytes, uint32_t timeout) {
-        return message(task, 0, bytes.data(), uint32_t(bytes.size()), timeout);
+    uint32_t send(std::vector<uint8_t>& bytes, std::vector<uint8_t>& aux, uint32_t timeout) {
+        auto size = uint32_t(aux.size());
+        return message(task, 0, bytes.data(), uint32_t(bytes.size()), timeout, aux.data(), &size);
     }
-    uint32_t poll(uint32_t port, std::vector<uint8_t>& bytes) {
-        return message(task, port, bytes.data(), uint32_t(bytes.size()), 0);
+    uint32_t poll(uint32_t port, std::vector<uint8_t>& bytes, std::vector<uint8_t>& aux) {
+        uint32_t size = 1024;
+        aux.resize(size);
+        auto kr = message(task, port, bytes.data(), uint32_t(bytes.size()), 0, aux.data(), &size);
+        if (!kr) aux.resize(size);
+        return kr;
     }
     // addr is zero for an outgoing snapshot, or a WSM VM address on receive.
     // An incoming view can outlive both the queued message and this client.

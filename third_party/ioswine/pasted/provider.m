@@ -7,7 +7,7 @@
 enum { maxTextBytes = 256 * 1024 };
 
 /* A listener endpoint alone does not retain UIKit's collection/loaders. */
-NSXPCConnection *connectProvider(NSXPCListenerEndpoint *endpoint) {
+NSXPCConnection *connectProvider(NSXPCListenerEndpoint *endpoint, int owner) {
     if (!endpoint) return nil;
     NSXPCInterface *interface = PBNewDataProviderXPCInterface();
     if (!interface) return nil;
@@ -19,7 +19,7 @@ NSXPCConnection *connectProvider(NSXPCListenerEndpoint *endpoint) {
         (void)e;
     }];
     [proxy helloCompletionBlock:^{ connected = YES; }];
-    if (connected && connection.processIdentifier == getpid()) return connection;
+    if (connected && connection.processIdentifier == owner) return connection;
     [connection invalidate];
     return nil;
 }

@@ -133,11 +133,16 @@
           <Border Style="{StaticResource DetailRule}">
             <DockPanel>
               <TextBlock Style="{StaticResource Label}" Text="{StaticResource Clipboard}"/>
-              <CheckBox x:Name="PasteboardOnce" Content="{StaticResource UsePasteboardOnce}"
-                        AutomationProperties.Name="{StaticResource UsePasteboardOnce}"
-                        ToolTip="{StaticResource PasteboardHint}" AutomationProperties.HelpText="{StaticResource PasteboardHint}"
-                        ToolTipService.ShowOnDisabled="True" HorizontalAlignment="Right"
-                        VerticalAlignment="Center" VerticalContentAlignment="Center" Cursor="Hand"/>
+              <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
+                <CheckBox x:Name="PasteboardOnce" Content="{StaticResource UsePasteboardOnce}" Checked="ChooseBoard"
+                          AutomationProperties.Name="{StaticResource UsePasteboardOnce}"
+                          ToolTip="{StaticResource PasteboardHint}" AutomationProperties.HelpText="{StaticResource PasteboardHint}"
+                          ToolTipService.ShowOnDisabled="True" VerticalContentAlignment="Center" Cursor="Hand"/>
+                <CheckBox x:Name="IsolatedOnce" Content="{StaticResource UseIsolatedOnce}" Checked="ChooseBoard"
+                          AutomationProperties.Name="{StaticResource UseIsolatedOnce}" Margin="12,0,0,0"
+                          ToolTip="{StaticResource IsolatedHint}" AutomationProperties.HelpText="{StaticResource IsolatedHint}"
+                          ToolTipService.ShowOnDisabled="True" VerticalContentAlignment="Center" Cursor="Hand"/>
+              </StackPanel>
             </DockPanel>
           </Border>
           <Border Style="{StaticResource DetailRule}" BorderThickness="0,1,0,1">

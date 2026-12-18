@@ -143,12 +143,17 @@ class Pasteboard(unittest.TestCase):
                     package.write(file, f"Payload/{program.parent.name}/{file.name}")
             cli = [sys.executable, "-B", ROOT / "tools/ipa.py", "--library", work / "apps"]
             subprocess.run([*cli, "install", ipa], capture_output=True, check=True, timeout=20)
+            flags = ["--isolated-pasteboard", "--trace"] if options.isolated else ["--local-pasteboard"]
             for launch in range(2):
                 run = subprocess.run([*cli, "run", "--host", options.host.resolve(), "--network", "off",
                                       "--sysroot", options.sysroot.resolve(), "--timeout-ms", "60000",
-                                      "--instruction-limit", "1000000000", "--local-pasteboard", identifier],
+                                      "--instruction-limit", "1000000000", *flags, identifier],
                                      capture_output=True, timeout=75)
                 self.assertEqual(run.returncode, 0, (launch, run.stdout, run.stderr[-1200:]))
+                if options.isolated:
+                    self.assertEqual(run.stderr.count(b"service-start pid="), 1)
+                    for event in (b"ipc=aux size=40", b"ipc=entry size=196608", b"ipc=entry size=262144"):
+                        self.assertGreaterEqual(run.stderr.count(event), 2)
                 self.assertEqual(run.stdout.splitlines(), [
                     b"private general board: empty, Unicode, 192 KiB, 256 KiB limit, replacement"])
 
@@ -158,6 +163,7 @@ if __name__ == "__main__":
     parser.add_argument("sysroot", type=Path, nargs="?")
     parser.add_argument("--ioswine", type=Path, default=ROOT / ".cache/ioswine")
     parser.add_argument("--host", type=Path, default=default_host())
+    parser.add_argument("--isolated", action="store_true", help="run the managed service through the IPA launcher")
     parser.add_argument("--client", action="store_true", help="use the independent named-board client")
     parser.add_argument("--runtime", type=Path, default=ROOT / "build/Runtime", help="UIKit runtime for --client")
     parser.add_argument("--build-only", action="store_true", help="leave the app in build/ without running it")
@@ -168,4 +174,6 @@ if __name__ == "__main__":
         parser.error("supply a local iOS system directory or use --build-only")
     else:
         test = ["Pasteboard.test_client", "Pasteboard.test_general"] if options.client else "Pasteboard.test_fixture"
+        if options.isolated:
+            test = ["Pasteboard.test_general"]
         unittest.main(defaultTest=test, argv=[sys.argv[0], *rest])

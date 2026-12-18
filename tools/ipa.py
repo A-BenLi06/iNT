@@ -1,5 +1,6 @@
 """Install, list and launch unencrypted development IPAs on Windows x64 or ARM64."""
 import argparse
+from contextlib import contextmanager
 import ctypes
 import hashlib
 import json
@@ -486,7 +487,7 @@ def frame_count(value):
 def run(library, identifier, args, dyld, cache=None, sysroot=None, *, host=None, window=False,
         network=None, display=None, frame=None, trace=False, timeout_ms=None, instruction_limit=None, tap=None,
         uikit=False, auto_uikit=False, type_text=None, keys=(), pick_file=None, guest_env=(), cancel_picker=False,
-        local_pasteboard=False, close_after_frame=False, reuse_window=False):
+        local_pasteboard=False, isolated_pasteboard=False, close_after_frame=False, reuse_window=False):
     if network is not None and network not in NETWORK_MODES:
         raise ValueError(f"--network must be one of {', '.join(NETWORK_MODES)}")
     home = location(library, identifier)
@@ -519,6 +520,11 @@ def run(library, identifier, args, dyld, cache=None, sysroot=None, *, host=None,
         if window or not (uikit and sysroot and display and frame):
             raise ValueError("--close-after-frame requires a UIKit runtime, --sysroot, --display and --frame")
         command.append("--close-after-frame")
+    if isolated_pasteboard:
+        if local_pasteboard or not sysroot or ((window or frame) and not uikit):
+            raise ValueError("--isolated-pasteboard requires --sysroot, UIKit for visual output, and no --local-pasteboard")
+        if native_machine() != 0x8664 or Path(command[0]).resolve() != default_host().resolve():
+            raise ValueError("--isolated-pasteboard requires the default Windows x64 host")
     if local_pasteboard:
         if not sysroot or ((window or frame) and not uikit):
             raise ValueError("--local-pasteboard requires --sysroot and, for window or frame output, --uikit")
@@ -577,6 +583,13 @@ def run(library, identifier, args, dyld, cache=None, sysroot=None, *, host=None,
     if cache:
         command.extend(["--cache", cache])
     tail = ["--home", prepare_data(home), folder / record["executable"], *args]
+
+    def start(arguments):
+        if not isolated_pasteboard:
+            return launch_host(arguments, identifier, window)
+        with pasteboard_session(sysroot, trace) as env:
+            return launch_host(arguments, identifier, window, private_env=env)
+
     if uikit or local_pasteboard:
         with tempfile.TemporaryDirectory(prefix="iuwp-ui-") as tmp:
             runtime = Path(tmp)
@@ -587,15 +600,68 @@ def run(library, identifier, args, dyld, cache=None, sysroot=None, *, host=None,
                 if not service.is_file():
                     raise ValueError("missing local pasteboard runtime, run ./build.ps1 -Test")
                 shutil.copyfile(service, runtime / service.name)
-            return launch_host([*command, "--uikit-runtime", runtime, *tail], identifier, window)
-    return launch_host([*command, *tail], identifier, window)
+            return start([*command, "--uikit-runtime", runtime, *tail])
+    return start([*command, *tail])
 
 
-def launch_host(command, identifier, window):
+@contextmanager
+def pasteboard_session(sysroot, trace):
+    """Grant one installed app a fresh, private, network-disabled service."""
+    import queue
+    import threading
+
+    root = ROOT / "build"
+    daemon = root / "phase3-sessiond.exe"
+    worker = root / "Runtime/iUWPPasted"
+    for file in (daemon, worker, root / "iuwp_phase3.dll"):
+        if not file.is_file():
+            raise ValueError(f"missing isolated pasteboard component: {file.name}")
+    service = "org.iuwp.private-pasted"
+    env = os.environ.copy()
+    for key in ("WSM_SESSION", "IUWP_IPC_SERVICE", "IUWP_KEEP_SERVICE"):
+        env.pop(key, None)
+    with tempfile.TemporaryDirectory(prefix="iuwp-pasted-") as tmp:
+        home = Path(tmp) / "data"
+        home.mkdir()
+        # Avoid mounting the entire Runtime directory as the service bundle.
+        bundle = Path(tmp) / "service"
+        bundle.mkdir()
+        program = shutil.copyfile(worker, bundle / worker.name)
+        # The daemon owns the service lifetime. Do not let the host's
+        # short default headless test budget terminate an idle clipboard.
+        command = [daemon, "--service", service, "--sysroot", sysroot, "--home", home,
+                   "--network", "off", "--timeout-ms", str(2**32 - 1), "--instruction-limit", str(2**64 - 1)]
+        if trace:
+            command.append("--trace")
+        with subprocess.Popen([*command, program], env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                              creationflags=subprocess.CREATE_NO_WINDOW) as session:
+            try:
+                ready = queue.Queue(maxsize=1)
+                threading.Thread(target=lambda: ready.put(session.stdout.readline(64)), daemon=True).start()
+                try:
+                    endpoint = ready.get(timeout=10).strip()
+                except queue.Empty:
+                    raise RuntimeError("pasteboard session startup timed out") from None
+                if not re.fullmatch(rb"[0-9]{1,5}:[0-9a-f]{32}", endpoint):
+                    raise RuntimeError("pasteboard session startup failed")
+                env.update(WSM_SESSION=endpoint.decode(), IUWP_IPC_SERVICE=service)
+                yield env
+            finally:
+                session.stdin.close()
+                try:
+                    session.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    session.kill()
+                    session.wait()
+
+
+def launch_host(command, identifier, window, *, private_env=None):
     # A library launch has no grant to join a session inherited from a
     # development shell. Dedicated IPC launchers start the host directly.
     options = {}
-    if "WSM_SESSION" in os.environ or "IUWP_IPC_SERVICE" in os.environ:
+    if private_env is not None:
+        options["env"] = private_env
+    elif "WSM_SESSION" in os.environ or "IUWP_IPC_SERVICE" in os.environ:
         env = os.environ.copy()
         env.pop("WSM_SESSION", None)
         env.pop("IUWP_IPC_SERVICE", None)
@@ -635,8 +701,11 @@ def main(argv=None):
     launch.add_argument("--window", action="store_true", help="open an interactive desktop window")
     launch.add_argument("--reuse-window", action="store_true",
                         help="restore a running window for this installation, keeping its current permissions")
-    launch.add_argument("--local-pasteboard", action="store_true",
-                        help="provide a private in-process UIPasteboard for this launch")
+    board = launch.add_mutually_exclusive_group()
+    board.add_argument("--local-pasteboard", action="store_true",
+                       help="provide a private in-process UIPasteboard for this launch")
+    board.add_argument("--isolated-pasteboard", action="store_true",
+                       help="provide a private UIPasteboard in a separate x64 host process")
     launch.add_argument("--network", choices=NETWORK_MODES,
                         help="guest TCP access, loopback only or Windows name resolution and general TCP (client), default off")
     presenter = launch.add_mutually_exclusive_group()
@@ -691,7 +760,8 @@ def main(argv=None):
             launch.error(f"{option} requires --sysroot and either --window or --display with --frame")
         return run(cli.library, cli.identifier, cli.args, cli.dyld, cli.cache, cli.sysroot,
                    host=cli.host, window=cli.window, reuse_window=cli.reuse_window, network=cli.network, uikit=cli.uikit, auto_uikit=cli.auto_uikit,
-                   local_pasteboard=cli.local_pasteboard, close_after_frame=cli.close_after_frame,
+                   local_pasteboard=cli.local_pasteboard, isolated_pasteboard=cli.isolated_pasteboard,
+                   close_after_frame=cli.close_after_frame,
                    display=cli.display, frame=cli.frame, trace=cli.trace, timeout_ms=cli.timeout_ms,
                    instruction_limit=cli.instruction_limit, tap=cli.steps,
                    pick_file=cli.pick_file, guest_env=cli.guest_env, cancel_picker=cli.cancel_picker)

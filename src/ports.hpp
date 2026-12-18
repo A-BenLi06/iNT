@@ -892,6 +892,11 @@ class Ports {
             auto error = ioswine::xpc::lookupName(body) ? 124 : 22;
             return deliverService(m.local, ioswine::xpc::reply(error), true);
         }
+        // An explicitly provisioned private session can answer the system
+        // lookup. Only its non-system alias may be registered by the worker.
+        if (!checkIn && !localPasteboard && *key == pasteboardName &&
+            session.service == "org.iuwp.private-pasted")
+            return sharedService(m, false);
         if (!session.service.empty() && *key == session.service && *key != IUWP_DISPLAY_SERVICE)
             return sharedService(m, checkIn);
         auto entry = services.find(*key);
@@ -1005,7 +1010,7 @@ class Ports {
         }
         if (!session.service.empty() && (sessionOnce.contains(m.remote) ||
             (ports.contains(m.remote) && ports.at(m.remote).shared && ports.at(m.remote).transit == UINT32_MAX))) {
-            auto kr = aux.empty() ? sendShared(guest, m, count) : MACH_SEND_INVALID_DATA;
+            auto kr = sendShared(guest, m, count, aux);
             if (trace) std::fprintf(stderr, " ipc=send port=%x id=%x size=%u kr=%x", m.remote, m.id, m.send_size, kr);
             return kr;
         }

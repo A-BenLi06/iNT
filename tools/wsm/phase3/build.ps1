@@ -47,6 +47,7 @@ foreach ($mod in 'ipc','ipc.rs','vm.rs','shared.rs','session.rs') {
 git -C $root apply --whitespace=error --directory=.cache/wsm-phase3/client "$source/sender.patch"
 git -C $root apply --whitespace=error --directory=.cache/wsm-phase3/client "$source/restart.patch"
 git -C $root apply --whitespace=error --directory=.cache/wsm-phase3/client "$source/managed.patch"
+git -C $root apply --whitespace=error --directory=.cache/wsm-phase3/client "$source/vectors.patch"
 $env:CARGO_TARGET_DIR = "$dir/bin"
 cargo test --locked --lib --release -- maximum_protection restart_tests managed_endpoints invalid_token
 cargo build --locked --release

@@ -178,7 +178,7 @@ ARM64 机器使用 `build/Library-arm64/iUWP.Library.exe`。只构建 x64 时可
 1. 在「目录设置」中选应用库和系统目录。默认使用 `%LOCALAPPDATA%\iUWP\Apps` 和项目内的 `.cache/sysroot`。设置保存在 `%LOCALAPPDATA%\iUWP\library.json`。应用库请选择普通目录，避免目录联接和符号链接。客体文件打开路径还会拒绝多重硬链接，包括应用包、运行库和系统目录中的文件。制作本地测试目录时请使用独立副本。
 2. 点击「导入 IPA」或把文件拖到窗口中。也可以把 IPA 路径作为程序参数。导入后选中应用，双击或点击「打开」。按 Ctrl+F 搜索名称或标识，按 F5 刷新。
    应用默认离线。需要联网时，先勾选「仅本次启动允许联网」。这会允许访问局域网和互联网。切换应用或启动时勾选自动清除，启动失败也不会保留。快捷方式不继承这个选项。
-   UIKit 应用还可以勾选「仅本次启动使用应用内剪贴板」。它与联网选项相互独立，同样只对本次启动有效。[应用内剪贴板](#应用内剪贴板)的内容在进程退出时清空。
+   UIKit 应用还可以在「剪贴板（仅本次）」选择「应用内」或「独立进程」。后者需要 x64 主机和配套的 WSM 组件。两个选项互斥，均与联网权限独立。[应用内剪贴板](#应用内剪贴板)的内容在进程退出时清空。
 3. 在详情中选窗口尺寸，点击「添加到开始菜单」将应用放入当前用户的「iUWP」文件夹，或用「创建快捷方式」自选位置。同名文件不会被覆盖。再次导入相同标识的包需要确认，更新后保留数据目录。快捷方式记录库路径、系统目录、应用标识和尺寸，应用已退出时读取当前版本。
 
    Windows 按应用数据目录的卷号和文件 ID 分配任务栏身份。新建的开始菜单项和快捷方式与对应窗口使用相同的 AppUserModelID。更新 IPA 保留原有分组。同一 IPA 安装在两个独立应用库中会分为两组。旧快捷方式仍可启动，若要关联任务栏分组需重新创建。通过脚本在安装前生成的链接没有数据目录标识。可用 `--window --trace` 查看宿主从 Windows 读回的 `desktop app-id`。
@@ -599,21 +599,31 @@ Windows x64 上，iOS 27.3 的 [URLSession 测试](tests/system/urlsession.m)对
 
 ### 应用内剪贴板
 
-应用需要通过 `UIPasteboard.generalPasteboard` 或命名剪贴板读写文本时，在桌面应用库勾选「仅本次启动使用应用内剪贴板」。这个选项默认关闭。用命令行打开已安装的 EditProbe 时，可以加上 `--local-pasteboard`。
+应用需要通过 `UIPasteboard.generalPasteboard` 或命名剪贴板读写文本时，在桌面应用库的「剪贴板（仅本次）」勾选「应用内」。这个选项默认关闭。用命令行打开已安装的 EditProbe 时，可以加上 `--local-pasteboard`。
 
 ```powershell
 .venv/Scripts/python.exe tools/ipa.py --library .cache/desktop-apps run --uikit --window --local-pasteboard --sysroot .cache/sysroot --display 360x780 org.ioswine.fixture.editprobe
 ```
 
+Windows x64 上也可以选择「独立进程」，命令行使用 `--isolated-pasteboard`。请先构建配套的 x64 宿主、运行库和应用库，再运行下列命令。应用库启动时检测组件，缺少时隐藏该选项。
+
+```powershell
+.venv/Scripts/python.exe -B tests/bridge.py
+pwsh -NoProfile -File tools/wsm/phase3/build.ps1 -RuntimeOnly -OutputDirectory build
+.venv/Scripts/python.exe -B tests/pasted.py .cache/sysroot --isolated -v
+```
+
+此模式为单次启动建立专用 WSM 会话。应用首次使用剪贴板时，守护进程启动独立的 iUWPPasted 客体，使用临时数据目录并关闭联网。应用退出时回收服务。剪贴板不跨应用共享，暂不支持 Ctrl+Shift+C/V 与 Windows 互传。此选项不提供不可信代码沙箱。
+
 每次启动都从空剪贴板开始。进程退出后内容即消失。当前支持一个通用板、最多 16 个命名板和单项纯文本。服务按需读取文本，每份数据最多 256 KiB。超限后修改计数可能增加，但读取时拿不到文本。文件、URL 类型、富文本和图片暂不支持。
 
 在 iOS 27.3 上，`tests/pasted.py --client` 检查中文、换行和表情，连续写入并读回 65,536 个汉字（UTF-8 为 192 KiB）和 256 KiB 的 ASCII 文本。再加一个字节后，测试检查服务是否拒绝返回内容，以及下一次普通写入能否正常读回。大文本通过 Mach 内存快照在同一应用的 XPC 连接中传递。Windows 快捷键仍限 16,384 个 UTF-16 代码单元。
 
-应用内和 Windows 剪贴板不会自动同步。打开应用窗口后，按 **Ctrl+Shift+C** 从应用内通用板导出文字到 Windows，按 **Ctrl+Shift+V** 从 Windows 导入文字到应用内通用板。这两个操作无需选中文本，不改变当前控件或命名板。导入后，应用就可以读取这段文字。导出后的文字会保留在 Windows 剪贴板中。普通 Ctrl+C、Ctrl+X 和 Ctrl+V 仍操作当前控件。每个快捷键只允许一次指定方向的传输，窗口失焦、服务实例更换或其他应用改写 Windows 剪贴板时会取消传输。
+应用内和 Windows 剪贴板不会自动同步。选择「应用内」并打开应用窗口后，按 **Ctrl+Shift+C** 从应用内通用板导出文字到 Windows，按 **Ctrl+Shift+V** 从 Windows 导入文字到应用内通用板。这两个操作无需选中文本，不改变当前控件或命名板。导入后，应用就可以读取这段文字。导出后的文字会保留在 Windows 剪贴板中。普通 Ctrl+C、Ctrl+X 和 Ctrl+V 仍操作当前控件。每个快捷键只允许一次指定方向的传输，窗口失焦、服务实例更换或其他应用改写 Windows 剪贴板时会取消传输。
 
 `--frame` 脚本可用 `--key export-pasteboard` 和 `--key import-pasteboard` 复测，数据只在来宾通用板与脚本的临时剪贴板间传输。两者均需 `--local-pasteboard`。`tests/board.py` 通过真实按钮写入、覆盖并读回文字，逐个核对 UTF-16 码元和修改计数。没有导入操作的对照组应只读到覆盖后的值。Windows 系统剪贴板往返仍待在独立窗口站实测。
 
-服务复用 [ioswine 的数据提供程序](third_party/ioswine/pasted/README.md)。宿主校验并挂载独立的 `iUWPPasteboard.dylib`，来宾的 dyld 加载它。只有启用时才允许在进程内登记 `com.apple.pasteboard.pasted`。原版 Pasteboard.framework 负责调用，服务通过匿名 XPC 连接按需读取文本。
+两种模式复用 [ioswine 的数据提供程序](third_party/ioswine/pasted/README.md)。在「应用内」模式下，宿主校验并挂载独立的 `iUWPPasteboard.dylib`，来宾的 dyld 加载它。只有启用时才允许在进程内登记 `com.apple.pasteboard.pasted`。原版 Pasteboard.framework 负责调用，服务通过匿名 XPC 连接按需读取文本。
 
 按[下节](#应用内命名-xpc-服务)准备好系统目录和 ioswine 源码后，可以离线验证。第一条使用上游自带的服务，第二条用独立客户端测试 iUWP 的服务，并在同一应用库中启动两次检查通用板隔离。第三条把服务和显示、输入运行库一起加载并检查 UIKit 编辑回调。
 
