@@ -2216,3 +2216,11 @@ Windows 10 x64 主线 f4ab28b 宿主、独立空数据卷、客体禁网。原�
 至少六个原版 xpcproxy 工作进程启动成功，包括客体 PID 8/9（Windows 12760/35800）。代理在 libxpc.dylib+0x2cf14 处中止。直接 SpringBoard 请求的 flags 是 0x460c，宿主在标志校验阶段返回 ENOTSUP。真实启动检查器对保存的日志逐项通过到直接 SpringBoard 请求，宿主随后因执行预算耗尽返回 125。已检查本轮上述 Windows 进程均退出。SpringBoard 工作进程、图形会话和原版常驻服务的端到端请求回复仍待验证。
 
 原始日志是 build/official-24c69-f4ab28b/startup.stderr.log，SHA-256 为 f42d83d78b723a696cbe063848d417bb4aefbd1cab17205f9caa7aee0a82beb1。此提交仅同步 README 和实施状态的实测范围。
+
+## 2026-12-19 07:31:27 UTC+08:00 记录实际 Mach 特殊端口的选择器
+
+原先的 MIG 通用日志将复杂消息的端口描述符当作普通参数，也遗漏了 36 字节的 task_get_special_port 请求。跟踪模式现在区分 host/task 特殊端口读取和写入，记录客体 PID、选择器、端口名和返回码。用原有 WSM bootstrap 请求回复及注册内存项测试验证，Windows x64 两项均通过。
+
+使用同版官方 24C69 固件和新的独立 guest /var 再跑原版启动。PID 1 成功执行 task_set_special_port（3410）选择器 4、name=0，并继续设置宿主特殊端口。该次跟踪未看到 PID 1 为任务 bootstrap 槽设置非零端口，也没有看到 xpcproxy 工作用进程查询该任务槽。原版代理仍在 libxpc.dylib+0x2cf14 中止。启动检查仍通过到直接 SpringBoard 请求，宿主随后返回 125。实际代理会合机制尚待确认。没有变更权利规则或由宿主代授 bootstrap 权。
+
+日志是 build/boot-special-trace/startup.stderr.log，SHA-256 为 52e065e5fcd19edb96e04afde2396d66e1b3923b24e263ef8afec9e40e357e6b。

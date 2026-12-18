@@ -1187,10 +1187,24 @@ class Ports {
                 auto name = ioswine::xpc::lookupName(Bytes(request).subspan(24));
                 if (name) std::fprintf(stderr, " lookup=%.*s", int(name->size()), name->data());
             }
-            if (trace && request.size() >= 40 && m.remote != KernelMessages::bootstrap)
+            using namespace idroid::gen;
+            if (trace && request.size() == 52 && (m.id == MIG_task_set_special_port_from_user ||
+                                                   m.id == MIG_host_set_special_port_from_user)) {
+                std::fprintf(stderr, " mig=%u special-set pid=%u selector=%u name=%x kr=%d", m.id, selfPid,
+                             field<uint32_t>(request.data() + 48), field<uint32_t>(request.data() + 28),
+                             field<int32_t>(bytes.data() + 32));
+            } else if (trace && ((m.id == MIG_task_get_special_port_from_user && request.size() == 36) ||
+                                 (m.id == MIG_host_get_special_port_from_user && request.size() == 40))) {
+                const bool returnedPort = bytes.size() == 40 && (field<uint32_t>(bytes.data()) & complexMessage);
+                std::fprintf(stderr, " mig=%u special-get pid=%u selector=%u name=%x kr=%d", m.id, selfPid,
+                             field<uint32_t>(request.data() + request.size() - sizeof(uint32_t)),
+                             returnedPort ? field<uint32_t>(bytes.data() + 28) : 0,
+                             returnedPort ? 0 : field<int32_t>(bytes.data() + 32));
+            } else if (trace && request.size() >= 40 && m.remote != KernelMessages::bootstrap) {
                 std::fprintf(stderr, " mig=%u ndr=%u arg0=%u arg1=%u kr=%d", m.id,
                     unsigned(request[28]), field<uint32_t>(request.data() + 32),
                     field<uint32_t>(request.data() + 36), field<int32_t>(bytes.data() + 32));
+            }
             if (trace && m.remote == kernel.renderPort)
                 std::fprintf(stderr, " render_mig=%u ool=%zu", m.id, outOfLine.size());
             auto cost = bytes.size() + outOfLine.size();
