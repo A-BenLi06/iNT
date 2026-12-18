@@ -60,3 +60,46 @@ diff --git a/qemu/target/arm/pauth_helper.c b/qemu/target/arm/pauth_helper.c
 +                 | ((i & 0xccccccccccccccccULL) >> 2);
 +    return rol64(one, 16) ^ rol64(one, 48) ^ rol64(two, 32);
  }
+@@ -274,2 +274,20 @@
+
++/* Cache only the pure computation. Extension checks, comparison and
++ * authentication failure handling still run for every instruction. */
++static uint64_t pauth_cached(CPUARMState *env, uint64_t data,
++                             uint64_t modifier, ARMPACKey key)
++{
++    ARMCPU *cpu = container_of(env, ARMCPU, env);
++    uint64_t hash = (data ^ rol64(modifier, 17)) * 0x9e3779b97f4a7c15ULL;
++    struct PAuthMemo *slot = &cpu->pauth_memo[hash >> 52];
++    if (!slot->valid || slot->data != data || slot->modifier != modifier ||
++        slot->lo != key.lo || slot->hi != key.hi) {
++        *slot = (struct PAuthMemo) {
++            data, modifier, key.lo, key.hi,
++            pauth_computepac(data, modifier, key), true
++        };
++    }
++    return slot->result;
++}
++
+ static uint64_t pauth_addpac(CPUARMState *env, uint64_t ptr, uint64_t modifier,
+@@ -294,3 +312,3 @@
+
+-    pac = pauth_computepac(ext_ptr, modifier, *key);
++    pac = pauth_cached(env, ext_ptr, modifier, *key);
+
+@@ -339,3 +357,3 @@
+     orig_ptr = pauth_original_ptr(ptr, param);
+-    pac = pauth_computepac(orig_ptr, modifier, *key);
++    pac = pauth_cached(env, orig_ptr, modifier, *key);
+     bot_bit = 64 - param.tsz;
+diff --git a/qemu/target/arm/cpu.h b/qemu/target/arm/cpu.h
+--- a/qemu/target/arm/cpu.h
++++ b/qemu/target/arm/cpu.h
+@@ -924,2 +924,8 @@
+     struct ARMCPUClass cc;
++
++    /* Per engine, outside CPUARMState so guest context switches stay small. */
++    struct PAuthMemo {
++        uint64_t data, modifier, lo, hi, result;
++        bool valid;
++    } pauth_memo[4096];
+ };

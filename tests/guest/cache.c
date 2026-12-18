@@ -57,7 +57,13 @@ int main(int argc, char **argv) {
         volatile word *slots = (volatile word *)(base + 3 * page);
         word modifier = (word)slots | (0x1357ul << 48);
         word code = slots[0], wrong = code, wrong2 = code, value = slots[1];
+        // Same canonical address, modifier and key. A memo hit still has
+        // to reject a changed signature, then accept the intact pointer.
+        word altered = code ^ (1ul << 52), again = code;
         __asm__ volatile(".arch_extension pauth\n autia %0, %1" : "+r"(code) : "r"(modifier));
+        __asm__ volatile(".arch_extension pauth\n autia %0, %1" : "+r"(altered) : "r"(modifier));
+        __asm__ volatile(".arch_extension pauth\n autia %0, %1" : "+r"(again) : "r"(modifier));
+        if (altered == code || again != code) return 32;
         __asm__ volatile(".arch_extension pauth\n autda %0, %1" : "+r"(value) : "r"(0x2468ul));
         __asm__ volatile(".arch_extension pauth\n autia %0, %1" : "+r"(wrong) : "r"(modifier + 8));
         __asm__ volatile(".arch_extension pauth\n autia %0, %1" : "+r"(wrong2) : "r"(modifier + 16));

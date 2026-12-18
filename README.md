@@ -66,6 +66,8 @@ Aidoku 默认关闭点按翻页。要在窗口里用鼠标点按翻页，可将�
 
 本机 Windows 10 x64，iOS 27.3，无窗口 390×844。与 `55c4688` 的宿主各跑三次，首帧中位数由 44.19 秒降到 35.57 秒，六次画面完全一致。这组数据包含宿主的页面保护和 Unicorn 优化，期间还有其他测试并行运行。临时安装不会清空 Windows 文件缓存，耗时会随机器和负载变化。
 
+随后以 `858e6f7` 为基线，同机依次运行旧版和启用指针认证计算缓存的新版各一次。首帧从 30.537 秒降至 26.993 秒，RGB 完全一致。新版另跑一次 `--tabs`，首帧 23.912 秒，启动、三次切换及退出合计 59.492 秒。单轮数据用于选择优化方向，尚未测出滚动帧率或单次点击延迟。
+
 ### 通过本机 HTTP 读取章节
 
 使用同一份 IPA、系统目录和 `./build.ps1 -Test` 的产物。下面的测试在临时库中安装应用，只为本次运行启用 `--network loopback`。测试书目、章节和图片由本机提供，无需漫画站点或账号。脚本会实际操作界面，x64 翻译模式下每项测试需要数分钟。
@@ -641,6 +643,21 @@ Unicorn 后端直接映射 Windows 文件视图，用于 SQLite WAL 的共享索
 - **宿主平台**只支持 Windows 桌面 x64 和 ARM64，共用窗口、输入、应用库和 Darwin 兼容层。
 - **目标系统**直接面向 iOS 27 和 Golden Gate（讨论中指 macOS 27）。两者可以共享 Darwin 兼容层，但需要分别验证应用框架和桌面服务。首版覆盖程度尚未确定。
 - **项目定位**参考 iDroid 与 Megler，探索在 Windows 用户态运行现有 Apple 应用二进制的方式。原创贡献需要能通过实验单独验证。
+
+### 开发优先级
+
+日常体验参考 WSLg、Chromebook 的 Android 应用和 Megler。用户通过图形界面准备环境、导入一次 IPA，之后从开始菜单或快捷方式直接启动。每个应用有独立 Win32 窗口和任务栏身份，可用 Alt+Tab 切换、缩放、键鼠和触摸操作。多个应用可以并行运行、交换数据，关闭和更新后保留状态。日常操作无需命令行或完整 SpringBoard。
+
+| 顺序 | 工作与验收 |
+| --- | --- |
+| P0 | 先测 Aidoku 首帧、滚动和点击到可见变化的延迟。日常冷启动目标 5 秒内、热启动 1 秒内、滚动 60 FPS、点击 100 毫秒内。以实测趋势指导优化。 |
+| P1 | 复用 ioswine 的服务、网络和输入，至少让五个真实应用完成各自的主要操作。 |
+| P2 | 完善开始菜单、任务栏、系统剪贴板、中文输入法和文件拖放。 |
+| P3 | 完善多进程、公共服务和隔离。各阶段都要明确权限边界，隔离落实前只运行可信包。 |
+| P4 | 扩展 Metal、WebKit 和音视频兼容性。 |
+| P5 | 完善图形化部署、更新和故障诊断。 |
+
+P0 沿用[首帧基准](#测量-aidoku-首帧)和 [WSM 的 Dynarmic、写时复制对照](tools/wsm/README.md)。首帧基准使用临时安装，不能代替日常冷、热启动计时。图形路径优先复用 [ioswine 图层协议](https://github.com/dipa-studio/ioswine/blob/6abc931e37d9c687ef03eb7d73f2ecf081ef236a/gpu/metal-plugin/layer_scene.h)，按绘制顺序传输图层，保留 CPU 回退。协议头为 MIT，[Vulkan 助手](https://github.com/dipa-studio/ioswine/tree/6abc931e37d9c687ef03eb7d73f2ecf081ef236a/gpu/metal-helper)为 GPL-2.0-or-later，Android 显示通路和套接字接口需要适配 Windows。完整 Metal 支持另行评估 [UniXNU 的 AIR 到 SPIR-V 转换和 Vulkan 运行时](https://github.com/UniXNU/metal2vulkan)（GPL-2.0-or-later 或 LGPL-3.0-or-later）。
 
 ### 实现路线
 
