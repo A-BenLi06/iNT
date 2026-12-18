@@ -377,16 +377,14 @@ public:
             base = mounts.sysroot;
             path.remove_prefix(1);
         }
-        std::wstring host;
+        std::string snapshot;
         if (base.empty()) return {ENOENT_, true};
         if (path.empty()) {
             if (writable || (flags & O_CREAT_)) return {EISDIR_, true};
             flags |= O_DIRECTORY_;
-            host = base.native();
         } else if (readOnlyMount) {
             // Preserve the daemon's guest paths for fcntl and openat. The
             // firmware snapshot is read-only, including its SQLite directory.
-            std::string snapshot;
             if (mounts.trustServer) {
                 constexpr std::string_view db = "private/var/protected/trustd";
                 constexpr std::string_view source = "System/Library/Security/Certificates.bundle/ValidProduction";
@@ -401,14 +399,16 @@ public:
                     }
                 }
             }
-            if (auto error = Mounts::resolve(base, path, host)) return {error, true};
         }
         DWORD access = readable ? GENERIC_READ : 0;
         if (search) access = FILE_TRAVERSE | FILE_READ_ATTRIBUTES;
         if (writable) access |= flags & O_APPEND_ ? FILE_APPEND_DATA : GENERIC_WRITE;
         if (metadata) access = FILE_READ_ATTRIBUTES;
         if ((flags & O_DIRECTORY_) && (writable || (flags & O_CREAT_))) return {EISDIR_, true};
-        if (!readOnlyMount && !path.empty()) {
+        // Resolve read-only files with the same pinned ancestor chain as
+        // /Data. Keep validated image contents stable until the fd closes.
+        DWORD sharing = FILE_SHARE_READ | FILE_SHARE_DELETE | (readOnlyMount && !metadata ? 0 : FILE_SHARE_WRITE);
+        if (!path.empty()) {
             mutations::Path item;
             if (int e = item.resolve(base, path)) return {uint32_t(e), true};
             ULONG disposition = !(flags & O_CREAT_) ? FILE_OPEN : flags & O_EXCL_ ? FILE_CREATE : FILE_OPEN_IF;
@@ -416,7 +416,7 @@ public:
             HANDLE h = nullptr;
             BY_HANDLE_FILE_INFORMATION info{};
             if (int e = mutations::open(item.parent, item.leaf, access, disposition, options,
-                                       FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, h, info))
+                                       sharing, h, info))
                 return {uint32_t(e), true};
             if (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) flags |= O_DIRECTORY_;
             // Defer destructive operations until the final handle has been
@@ -426,25 +426,16 @@ public:
                 CloseHandle(h);
                 return failed;
             }
-            files.emplace(fd, File{h, readable, writable, false, false, name, flags});
+            files.emplace(fd, File{h, readable, writable, readOnlyMount, false, name, flags});
             return {fd};
         }
-        DWORD disposition = flags & O_TRUNC_ ? TRUNCATE_EXISTING : OPEN_EXISTING;
-        if (flags & O_CREAT_) disposition = flags & O_EXCL_ ? CREATE_NEW :
-                                          flags & O_TRUNC_ ? CREATE_ALWAYS : OPEN_ALWAYS;
-        DWORD attributes = FILE_FLAG_OPEN_REPARSE_POINT;
-        if (metadata || (flags & O_DIRECTORY_)) attributes |= FILE_FLAG_BACKUP_SEMANTICS;
-        // Keep the bytes of a validated image stable for the life of this descriptor.
-        auto sharing = FILE_SHARE_READ | FILE_SHARE_DELETE | (readOnlyMount && !metadata ? 0 : FILE_SHARE_WRITE);
-        auto h = CreateFileW(host.c_str(), access, sharing,
-                             nullptr, disposition, attributes, nullptr);
+        auto h = CreateFileW(base.c_str(), access, sharing, nullptr, OPEN_EXISTING,
+                             FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS, nullptr);
         if (h == INVALID_HANDLE_VALUE) return failure();
-        if (flags & O_DIRECTORY_) {
-            FILE_STANDARD_INFO info{};
-            if (!GetFileInformationByHandleEx(h, FileStandardInfo, &info, sizeof info) || !info.Directory) {
-                CloseHandle(h);
-                return {ENOTDIR_, true};
-            }
+        BY_HANDLE_FILE_INFORMATION info{};
+        if (int e = mutations::inspect(h, info); e || !(info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) {
+            CloseHandle(h);
+            return {e ? uint32_t(e) : uint32_t(ENOTDIR_), true};
         }
         files.emplace(fd, File{h, readable, writable, readOnlyMount, false, name, flags});
         return {fd};

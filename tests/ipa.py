@@ -501,6 +501,26 @@ class Installation(unittest.TestCase):
         self.invoke("install", self.ipa, code=125, reason=b"unexpected link")
         self.assertEqual(list(outside.iterdir()), [])
 
+    def test_bundle_hardlink(self):
+        # A separate installation's data must not become readable via a
+        # read-only bundle entry. The storage guest checks access before read.
+        package(self.ipa)
+        self.invoke("install", self.ipa)
+        home = launcher.location(self.library, "org.iuwp.counter")
+        record, bundle = launcher.installation(home)
+        title = bundle / "title.txt"
+        other = Path(self.tmp.name) / "other.txt"
+        other.write_bytes(b"private")
+        title.unlink()
+        title.hardlink_to(other)
+        cmd = [HOST, "--home", home / "data", bundle / record["executable"]]
+        denied = subprocess.run(cmd, capture_output=True, timeout=10)
+        self.assertEqual((denied.returncode, denied.stdout), (15, b""), denied.stderr)
+        title.unlink()
+        title.write_bytes(b"public ")
+        allowed = subprocess.run(cmd, capture_output=True, timeout=10)
+        self.assertEqual((allowed.returncode, allowed.stdout), (0, b"public 1\n"), allowed.stderr)
+
     def test_update(self):
         for identifier in ("org.iuwp.one", "org.iuwp.two"):
             package(self.ipa, identifier)
