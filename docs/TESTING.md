@@ -12,6 +12,7 @@
 ./test.ps1 -Suite Performance -Sysroot .cache/sysroot -AidokuIpa .cache/aidoku-local/Aidoku-v0.9-4.ipa
 ./test.ps1 -Suite SystemBoot
 ./test.ps1 -Suite Platform
+./test.ps1 -Suite Platform -PortableZip build/iNT-portable-win-x64-firmware.zip -Sysroot .cache/sysroot
 ```
 
 | 套件 | 覆盖与运行条件 |
@@ -25,6 +26,8 @@
 | SystemBoot | T8 分支具备 boot 测试时执行客体 PID 1、启动、退出和私有 WSM bootstrap 继承探针。原版 launchd 需要额外记录系统固件与运行日志。 |
 | Platform | T7 双架构 PE 和当前机器适用的运行测试。x64 上只验证 ARM64 的 PE 架构。 |
 | Full | 上述所有套件。它是现有回归的集合，iNT 0.5 对照 [验收状态](IMPLEMENTATION_STATUS.md)逐项核对。 |
+
+给 Platform 套件传入 `-PortableZip` 时，额外核验 ZIP 中每个文件的 SHA-256，并在隔离桌面启动解包后的 Manager。该用例使用包内 Python 导入 TapLamp 并检查首帧，子进程的 PATH 仅含 Windows System32。需要 `build/TapLamp.ipa` 和已准备的系统目录。
 
 查看真实窗口交互时，将下列基准跑在测试脚本创建的独立 Windows 桌面上，保留每轮数据，并分别看客体提交和宿主重绘。不同运行时、应用版本、显示尺寸或缓存条件的样本应分别报告。
 

@@ -8,11 +8,12 @@ param(
     [string]$UtmIpa,
     [string]$TrustSysroot,
     [string]$TrustChain,
+    [string]$PortableZip,
     [ValidateRange(1, 20)][int]$Repeat = 3
 )
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $false
-foreach ($parameter in 'Sysroot', 'AidokuIpa', 'UtmIpa', 'TrustSysroot', 'TrustChain') {
+foreach ($parameter in 'Sysroot', 'AidokuIpa', 'UtmIpa', 'TrustSysroot', 'TrustChain', 'PortableZip') {
     $value = Get-Variable -Name $parameter -ValueOnly
     if ($value) { Set-Variable -Name $parameter -Value ([IO.Path]::GetFullPath($value, $PWD.Path)) }
 }
@@ -82,6 +83,10 @@ try {
     Invoke-RegressionCase SystemBoot boot-bootstrap @('tests/cache.py', '-k', 'boot_inherits_bootstrap') @($hostFile, 'build/linker-probe', 'build/bootipc', 'build/iuwp_phase3.dll') $bootIpcMissing
     $platformName = if ($architecture -eq 'Arm64') { 'arm64-runtime' } else { 'pe-headers-and-x64-runtime' }
     Invoke-RegressionCase Platform $platformName @('tests/arm64.py') @('build/iuwp.exe', 'build/iuwp-arm64.exe', 'build/iuwp-native-arm64.exe')
+    if ($PortableZip) {
+        $portableMissing = if ($architecture -ne 'X64') { 'The portable preview currently targets x64.' } else { $systemMissing }
+        Invoke-RegressionCase Platform portable-preview @('tests/portable.py', $PortableZip, $Sysroot) @($PortableZip, 'build/TapLamp.ipa', "$Sysroot/usr/lib/dyld") $portableMissing
+    }
     $commit = git rev-parse HEAD 2>$null
     $manifest = [pscustomobject]@{
         schema = 1; suite = $Suite; commit = $commit; architecture = $architecture

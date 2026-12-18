@@ -4,7 +4,7 @@
 
 | 验收项 | 现有证据 | 仍需验证或实现 |
 | --- | --- | --- |
-| launchd 启动真实客体子进程 | iOS 27.3 原版 launchd 进入系统域和 boot tasks。主线以原版静态信任缓存核对 24C69 launchd、DER 崩溃策略权限和 PID 1 的父进程约束。受控 ARM64 客体验证独立进程 `posix_spawn`、稳定 PID、argv/env、挂起、SIGCONT、`wait4` 和 `NOTE_EXIT`。完整用户态分支 `87d310d` 实际运行 fsck 和 mount，mount 遇到未支持的 fork。 | 主线原版任务的 launch-type=1、交互式守护进程策略和崩溃动作需要继续接入。系统服务待验收。 |
+| launchd 启动真实客体子进程 | iOS 27.3 原版 launchd 进入系统域和 boot tasks。主线以原版静态信任缓存核对 24C69 launchd、DER 崩溃策略权限和 PID 1 的父进程约束。受控 ARM64 客体验证独立进程 `posix_spawn`、稳定 PID、挂起、SIGCONT、`wait4` 和 `NOTE_EXIT`。签名权限允许关键子进程正常返回非零值时结束对应启动 Job。完整用户态分支 `87d310d` 实际运行 fsck 和 mount，mount 遇到未支持的 fork。 | 主线原版任务的 launch-type=1、交互式守护进程策略和信号终止策略需要继续接入。系统服务待验收。 |
 | 系统启动链中的真实系统服务 | 应用模式的原版 trustd 已有独立进程和证书请求回复。 | 由原版 launchd 启动、登记和调用的系统守护程序。 |
 | 多进程 Mach IPC | Windows x64 上标准 Mach、Foundation XPC、一次性回复权和任务身份。WSM 目录验证同会话两个 Foundation 服务及查询权限拒绝。System Mode 受控进程以私有 WSM 通道继承 bootstrap 权利并完成标准 Mach 请求及一次性回复。 | 真实应用授权路径。 |
 | 服务自动启动、重连与回收 | 单服务 WSM 会话可按需启动、强退替代和原代理重连。剪贴板双客户端测试覆盖强退和六个句柄退出。多服务目录可独立按需启动并按客户端授权。 | 应用库持久授权、服务依赖及真实应用联测。 |
@@ -41,7 +41,7 @@
 | SpeedyNote | `org.speedynote.speedynote` | 1.6.3 | Windows 10 x64，Unicorn，iOS 27.3 | D。Qt 线程初始化通过，提交的画面仍为黑色，需继续验证 Metal/IOSurface。 |
 | iSH | 见[离线核对脚本](../tests/ish.py) | 494 | 本地 IPA 仅做离线核对 | U。运行需要有效来源与可用样本。 |
 
-UTM Remote 维护者发布的原始 IPA SHA-256 为 `1b0911ebb7675312518c6e592a9d8d478688f893b5d500125ed2d5d434f69c0b`。三次全新安装到首帧为 13.303、17.631 和 15.436 秒，RGB 一致。显式回环 DNS-SD 下可选真实发现项并进入连接表单。应用生成 RSA-4096 密钥并通过原版 Security 和独立 `trustd` 导入 PKCS#12，随后把证书和私钥保存到本次进程的 Keychain。真实连接已发起 `DNSServiceResolve`，TLS、会话和重启后复用仍需验收。与 Aidoku 的并行窗口和强退已验证。[官方发布](https://github.com/utmapp/UTM/releases/tag/v5.0.9-2)
+UTM Remote 维护者发布的原始 IPA SHA-256 为 `1b0911ebb7675312518c6e592a9d8d478688f893b5d500125ed2d5d434f69c0b`。三次全新安装到首帧为 13.303、17.631 和 15.436 秒，RGB 一致。显式回环 DNS-SD 下可选真实发现项并进入连接表单。应用生成 RSA-4096 密钥并通过原版 Security 和独立 `trustd` 导入 PKCS#12，随后把证书和私钥保存到本次进程的 Keychain。原版客户端通过 `DNSServiceResolve` 获得真实回环服务的 SRV/TXT 和监听端口。测试服务尚未观察到 TCP 连接，地址查询、TLS、会话和重启后复用仍需验收。与 Aidoku 的并行窗口和强退已验证。[官方发布](https://github.com/utmapp/UTM/releases/tag/v5.0.9-2)
 
 Yattee 为官方维护者发布的原始 ARM64 IPA，SHA-256 `144be06eed90a11b38a8866e9d236a4e4580777dc5b594857d9ade84981f94c1`。未运行媒体播放。启动日志显示原版客户端的 `csops_audittoken` 状态和 DER 权限查询缺失，随后发生 CloudKit 异常。[官方发布](https://github.com/yattee/yattee/releases/tag/2.0.0-beta.278)
 

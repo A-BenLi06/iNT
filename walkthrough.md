@@ -1846,3 +1846,9 @@ Windows x64 重建、13 项 SystemRoot 回归和签名专用夹具通过。受�
 Windows x64 Unicorn 下本地 DNS、browse、TXT 与新增 Resolve 回归通过。覆盖了正确端口和二进制 TXT、取消、缺少 PTR、缺少 SRV、非回环目标、未设置提供者及 client 模式隔离。
 
 官方 UTM Remote 5.0.9-2 在禁用外部网络的独立回环夹具收到原版 op 67 Resolve 回复，对应本地 TLS 监听端口 61531。PTR、SRV、TXT 的 UDP 请求和客服端读回均见跟踪。此后应用提示连接超时，本地监听端未收到 TCP 或 TLS 流量，采集脚本最终达到执行预算。主工作区证据为 .cache/roadmap-app002/utm-native-resolve.log 和 utm-native-resolve.png。远程连接未验收。
+
+## 2026-12-19 01:12:58 UTC+08:00
+
+- Platform 套件支持显式传入便携 ZIP，复用既有 TapLamp 样例和隔离桌面。检查文件路径、完整清单和 SHA-256，校验可选提取器的对应源码，再在只含 Windows System32 的 PATH 下调用包内 Python 导入样例、检查首帧、打开并关闭解包后的 Manager。
+- Windows 10 x64 上 574 个条目的便携预览通过，项目源码检查点 d93a54c。另验证包内提取器输出的原版 24C69 SystemVersion.plist 与新准备环境逐字节相同。产物和记录位于 build/iNT-portable-win-x64-firmware.zip、build/iNT-portable-win-x64-firmware.qa.json 与 build/test-results/5f839bcd-82be-460b-8788-c79414ad0b28。ARM64 真机仍待验证。
+- 重新构建含主线非零退出和 SRV/TXT 解析的 x64 宿主。13 项 SystemRoot、签名关键子进程的七个模式及 3 项原有和新增回环 DNS 回归通过。WSM 多服务目录以两个独立原版 Foundation 服务验证共享查询和未授权拒绝，使用受控应用探针记录。
