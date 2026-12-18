@@ -1,6 +1,7 @@
 """Exercise demand paging against synthetic dyld_v1 mappings."""
 import ctypes
 import msvcrt
+import re
 import struct
 import subprocess
 import sys
@@ -233,12 +234,25 @@ class SystemRoot(unittest.TestCase):
         return subprocess.run([HOST, "--sysroot", self.root, BUILD / exe, *args],
                               capture_output=True, timeout=10)
 
+    def test_runtime_inspection(self):
+        command = [HOST, "--check-system", self.root]
+        good = subprocess.run(command, capture_output=True, timeout=10)
+        self.assertEqual((good.returncode, good.stderr), (0, b""))
+        content = self.cache.read_bytes()
+        self.cache.write_bytes(b"invalid cache")
+        invalid = subprocess.run(command, capture_output=True, timeout=10)
+        self.assertEqual(invalid.returncode, 125)
+        self.assertTrue(invalid.stderr)
+        self.cache.write_bytes(content)
+        self.dyld.unlink()
+        incomplete = subprocess.run(command, capture_output=True, timeout=10)
+        self.assertEqual(incomplete.returncode, 125)
+        self.assertIn(b"missing system interpreter", incomplete.stderr)
+
     def install_init(self):
         image = self.root / "sbin/launchd"
         image.parent.mkdir()
-        guest = (BUILD / "boot").read_bytes()
-        image.write_bytes(guest)
-        image.with_name("probe").write_bytes(guest)
+        image.write_bytes((BUILD / "boot").read_bytes())
         return image
 
     def test_boot_identity(self):
@@ -250,6 +264,99 @@ class SystemRoot(unittest.TestCase):
         p = self.run_image(image)
         self.assertEqual(p.returncode, 0, p.stderr)
         self.assertGreater(struct.unpack("<q", p.stdout)[0], 1)
+
+    def test_boot_system_data(self):
+        self.install_init()
+        data = self.root.parent / "可写数据"
+        data.mkdir()
+        original = self.root / "private/var/probe"
+        original.parent.mkdir(parents=True)
+        original.write_bytes(b"firmware")
+        p = subprocess.run([HOST, "--boot", "--sysroot", self.root, "--system-data", data],
+                           capture_output=True, timeout=10)
+        self.assertEqual((p.returncode, p.stdout), (0, b"data" + struct.pack("<q", 1)), p.stderr)
+        self.assertEqual((data / "probe").read_bytes(), b"data")
+        self.assertEqual(original.read_bytes(), b"firmware")
+
+    def test_system_data_requires_separate_boot_directory(self):
+        image = self.install_init()
+        folder = self.root.parent / "data"
+        folder.mkdir()
+        missing = self.root.parent / "missing"
+        regular = self.root.parent / "regular"
+        regular.write_bytes(b"not a directory")
+        for path in (missing, regular, self.root, self.root.parent, self.root / "sbin"):
+            with self.subTest(path=path):
+                command = [HOST, "--boot", "--sysroot", self.root, "--system-data", path]
+                p = subprocess.run(command, capture_output=True, timeout=10)
+                self.assertEqual((p.returncode, p.stdout), (125, b""), p.stderr)
+        self.assertFalse(missing.exists())
+        p = subprocess.run([HOST, "--sysroot", self.root, "--system-data", folder, image],
+                           capture_output=True, timeout=10)
+        self.assertEqual((p.returncode, p.stdout), (125, b""), p.stderr)
+        self.assertIn(b"--boot", p.stderr)
+
+    def test_boot_spawns_and_waits_for_child(self):
+        image = self.root / "sbin/launchd"
+        image.parent.mkdir()
+        probe = (BUILD / "spawn").read_bytes()
+        image.write_bytes(probe)
+        (image.parent / "spawn-child").write_bytes(probe)
+        (image.parent / "invalid-child").write_bytes(b"invalid executable")
+        p = subprocess.run([HOST, "--boot", "--sysroot", self.root, "--timeout-ms", "10000"],
+                           capture_output=True, timeout=15)
+        self.assertEqual((p.returncode, p.stdout, p.stderr), (0, b"spawn child\nspawn child\n", b""))
+
+        # Keep the Mach-O and signature load command parseable, but damage its
+        # SuperBlob. The parent must get ENOEXEC without using a guest PID.
+        signed_probe = BUILD / "signed-probe"
+        if signed_probe.is_file():
+            child = bytearray(signed_probe.read_bytes())
+            count, = struct.unpack_from("<I", child, 16)
+            offset = 32
+            for _ in range(count):
+                kind, size = struct.unpack_from("<II", child, offset)
+                if kind == 0x1D:  # LC_CODE_SIGNATURE
+                    signature, = struct.unpack_from("<I", child, offset + 8)
+                    child[signature] ^= 1
+                    break
+                offset += size
+            else:
+                self.fail("build/signed-probe has no code signature")
+            (image.parent / "invalid-child").write_bytes(child)
+            p = subprocess.run([HOST, "--boot", "--sysroot", self.root, "--trace", "--timeout-ms", "10000"],
+                               capture_output=True, timeout=15)
+            self.assertEqual(p.returncode, 0, p.stderr)
+            self.assertIn(b"invalid-system-image-signature -> errno 8", p.stderr)
+
+    def test_boot_inherits_bootstrap_send_right(self):
+        if not HOST.resolve().with_name("iuwp_phase3.dll").is_file():
+            self.skipTest("build the matching x64 WSM IPC bridge to test cross-process bootstrap")
+        image = self.root / "sbin/launchd"
+        image.parent.mkdir()
+        probe = (BUILD / "bootipc").read_bytes()
+        image.write_bytes(probe)
+        (image.parent / "boot-ipc-child").write_bytes(probe)
+        with subprocess.Popen([HOST, "--boot", "--sysroot", self.root, "--trace", "--timeout-ms", "10000"],
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE) as proc:
+            try:
+                out, trace = proc.communicate(timeout=15)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.communicate()
+                raise
+        self.assertEqual((proc.returncode, out), (0, b"boot IPC OK\n"), trace[-2800:])
+        launched = re.findall(rb" pid=(\d+) host-pid=(\d+) suspended=0", trace)
+        self.assertEqual([int(pid) for pid, _ in launched], [2, 3])
+        self.assertEqual(len({proc.pid, *(int(host) for _, host in launched)}), 3)
+        parents = re.findall(rb"ipc=boot-copy port=[a-f0-9]+ task=(\d+)", trace)
+        children = re.findall(rb"ipc=boot-adopt port=[a-f0-9]+ task=(\d+)", trace)
+        self.assertEqual(len(parents), 2)
+        self.assertEqual(len(children), 2)
+        self.assertEqual(parents[0], parents[1])
+        self.assertEqual(len({parents[0], *children}), 3)
+        for task in set(parents + children):
+            self.assertIn(b"sender=" + task + b" ", trace)
 
     def test_boot_rejects_invalid_static_trust_cache(self):
         self.install_init()

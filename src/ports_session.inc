@@ -18,16 +18,16 @@ void dropReply(const Envelope& e) {
     else notify(name, 71, 0);
 }
 
-uint32_t sharedService(const idroid::ipc::MsgArgs& m, bool checkIn) {
+uint32_t sharedService(const idroid::ipc::MsgArgs& m, bool checkIn, std::string_view service) {
     auto failed = [&](uint32_t code) {
-        if (trace) std::fprintf(stderr, " ipc=%s name=%s port=0 kr=%x", checkIn ? "checkin" : "lookup",
-                                session.service.c_str(), code);
+        if (trace) std::fprintf(stderr, " ipc=%s name=%.*s port=0 kr=%x", checkIn ? "checkin" : "lookup",
+                                int(service.size()), service.data(), code);
         return deliverService(m.local, ioswine::xpc::reply(code), true);
     };
     if (!session.connect()) return failed(3);
     // Atomic check-in can claim an existing receive right. Old bridges
     // return KERN_INVALID_ARGUMENT (4) for an unknown control operation.
-    auto raw = session.call(checkIn ? SessionIpc::checkIn : SessionIpc::lookup);
+    auto raw = session.servicePort(service, checkIn);
     if (!raw || raw == 4) return failed(checkIn ? 16 : 113);
     uint32_t name = 0;
     if (!checkIn) for (auto& [n, p] : ports) if (p.shared == raw) {
@@ -49,8 +49,8 @@ uint32_t sharedService(const idroid::ipc::MsgArgs& m, bool checkIn) {
     }
     auto kr = serviceRight(m, name, checkIn);
     if (kr && fresh) destroy(name);
-    if (trace) std::fprintf(stderr, " ipc=%s name=%s port=%x kr=%x task=%u ", checkIn ? "checkin" : "lookup",
-                            session.service.c_str(), name, kr, session.call(SessionIpc::pid));
+    if (trace) std::fprintf(stderr, " ipc=%s name=%.*s port=%x kr=%x task=%u ", checkIn ? "checkin" : "lookup",
+                            int(service.size()), service.data(), name, kr, session.call(SessionIpc::pid));
     sessionPoll = Clock::now();
     return kr;
 }

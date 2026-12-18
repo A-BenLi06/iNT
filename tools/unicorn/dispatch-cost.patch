@@ -1,0 +1,186 @@
+diff --git a/include/uc_priv.h b/include/uc_priv.h
+index 1f3f210..e322bdb 100644
+--- a/include/uc_priv.h
++++ b/include/uc_priv.h
+@@ -366,6 +366,7 @@ struct uc_struct {
+     uint64_t iuwp_cache_base, iuwp_cache_end;
+     uint64_t *iuwp_translation_stats; /* nanoseconds, completed, unwound */
+     int64_t iuwp_translation_start;
++    uint64_t *iuwp_dispatch_stats; /* four lookup classes, then outer-loop counts */
+
+     // hook to count number of instructions for uc_emu_start()
+     uc_hook count_hook;
+diff --git a/qemu/accel/tcg/cpu-exec.c b/qemu/accel/tcg/cpu-exec.c
+index 2b5f107..87ad951 100644
+--- a/qemu/accel/tcg/cpu-exec.c
++++ b/qemu/accel/tcg/cpu-exec.c
+@@ -259,8 +259,15 @@ static inline TranslationBlock *tb_find(CPUState *cpu,
+     struct list_item *cur;
+     struct hook *hook;
+
++    uint64_t *dispatch = uc->iuwp_dispatch_stats;
++    if (dispatch) {
++        dispatch[12]++;
++    }
+     tb = tb_lookup__cpu_state(cpu, &pc, &cs_base, &flags, cf_mask);
+     if (tb == NULL) {
++        if (dispatch) {
++            dispatch[13]++;
++        }
+         mmap_lock();
+         tb = tb_gen_code(cpu, pc, cs_base, flags, cf_mask);
+         mmap_unlock();
+@@ -291,6 +298,9 @@ static inline TranslationBlock *tb_find(CPUState *cpu,
+     }
+     /* See if we can patch the calling TB. */
+     if (last_tb) {
++        if (dispatch) {
++            dispatch[14]++;
++        }
+         tb_exec_unlock(cpu->uc);
+         tb_add_jump(last_tb, tb_exit, tb);
+         tb_exec_lock(cpu->uc);
+diff --git a/qemu/accel/tcg/tcg-runtime.c b/qemu/accel/tcg/tcg-runtime.c
+index ba1c128..2c291e7 100644
+--- a/qemu/accel/tcg/tcg-runtime.c
++++ b/qemu/accel/tcg/tcg-runtime.c
+@@ -162,7 +162,7 @@ static __attribute__((noinline)) void *iuwp_lookup_slow(CPUArchState *env)
+
+ /* Keep the common hit a leaf function. On a miss let Unicorn handle
+  * dynamic flags, the full table, cache refill and the exit trampoline. */
+-void *HELPER(lookup_tb_ptr)(CPUArchState *env)
++static inline void *iuwp_lookup_cached(CPUArchState *env)
+ {
+     uint32_t flags = env->hflags;
+     if (likely(iuwp_static_a64(env, flags))) {
+@@ -176,7 +176,33 @@ void *HELPER(lookup_tb_ptr)(CPUArchState *env)
+             return tb->tc.ptr;
+         }
+     }
+-    return iuwp_lookup_slow(env);
++    return NULL;
++}
++
++void *HELPER(lookup_tb_ptr)(CPUArchState *env)
++{
++    void *code = iuwp_lookup_cached(env);
++    return likely(code) ? code : iuwp_lookup_slow(env);
++}
++
++/* Only diagnostic blocks call this helper. Keep the production lookup and
++ * its generated calling convention independent of the counters. */
++void *HELPER(iuwp_profile_lookup)(CPUArchState *env, uint32_t kind)
++{
++    uint64_t *counts = env->uc->iuwp_dispatch_stats + kind * 3;
++    void *code = iuwp_lookup_cached(env);
++    if (code) {
++        counts[0]++;
++        return code;
++    }
++    code = iuwp_lookup_slow(env);
++    counts[code == env->uc->tcg_ctx->code_gen_epilogue ? 2 : 1]++;
++    return code;
++}
++
++void iuwp_dispatch_stats(uc_engine *uc, uint64_t stats[15])
++{
++    uc->iuwp_dispatch_stats = stats;
+ }
+
+ void HELPER(exit_atomic)(CPUArchState *env)
+diff --git a/qemu/accel/tcg/tcg-runtime.h b/qemu/accel/tcg/tcg-runtime.h
+index 9ac7e29..6e83161 100644
+--- a/qemu/accel/tcg/tcg-runtime.h
++++ b/qemu/accel/tcg/tcg-runtime.h
+@@ -25,6 +25,7 @@ DEF_HELPER_FLAGS_1(ctpop_i32, TCG_CALL_NO_RWG_SE, i32, i32)
+ DEF_HELPER_FLAGS_1(ctpop_i64, TCG_CALL_NO_RWG_SE, i64, i64)
+
+ DEF_HELPER_FLAGS_1(lookup_tb_ptr, TCG_CALL_NO_WG_SE, ptr, env)
++DEF_HELPER_2(iuwp_profile_lookup, ptr, env, i32)
+
+ DEF_HELPER_FLAGS_1(exit_atomic, TCG_CALL_NO_WG, noreturn, env)
+
+diff --git a/qemu/include/tcg/tcg-op.h b/qemu/include/tcg/tcg-op.h
+index 93026d1..7efabf5 100644
+--- a/qemu/include/tcg/tcg-op.h
++++ b/qemu/include/tcg/tcg-op.h
+@@ -922,6 +922,8 @@ void tcg_gen_goto_tb(TCGContext *tcg_ctx, unsigned idx);
+  * this op is equivalent to calling tcg_gen_exit_tb() with 0 as the argument.
+  */
+ void tcg_gen_lookup_and_goto_ptr(TCGContext *tcg_ctx);
++/* Diagnostic kind: 0 generic, then BR, BLR and RET. */
++void iuwp_gen_lookup_and_goto_ptr(TCGContext *tcg_ctx, unsigned kind);
+
+ #if TARGET_LONG_BITS == 32
+ #define tcg_temp_new tcg_temp_new_i32
+diff --git a/qemu/target/arm/translate-a64.c b/qemu/target/arm/translate-a64.c
+index 77ff890..d0e2371 100644
+--- a/qemu/target/arm/translate-a64.c
++++ b/qemu/target/arm/translate-a64.c
+@@ -2357,6 +2357,7 @@ static void disas_uncond_b_reg(DisasContext *s, uint32_t insn)
+         break;
+     }
+
++    s->iuwp_lookup_kind = 1 + btype_mod;
+     s->base.is_jmp = DISAS_JUMP;
+ }
+
+@@ -14855,7 +14856,7 @@ static void aarch64_tr_tb_stop(DisasContextBase *dcbase, CPUState *cpu)
+             tcg_gen_exit_tb(tcg_ctx, NULL, 0);
+             break;
+         case DISAS_JUMP:
+-            tcg_gen_lookup_and_goto_ptr(tcg_ctx);
++            iuwp_gen_lookup_and_goto_ptr(tcg_ctx, dc->iuwp_lookup_kind);
+             break;
+         case DISAS_NORETURN:
+         case DISAS_SWI:
+diff --git a/qemu/target/arm/translate.h b/qemu/target/arm/translate.h
+index c163ccd..d6b8923 100644
+--- a/qemu/target/arm/translate.h
++++ b/qemu/target/arm/translate.h
+@@ -91,6 +91,7 @@ typedef struct DisasContext {
+     int8_t btype;
+     /* True if this page is guarded.  */
+     bool guarded_page;
++    unsigned iuwp_lookup_kind;
+     /* Bottom two bits of XScale c15_cpar coprocessor access control reg */
+     int c15_cpar;
+     /* TCG op of the current insn_start.  */
+diff --git a/qemu/tcg/tcg-op.c b/qemu/tcg/tcg-op.c
+index 0817df1..b3776b9 100644
+--- a/qemu/tcg/tcg-op.c
++++ b/qemu/tcg/tcg-op.c
+@@ -2770,13 +2770,19 @@ void tcg_gen_goto_tb(TCGContext *tcg_ctx, unsigned idx)
+     tcg_gen_op1i(tcg_ctx, INDEX_op_goto_tb, idx);
+ }
+
+-void tcg_gen_lookup_and_goto_ptr(TCGContext *tcg_ctx)
++void iuwp_gen_lookup_and_goto_ptr(TCGContext *tcg_ctx, unsigned kind)
+ {
+ #if TCG_TARGET_HAS_goto_ptr
+         TCGv_ptr ptr;
+
+         ptr = tcg_temp_new_ptr(tcg_ctx);
+-        gen_helper_lookup_tb_ptr(tcg_ctx, ptr, tcg_ctx->cpu_env);
++        if (tcg_ctx->uc->iuwp_dispatch_stats) {
++            TCGv_i32 profile_kind = tcg_const_i32(tcg_ctx, kind);
++            gen_helper_iuwp_profile_lookup(tcg_ctx, ptr, tcg_ctx->cpu_env, profile_kind);
++            tcg_temp_free_i32(tcg_ctx, profile_kind);
++        } else {
++            gen_helper_lookup_tb_ptr(tcg_ctx, ptr, tcg_ctx->cpu_env);
++        }
+         tcg_gen_op1i(tcg_ctx, INDEX_op_goto_ptr, tcgv_ptr_arg(tcg_ctx, ptr));
+         tcg_temp_free_ptr(tcg_ctx, ptr);
+ #else
+@@ -2784,6 +2790,11 @@ void tcg_gen_lookup_and_goto_ptr(TCGContext *tcg_ctx)
+ #endif
+ }
+
++void tcg_gen_lookup_and_goto_ptr(TCGContext *tcg_ctx)
++{
++    iuwp_gen_lookup_and_goto_ptr(tcg_ctx, 0);
++}
++
+ static inline MemOp tcg_canonicalize_memop(MemOp op, bool is64, bool st)
+ {
+     /* Trigger the asserts within as early as possible.  */

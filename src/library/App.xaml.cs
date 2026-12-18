@@ -60,7 +60,7 @@ public partial class App : Application
         }
         catch (Exception ex)
         {
-            MessageBox.Show(ex.Message, "iUWP", MessageBoxButton.OK, MessageBoxImage.Error);
+            MessageBox.Show(ex.Message, "iNT Manager", MessageBoxButton.OK, MessageBoxImage.Error);
             Shutdown(1);
         }
     }

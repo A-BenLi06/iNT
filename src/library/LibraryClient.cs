@@ -31,7 +31,7 @@ public record Folders(string Library, string Sysroot)
             }
             catch (Exception ex) when (ex is JsonException or IOException or UnauthorizedAccessException or ArgumentException)
             {
-                MessageBox.Show(App.Text("InvalidSettings"), "iUWP");
+                MessageBox.Show(App.Text("InvalidSettings"), "iNT Manager");
             }
         }
         return new(Path.Combine(Profile, "Apps"), Path.Combine(LibraryClient.Root, ".cache", "sysroot"));
@@ -108,7 +108,7 @@ public sealed class LibraryClient(Folders paths)
         new[] { "phase3-sessiond.exe", "iuwp_phase3.dll", "Runtime/iUWPPasted" }
             .All(file => File.Exists(Path.Combine(Root, "build", file)));
 
-    static async Task<string> ReadPipe(StreamReader reader, int limit)
+    internal static async Task<string> ReadPipe(StreamReader reader, int limit)
     {
         // Drain both pipes throughout the app's lifetime, including output we
         // don't display. Guest logs must not grow the library's working set.
@@ -122,7 +122,9 @@ public sealed class LibraryClient(Folders paths)
 
     async Task<(int Code, string Output)> Invoke(string[] arguments, bool allowExisting = false)
     {
-        var python = Path.Combine(Root, ".venv", "Scripts", "python.exe");
+        var bundledPython = Path.Combine(Root, "python");
+        var python = Directory.Exists(bundledPython) ? Path.Combine(bundledPython, "python.exe")
+            : Path.Combine(Root, ".venv", "Scripts", "python.exe");
         var tool = Path.Combine(Root, "tools", "ipa.py");
         foreach (var file in new[] { python, tool })
             if (!File.Exists(file)) throw new FileNotFoundException(App.Text("MissingTools", file));
@@ -131,7 +133,7 @@ public sealed class LibraryClient(Folders paths)
             RedirectStandardOutput = true, RedirectStandardError = true,
             StandardOutputEncoding = Encoding.UTF8, StandardErrorEncoding = Encoding.UTF8,
         };
-        foreach (var arg in new[] { "-X", "utf8", tool, "--library", Paths.Library }.Concat(arguments))
+        foreach (var arg in new[] { "-B", "-X", "utf8", tool, "--library", Paths.Library }.Concat(arguments))
             start.ArgumentList.Add(arg);
         using var child = Process.Start(start)!;
         var stdout = ReadPipe(child.StandardOutput, arguments[0] == "run" ? 0 : int.MaxValue);
@@ -141,7 +143,7 @@ public sealed class LibraryClient(Folders paths)
         var details = (await stderr).Trim();
         if (child.ExitCode != 0 && !(allowExisting && child.ExitCode == AlreadyInstalled && output.Length > 0))
             throw new InvalidOperationException(string.IsNullOrEmpty(details)
-                ? App.Text("UnexpectedExit", "iUWP", child.ExitCode) : details);
+                ? App.Text("UnexpectedExit", "iNT", child.ExitCode) : details);
         return (child.ExitCode, arguments[0] == "run" ? details : output);
     }
 
@@ -155,15 +157,56 @@ public sealed class LibraryClient(Folders paths)
         ? Invoke(["install", "--expected-id=" + confirmedId, file])
         : Invoke(["install", "--new-only", file], allowExisting: true);
 
+    public async Task<string> Uninstall(string identifier)
+    {
+        var result = await Invoke(["uninstall", "--", identifier]);
+        return JsonSerializer.Deserialize<string>(result.Output)!;
+    }
+
     public Task SetPrivateGroup(string identifier, string? name) =>
         Invoke(name == null ? ["private-group", "--clear", "--", identifier]
                             : ["private-group", "--name", name, "--", identifier]);
 
+    static string HostPath => Path.Combine(Root, "build",
+        RuntimeInformation.OSArchitecture == System.Runtime.InteropServices.Architecture.Arm64
+            ? "iuwp-arm64.exe" : "iuwp.exe");
+
+    public static async Task CheckSystem(string system, CancellationToken cancellation = default)
+    {
+        if (!Path.IsPathFullyQualified(system))
+            throw new ArgumentException(App.Text("MissingSystem"));
+        var bridge = Path.Combine(Root, "build", "Runtime", "iUWPUIKit.dylib");
+        if (!File.Exists(HostPath))
+            throw new FileNotFoundException(App.Text("MissingTools", HostPath));
+        var start = new ProcessStartInfo(HostPath) {
+            UseShellExecute = false, CreateNoWindow = true,
+            RedirectStandardError = true, StandardErrorEncoding = Encoding.UTF8,
+            ArgumentList = { "--check-system", system }
+        };
+        using var child = Process.Start(start)!;
+        var stderr = ReadPipe(child.StandardError, 2048);
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
+        timeout.CancelAfter(TimeSpan.FromSeconds(20));
+        try { await child.WaitForExitAsync(timeout.Token); }
+        catch (OperationCanceledException) {
+            try { child.Kill(); }
+            catch (InvalidOperationException) when (child.HasExited) { }
+            await child.WaitForExitAsync();
+            await stderr;
+            cancellation.ThrowIfCancellationRequested();
+            throw new TimeoutException(App.Text("SystemCheckTimeout"));
+        }
+        var details = await stderr;
+        if (child.ExitCode != 0)
+            throw new InvalidOperationException(string.IsNullOrEmpty(details)
+                ? App.Text("UnexpectedExit", "iNT", child.ExitCode) : details);
+        if (!File.Exists(bridge))
+            throw new FileNotFoundException(App.Text("MissingTools", bridge));
+    }
+
     public static async Task<bool> Activate(string data)
     {
-        var host = RuntimeInformation.OSArchitecture == System.Runtime.InteropServices.Architecture.Arm64
-            ? "iuwp-arm64.exe" : "iuwp.exe";
-        var start = new ProcessStartInfo(Path.Combine(Root, "build", host)) {
+        var start = new ProcessStartInfo(HostPath) {
             UseShellExecute = false, CreateNoWindow = true,
             ArgumentList = { "--activate-window", data }
         };
@@ -232,7 +275,7 @@ public sealed class LibraryClient(Folders paths)
         var name = string.Concat(app.Name.Split(Path.GetInvalidFileNameChars())).Trim().TrimEnd('.');
         if (string.IsNullOrWhiteSpace(name))
             name = string.Concat(app.Identifier.Split(Path.GetInvalidFileNameChars())).Trim().TrimEnd('.');
-        if (string.IsNullOrWhiteSpace(name)) name = "iUWP";
+        if (string.IsNullOrWhiteSpace(name)) name = "iNT";
         if (name.Length > 96) name = name[..(char.IsHighSurrogate(name[95]) ? 95 : 96)];
         // Windows treats device names as reserved even with an extension.
         if (System.Text.RegularExpressions.Regex.IsMatch(name.Split('.')[0].TrimEnd(),
@@ -246,7 +289,7 @@ public sealed class LibraryClient(Folders paths)
     {
         if (!Path.IsPathFullyQualified(programs) || !Directory.Exists(programs))
             throw new DirectoryNotFoundException(App.Text("MissingPrograms"));
-        var folder = Path.Combine(programs, "iUWP");
+        var folder = Path.Combine(programs, "iNT");
         Directory.CreateDirectory(folder);
         if (File.GetAttributes(folder).HasFlag(FileAttributes.ReparsePoint))
             throw new IOException(App.Text("MissingPrograms"));

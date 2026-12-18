@@ -6,6 +6,7 @@
 #include "desktop.hpp"
 #include "document.hpp"
 #include "codesign.hpp"
+#include "system_process.hpp"
 #include <algorithm>
 #include <cstdio>
 #include <fstream>
@@ -28,43 +29,128 @@
 namespace iuwp {
 int run(const Image&, Bytes, std::span<const std::string>, const Mounts&);
 
-#include "boot_signing.inc"
-
-static Mounts::Start prepareSystemProcess(Mounts paths, bool trace, std::vector<std::string> args,
-                                         Mounts::Signing* signing = nullptr) {
-    // Resolve the guest path relative to the same root that dyld will see.
-    std::u8string name(paths.executableName.begin(), paths.executableName.end());
-    paths.executable = paths.sysroot / fs::path(name).relative_path();
+static int runSystemProcess(Mounts& paths, bool trace, std::span<const std::string> args,
+                            const inbox::Entry* pinned = nullptr) {
+    auto resolved = system_process::executable(paths.sysroot, paths.executableName, paths.executable);
+    if (resolved.error) throw std::runtime_error("invalid system executable " + paths.executableName);
     inbox::Entry program;
-    if (!openMountedImage(paths.executable, program))
+    if (!pinned && !openMountedImage(paths.executable, program))
         throw std::runtime_error("cannot load system executable " + paths.executableName);
-    auto file = readMountedImage(program);
-    if (paths.init) paths.trustCache = readBootTrustCache(paths.sysroot);
-    if (paths.init || paths.childPid) paths.signing = bootSigning(file, paths.trustCache);
-    if (signing) *signing = paths.signing;
+    auto file = readMountedImage(pinned ? *pinned : program);
     auto image = parse(file, LoadMode::dynamic);
     image.trace = trace;
+    if (paths.init) paths.bootTrust = codesign::BootTrust::open(paths.sysroot);
+    if (paths.init || paths.systemPid) paths.signing = codesign::bootSigning(image, file, paths.bootTrust.get());
     prepareSystem(image, file, paths);
-    return [image=std::move(image), file=std::move(file), args=std::move(args), paths=std::move(paths)] {
-        return run(image, file, args, paths);
-    };
+    return run(image, file, args, paths);
 }
 
 static int runSystemProcess(Mounts& paths, bool trace) {
-    return prepareSystemProcess(paths, trace, {paths.executableName})();
+    return runSystemProcess(paths, trace, {&paths.executableName, 1});
+}
+
+static bool overlap(const fs::path& first, const fs::path& second) {
+    auto contains = [](const fs::path& root, fs::path item) {
+        for (;;) {
+            if (fs::equivalent(root, item)) return true;
+            if (item == item.root_path()) return false;
+            item = item.parent_path();
+        }
+    };
+    return contains(first, second) || contains(second, first);
+}
+
+static void mountSystemData(Mounts& paths, const wchar_t* directory) {
+    paths.systemData = fs::canonical(directory);
+    if (!fs::is_directory(paths.systemData) || overlap(paths.systemData, paths.sysroot))
+        throw std::runtime_error("system data must be a directory that does not overlap the system root");
+}
+
+static int runSystemChild(int argc, wchar_t** argv) {
+    using namespace system_process;
+    if (argc != 6 && argc != 7) return 125;
+    try {
+        auto length = std::stoul(argv[3]);
+        if (length <= sizeof(Startup) || length > maxStartup) return 125;
+        Handle data(reinterpret_cast<HANDLE>(std::stoull(argv[2])));
+        View view(MapViewOfFile(data.get(), FILE_MAP_READ, 0, 0, length));
+        if (!view) return 125;
+        Startup state;
+        std::memcpy(&state, view.get(), sizeof state);
+        auto fileBytes = size_t(state.descriptorCount) * sizeof(BootDescriptor);
+        if (state.parent != 1 || state.pid < 2 || state.pid > INT32_MAX || state.arguments > maxStrings || state.environment > maxStrings ||
+            state.descriptorCount > maxBootDescriptors || state.textBytes > maxText || !state.executable ||
+            bool(state.trustMapping) != bool(state.trustBytes) ||
+            length != sizeof state + fileBytes + state.textBytes) return 125;
+        inbox::Entry program;
+        program.handle = reinterpret_cast<HANDLE>(state.executable);
+        if (GetFileType(program.handle) != FILE_TYPE_DISK ||
+            !SetFilePointerEx(program.handle, LARGE_INTEGER{}, nullptr, FILE_BEGIN)) return 125;
+        auto payload = static_cast<const char*>(view.get()) + sizeof state;
+        auto input = std::string_view(payload + fileBytes, state.textBytes);
+        auto next = [&] {
+            auto boundary = input.find(char{});
+            if (boundary == input.npos) throw std::runtime_error("invalid system child startup data");
+            std::string value(input.substr(0, boundary));
+            input.remove_prefix(boundary + 1);
+            return value;
+        };
+        Mounts paths;
+        paths.sysroot = fs::canonical(argv[4]);
+        if (argc == 7) mountSystemData(paths, argv[6]);
+        paths.executableName = next();
+        paths.systemPid = state.pid;
+        paths.systemParent = state.parent;
+        paths.systemGroup = state.group;
+        paths.systemSession = state.session;
+        paths.systemSignalMask = state.signalMask;
+        if (state.trustMapping)
+            paths.bootTrust = codesign::BootTrust::adopt(reinterpret_cast<HANDLE>(state.trustMapping), state.trustBytes);
+        paths.systemFiles.resize(state.descriptorCount);
+        if (fileBytes) std::memcpy(paths.systemFiles.data(), payload, fileBytes);
+        if (state.bootstrapName) {
+            if (!state.bootstrapInput || !state.bootstrapOutput || state.bootstrapInput == state.bootstrapOutput)
+                return 125;
+            IpcHandle input(reinterpret_cast<HANDLE>(state.bootstrapInput));
+            IpcHandle output(reinterpret_cast<HANDLE>(state.bootstrapOutput));
+            if (GetFileType(input.get()) != FILE_TYPE_PIPE || GetFileType(output.get()) != FILE_TYPE_PIPE)
+                return 125;
+            paths.systemBootstrap = std::make_shared<BootstrapEndpoint>(
+                BootstrapEndpoint{std::move(input), std::move(output), state.bootstrapName});
+        } else if (state.bootstrapInput || state.bootstrapOutput) {
+            return 125;
+        }
+        paths.timeoutMs = state.timeout;
+        paths.instructionLimit = state.instructions;
+        std::vector<std::string> arguments;
+        for (uint32_t n = 0; n < state.arguments; ++n) arguments.push_back(next());
+        for (uint32_t n = 0; n < state.environment; ++n) paths.environment.push_back(next());
+        if (!input.empty()) return 125;
+        view.reset();
+        data.reset();
+        return runSystemProcess(paths, std::wstring_view(argv[5]) == L"1", arguments, &program);
+    } catch (const std::exception& error) {
+        std::fprintf(stderr, "system child: %s\n", error.what());
+        return 0x100;
+    }
 }
 
 #ifndef IUWP_NATIVE_BACKEND
 static int runTrust(int argc, wchar_t** argv) {
     try {
-        if (argc != 7) return 125;
+        bool mach = argc == 8 && std::wstring_view(argv[7]) == L"--mach";
+        if (!mach && argc != 7) return 125;
+        bool trace = std::wstring_view(argv[6]) == L"1";
+        trust::MachRoute route(true, trace);
         trust::Channel txn;
         txn.client = std::stoul(argv[2]);
         auto input = reinterpret_cast<HANDLE>(std::stoull(argv[3]));
         auto output = reinterpret_cast<HANDLE>(std::stoull(argv[4]));
         if (!txn.client || GetFileType(input) != FILE_TYPE_PIPE || GetFileType(output) != FILE_TYPE_PIPE)
             return 125;
-        txn.exchange = [=](const auto& reply, auto& request) {
+        if (mach && (input == output || !route.open(input, output))) return 125;
+        txn.exchange = [=, &route](const auto& reply, auto& request) {
+            if (mach) return route.call(reply, request);
             return (reply.empty() || trust::sendBody(output, reply)) && trust::readBody(input, request);
         };
         if (!txn.receive()) return 125;
@@ -74,7 +160,7 @@ static int runTrust(int argc, wchar_t** argv) {
         daemon.executableName = "/usr/libexec/trustd";
         daemon.interactive = true;
         daemon.cancelled = [&] { return txn.closed(); };
-        return runSystemProcess(daemon, std::wstring_view(argv[6]) == L"1");
+        return runSystemProcess(daemon, trace);
     } catch (const std::exception& e) {
         std::fprintf(stderr, "trustd stopped: %s\n", e.what());
         return 125;
@@ -149,10 +235,34 @@ static uint32_t editingKey(std::wstring_view name) {
     return 0;
 }
 
+static int inspectSystem(const wchar_t* directory) {
+    try {
+        if (!std::filesystem::is_directory(directory))
+            throw std::runtime_error("expected an extracted system directory");
+        const auto root = std::filesystem::canonical(directory);
+        const auto interpreter = iuwp::systemInterpreter(root, "/usr/lib/dyld");
+        const auto image = iuwp::readImage(interpreter);
+        iuwp::parse(image, iuwp::LoadMode::linker, idroid::vm::kGuestLo);
+        std::string guestPath;
+        const auto cachePath = iuwp::systemCache(root, guestPath);
+        iuwp::SharedCache cache(cachePath);
+        return 0;
+    } catch (const std::exception& error) {
+        std::fprintf(stderr, "%s\n", error.what());
+        return 125;
+    }
+}
+
 int wmain(int argc, wchar_t** argv) {
+    if (argc == 3 && std::wstring_view(argv[1]) == L"--check-system") return inspectSystem(argv[2]);
 #ifndef IUWP_NATIVE_BACKEND
     if (argc > 1 && std::wstring_view(argv[1]) == L"--trust-worker") return iuwp::runTrust(argc, argv);
 #endif
+    if (argc > 1 && std::wstring_view(argv[1]) == L"--system-child") {
+        _setmode(_fileno(stdout), _O_BINARY);
+        _setmode(_fileno(stderr), _O_BINARY);
+        return iuwp::runSystemChild(argc, argv);
+    }
     if (argc == 3 && std::wstring_view(argv[1]) == L"--activate-window") {
         try { return iuwp::activateDesktop(argv[2]) ? 0 : 1; }
         catch (const std::exception& e) { std::fprintf(stderr, "%s\n", e.what()); return 125; }
@@ -181,7 +291,7 @@ int wmain(int argc, wchar_t** argv) {
     bool editing = false, transferBoard = false, isolatedPasteboard = false;
     uint64_t instructions = 0;
     uint32_t timeout = 0;
-    const wchar_t *dyld = nullptr, *home = nullptr, *cache = nullptr, *sysroot = nullptr;
+    const wchar_t *dyld = nullptr, *home = nullptr, *cache = nullptr, *sysroot = nullptr, *systemData = nullptr;
     while (first < argc) {
         auto arg = std::wstring_view(argv[first]);
         if (arg == L"--boot" && !boot) { boot = true; ++first; continue; }
@@ -355,12 +465,21 @@ int wmain(int argc, wchar_t** argv) {
             first += 2;
             continue;
         }
+        if (arg == L"--system-data") {
+            if (systemData || ++first == argc || !*argv[first]) return 125;
+            systemData = argv[first++];
+            continue;
+        }
         if (arg != L"--dyld" && arg != L"--home" && arg != L"--cache" && arg != L"--sysroot") break;
         if (++first == argc) break;
         if (arg == L"--dyld") dyld = argv[first++];
         else if (arg == L"--home") home = argv[first++];
         else if (arg == L"--sysroot") sysroot = argv[first++];
         else cache = argv[first++];
+    }
+    if (systemData && !boot) {
+        std::fprintf(stderr, "--system-data requires --boot\n");
+        return 125;
     }
     if (boot && (!sysroot || !*sysroot || first != argc || dyld || cache || home || runtime ||
                  !bundleIdentifier.empty() || window || reuse || display.available() || framePath ||
@@ -419,12 +538,7 @@ int wmain(int argc, wchar_t** argv) {
         if (sysroot) paths.sysroot = std::filesystem::canonical(sysroot);
         if (boot) {
             paths.init = true;
-#ifndef IUWP_NATIVE_BACKEND
-            paths.prepareChild = [trace](iuwp::Mounts child, std::vector<std::string> args,
-                                         iuwp::Mounts::Signing& signing) {
-                return iuwp::prepareSystemProcess(std::move(child), trace, std::move(args), &signing);
-            };
-#endif
+            if (systemData) iuwp::mountSystemData(paths, systemData);
             paths.executableName = "/sbin/launchd";
             paths.instructionLimit = instructions;
             paths.timeoutMs = timeout;
@@ -441,7 +555,24 @@ int wmain(int argc, wchar_t** argv) {
         }
         if (reuse && iuwp::activateDesktop(home)) return 0;
         std::filesystem::path executable;
+        iuwp::system_process::Handle installation;
         if (home) executable = std::filesystem::absolute(argv[first]).lexically_normal();
+        if (home && !bundleIdentifier.empty()) {
+            auto data = std::filesystem::absolute(home).lexically_normal();
+            if (data.filename() == L"data" && executable.parent_path().parent_path() == data.parent_path()) {
+                // Keep the installed tree in place even if its Python launcher exits early.
+                auto dir = CreateFileW(data.parent_path().c_str(), FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES,
+                    FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING,
+                    FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+                if (dir == INVALID_HANDLE_VALUE) throw std::runtime_error("cannot open the installed app directory");
+                installation.reset(dir);
+                FILE_ATTRIBUTE_TAG_INFO info{};
+                if (!GetFileInformationByHandleEx(dir, FileAttributeTagInfo, &info, sizeof info) ||
+                    !(info.FileAttributes & FILE_ATTRIBUTE_DIRECTORY) ||
+                    (info.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT))
+                    throw std::runtime_error("invalid installed app directory");
+            }
+        }
         auto bytes = home ? iuwp::readMountedImage(executable) : iuwp::readImage(argv[first]);
         auto mode = (dyld || sysroot) ? iuwp::LoadMode::dynamic :
                     (home || cache) ? iuwp::LoadMode::embedded : iuwp::LoadMode::direct;
@@ -588,14 +719,7 @@ int wmain(int argc, wchar_t** argv) {
             args[0] = paths.executableName;
         }
         if (!paths.home.empty() && !paths.sysroot.empty()) {
-            auto contains = [](const std::filesystem::path& root, std::filesystem::path item) {
-                for (;;) {
-                    if (std::filesystem::equivalent(root, item)) return true;
-                    if (item == item.root_path()) return false;
-                    item = item.parent_path();
-                }
-            };
-            if (contains(paths.home, paths.sysroot) || contains(paths.sysroot, paths.home))
+            if (iuwp::overlap(paths.home, paths.sysroot))
                 throw std::runtime_error("application home and system directory must not overlap");
         }
 #ifndef IUWP_NATIVE_BACKEND
@@ -617,7 +741,7 @@ int wmain(int argc, wchar_t** argv) {
         };
         if (window) {
             auto name = std::filesystem::path(argv[first]).filename().wstring();
-            return iuwp::runDesktop(L"iUWP · " + name, std::move(paths), run, trace, reuse);
+            return iuwp::runDesktop(L"iNT · " + name, std::move(paths), run, trace, reuse);
         }
         int status = run(paths);
         if (!status && requireFinalFrame && framePath && !done)

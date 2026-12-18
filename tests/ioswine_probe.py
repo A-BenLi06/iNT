@@ -8,15 +8,15 @@ ROOT = Path(__file__).resolve().parents[1]
 REVISION = "6abc931e37d9c687ef03eb7d73f2ecf081ef236a"
 
 
-def build(repo, output, name, *, adapt_source=None):
+def build(repo, output, name, *, adapt_source=None, foundation=None, core_foundation=None, local_stubs=()):
     """Build from local Git objects, optionally adapting only the temporary main.m."""
     app = output / (name + ".app")
     app.mkdir(parents=True, exist_ok=True)
     exe = app / name
     with tempfile.TemporaryDirectory(prefix="iuwp-ioswine-src-") as folder:
         work = Path(folder)
-        stubs = (f"apps/{name}/Foundation.tbd", "apps/TapLamp/libobjc.tbd",
-                 "apps/TapLamp/CoreFoundation.tbd", "libsys/libSystem.tbd")
+        stubs = (foundation or f"apps/{name}/Foundation.tbd", "apps/TapLamp/libobjc.tbd",
+                 core_foundation or "apps/TapLamp/CoreFoundation.tbd", "libsys/libSystem.tbd")
         for path in (f"apps/{name}/main.m", f"apps/{name}/Info.plist",
                      "apps/NetProbe/FixtureAPI.h", *stubs):
             data = subprocess.check_output(["git", "-C", repo, "--no-lazy-fetch", "show",
@@ -47,6 +47,6 @@ def build(repo, output, name, *, adapt_source=None):
         link = [lld] if lld else [ROOT / ".cache/rust-lld.exe", "-flavor", "darwin"]
         subprocess.run([*link, "-arch", "arm64", "-platform_version", "ios", "17.0", "17.0",
                         "-fixup_chains", "-e", "_main", "-o", exe, "probe.o",
-                        *(work / path for path in stubs)], cwd=source, check=True)
+                        *(work / path for path in stubs), *local_stubs], cwd=source, check=True)
         shutil.copyfile(source / "Info.plist", app / "Info.plist")
     return exe

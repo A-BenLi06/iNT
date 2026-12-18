@@ -22,6 +22,8 @@ struct Frame {
     // Host-only partial edge texture. Positive rows are above the list,
     // negative rows below. Zero preserves UIKit's two-band wire format.
     int recoveredRows = 0;
+    uint32_t retainedFrame = 0, retainedBase = 0;
+    uint64_t retainedStamp = 0, retainedBaseStamp = 0, changedLayers = 0;
 
     int listShiftFrom(const Frame& previous) const {
         int dy = int(previous.list.down) - int(list.down);
@@ -84,6 +86,8 @@ struct Frame {
         }
         bgra.resize(bytes);
         layers = 1;
+        retainedFrame = 0;
+        retainedStamp = 0;
     }
 };
 using Present = std::function<void(Frame)>;

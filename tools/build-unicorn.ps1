@@ -17,6 +17,10 @@ if ($LASTEXITCODE) { throw 'Cannot determine Zig version' }
 $key = "$Architecture $revision $version $((Get-FileHash -LiteralPath $PSCommandPath).Hash)"
 $hotpaths = "$PSScriptRoot/unicorn/arm64-hotpaths.patch"
 $key += " $((Get-FileHash -LiteralPath $hotpaths).Hash)"
+$translationCost = "$PSScriptRoot/unicorn/translation-cost.patch"
+$key += " $((Get-FileHash -LiteralPath $translationCost).Hash)"
+$dispatchCost = "$PSScriptRoot/unicorn/dispatch-cost.patch"
+$key += " $((Get-FileHash -LiteralPath $dispatchCost).Hash)"
 if ($Architecture -eq 'x64') {
     $simd = "$PSScriptRoot/unicorn/pauth-ssse3.h"
     $key += " $((Get-FileHash -LiteralPath $simd).Hash)"
@@ -74,6 +78,12 @@ try {
     (Get-Content -LiteralPath $hotpaths -Raw).Replace("`r`n", "`n") |
         git -C $repo apply --cached --whitespace=error -
     if ($LASTEXITCODE) { throw 'Cannot adapt Unicorn ARM64 memory lookup and PAC helpers' }
+    (Get-Content -LiteralPath $translationCost -Raw).Replace("`r`n", "`n") |
+        git -C $repo apply --cached --whitespace=error -
+    if ($LASTEXITCODE) { throw 'Cannot instrument Unicorn translation cost' }
+    (Get-Content -LiteralPath $dispatchCost -Raw).Replace("`r`n", "`n") |
+        git -C $repo apply --cached --whitespace=error -
+    if ($LASTEXITCODE) { throw 'Cannot instrument Unicorn block dispatch' }
     if ($Architecture -eq 'arm64') {
         # Only modify the temporary index. Upstream emits x86 instructions
         # for both Windows hosts, including _WIN64 on ARM64.
@@ -159,11 +169,19 @@ void flush_generated_code(char *start, char *end) {
     }
     & $zig ar rcs "$stage/unicorn.a" @objects
     if ($LASTEXITCODE) { throw 'Cannot archive Unicorn objects' }
-    Move-Item -LiteralPath "$stage/unicorn.a" -Destination $outputFile -Force
-    # A fresh source cache may contain only Git objects, no checked-out files.
-    New-Item -ItemType Directory -Force "$dest/include" | Out-Null
-    Copy-Item -LiteralPath "$stage/include/unicorn" -Destination "$dest/include" -Recurse -Force
+    # An active compiler may map an existing header on Windows. Preserve
+    # byte-identical headers, and publish the archive only after its inputs.
+    $headerDir = New-Item -ItemType Directory -Force "$dest/include/unicorn"
+    foreach ($header in Get-ChildItem -LiteralPath "$stage/include/unicorn" -Filter '*.h' -File) {
+        $installed = Join-Path $headerDir.FullName $header.Name
+        if ((Test-Path -LiteralPath $installed -PathType Leaf) -and
+            (Get-FileHash -LiteralPath $header.FullName).Hash -eq (Get-FileHash -LiteralPath $installed).Hash) {
+            continue
+        }
+        Copy-Item -LiteralPath $header.FullName -Destination $installed -Force
+    }
     foreach ($name in $licenses) { Copy-Item -LiteralPath "$stage/$name" -Destination $dest -Force }
+    Move-Item -LiteralPath "$stage/unicorn.a" -Destination $outputFile -Force
     Get-UnicornSignature | Set-Content -LiteralPath $stamp -Encoding ascii
 } finally {
     $env:GIT_INDEX_FILE = $oldIndex

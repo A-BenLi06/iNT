@@ -1,0 +1,147 @@
+#include "calls.h"
+
+static int same(const char *a, const char *b) {
+    while (*a && *a == *b) { ++a; ++b; }
+    return *a == *b;
+}
+
+static long spawn(unsigned *pid, const char *path, const void *actions, char *const *args, char *const *env) {
+    return call(244, (word)pid, (word)path, (word)actions, (word)args, (word)env, 0);
+}
+
+// The event registration and disable/reap/enable sequence follows the
+// userspace branch's boot probe at 368c6cf.
+struct proc_event {
+    word ident;
+    short filter;
+    unsigned short flags;
+    unsigned qos;
+    word udata;
+    unsigned fflags, xflags;
+    long data;
+    word ext[4];
+};
+_Static_assert(sizeof(struct proc_event) == 72, "kevent_qos_s");
+
+static long poll_exit(struct proc_event *change, struct proc_event *event) {
+    return call8(375, (word)event, (word)change, change != 0, (word)event, 1, 0, 0, 0x401);
+}
+
+static void unexpected_worker(void) {
+    call(1, 54, 0, 0, 0, 0, 0);
+    __builtin_trap();
+}
+
+struct file_action {
+    int kind, fd;
+    union {
+        int to;
+        struct { unsigned flags; unsigned short mode; char path[1024]; } open;
+    } data;
+};
+_Static_assert(sizeof(struct file_action) == 1040, "XNU action stride");
+
+static int suspended_child(char *const *args) {
+    enum { open_device = 0, close_fd = 1, dup_fd = 2, inherit_fd = 3 };
+    static struct {
+        int capacity, count;
+        struct file_action entries[4];
+    } actions = {4, 4, {
+        {inherit_fd, 1, {0}},
+        {open_device, 4, {.open = {1, 0, "/dev/null"}}},
+        {dup_fd, 4, {.to = 5}},
+        {close_fd, 4, {0}},
+    }};
+    unsigned attrs[64] = {0x4488, 0, (1u << 1) | (1u << 8) | (1u << 16), 0};
+    attrs[14] = 1;
+    for (unsigned i = 17; i < 20; ++i) attrs[i] = ~0u;
+    for (unsigned i = 28; i < 32; ++i) attrs[i] = ~0u;
+    word desc[18] = {sizeof attrs, (word)attrs, sizeof actions, (word)&actions};
+    char *env[] = {"BASIC_SPAWN=suspended", 0};
+    unsigned pid = 0, status = 0xabcd;
+    const char *path = "/sbin/spawn-child";
+    // Each field independently requests policy the subsystem cannot enforce.
+    const unsigned unsupportedOffsets[] = {9, 37, 42, 43, 49, 50};
+    for (unsigned i = 0; i < sizeof unsupportedOffsets / sizeof *unsupportedOffsets; ++i) {
+        unsigned index = unsupportedOffsets[i];
+        attrs[index] = 1;
+        if (spawn(&pid, path, desc, args, env) != -45 || pid) return 25 + i;
+        attrs[index] = 0;
+    }
+    // LibSystem does not initialize the alignment bytes after one-byte fields.
+    ((unsigned char *)attrs)[0xa9] = 0x5a;
+    ((unsigned char *)attrs)[0xb2] = 0x5a;
+    actions.entries[1].data.open.path[1] = 'C';
+    if (spawn(&pid, path, desc, args, env) != -45 || pid) return 8;
+    actions.entries[1].data.open.path[1] = 'd';
+    actions.count--;
+    if (spawn(&pid, path, desc, args, env) != -22 || pid) return 9;
+    actions.count++;
+    if (spawn(&pid, path, desc, args, env) || pid != 3) return 10;
+    if (call(7, pid, (word)&status, 1, 0, 0, 0) || status != 0xabcd) return 11;
+    if (call(37, pid, 0, 0, 0, 0, 0)) return 12;
+    unsigned flags = ~0u;
+    if (call(169, pid, 0, (word)&flags, sizeof flags, 0, 0) || flags ||
+        call(169, pid, 0, 1, sizeof flags, 0, 0) != -14 ||
+        call(169, pid, 0, (word)&flags, sizeof flags - 1, 0, 0) != -22) return 23;
+
+    word registration[7] = {56, 0, 0, 64, 16};
+    if (call(366, (word)unexpected_worker, (word)unexpected_worker, 16384,
+             (word)registration, sizeof registration, 0) < 0) return 13;
+    enum { add = 1, enable = 4, disable = 8, oneshot = 16, clear = 32, eof = 0x8000 };
+    const unsigned exit_status = 0x84000000;
+    struct proc_event watch = {pid, -5, add | disable, 0, 123, exit_status, 0, -1, {0}};
+    struct proc_event event;
+    if (poll_exit(&watch, &event)) return 14;
+    if (call(37, pid, 19, 0, 0, 0, 0)) return 15;
+    if (call(7, pid, (word)&status, 0, 0, 0, 0) != pid || status != (37 << 8)) return 16;
+    if (poll_exit(0, &event)) return 17;
+    watch.flags = enable;
+    if (poll_exit(&watch, &event) != 1 || event.ident != pid || event.filter != -5 ||
+        event.flags != (eof | oneshot | clear) || event.fflags != exit_status ||
+        event.data != status || event.udata != 123) return 18;
+    if (poll_exit(0, &event) || call(37, pid, 19, 0, 0, 0, 0) != -3) return 19;
+    return 0;
+}
+
+int main(int argc, char **argv, char **envp, char **apple) {
+    const long pid = call(20, 0, 0, 0, 0, 0, 0);
+    unsigned flags = ~0u;
+    if (call(169, 0, 0, (word)&flags, sizeof flags, 0, 0) || flags) return 24;
+    int mib[] = {1, 6}, maxproc = 0;
+    word bytes = sizeof maxproc;
+    if (call(202, (word)mib, 2, (word)&maxproc, (word)&bytes, 0, 0) || maxproc != 9) return 22;
+    if (pid != 1) {
+        if (call(39, 0, 0, 0, 0, 0, 0) != 1 || argc != 2 ||
+            !same(argv[0], "custom-argv0") || !same(argv[1], "characters \" \\") ||
+            !same(*apple, "executable_path=/sbin/spawn-child")) return 1;
+        if (same(envp[0], "BASIC_SPAWN=suspended")) {
+            unsigned sigmask = 0;
+            if (pid != 3 || call(81, 0, 0, 0, 0, 0, 0) != pid || call(310, 0, 0, 0, 0, 0, 0) != pid ||
+                call(48, 0, 0, (word)&sigmask, 0, 0, 0) || sigmask != (1u << 1) ||
+                output(2, "error", 5) != -9 || output(4, "closed", 6) != -9 || output(5, "device", 6) != 6)
+                return 20;
+        } else if (!same(envp[0], "BASIC_SPAWN=guest only") || pid != 2) {
+            return 21;
+        }
+        if (call(5, (word)"/sbin/spawn-child", 1, 0, 0, 0, 0) != -30) return 2;
+        output(1, "spawn child\n", 12);
+        return 37;
+    }
+
+    unsigned child = 0x12345678, status = 0;
+    unsigned long long actions[18] = {8, 1};
+    char *args[] = {"custom-argv0", "characters \" \\", 0};
+    char *env[] = {"BASIC_SPAWN=guest only", 0};
+    if (spawn(&child, "/sbin/../sbin/spawn-child", 0, args, env) != -13 ||
+        spawn(&child, "/sbin/missing", 0, args, env) != -2 ||
+        spawn(&child, "/sbin/invalid-child", 0, args, env) != -8 ||
+        spawn(&child, "/sbin/spawn-child", actions, args, env) != -45 ||
+        spawn((unsigned*)1, "/sbin/spawn-child", 0, args, env) != -14 ||
+        child != 0x12345678) return 3;
+    if (spawn(&child, "/sbin/spawn-child", 0, args, env) || child != 2) return 4;
+    if (call(7, child, 1, 0, 0, 0, 0) != -14) return 5;
+    if (call(400, child, (word)&status, 0, 0, 0, 0) != child || status != (37 << 8)) return 6;
+    if (call(7, child, (word)&status, 1, 0, 0, 0) != -10) return 7;
+    return suspended_child(args);
+}

@@ -3,6 +3,9 @@ pub mod ipc;
 pub mod session;
 pub mod shared;
 pub mod vm;
+mod boot;
+mod private;
+mod trust;
 
 use ipc::Client;
 use shared::SharedMapping;
@@ -68,6 +71,24 @@ pub unsafe extern "C" fn phase3_v2_control(task: &mut Task, op: u32, port: u32, 
             .unwrap_or(0),
         _ => INVALID,
     }
+}
+
+/// # Safety
+/// The task is live and exclusively borrowed. The name covers len readable
+/// bytes supplied by the host bootstrap bridge.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn phase3_named_service(
+    task: &mut Task, name: *const u8, len: usize, check_in: u32,
+) -> u32 {
+    if !(1..128).contains(&len) || name.is_null() { return 0; }
+    let Ok(name) = std::str::from_utf8(unsafe { std::slice::from_raw_parts(name, len) }) else {
+        return 0;
+    };
+    match check_in {
+        0 => task.0.lookup(name),
+        1 => task.0.check_in(name),
+        _ => return 0,
+    }.unwrap_or(0)
 }
 
 /// # Safety

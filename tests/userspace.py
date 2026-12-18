@@ -39,12 +39,13 @@ def check_startup(trace, identifiers):
         ("task bootstrap port", r"mig=3410 .* kr=0 -> 0\b"),
         ("system domain", r"com\.apple\.xpc\.launchd\|.*\(system\) <Notice>: created\b"),
         ("host special port", r"mig=413 .* kr=0 -> 0\b"),
-        ("suspended fsck", r"posix_spawn\[244\].* path=/sbin/fsck .* pid=\d+ suspended=1 -> 0\b"),
+        ("suspended fsck", r"posix_spawn\[244\].* path=/sbin/fsck .* pid=\d+ host-pid=\d+ suspended=1 -> 0\b"),
         ("child signing identity", r"csops\[169\] [0-9a-f]+ b .* -> 0\b"),
         ("fsck exit", r"exit\[1\] 0 -> 0\b"),
         ("mount phase", r"\(mount-phase-1\) <Notice>: Doing boot task"),
-        ("suspended mount", r"posix_spawn\[244\].* path=/sbin/mount .* pid=\d+ suspended=1 -> 0\b"),
-        ("mount table read", r"getfsstat64\[347\] [1-9a-f][0-9a-f]* .* -> [1-9a-f]"),
+        ("suspended mount", r"posix_spawn\[244\].* path=/sbin/mount .* pid=\d+ host-pid=\d+ suspended=1 -> 0\b"),
+        ("first mount exit", r"exit\[1\] 0 -> 0\b"),
+        ("second mount phase", r"\(mount-phase-2\) <Notice>: Doing boot task"),
     ]
     lines = iter(trace.splitlines())
     for label, pattern in milestones:
@@ -61,6 +62,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("sysroot", type=Path)
     parser.add_argument("--host", type=Path, default=default_host())
+    parser.add_argument("--system-data", type=Path)
     parser.add_argument("--timeout-ms", type=int, default=30000)
     parser.add_argument("--require-clean-exit", action="store_true",
                         help="Also fail if the runtime exits with nonzero status after the milestone")
@@ -69,7 +71,8 @@ def main():
         parser.error("--timeout-ms must be positive")
     try:
         identifiers = executable_uuids(args.sysroot / "sbin/launchd")
-        run = subprocess.run([args.host, "--boot", "--sysroot", args.sysroot, "--trace",
+        data = ["--system-data", args.system_data] if args.system_data else []
+        run = subprocess.run([args.host, "--boot", "--sysroot", args.sysroot, *data, "--trace",
                               "--timeout-ms", str(args.timeout_ms)], capture_output=True,
                              timeout=args.timeout_ms / 1000 + 10)
     except (OSError, ValueError, subprocess.TimeoutExpired) as error:

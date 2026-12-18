@@ -7,12 +7,14 @@
 #include "clipboard.hpp"
 #include "document.hpp"
 #include "document_dialog.hpp"
+#include "document_drop.hpp"
 #include "window_compositor.hpp"
 #include <atomic>
 #include <bit>
 #include <chrono>
 #include <condition_variable>
 #include <exception>
+#include <memory>
 #include <mutex>
 #include <system_error>
 #include <thread>
@@ -65,6 +67,8 @@ struct Desktop {
     static constexpr wchar_t className[] = L"iUWP.Desktop";
     HINSTANCE instance = GetModuleHandleW(nullptr);
     HWND window = nullptr;
+    std::wstring title;
+    std::optional<DocumentDropRegistration> documentDrop;
     std::wstring key;
     std::filesystem::path iconPath;
     HICON largeIcon = nullptr, smallIcon = nullptr;
@@ -344,6 +348,10 @@ struct Desktop {
             std::fprintf(stderr, "desktop paint %ux%u layers=%u backend=%s upload=%zu\n",
                          image.width, image.height, image.layers, hardware ? "d2d" : "cpu",
                          hardware ? compositor.uploadBytes() : 0);
+        if (trace && image.retainedFrame)
+            std::fprintf(stderr, "desktop retained frame=%u base=%u changed=%llx\n",
+                         image.retainedFrame, image.retainedBase,
+                         static_cast<unsigned long long>(image.changedLayers));
         if (dc && !hardware) drawClient(dc, ps.rcPaint);
         EndPaint(window, &ps);
         if (frameTiming && wheelMotion) {
@@ -538,6 +546,10 @@ struct Desktop {
             switch (message) {
             case WM_ERASEBKGND: return 1;
             case WM_TIMER:
+                if (w == 4) {
+                    KillTimer(hwnd, 4);
+                    SetWindowTextW(hwnd, self->title.c_str());
+                }
                 if (w == 2) self->endPreview();
                 if (w == 3 && self->wheelFallback) self->advanceWheel();
                 if (self->image.bgra.empty()) InvalidateRect(hwnd, nullptr, FALSE);
@@ -604,6 +616,7 @@ struct Desktop {
                 return 0;
             }
             case WM_DESTROY:
+                if (self->documentDrop) self->documentDrop->revoke();
                 if (!self->key.empty()) RemovePropW(hwnd, self->key.c_str());
                 break;
             case WM_NCDESTROY:
@@ -641,7 +654,30 @@ struct Desktop {
         apply(smallIcon, ICON_SMALL, SM_CXSMICON);
     }
 
-    void create(std::wstring_view title, Display& display) {
+    void enableFileDrop(const std::filesystem::path& home) {
+        documentDrop.emplace();
+        std::unique_ptr<DocumentDropTarget, decltype([](DocumentDropTarget* target) { target->Release(); })>
+            target(new DocumentDropTarget([this, home](const auto& files) {
+                if (closing) return false;
+                auto imported = importDocuments(home, files, [this] { return closing.load(); },
+                                                false, DocumentInbox::Documents);
+                if (window && !closing) {
+                    auto caption = title + (imported.empty() ? L" — File drop failed" :
+                                            L" — Files copied to Documents/Inbox");
+                    SetWindowTextW(window, caption.c_str());
+                    SetTimer(window, 4, 5000, nullptr);
+                }
+                return !imported.empty();
+            }));
+        auto result = documentDrop->attach(window, target.get());
+        if (FAILED(result)) {
+            documentDrop.reset();
+            if (trace) std::fprintf(stderr, "desktop file drop unavailable: %#lx\n", static_cast<unsigned long>(result));
+        }
+    }
+
+    void create(std::wstring_view appTitle, Display& display, const std::filesystem::path& documentHome) {
+        title = appTitle;
         previousDpi = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         if (!previousDpi) winError("set desktop DPI awareness");
         changed = CreateEventW(nullptr, FALSE, FALSE, nullptr);
@@ -666,12 +702,13 @@ struct Desktop {
         if (!(scale > 0)) throw std::runtime_error("desktop work area is too small");
         int w = int(std::lround(display.width * scale) + dx);
         int h = int(std::lround(display.height * scale) + dy);
-        if (!CreateWindowExW(0, className, std::wstring(title).c_str(), style,
+        if (!CreateWindowExW(0, className, title.c_str(), style,
                 work.left + (width - w) / 2, work.top + (height - h) / 2, w, h,
                 nullptr, nullptr, instance, this)) winError("create desktop window");
         if (!key.empty() && !SetPropW(window, key.c_str(), reinterpret_cast<HANDLE>(1)))
             winError("register application window");
         updateIcons(GetDpiForWindow(window));
+        if (!documentHome.empty()) enableFileDrop(documentHome);
         SetTimer(window, 1, 50, nullptr);
         ShowWindow(window, SW_SHOW);
         UpdateWindow(window);
@@ -908,7 +945,7 @@ int runDesktop(std::wstring_view title, Mounts paths, std::function<int(const Mo
         paths.bundle.parent_path() == paths.home.parent_path())
         desktop.iconPath = paths.home.parent_path() / L"shell.ico";
     desktop.trace = trace;
-    desktop.create(title, paths.display);
+    desktop.create(title, paths.display, paths.runtime.empty() ? std::filesystem::path{} : paths.home);
     return desktop.run(std::move(paths), std::move(runGuest));
 }
 } // namespace iuwp

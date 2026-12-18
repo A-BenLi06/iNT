@@ -6,6 +6,7 @@
 #include "trust.hpp"
 #include "trust_bootstrap.hpp"
 #include "trust_service.hpp"
+#include "secitem.hpp"
 #include "deadline.hpp"
 #include "session_ipc.hpp"
 #include <array>
@@ -54,7 +55,7 @@ class Ports {
         uint32_t sequence = 0;
         uint32_t transit = 0; // queue that currently holds this receive right
         uint32_t connectionFor = 0; // stable task-local listener identity
-        bool published = false;
+        bool published = false, bootstrapShadow = false;
         bool movable = true;
         uint32_t makeCount = 0, inFlight = 0;
         uint32_t noSenders = 0, backup = 0;
@@ -99,9 +100,11 @@ class Ports {
     struct Connection {
         uint32_t callback;
         std::optional<FrontBoard> board;
+        bool keychain = false;
     };
     std::map<uint32_t, Connection> connections;
     trust::Client systemTrust;
+    secitem::Store keychain;
     trust::Channel* trustClient = nullptr; // lifetime owned by systemTrust
     struct PendingReply {
         uint64_t ticket;
@@ -284,7 +287,14 @@ class Ports {
     }
 
     void checkSenders(Port& port) {
-        if (port.shared) return; // Checked against WSM after the queue drains.
+        if (port.shared) {
+            if (port.bootstrapShadow && !port.sends && !port.inFlight) {
+                session.call(SessionIpc::release, port.shared);
+                port.bootstrapShadow = false;
+                if (port.transit == UINT32_MAX) port.shared = 0;
+            }
+            return; // Checked against WSM after the queue drains.
+        }
         if (!port.sends && !port.inFlight && port.noSenders)
             notify(std::exchange(port.noSenders, 0u), 70, port.makeCount);
     }
@@ -405,7 +415,7 @@ class Ports {
         if (a[0] != idroid::ipc::kTaskName || !a[1] || a[1] >= UINT32_MAX) return invalidArgument;
         if (!guest.accessible(a[6], 4, 2)) return invalidAddress;
         auto name = uint32_t(a[1]), kind = uint32_t(a[2]), target = uint32_t(a[4]);
-        if (!session.service.empty()) refreshSharedName(name);
+        refreshSharedName(name);
         auto it = ports.find(name);
         if (it == ports.end() && !kernelSends.contains(name) && !deadNames.contains(name) &&
             !sessionOnce.contains(name)) return invalidName;
@@ -756,7 +766,7 @@ class Ports {
         // iOS 27.3 libxpc wINt. Two descriptors precede the connection
         // properties. Their type and order are part of the wire protocol.
         // Classic libxpc w00t (ioswine ipc.c) carries just the two rights.
-        bool plain = m.remote == kernel.trustPort && m.id == 0x77303074;
+        bool plain = (m.remote == kernel.trustPort || m.remote == kernel.keychainPort) && m.id == 0x77303074;
         if ((!plain && m.id != 0x77494e74) || m.bits != (complexMessage | copySend) || m.local)
             return MACH_SEND_INVALID_HEADER;
         if (request.size() < 52 || field<uint32_t>(request.data() + 24) != 2 ||
@@ -772,10 +782,11 @@ class Ports {
                                   [](auto&) { return MACH_SEND_INVALID_DATA; })) return error;
         bool hid = m.remote == kernel.hidPort;
         bool trustd = m.remote == kernel.trustPort;
-        Connection service{callback, {}};
-        if (!trustd) service.board.emplace(FrontBoard{callback, hid});
+        bool keychain = m.remote == kernel.keychainPort;
+        Connection service{callback, {}, keychain};
+        if (!trustd && !keychain) service.board.emplace(FrontBoard{callback, hid});
         connections.emplace(name, std::move(service));
-        if (trace) std::fprintf(stderr, " %s=%x callback=%x", trustd ? "trustd" : hid ? "hid" : "frontboard",
+        if (trace) std::fprintf(stderr, " %s=%x callback=%x", trustd ? "trustd" : keychain ? "securityd" : hid ? "hid" : "frontboard",
                                 name, callback);
         return success;
     }
@@ -833,6 +844,8 @@ class Ports {
         if (!ports.at(m.remote).sends || (m.local && !canReceive(m.local))) return MACH_SEND_INVALID_RIGHT;
         if (!service.board) {
             if (!m.local) return MACH_SEND_INVALID_HEADER;
+            if (service.keychain)
+                return dispatchKeychain(m, request);
             auto payload = request.subspan(sizeof(Header));
             std::vector<uint8_t> body;
             if (systemTrust) {
@@ -863,6 +876,18 @@ class Ports {
         }
         connection = nextState;
         return success;
+    }
+
+    uint32_t dispatchKeychain(const idroid::ipc::MsgArgs& m, Bytes request) {
+        using namespace idroid::ipc;
+        if ((m.id != 0x10000000 && m.id != 0x40000000) || m.bits != 0x1513u || !m.local)
+            return MACH_SEND_INVALID_HEADER;
+        if (!canReceive(m.local)) return MACH_SEND_INVALID_RIGHT;
+        // The operation must leave the store unchanged if the reply cannot be queued.
+        if (ports.at(m.local).full(true) || queued + sizeof(Header) + secitem::replyLimit > (4u << 20))
+            return MACH_SEND_TIMED_OUT;
+        const auto body = keychain.dispatch(request.subspan(sizeof(Header)), trace);
+        return deliverService(m.local, body, true);
     }
 
     uint32_t deliverService(uint32_t target, Bytes body, bool reply, Sender sender = Sender::normal,
@@ -912,7 +937,7 @@ class Ports {
 
     std::optional<uint32_t> namedService(const idroid::ipc::MsgArgs& m, Bytes body) {
         bool checkIn = m.id == 0x40000325;
-        if (!checkIn && ((services.empty() && session.service.empty()) ||
+        if (!checkIn && ((services.empty() && !session.hasServices()) ||
                          (m.id != 0x40000324 && m.id != 0x400000cf))) return {};
         auto key = checkIn ? launchd::checkInName(body) : ioswine::xpc::lookupName(body);
         if (!key) {
@@ -923,9 +948,9 @@ class Ports {
         // An explicitly provisioned private session can answer the system
         // lookup. Only its non-system alias may be registered by the worker.
         if (!checkIn && isolatedPasteboard && *key == pasteboardName)
-            return sharedService(m, false);
-        if (!session.service.empty() && *key == session.service && *key != IUWP_DISPLAY_SERVICE)
-            return sharedService(m, checkIn);
+            return sharedService(m, false, session.service);
+        if (session.routes(*key) && *key != IUWP_DISPLAY_SERVICE)
+            return sharedService(m, checkIn, *key);
         auto entry = services.find(*key);
         if (!checkIn) {
             if (entry == services.end() || !ports.at(entry->second).published) return {};
@@ -1035,8 +1060,8 @@ class Ports {
                 ((m.bits >> 16) & 0xff) != copySend) return 0x10000005; // MACH_SEND_INVALID_VOUCHER
             m.bits &= ~0xff0000u;
         }
-        if (!session.service.empty() && (sessionOnce.contains(m.remote) ||
-            (ports.contains(m.remote) && ports.at(m.remote).shared && ports.at(m.remote).transit == UINT32_MAX))) {
+        if (sessionOnce.contains(m.remote) ||
+            (ports.contains(m.remote) && ports.at(m.remote).shared && ports.at(m.remote).transit == UINT32_MAX)) {
             auto kr = sendShared(guest, m, count, aux);
             if (trace) std::fprintf(stderr, " ipc=send port=%x id=%x size=%u kr=%x", m.remote, m.id, m.send_size, kr);
             return kr;
@@ -1044,6 +1069,7 @@ class Ports {
         if (kernel.serviceEndpoint(m.remote) && kernelSends.contains(m.remote)) {
             std::vector<uint8_t> request(m.send_size);
             if (!guest.copyIn(m.buf, request.data(), request.size())) return MACH_SEND_INVALID_DATA;
+            if (m.remote == kernel.keychainPort && m.local) return dispatchKeychain(m, request);
             return openConnection(m, request, count);
         }
         if (auto it = connections.find(m.remote); it != connections.end()) {
@@ -1539,6 +1565,52 @@ public:
     uint32_t selfPid;
     bool trace = false;
     bool localPasteboard = false;
+    BootstrapEndpoint copyChildBootstrap() {
+        auto it = ports.find(kernel.bootstrapPort);
+        if (it == ports.end() || !it->second.inFlight || !canReceive(it->first)) return {};
+        auto& port = it->second;
+        // Promote the existing receive endpoint. A named service, timer or
+        // guest guard has additional ownership rules outside this boot path.
+        if (port.published || port.connectionFor || port.guarded || timers.contains(it->first) ||
+            !session.bootRoot()) return {};
+        bool fresh = !port.shared;
+        auto raw = fresh ? session.call(SessionIpc::allocate) : port.shared;
+        if (!raw) return {};
+        bool makeShadow = !(session.call(SessionIpc::type, raw) & idroid::ipc::TYPE_SEND);
+        if ((fresh && session.call(SessionIpc::limit, raw, port.limit)) ||
+            (makeShadow && session.call(SessionIpc::insert, raw))) {
+            if (fresh) session.call(SessionIpc::destroy, raw);
+            return {};
+        }
+        auto child = session.copyBootstrap(raw);
+        if (!child.name) {
+            if (fresh) session.call(SessionIpc::destroy, raw);
+            else if (makeShadow) session.call(SessionIpc::release, raw);
+            return {};
+        }
+        port.shared = raw;
+        port.bootstrapShadow = true;
+        sessionPoll = Clock::now();
+        if (trace) std::fprintf(stderr, " ipc=boot-copy port=%x task=%u", it->first, session.call(SessionIpc::pid));
+        return child;
+    }
+
+    void adoptChildBootstrap(BootstrapEndpoint endpoint) {
+        auto raw = endpoint.name;
+        if (!raw || !session.bootChild(std::move(endpoint)))
+            throw std::runtime_error("cannot attach inherited bootstrap right");
+        auto name = create();
+        if (!name) throw std::runtime_error("cannot allocate inherited bootstrap right");
+        auto& port = ports.at(name);
+        port.shared = raw;
+        port.transit = UINT32_MAX;
+        port.inFlight = 1; // Task special port retains one send reference.
+        port.bootstrapShadow = true;
+        kernel.bootstrapPort = name;
+        sessionPoll = Clock::now();
+        if (trace) std::fprintf(stderr, "ipc=boot-adopt port=%x task=%u\n", name, session.call(SessionIpc::pid));
+    }
+
     void configurePasteboard(bool local, bool isolated) {
         if (isolated && (local || session.service != "org.iuwp.private-pasted"))
             throw std::runtime_error("isolated pasteboard requires a private pasteboard session");
@@ -1547,6 +1619,7 @@ public:
     }
     explicit Ports(uint32_t pid) : selfPid(pid) {}
     KernelMessages kernel;
+    void enableKeychain() { kernel.keychainPort = newName(); }
     void enableTrust(const trust::Client& client, trust::Channel* server) {
         trustServer = server;
         if (server) {
@@ -1812,7 +1885,7 @@ public:
         default: return unsupported;
         }
         if (a[0] != kTaskName) return invalidArgument;
-        if (!session.service.empty()) refreshSharedName(uint32_t(a[1]));
+        refreshSharedName(uint32_t(a[1]));
         if (auto set = sets.find(uint32_t(a[1])); set != sets.end()) {
             if (number == M__kernelrpc_mach_port_type_trap) {
                 uint32_t type = TYPE_PORT_SET;

@@ -7,9 +7,11 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <RootNamespace>Iuwp.Library</RootNamespace>
     <AssemblyName>iUWP.Library</AssemblyName>
+    <Product>iNT Manager</Product>
     <ApplicationManifest>app.manifest</ApplicationManifest>
   </PropertyGroup>
   <ItemGroup>
     <EmbeddedResource Include="Strings.json" />
+    <EmbeddedResource Include="../../tools/firmware/uikit.paths" LogicalName="Iuwp.Library.RuntimePaths" />
   </ItemGroup>
 </Project>

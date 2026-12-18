@@ -228,37 +228,48 @@ class Window:
 
 
 @contextmanager
-def desktop_window(command, folder):
+def isolated_desktop():
     name = "iUWP-" + uuid.uuid4().hex
     desktop = user.CreateDesktopW(name, None, None, 0, 0x10000000, None)  # GENERIC_ALL
     if not desktop:
         raise ct.WinError(ct.get_last_error())
-    output, errors = folder / "stdout.log", folder / "stderr.log"
-    # Use the host's per-monitor awareness so input coordinates and printed
-    # pixels both use physical client units on a scaled display.
+    # Input and printed pixels use physical client units on scaled displays.
     previous_dpi = user.SetThreadDpiAwarenessContext(-4)  # PER_MONITOR_AWARE_V2
     try:
         if not previous_dpi:
             raise ct.WinError(ct.get_last_error())
-        process = spawn(command, name, output, errors)
-        try:
-            with errors.open("rb") as trace:
-                yield Window(process, desktop, output, trace, name)
-        except Exception as exc:
-            exc.add_note(output.read_text(encoding="utf-8", errors="replace")[-3000:])
-            with errors.open("rb") as trace:
-                trace.seek(max(0, errors.stat().st_size - 1500))
-                exc.add_note(trace.read().decode(errors="replace"))
-            raise
-        finally:
-            if _winapi.WaitForSingleObject(process.handle, 0):
-                _winapi.TerminateProcess(process.handle, 1)
-                _winapi.WaitForSingleObject(process.handle, 10000)
-            _winapi.CloseHandle(process.handle)
+        yield name, desktop
     finally:
         if previous_dpi:
             user.SetThreadDpiAwarenessContext(previous_dpi)
         user.CloseDesktop(desktop)
+
+
+@contextmanager
+def desktop_window(command, folder, *, desktop=None):
+    if desktop is None:
+        with isolated_desktop() as shared:
+            with desktop_window(command, folder, desktop=shared) as window:
+                yield window
+        return
+
+    name, handle = desktop
+    output, errors = folder / "stdout.log", folder / "stderr.log"
+    process = spawn(command, name, output, errors)
+    try:
+        with errors.open("rb") as trace:
+            yield Window(process, handle, output, trace, name)
+    except Exception as exc:
+        exc.add_note(output.read_text(encoding="utf-8", errors="replace")[-3000:])
+        with errors.open("rb") as trace:
+            trace.seek(max(0, errors.stat().st_size - 1500))
+            exc.add_note(trace.read().decode(errors="replace"))
+        raise
+    finally:
+        if _winapi.WaitForSingleObject(process.handle, 0):
+            _winapi.TerminateProcess(process.handle, 1)
+            _winapi.WaitForSingleObject(process.handle, 10000)
+        _winapi.CloseHandle(process.handle)
 
 
 class Lifecycle(unittest.TestCase):
@@ -278,9 +289,15 @@ class Lifecycle(unittest.TestCase):
         return root, data, cmd
 
     def test_layer_stack(self):
+        self.layer_stack(False)
+
+    def test_retained_layer_stack(self):
+        self.layer_stack(True)
+
+    def layer_stack(self, retained):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         cmd = [args.host, "--window", "--trace", "--display", "320x480", "--sysroot", args.sysroot,
-               BUILD / "present", "layers", "update"]
+               BUILD / "present", "retained" if retained else "layers", "update"]
         with desktop_window(cmd, root) as app:
             def painted():
                 return b"layers=3 backend=" in (root / "stderr.log").read_bytes()
@@ -295,7 +312,10 @@ class Lifecycle(unittest.TestCase):
                 pixel = app.client_image().getpixel((3 * w // 4, h // 2))
                 return max(abs(a - b) for a, b in zip(pixel, (64, 32, 16))) <= 2
             app.wait(updated, "transparent texel update", 10)
-            output = (root / "stderr.log").read_bytes()
+            output = b"\n".join(line for line in (root / "stderr.log").read_bytes().splitlines()
+                                if line.startswith(b"desktop ")) + b"\n"
+            if retained:
+                self.assertIn(b"desktop retained frame=2 base=1 changed=4", output)
             if b"backend=d2d" in output and b"backend=cpu" not in output:
                 self.assertIn(b"layers=3 backend=d2d upload=4\n", output.replace(b"\r\n", b"\n"))
             app.close()
@@ -412,7 +432,15 @@ class Lifecycle(unittest.TestCase):
             app.close()
 
     def test_print_client(self):
+        self.print_client(False)
+
+    def test_retained_window(self):
+        self.print_client(True)
+
+    def print_client(self, retained):
         root, _, cmd = self.installed("TapLamp", "320x480")
+        if retained:
+            cmd[1:1] = ["--guest-env", "IUWP_RETAINED_WINDOWS=1"]
         with desktop_window(cmd, root) as app:
             app.marker(b"frame submitted")
             # Match the guest's height and leave exactly 80 pixels on each
@@ -438,11 +466,20 @@ class Lifecycle(unittest.TestCase):
             app.click(.5, .4)
             app.marker(b"frame submitted")
             check_lamp((255, 255, 0))
+            if retained:
+                def reused():
+                    return any(line.startswith(b"desktop retained frame=") and line.endswith(b"changed=0")
+                               for line in (root / "stderr.log").read_bytes().splitlines())
+                app.wait(reused, "unchanged signed UIKit follow-up", 12)
             output = app.close()
         self.assertEqual(output.count("touchUpInside"), 1)
         self.assertIn("TapLamp: touchUpInside -> ON", output)
         # Frame uploads, pointer polls and shutdown share a task-local send right.
-        self.assertEqual((root / "stderr.log").read_bytes().count(b" lookup=org.iuwp.display"), 1)
+        trace = (root / "stderr.log").read_bytes()
+        self.assertEqual(trace.count(b" lookup=org.iuwp.display"), 1)
+        if retained:
+            draws = [line for line in trace.splitlines() if line.startswith(b"desktop retained frame=")]
+            self.assertTrue(any(line.endswith(b"changed=1") for line in draws), draws)
 
     def test_dialog_actions(self):
         root, _, cmd = self.installed("DialogProbe", "360x780")

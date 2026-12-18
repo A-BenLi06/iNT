@@ -11,14 +11,23 @@
     </DockPanel>
     <TextBlock Text="{StaticResource SysDirectory}" FontWeight="SemiBold"/>
     <DockPanel Margin="0,8,0,16">
-      <Button DockPanel.Dock="Right" Click="BrowseSystem" Content="{StaticResource Browse}" Margin="8,0,0,0"/>
-      <TextBox x:Name="SystemPath" VerticalContentAlignment="Center" Padding="7,0" BorderBrush="{StaticResource Line}"/>
+      <Button x:Name="BrowseSystemButton" DockPanel.Dock="Right" Click="BrowseSystem" Content="{StaticResource Browse}" Margin="8,0,0,0"/>
+      <TextBox x:Name="SystemPath" TextChanged="SystemPathChanged" VerticalContentAlignment="Center" Padding="7,0" BorderBrush="{StaticResource Line}"/>
+    </DockPanel>
+    <DockPanel Margin="0,0,0,12">
+      <StackPanel DockPanel.Dock="Right" HorizontalAlignment="Right" VerticalAlignment="Top">
+        <Button x:Name="CheckSystemButton" Click="CheckSystem" Content="{StaticResource CheckSystem}"/>
+        <Button x:Name="PrepareButton" Click="PrepareSystem" Content="{StaticResource PrepareSystem}"
+                Margin="0,6,0,0" ToolTipService.ShowOnDisabled="True"/>
+      </StackPanel>
+      <TextBlock x:Name="SystemCheckStatus" TextWrapping="Wrap"
+                 Margin="0,0,8,0" Style="{StaticResource Label}" FontSize="13" AutomationProperties.LiveSetting="Polite"/>
     </DockPanel>
     <TextBlock Text="{StaticResource SettingsHint}" TextWrapping="Wrap" Style="{StaticResource Label}" FontSize="13"/>
     <TextBlock Text="{StaticResource Trust}" TextWrapping="Wrap" Style="{StaticResource Label}" Margin="0,6,0,0" FontSize="13"/>
     <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,24,0,0">
-      <Button IsCancel="True" MinWidth="90" Margin="0,0,10,0" Content="{StaticResource Cancel}"/>
-      <Button Style="{StaticResource Primary}" IsDefault="True" Click="Save" MinWidth="90" Content="{StaticResource Save}"/>
+      <Button x:Name="CancelButton" IsCancel="True" Click="Cancel" MinWidth="90" Margin="0,0,10,0" Content="{StaticResource Cancel}"/>
+      <Button x:Name="SaveButton" Style="{StaticResource Primary}" IsDefault="True" Click="Save" MinWidth="90" Content="{StaticResource Save}"/>
     </StackPanel>
   </StackPanel>
 </Window>

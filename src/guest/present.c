@@ -44,7 +44,10 @@ typedef struct { Request base; IuwpList list; } ListRequest;
 _Static_assert(sizeof(ListRequest) == 72 && offsetof(ListRequest, list) == 56, "list ABI");
 typedef struct { ListRequest base; uint64_t edges; } EdgeRequest;
 _Static_assert(sizeof(EdgeRequest) == 80 && offsetof(EdgeRequest, edges) == 72, "list edge ABI");
+typedef struct { EdgeRequest base; uint64_t scene; } SceneRequest;
+_Static_assert(sizeof(SceneRequest) == 88, "retained windows ABI");
 typedef union {
+    SceneRequest scene;
     EdgeRequest edges;
     ListRequest list;
     Request request;
@@ -134,6 +137,15 @@ int iuwp_submit_list_edges(const void *bgra, unsigned width, unsigned height, un
     Request frame = {{0}, {0, 1}, (uintptr_t)bgra, width, height, count, IUWP_BGRA_PREMULTIPLIED};
     message.edges = (EdgeRequest){{frame, list}, (uintptr_t)edges};
     return exchange(&message, IUWP_PRESENT_LIST_EDGES, sizeof(EdgeRequest), sizeof(Reply));
+}
+
+int iuwp_submit_retained(const void *bgra, IuwpList list, const void *edges,
+                         const IuwpRetainedScene *scene) {
+    Message message;
+    Request frame = {{0}, {0, 1}, (uintptr_t)bgra, scene->scene.width,
+                     scene->scene.height, scene->scene.count, IUWP_BGRA_PREMULTIPLIED};
+    message.scene = (SceneRequest){{{frame, list}, (uintptr_t)edges}, (uintptr_t)scene};
+    return exchange(&message, IUWP_PRESENT_RETAINED, sizeof(SceneRequest), sizeof(Reply));
 }
 
 static int valid_pointer(IuwpPointer value) {

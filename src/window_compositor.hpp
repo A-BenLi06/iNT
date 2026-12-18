@@ -198,6 +198,10 @@ public:
         size_t bytes = size_t(next.width) * next.height * 4;
         for (uint32_t i = 0; i < count; ++i) {
             auto& layer = cache[i];
+            // Skip the diff only when every skipped texture is based on
+            // the snapshot the window actually received.
+            if (next.retainedBaseStamp && next.retainedBaseStamp == previous.retainedStamp &&
+                !(next.changedLayers & (1ull << i))) continue;
             // Unpainted changes mean the texture no longer matches previous.
             bool clean = i == 0 && std::none_of(layer.dirty.begin(), layer.dirty.end(),
                                                [](auto r) { return r.bottom != 0; });

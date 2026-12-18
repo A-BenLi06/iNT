@@ -50,6 +50,25 @@ static int cancel(int fd, word context) {
     return 0;
 }
 
+static int send_status(int fd, byte *packet, unsigned pos) {
+    packet[6] = pos >> 8;
+    packet[7] = pos;
+    int pair[2];
+    CHECK(!call(socketpair, AF_UNIX, SOCK_STREAM, 0, (word)pair, 0, 0));
+    unsigned first = HEADER + pos - 1;
+    CHECK(call(sendto, fd, (word)packet, first, 0, 0, 0) == first);
+    // libsystem_dnssd sends the final byte with the status descriptor.
+    struct iovec last = {packet + first, 1};
+    struct rights control = {sizeof control, SOL_SOCKET, SCM_RIGHTS, pair[1]};
+    struct msghdr msg = {.iov = &last, .count = 1, .control = &control, .control_len = sizeof control};
+    CHECK(call(sendmsg, fd, (word)&msg, 0, 0, 0, 0) == 1);
+    CHECK(!close(pair[1]));
+    byte status[4];
+    CHECK(receive(pair[0], status, sizeof status));
+    CHECK(!close(pair[0]));
+    return (int)be32(status);
+}
+
 // Negative values are the DNS-SD status. Positive values identify a failed check.
 static int submit(int fd, word context, byte op, const char *name, int ipv4, enum option option) {
     // Version, body length, flags, operation, opaque 8-byte context, index.
@@ -90,22 +109,7 @@ static int submit(int fd, word context, byte op, const char *name, int ipv4, enu
         __builtin_memcpy(body + pos, attr, sizeof attr);
         pos += sizeof attr - (option == SHORT_TLV);
     }
-    packet[6] = pos >> 8;
-    packet[7] = pos;
-    int pair[2];
-    CHECK(!call(socketpair, AF_UNIX, SOCK_STREAM, 0, (word)pair, 0, 0));
-    unsigned first = HEADER + pos - 1;
-    CHECK(call(sendto, fd, (word)packet, first, 0, 0, 0) == first);
-    // libsystem_dnssd sends the final byte with the status descriptor.
-    struct iovec last = {packet + first, 1};
-    struct rights control = {sizeof control, SOL_SOCKET, SCM_RIGHTS, pair[1]};
-    struct msghdr msg = {.iov = &last, .count = 1, .control = &control, .control_len = sizeof control};
-    CHECK(call(sendmsg, fd, (word)&msg, 0, 0, 0, 0) == 1);
-    CHECK(!close(pair[1]));
-    byte status[4];
-    CHECK(receive(pair[0], status, sizeof status));
-    CHECK(!close(pair[0]));
-    return (int)be32(status);
+    return send_status(fd, packet, pos);
 }
 
 // Distinguish requests even when their low 32 context bits agree.
@@ -178,10 +182,113 @@ static int lookup(int fd, const char *name, const char *ip) {
     return error;
 }
 
-static int blocked_mode(const char *arg) {
-    static const char flag[] = "--blocked";
-    for (unsigned i = 0; i < sizeof flag; ++i) if (arg[i] != flag[i]) return 0;
-    return 1;
+static int matches(const char *a, const char *b) {
+    while (*a == *b) {
+        if (!*a) return 1;
+        ++a;
+        ++b;
+    }
+    return 0;
+}
+
+static int browse_submit(int fd, word context, const char *domain) {
+    byte packet[HEADER + 80] = {[3] = 1, [15] = 6, [HEADER + 1] = 0x40,
+                               [HEADER + 2] = 0x10, [HEADER + 3] = 0x40};
+    __builtin_memcpy(packet + 16, &context, 8);
+    static const char service[] = "_int_probe._tcp";
+    unsigned body = 9 + sizeof service;
+    __builtin_memcpy(packet + HEADER + 9, service, sizeof service);
+    for (unsigned i = 0;; ++i) {
+        CHECK(body < sizeof packet - HEADER);
+        packet[HEADER + body++] = domain[i];
+        if (!domain[i]) break;
+    }
+    return send_status(fd, packet, body);
+}
+
+static int browse_event(int fd, word context, unsigned expected) {
+    byte hdr[HEADER], body[96];
+    CHECK(receive(fd, hdr, sizeof hdr));
+    CHECK(be32(hdr) == 1 && be32(hdr + 12) == 66);
+    word actual;
+    __builtin_memcpy(&actual, hdr + 16, 8);
+    CHECK(actual == context && be32(hdr + 4) <= sizeof body);
+    unsigned len = be32(hdr + 4);
+    CHECK(len >= 15 && receive(fd, body, len));
+    CHECK(be32(body) == expected && be32(body + 4) == 1 && !be32(body + 8));
+    const char reply[] = "iNT Loopback Probe\0_int_probe._tcp.\0local.";
+    CHECK(len == 12 + sizeof reply);
+    for (unsigned i = 0; i < sizeof reply; ++i) CHECK(body[12 + i] == reply[i]);
+    return 0;
+}
+
+static int txt_submit(int fd, word context, const char *owner) {
+    byte packet[HEADER + 96] = {[3] = 1, [15] = 8, [HEADER + 1] = 0x40,
+                              [HEADER + 2] = 0x10, [HEADER + 3] = 0x40,
+                              [HEADER + 8] = 1}; // lo0
+    __builtin_memcpy(packet + 16, &context, 8);
+    unsigned body = 9;
+    for (unsigned i = 0;; ++i) {
+        CHECK(body < sizeof packet - HEADER - 4);
+        packet[HEADER + body++] = owner[i];
+        if (!owner[i]) break;
+    }
+    packet[HEADER + body++] = 0;
+    packet[HEADER + body++] = 16;
+    packet[HEADER + body++] = 0;
+    packet[HEADER + body++] = 1;
+    return send_status(fd, packet, body);
+}
+
+static int txt_event(int fd, word context, const char *owner) {
+    byte hdr[HEADER], body[136];
+    CHECK(receive(fd, hdr, sizeof hdr));
+    CHECK(be32(hdr) == 1 && be32(hdr + 12) == 68);
+    word actual;
+    __builtin_memcpy(&actual, hdr + 16, 8);
+    unsigned len = be32(hdr + 4);
+    CHECK(actual == context && len >= 22 && len <= sizeof body && receive(fd, body, len));
+    CHECK(be32(body) == 2 && be32(body + 4) == 1 && !be32(body + 8));
+    unsigned off = 12;
+    for (unsigned i = 0;; ++i) {
+        CHECK(off < len && body[off++] == owner[i]);
+        if (!owner[i]) break;
+    }
+    const byte text[] = {14, 'M', 'o', 'd', 'e', 'l', '=', 'T', 'e', 's', 't', 'N', 'o', 'd', 'e',
+                         7, 'B', 'l', 'o', 'b', '=', 0, 255};
+    CHECK(len == off + 10 + sizeof text);
+    CHECK(be16(body + off) == 16 && be16(body + off + 2) == 1 && be16(body + off + 4) == sizeof text);
+    for (unsigned i = 0; i < sizeof text; ++i) CHECK(text[i] == body[off + 6 + i]);
+    CHECK(be32(body + off + 6 + sizeof text) > 0);
+    return 0;
+}
+
+static int browse(int fd, int enabled) {
+    word context = 0x1111111101020304ul;
+    CHECK(browse_submit(fd, context, "example.org.") == UNSUPPORTED);
+    if (!enabled) {
+        CHECK(browse_submit(fd, context, "") == UNSUPPORTED);
+        return 0;
+    }
+    const char owner[] = "iNT\\032Loopback\\032Probe._int_probe._tcp.local.";
+    word metadata = 0x2222222201020304ul;
+    CHECK(txt_submit(fd, metadata, owner) == NO_RECORD);
+    for (unsigned i = 0; i < 2; ++i) {
+        CHECK(!browse_submit(fd, context, ""));
+        CHECK(browse_submit(fd, context, "local.") == -65547);
+        int result = browse_event(fd, context, 2);
+        if (result) return result;
+        CHECK(txt_submit(fd, metadata, "unknown._int_probe._tcp.local.") == NO_RECORD);
+        CHECK(!txt_submit(fd, metadata, owner));
+        CHECK(txt_submit(fd, metadata, owner) == -65547);
+        result = txt_event(fd, metadata, owner);
+        if (result) return result;
+        CHECK(!cancel(fd, metadata));
+        result = browse_event(fd, context, 0);
+        if (result) return result;
+        CHECK(!cancel(fd, context));
+    }
+    return query(fd, followup, GET_ADDR_INFO, "localhost", IPV4, 0x7f000001, DEFAULT);
 }
 
 int main(int argc, char **argv) {
@@ -208,7 +315,9 @@ int main(int argc, char **argv) {
         CHECK(submit(fd, 5, GET_ADDR_INFO, "bad..localhost", 1, DEFAULT) == BAD_PARAM);
         CHECK(submit(fd, 6, QUERY_RECORD, "localhost", 1, SHORT_TLV) == BAD_PARAM);
         result = query(fd, 7, QUERY_RECORD, "localhost", IPV4, 0x7f000001, ALLOW_FAILOVER);
-    } else if (blocked_mode(argv[1])) {
+    } else if (matches(argv[1], "--browse")) {
+        result = browse(fd, argv[2][0] == '1');
+    } else if (matches(argv[1], "--blocked")) {
         result = query(fd, 1, GET_ADDR_INFO, argv[2], MISSING, 0, DEFAULT);
         if (!result) result = query(fd, 2, GET_ADDR_INFO, argv[2], MISSING, 0, LOCAL_ONLY);
     } else result = lookup(fd, argv[1], argv[2]);

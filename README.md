@@ -1,8 +1,8 @@
-# iUWP · Windows 桌面上的 iOS 应用运行环境
+# iNT · Windows 上的 Darwin 用户态兼容子系统
 
-我们要让用户把 IPA 导入一次，之后从 Windows 直接打开应用，在独立窗口中操作，重启或更新后保留数据。宿主只面向 **Windows 桌面 x64 和 ARM64**。iUWP 沿用项目名。原 UWP、AppX 和 AppContainer 实验保存在研究分支 `codex/uwp-research`（`e6216e7`），可用 `git show codex/uwp-research:README.md` 查阅原部署流程。
+我们要让用户把 IPA 导入一次，之后从 Windows 直接打开应用，在独立窗口中操作，重启或更新后保留数据。宿主只面向 **Windows 桌面 x64 和 ARM64**。项目当前以 iOS 27.3 为参考，后续扩展至 macOS 27。原 UWP、AppX 和 AppContainer 实验保存在研究分支 `codex/uwp-research`（`e6216e7`），可用 `git show codex/uwp-research:README.md` 查阅原部署流程。
 
-可先运行[双架构离线验证](#双架构离线验证)，或直接查看[项目目标与验收](#项目目标与验收)。
+[Roadmap 2.0](docs/ROADMAP.md) · [iNT 0.5 实施状态](docs/IMPLEMENTATION_STATUS.md) · [架构](docs/ARCHITECTURE.md) · [统一测试入口](docs/TESTING.md) · [双架构离线验证](#双架构离线验证)
 
 ## 用真实 IPA 验证书库、设置和阅读
 
@@ -166,6 +166,8 @@ Windows 10 x64、iOS 27.3、Aidoku v0.9-4 在 390×844 窗口的单次测量如�
 
 ## 从桌面应用库打开 IPA
 
+已有宿主构建产物时，可以打包并在其他 Windows x64 环境解压运行。见 [便携预览打包与运行](docs/PORTABLE.md)。
+
 在 Windows 上准备 PowerShell 7、Git、uv、.NET 10 SDK 和下文的 iOS 系统目录。桌面宿主没有系统级沙箱，请只导入来源可信的未加密开发包。
 
 ```powershell
@@ -175,15 +177,16 @@ Windows 10 x64、iOS 27.3、Aidoku v0.9-4 在 390×844 窗口的单次测量如�
 
 ARM64 机器使用 `build/Library-arm64/iUWP.Library.exe`。只构建 x64 时可省略 `-Arm64`。应用库依赖相应架构的 .NET 10 Windows Desktop 运行时、项目内的 Python 环境和桌面宿主。只改动 WPF 界面时可用 `./tools/build-library.ps1 -Arm64` 重新发布。
 
-1. 在「目录设置」中选应用库和系统目录。默认使用 `%LOCALAPPDATA%\iUWP\Apps` 和项目内的 `.cache/sysroot`。设置保存在 `%LOCALAPPDATA%\iUWP\library.json`。应用库请选择普通目录，避免目录联接和符号链接。客体文件打开路径还会拒绝多重硬链接，包括应用包、运行库和系统目录中的文件。制作本地测试目录时请使用独立副本。
+1. 在「目录设置」中选应用库和系统目录。默认使用 `%LOCALAPPDATA%\iUWP\Apps` 和项目内的 `.cache/sysroot`。设置保存在 `%LOCALAPPDATA%\iUWP\library.json`。可用「检查运行环境」让宿主解析 dyld、共享缓存及其子文件，并检查 UIKit 桥是否存在。若 `build/iuwp-firmware.exe` 可用，也可以点击「从 IPSW 准备」，选择可信的本地固件和保存位置。工具在新目录中提取应用模式需要的资源，核验通过后点击「保存」即可使用。首次构建提取器可运行 `./tools/build-firmware.ps1`。应用库请选择普通目录，避免目录联接和符号链接。客体文件打开路径还会拒绝多重硬链接，包括应用包、运行库和系统目录中的文件。制作本地测试目录时请使用独立副本。
 2. 点击「导入 IPA」或把文件拖到窗口中。也可以把 IPA 路径作为程序参数。导入后选中应用，双击或点击「打开」。按 Ctrl+F 搜索名称或标识，按 F5 刷新。
    应用默认离线。需要联网时，先勾选「仅本次启动允许联网」。这会允许访问局域网和互联网。切换应用或启动时勾选自动清除，启动失败也不会保留。快捷方式不继承这个选项。
    UIKit 应用还可以在「剪贴板（仅本次）」选择「应用内」或「独立进程」。后者需要 x64 主机和配套的 WSM 组件。两个选项互斥，均与联网权限独立。[应用内剪贴板](#应用内剪贴板)的内容在进程退出时清空。
-3. 在详情中选窗口尺寸，点击「添加到开始菜单」将应用放入当前用户的「iUWP」文件夹，或用「创建快捷方式」自选位置。同名文件不会被覆盖。再次导入相同标识的包需要确认，更新后保留数据目录。快捷方式记录库路径、系统目录、应用标识和尺寸，应用已退出时读取当前版本。
+3. 在详情中选窗口尺寸，点击「添加到开始菜单」将应用放入当前用户的「iNT」文件夹，或用「创建快捷方式」自选位置。同名文件不会被覆盖。再次导入相同标识的包需要确认，更新后保留数据目录。快捷方式记录库路径、系统目录、应用标识和尺寸，应用已退出时读取当前版本。
 
    Windows 按应用数据目录的卷号和文件 ID 分配任务栏身份。新建的开始菜单项和快捷方式与对应窗口使用相同的 AppUserModelID。更新 IPA 保留原有分组。同一 IPA 安装在两个独立应用库中会分为两组。旧快捷方式仍可启动，若要关联任务栏分组需重新创建。通过脚本在安装前生成的链接没有数据目录标识。可用 `--window --trace` 查看宿主从 Windows 读回的 `desktop app-id`。
 
    从应用库或新建的快捷方式再次打开正在运行的应用，会尝试恢复同一数据目录的原窗口，保留所在页面、窗口尺寸和原有权限。应用库回到前台时会检查所选应用的窗口，保持前台时每秒刷新一次。从快捷方式启动的窗口也会显示「切回应用」，并清除和禁用本次联网与剪贴板选项。若切回时窗口已经退出，应用库会提示失败，需再次点击「打开」才能重新启动。更改联网或剪贴板选项、应用更新后，请关闭原窗口再打开以使用新设置或版本。Windows 可能限制窗口抢占前台。命令行可给 `run --window` 加上 `--reuse-window` 启用同样的行为。
+4. 关闭应用后，在应用数据一栏点击「卸载」。iNT 将安装包和数据一起移到应用库下的 `.removed-<应用目录名>-<归档标识>`，完成后显示归档位置。同一应用重新导入时会创建新数据目录。若还没有重新导入，可将归档目录改回原应用目录名，再刷新应用库。归档仍占用磁盘空间，之前创建的快捷方式可在 Windows 中手动移除。
 
 要复用下文的样例库，可执行 `./build/Library/iUWP.Library.exe --library .cache/desktop-apps --sysroot .cache/sysroot`。这两个参数只覆盖本次启动。加上 `--open` 和应用标识可直接启动应用。
 
@@ -326,6 +329,12 @@ Start-Process ./build/ControlProbe.lnk
 
 第一条命令运行原版样例和从它派生的多选样例，检查同名中文文件的内容、顺序、只读属性，以及拒绝多选或原地打开后是否留下副本。第二条在独立桌面上操作真实 Windows 文件对话框，检查单选、多选、超限和取消。
 
+### 从 Windows 拖入文件
+
+从文件资源管理器拖放普通文件到已打开的 UIKit 应用窗口。窗口标题会短暂显示复制结果。成功时，文件保存在目标应用的 `/Data/Documents/Inbox/`，应用可以按自己的文档功能读取或修改副本。在 iNT Manager 中也可以打开该应用的数据目录，再进入 `Documents\Inbox` 查找文件。
+
+每次可拖入最多 16 个本地普通文件，合计不超过 1 GiB。宿主在复制完成后确认拖放结果。夹带目录、网络路径或重解析点时会拒绝整组。每个文件保留原名并放在独立子目录中。应用间拖出和 UIKit 放置回调仍待实现。
+
 ### 从 Windows 选择照片
 
 在桌面应用库中启动使用 UIKit 桥的应用。让窗口保持在前台，点击应用中的选图按钮，在 Windows 打开文件对话框里选择一张 PNG 或 JPEG。宿主在应用的 `/Data/tmp/Inbox/` 中保存一份只读副本，应用不会收到 Windows 源文件的路径。取消或窗口不在前台时，应用收到空结果或取消回调。选图不授予访问整个图库的权限。
@@ -442,18 +451,29 @@ $dir = 'System/Library/Caches/com.apple.dyld'
 Use the same trusted IPSW for the OS files and the Cryptex cache set above. To start the system's own PID 1 without installing an app, run
 
 ```powershell
-./build/iuwp-firmware.exe -paths -out .cache/sysroot $ipsw sbin/launchd sbin/fsck sbin/mount usr/lib/dyld System/Library/CoreServices/SystemVersion.plist System/Library/xpc/launchd.plist
+./build/iuwp-firmware.exe -paths -out .cache/sysroot $ipsw sbin/launchd sbin/fsck sbin/mount System/Library/Filesystems/apfs.fs/apfs_boot_util usr/lib/dyld System/Library/CoreServices/SystemVersion.plist System/Library/xpc/launchd.plist
 ./build/iuwp-firmware.exe -static-trust-cache -device d27ap -out .cache/sysroot/StaticTrustCache $ipsw
 ./build/iuwp.exe --boot --sysroot .cache/sysroot --trace --timeout-ms 30000
 ```
 
-The host loads `/sbin/launchd` through the firmware's dyld with guest PID 1, parent PID 0, root credentials and no inherited bootstrap port. The system tree stays read-only. Guest credentials do not change Windows permissions. The usual app launcher keeps its own bootstrap services. This entry point exercises early startup. It does not yet launch a service tree or display SpringBoard.
+The host loads `/sbin/launchd` through the firmware's dyld with guest PID 1, parent PID 0, root credentials and no inherited bootstrap port. The system tree stays read-only. Guest credentials do not change Windows permissions. The usual app launcher keeps its own bootstrap services. This entry point exercises early startup. The system boot remains at the early jobs and does not reach SpringBoard.
+
+The x64 Unicorn host creates translated system children with guest PIDs separate from the Windows process IDs. The host reads executables under the configured system directory. Supported spawn attributes include start suspended, process groups, sessions, signal masks and close-on-exec by default. The host accepts the published XNU 248-byte layout and the verified iOS 27.3 256-byte layout. Requests that rely on launch constraints, special process types, crash behavior, task security options or other unsupported fields are rejected before creating the Windows process. File actions can open synthetic console and null descriptors and close, duplicate or retain existing synthetic descriptors. A parent can resume a stopped child with SIGCONT and collect the exit via `wait4`. An EVFILT_PROC exit note retains the wait status even if disabled until after reaping. Run `tests/cache.py SystemRoot` to check these flows with a controlled ARM64 child. With the matching x64 WSM bridge, a parent can delegate the send right held by its task bootstrap slot to the Windows child through dedicated inherited pipes. The child retrieves the right through the standard Mach interface. The SystemRoot test verifies two child processes and two Mach request and reply rounds. Boot tasks still need the translation from WSM sender identity to Darwin audit credentials and real firmware service validation. Opening arbitrary files through spawn actions and inheriting real handles remain unsupported.
 
 Use the device class from your IPSW in place of `d27ap` for other hardware. The tool checks the static trust cache against the BuildManifest digest. The runtime verifies executable pages and checks their CodeDirectory hashes against the supplied cache. Use a trusted local sysroot. This does not authenticate the firmware signing chain.
 
-On Windows x64, run `.venv/Scripts/python.exe -B tests/userspace.py .cache/sysroot` to check early startup. The script reports the runtime exit separately. With iOS 27.3 (24C69), launchd creates its system domain and runs `/sbin/fsck`, which skips the OS container check. Then `/sbin/mount` reads the root mount table and exits 71 when fork is unavailable. The translated host supports up to eight direct children of PID 1 with independent address spaces. General file descriptor inheritance, nested spawning and shared bootstrap services remain incomplete.
+On Windows x64, run `.venv/Scripts/python.exe -B tests/userspace.py .cache/sysroot` to check early startup. The script reports the runtime exit separately. With iOS 27.3 (24C69), launchd creates its system domain and runs `/sbin/fsck`, which skips the OS container check. The first mount task exits successfully. The second requests apfs_boot_util via execve. Pass --system-data with a separate existing directory to mount it at /private/var and /var. Use an empty directory dedicated to the guest. The translated host supports up to eight direct children of PID 1 with independent address spaces. General file descriptor inheritance, nested spawning and shared bootstrap services remain incomplete.
 
 #### 系统信任根
+
+系统模式需要检查原版平台二进制时，可从同一份 IPSW 提取对应设备的原始静态信任缓存。该命令按 BuildManifest 选择设备和组件，校对 SHA-384 后复制 IM4P。本地验证只覆盖组件与所选清单的一致性。文件应保存在本地固件目录之外，供系统模式后续加载或分析。
+
+```powershell
+./build/iuwp-firmware.exe -static-trust-cache -device d27ap -out .cache/StaticTrustCache.im4p $ipsw
+./build/codesign.exe --static-trust .cache/StaticTrustCache.im4p .cache/sysroot/sbin/launchd
+```
+
+系统启动模式从可信系统目录的 `StaticTrustCache` 读取匹配固件的原版 IM4P。宿主使用实际加载的映像检查签名页和缓存条目，报告 CS_OPS_STATUS 与 CS_OPS_IDENTITY。Windows 子进程通过继承的只读句柄读取同一映像和缓存映射。可用 `./build.ps1 -Test` 构建独立诊断工具。宿主拒绝系统可执行文件上的多重硬链接，验证目录请使用普通文件副本。缓存验证没有实现完整启动约束，也不独立验证 Apple 信任链。
 
 若要使用系统信任根，再从同一份 IPSW 加入 [trustd 和证书资源](tools/firmware/trust.paths)。下例使用 iPhone14,7 的 iOS 27.3 24C69。最后一步仅适用于这一构建，校验可执行文件、服务配置和证书包的本地摘要，并交叉核对 152 个系统根的索引。不会修改 Windows 证书库，也不验证整套系统的 Apple 签名。请使用可信系统目录，并将它和可写的应用数据目录分开，两者不能互相包含。
 
@@ -559,6 +579,8 @@ BackBoard 的 HID 服务使用独立的连接，能接受事件投递管理器�
 
 来宾的只读 `/etc/hosts` 提供 `localhost` 的 IPv4、IPv6 记录。进程内的 `/var/run/mDNSResponder` 还会就地解析以 `.localhost` 结尾的名称。`loopback` 不向 Windows 提交查询。只有 `client` 才会为普通名称异步查询 A 和 AAAA 记录。原版 libSystem 通过经典 `kqueue` 和 `kevent` 等待结果，Network.framework 走工作队列。两条路径都可以逐项取消请求。每个宿主最多同时处理 32 个 Windows 查询，单次查询限时 5 秒。
 
+DNS-SD 浏览可显式接到可信的 IPv4 回环提供器。启动应用前设置宿主环境变量 `INT_DNSSD_LOOPBACK_PORT` 为提供器的 UDP 端口，并用 `--network loopback` 启动。来宾环境变量无法配置这个端口。宿主只向 127.0.0.1 上指定端口发送查询，按权威 PTR 应答报告服务新增和撤回。来宾可查询同一连接已发现服务的 TXT 记录，宿主保留二进制值。取消或关闭描述符时停止查询。运行 `.venv/Scripts/python.exe -B tests/network.py -v Network.test_local_dns_browse_and_cancel` 可复现回环服务的发布、撤回与取消。此路径覆盖 DNS-SD 浏览和 TXT 查询，SRV 解析及局域网 Bonjour 发现仍待接入。
+
 当前接受 ASCII 主机名和已编码的国际化域名，不支持服务发现、组播和任意 DNS 记录类型。Windows 返回的地址没有原始 DNS 生存时间，来宾收到的有效期暂定为 60 秒。针对指定出口或要求避开计费网络的查询不会交给无此保证的 Windows 解析接口。以下测试在回环地址创建临时 HTTP 服务，另用本机计算机名核对解析结果，用文档示例地址查询路由。不会向这两类地址发起 TCP 连接。
 
 ```powershell
@@ -576,9 +598,11 @@ BackBoard 的 HID 服务使用独立的连接，能接受事件投递管理器�
 
 Windows x64 上，未修改的 [ioswine NetProbe](https://github.com/dipa-studio/ioswine/tree/6abc931e37d9c687ef03eb7d73f2ecf081ef236a/tests/apps/NetProbe) 通过 iOS 27.3 的 URLSession 访问 `https://jsonplaceholder.typicode.com/todos/1`，收到 HTTP 200，全部 83 字节符合预期。该次连接由同一个原版 `trustd` 完成三次服务端证书评估。
 
-系统目录含 `usr/libexec/trustd` 时，翻译宿主在应用首次提交受支持的请求时启动该程序。它在独立的 Windows 子进程内运行，拥有自己的来宾内存、端口和认证密钥，只读访问系统目录。启动器不向它传递应用数据目录、网络权限或 WSM 会话。子进程创建时即归入专用 Windows 作业对象，应用退出时回收。每个应用使用自己的服务实例。默认宿主已验证能打开系统锚点清单及固件随附的有效性数据库。没有在线更新和实时吊销查询，尚未验证证书透明度或吊销策略的完整行为。
+系统目录含 `usr/libexec/trustd` 时，翻译宿主在应用首次提交受支持的请求时启动该程序。它在独立的 Windows 子进程内运行，拥有自己的来宾内存、端口和认证密钥，只读访问系统目录。启动器不向它传递应用数据目录、网络权限或已有的 WSM 会话。子进程创建时即归入专用 Windows 作业对象，应用退出时回收。每个应用使用自己的服务实例。默认宿主已验证能打开系统锚点清单及固件随附的有效性数据库。没有在线更新和实时吊销查询，尚未验证证书透明度或吊销策略的完整行为。
 
-当前桥接只接受内联的 SSL 服务端评估请求。两个进程之间通过专用匿名管道传输带长度的 XPC 消息体，应用侧保留 Mach 端口权并复核回复格式。这条专用通道还没有接入 WSM 的通用跨任务端口路由。应用可以同时提交多个请求，`trustd` 按顺序评估。等待回复的线程可以让出 CPU，其他来宾线程继续运行。每个应用最多保留 16 份未取回的请求，每份从提交开始计时，期限为 30 秒。进程本身的执行期限仍然生效。
+当前桥接只接受内联的 SSL 服务端评估请求。Windows x64 宿主旁安装了配套的 [WSM IPC 桥](tools/wsm/phase3/README.md) 时，两个进程通过匿名管道建立专用的双任务 WSM 会话。服务桥登记 `com.apple.trustd`，应用桥按名称查询，使用 Mach 一次性回复权传送 XPC 消息体。应用侧保留原始客体端口权并复核回复格式。未安装 DLL 时，独立宿主直接在管道上传送带长度的消息体。已选择 WSM 后遇到组件不匹配、断连或消息错误会拒绝请求。
+
+应用可以同时提交多个请求，`trustd` 按顺序评估。等待回复的线程可以让出 CPU，其他来宾线程继续运行。每个应用最多保留 16 份未取回的请求，每份从提交开始计时，期限为 30 秒。进程本身的执行期限仍然生效。
 
 应用侧保留各自的 Mach 单次发送权。服务结束后，调度器把结果放入对应的回复端口，再交给原有的 Mach 接收和 kqueue 路径。端口已销毁时丢弃该份回复。服务关闭或后续请求超时时，仍按顺序交付此前已按时完成的回复。服务异常、超时或遇到不支持的消息时，对未完成的请求返回错误，不会切换到宿主验证路径。系统目录不含 `trustd` 时可使用下述私有 CA 模式。
 
@@ -592,7 +616,7 @@ git -C .cache/ioswine fetch --depth=1 https://github.com/dipa-studio/ioswine.git
 
 另可用 Python 3.13 以上版本通过已验证的 HTTPS 连接采集同一站点提供的证书。第一次运行指定 `--fetch`，只保存公开证书链和验证时间，不覆盖已有文件。后续可离线回放。每个用例单独启动应用和服务，关闭来宾网络。正常证书链由系统根验证，错误主机名返回 `-67602`，缺少中间证书返回 `-25318`，过期返回 `-67818`。
 
-第五项检查让应用的主线程和另一个 pthread 分别验证正确、错误的主机名。测试确认应用在首份回复送达前已向同一个 `trustd` 提交两份请求，并核对各自的回复端口和验证结果。Windows 10 x64 上的 Unicorn 宿主在这五项检查中还核对应用和服务 PID。独立进程版本尚待用 [WSM 实验宿主](tools/wsm/README.md)复测。
+第五项检查让应用的主线程和另一个 pthread 分别验证正确、错误的主机名。测试确认应用在首份回复送达前已向同一个 `trustd` 提交两份请求，并核对各自的回复端口和验证结果。Windows 10 x64 上的 Unicorn 宿主在这五项检查中还核对应用和服务 PID，安装 IPC 桥时另检查每条消息的 WSM 发送方、任务和接收端口。独立进程版本尚待用 [WSM 实验宿主](tools/wsm/README.md)复测。
 
 ```powershell
 .venv/Scripts/python.exe -B tests/public_trust.py .cache/sysroot --fetch --chain .cache/public-chain.plist -v
@@ -600,6 +624,12 @@ git -C .cache/ioswine fetch --depth=1 https://github.com/dipa-studio/ioswine.git
 # 只检查两个并发请求
 .venv/Scripts/python.exe -B tests/public_trust.py .cache/sysroot --chain .cache/public-chain.plist -v PublicTrust.test_parallel
 ```
+
+### 应用内临时 Keychain
+
+原版 Security.framework 可经 Mach/XPC 查询当前应用进程的临时 Keychain。通用密码以 account 和 service 两项匹配，支持写入、重复检查、读回、更新和删除。密码数据只保存在应用宿主的内存里，退出后清空。服务拒绝显式访问组、硬件密钥和身份导入。应用查询空身份时可收到原版 API 的项目未找到状态。此路径尚未提供跨进程共享、跨启动持久化或 UTM TLS 客户端身份。
+
+使用含 iOS 27.3 系统库的本机系统目录和已准备的 ioswine 源码缓存运行 `.venv/Scripts/python.exe -B tests/secitem.py .cache/sysroot -v`。测试复用 ioswine KeychainProbe，核对二进制密码的增查改删，以及同一数据目录新进程无法读回上一次的记录。
 
 ### HTTPS 与应用指定的信任根
 
@@ -806,7 +836,9 @@ Unicorn 后端直接映射 Windows 文件视图，用于 SQLite WAL 的共享索
 - **目标系统**直接面向 iOS 27 和 Golden Gate（讨论中指 macOS 27）。两者可以共享 Darwin 兼容层，但需要分别验证应用框架和桌面服务。首版覆盖程度尚未确定。
 - **项目定位**参考 iDroid 与 Megler，探索在 Windows 用户态运行现有 Apple 应用二进制的方式。原创贡献需要能通过实验单独验证。
 
-### 开发优先级
+当前排期与验收条件见 [Roadmap 2.0](docs/ROADMAP.md)。下列早期记录保留用于理解历史实现。
+
+### 早期开发优先级
 
 日常体验参考 WSLg、Chromebook 的 Android 应用和 Megler。用户通过图形界面准备环境、导入一次 IPA，之后从开始菜单或快捷方式直接启动。每个应用有独立 Win32 窗口和任务栏身份，可用 Alt+Tab 切换、缩放、键鼠和触摸操作。多个应用可以并行运行、交换数据，关闭和更新后保留状态。日常操作无需命令行或完整 SpringBoard。
 

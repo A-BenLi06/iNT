@@ -1,0 +1,128 @@
+#requires -Version 7.0
+# SPDX-License-Identifier: GPL-3.0-or-later
+[CmdletBinding()]
+param(
+    [string]$RuntimeBuild = "$PSScriptRoot/../build",
+    [string]$Output = "$PSScriptRoot/../build/iNT-portable-win-x64.zip"
+)
+
+$ErrorActionPreference = 'Stop'
+$root = (Resolve-Path -LiteralPath "$PSScriptRoot/..").Path
+$runtime = (Resolve-Path -LiteralPath $RuntimeBuild).Path
+$outputFile = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Output)
+$build = (New-Item -ItemType Directory -Force -Path "$root/build").FullName
+$downloads = (New-Item -ItemType Directory -Force -Path "$build/portable-input").FullName
+$stage = (New-Item -ItemType Directory -Path "$build/portable-$([guid]::NewGuid().ToString('N'))").FullName
+$payload = "$stage/package"
+$desktopRuntime = '10.0.16'
+$python = @{
+    name = 'python-3.14.11-embeddable-amd64.zip'
+    url = 'https://www.python.org/ftp/python/3.14.11/python-3.14.11-embeddable-amd64.zip'
+    sha256 = '516a66eb4ac3e0ae7d3ec16ae637f7857b4e7e50bfd7655a66a3c483cfbc8c47'
+}
+$pillow = @{
+    name = 'pillow-13.0.0-cp314-cp314-win_amd64.whl'
+    url = 'https://files.pythonhosted.org/packages/50/e2/7ad17747517e4c813dca78257d6bb593466f8231baf1384bc98d92745edb/pillow-13.0.0-cp314-cp314-win_amd64.whl'
+    sha256 = 'f7cbb7a64e7ec664775195e4f81923bc8a93d9451b963f844e59118f63147a7a'
+}
+
+function Get-VerifiedArchive($artifact) {
+    $cached = "$downloads/$($artifact.name)"
+    $file = $cached
+    if (!(Test-Path -LiteralPath $cached -PathType Leaf)) {
+        $file = "$stage/$($artifact.name)"
+        Invoke-WebRequest -Uri $artifact.url -OutFile $file
+    }
+    if ((Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash -ne $artifact.sha256) {
+        throw "SHA-256 mismatch for $file"
+    }
+    if ($file -ne $cached) {
+        [IO.File]::Move($file, $cached, $true)
+    }
+    return $cached
+}
+
+function Copy-PayloadFile([string]$source, [string]$relative) {
+    $destination = "$payload/$relative"
+    New-Item -ItemType Directory -Force -Path (Split-Path -Parent $destination) | Out-Null
+    Copy-Item -LiteralPath $source -Destination $destination
+}
+
+try {
+    foreach ($relative in 'iuwp.exe', 'Runtime/iUWPUIKit.dylib', 'Runtime/iUWPPasteboard.dylib') {
+        Copy-PayloadFile "$runtime/$relative" "build/$relative"
+    }
+    foreach ($relative in 'tools/ipa.py', 'tools/ipa_icons.py', 'third_party/idroid/scripts/ipa_preflight.py') {
+        Copy-PayloadFile "$root/$relative" $relative
+    }
+    foreach ($name in 'COPYING', 'COPYING_GLIB', 'COPYING.LGPL2') {
+        Copy-PayloadFile "$runtime/x64/$name" "licenses/Unicorn-$name"
+    }
+    Copy-PayloadFile "$root/third_party/idroid/LICENSE" 'licenses/iDroid-GPL-3.0.txt'
+    Copy-PayloadFile "$root/third_party/ioswine/LICENSE" 'licenses/ioswine-MIT.txt'
+
+    [IO.Compression.ZipFile]::ExtractToDirectory((Get-VerifiedArchive $python), "$payload/python")
+    [IO.Compression.ZipFile]::ExtractToDirectory((Get-VerifiedArchive $pillow), "$payload/python/packages")
+    # Keep embeddable Python isolated and add only bundled module paths.
+    Set-Content -LiteralPath "$payload/python/python314._pth" -Encoding ascii -Value @(
+        'python314.zip', '.', 'packages', '../tools'
+    )
+
+    $packages = "$downloads/nuget"
+    $sdk = & dotnet --version
+    if ($LASTEXITCODE -ne 0) { throw "Cannot determine .NET SDK version" }
+    $publish = @(
+        'publish', "$root/src/library/iUWP.Library.csproj", '-c', 'Release', '-r', 'win-x64',
+        '--self-contained', 'true', "-p:RuntimeFrameworkVersion=$desktopRuntime", "-p:RestorePackagesPath=$packages",
+        '--artifacts-path', "$stage/dotnet", '--output', "$payload/build/Library"
+    )
+    & dotnet @publish
+    if ($LASTEXITCODE -ne 0) { throw "Self-contained WPF publish failed with exit code $LASTEXITCODE" }
+    Remove-Item -LiteralPath "$payload/build/Library/iUWP.Library.pdb" -ErrorAction SilentlyContinue
+
+    $managerDeps = Get-Content -LiteralPath "$payload/build/Library/iUWP.Library.deps.json" -Raw | ConvertFrom-Json -AsHashtable
+    $frameworks = [ordered]@{}
+    foreach ($framework in 'Microsoft.NETCore.App', 'Microsoft.WindowsDesktop.App') {
+        $key = "runtimepack.$framework.Runtime.win-x64/$desktopRuntime"
+        if (!$managerDeps.libraries.ContainsKey($key)) { throw "Missing pinned self-contained framework $key" }
+        $frameworks[$framework] = $desktopRuntime
+    }
+    $coreNotices = "$packages/microsoft.netcore.app.runtime.win-x64/$desktopRuntime"
+    $wpfNotices = "$packages/microsoft.windowsdesktop.app.runtime.win-x64/$desktopRuntime"
+    Copy-PayloadFile "$coreNotices/LICENSE.TXT" 'licenses/dotnet-runtime-LICENSE.txt'
+    Copy-PayloadFile "$coreNotices/THIRD-PARTY-NOTICES.TXT" 'licenses/dotnet-runtime-THIRD-PARTY-NOTICES.txt'
+    Copy-PayloadFile "$wpfNotices/LICENSE" 'licenses/dotnet-wpf-LICENSE.txt'
+    Copy-PayloadFile "$root/docs/PORTABLE.md" 'README.md'
+
+    $paths = [ordered]@{}
+    foreach ($file in Get-ChildItem -LiteralPath $payload -File -Recurse | Sort-Object FullName) {
+        $relative = [IO.Path]::GetRelativePath($payload, $file.FullName).Replace('\', '/')
+        $paths[$relative] = (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+    }
+    $revision = & git -C $root rev-parse HEAD
+    if ($LASTEXITCODE -ne 0) { throw "Cannot determine packaging source revision" }
+    $workingChanges = & git -C $root status --porcelain --untracked-files=normal
+    if ($LASTEXITCODE -ne 0) { throw "Cannot determine packaging source status" }
+    [ordered]@{
+        platform = 'win-x64'
+        packagingRevision = $revision
+        packagingWorkingChanges = [bool]$workingChanges
+        dotnetSdk = $sdk
+        dotnetRuntime = $frameworks
+        python = $python
+        pillow = $pillow
+        sha256 = $paths
+    } | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath "$payload/package.json" -Encoding utf8
+
+    $archive = "$stage/iNT-portable-win-x64.zip"
+    [IO.Compression.ZipFile]::CreateFromDirectory($payload, $archive)
+    New-Item -ItemType Directory -Force -Path (Split-Path -Parent $outputFile) | Out-Null
+    [IO.File]::Move($archive, $outputFile, $true)
+    Get-Item -LiteralPath $outputFile
+} finally {
+    $resolvedStage = (Resolve-Path -LiteralPath $stage).Path
+    if ([IO.Path]::GetDirectoryName($resolvedStage) -eq $build -and
+        [IO.Path]::GetFileName($resolvedStage) -match '^portable-[a-f0-9]{32}$') {
+        Remove-Item -LiteralPath $resolvedStage -Recurse -Force
+    }
+}

@@ -1,6 +1,12 @@
 usr/lib/dyld
 usr/share/icu
 usr/share/langid/langid.inv
+usr/share/locale/UTF-8/LC_CTYPE
+System/Library/CoreServices/SystemVersion.plist
+System/Library/Frameworks/UIKit.framework/Info.plist
+System/Library/PrivateFrameworks/UIKitCore.framework/Info.plist
+System/Library/PrivateFrameworks/UIKitCore.framework/Artwork.bundle/Info.plist
+System/Library/PrivateFrameworks/UIKitCore.framework/Artwork.bundle/Assets.car
 System/Library/PrivateFrameworks/CoreEmoji.framework
 System/Library/Fonts/Core/SFUI.ttf
 System/Library/Fonts/Core/Helvetica.ttc

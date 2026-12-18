@@ -28,7 +28,7 @@ public partial class MainWindow : Window
         this.client = client;
         InitializeComponent();
         IsolatedOnce.Visibility = LibraryClient.HasIsolatedBoard ? Visibility.Visible : Visibility.Collapsed;
-        Title = "iUWP · " + Text("LibraryTitle");
+        Title = "iNT · " + Text("LibraryTitle");
         Architecture.Text = RuntimeInformation.OSArchitecture.ToString().ToLowerInvariant();
         Display.DisplayMemberPath = "Key";
         Display.SelectedValuePath = "Value";
@@ -135,6 +135,7 @@ public partial class MainWindow : Window
         var active = pending || externalWindow || (Selection != null && running.Contains(Selection.Data));
         if (active) NetworkOnce.IsChecked = PasteboardOnce.IsChecked = IsolatedOnce.IsChecked = false;
         Launch.IsEnabled = !busy && !pending && Selection != null;
+        Uninstall.IsEnabled = Launch.IsEnabled && !active;
         NetworkOnce.IsEnabled = Launch.IsEnabled && !active;
         PasteboardOnce.IsEnabled = NetworkOnce.IsEnabled && Selection is { Embedded: false };
         IsolatedOnce.IsEnabled = PasteboardOnce.IsEnabled && IsolatedOnce.Visibility == Visibility.Visible;
@@ -260,6 +261,19 @@ public partial class MainWindow : Window
             Process.Start(new ProcessStartInfo(app.Data) { UseShellExecute = true });
         }
         catch (Exception error) { ShowError(error); }
+    }
+
+    private async void UninstallClick(object sender, RoutedEventArgs e)
+    {
+        if (busy || Selection is not { } app || !Uninstall.IsEnabled) return;
+        if (MessageBox.Show(this, Text("ConfirmUninstall", app.Name), Text("Uninstall"),
+            MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes) return;
+        await WithLibrary(Text("Uninstalling", app.Name), async () => {
+            var archive = await client.Uninstall(app.Identifier);
+            await ReadCatalog(null);
+            Status.Text = Text("Uninstalled", app.Name);
+            if (IsVisible) MessageBox.Show(this, Text("UninstallArchive", archive), Text("Uninstall"));
+        });
     }
 
     private void StartMenuClick(object sender, RoutedEventArgs e)

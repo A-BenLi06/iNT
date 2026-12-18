@@ -1,6 +1,7 @@
 #requires -Version 7.0
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
+$PSNativeCommandUseErrorActionPreference = $true
 Push-Location "$PSScriptRoot/.."
 $old = @{}
 foreach ($name in 'PATH','GOPATH','GOCACHE','CGO_ENABLED','CC','CXX','GOTOOLCHAIN') {

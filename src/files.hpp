@@ -10,11 +10,11 @@
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
+#include <bcrypt.h>
 #include "mutations.hpp"
 #include "volume.hpp"
 #include "flock.hpp"
 #include <filesystem>
-#include <functional>
 #include <map>
 #include <memory>
 #include <optional>
@@ -23,31 +23,47 @@
 #include <vector>
 
 namespace iuwp {
+struct BootstrapEndpoint;
+namespace codesign { class BootTrust; }
 class GuestSocket;
 class Necp;
 class LegacyQueue;
 enum class NetworkMode { off, loopback, client };
+
+inline bool randomBytes(void* buffer, ULONG count) {
+    return BCryptGenRandom(nullptr, static_cast<PUCHAR>(buffer), count,
+                           BCRYPT_USE_SYSTEM_PREFERRED_RNG) >= 0;
+}
 
 struct Result {
     uint64_t value;
     bool error = false;
 };
 
+// Boot children pass only synthetic descriptors. This table never grants a host handle.
+struct BootDescriptor {
+    uint32_t fd, flags, console;
+};
+inline constexpr size_t maxBootDescriptors = 64;
+
 struct Mounts {
     bool init = false;
-    static constexpr int32_t bootProcessLimit = 9;
-    uint32_t childPid = 0, signalMask = 0, sessionId = 0, groupId = 0;
-    struct Device { std::string name; uint32_t flags; };
-    std::map<unsigned, Device> devices;
-    bool closeDefault = false;
-    struct Signing { uint32_t flags = 0; std::string identifier; };
+    uint32_t systemPid = 0, systemParent = 0, systemGroup = 0, systemSession = 0, systemSignalMask = 0;
+    std::vector<BootDescriptor> systemFiles;
+    std::shared_ptr<BootstrapEndpoint> systemBootstrap;
+    struct Signing {
+        uint32_t flags = 0;
+        std::string identifier;
+        bool panicCrashEntitled = false;
+        bool hasLaunchConstraint = false;
+        uint8_t trustCategory = 0;
+    };
     Signing signing;
-    std::shared_ptr<const std::vector<uint8_t>> trustCache;
-    using Start = std::function<int()>;
-    std::function<Start(Mounts, std::vector<std::string>, Signing&)> prepareChild;
+    std::shared_ptr<const codesign::BootTrust> bootTrust;
     trust::Client systemTrust;
     trust::Channel* trustServer = nullptr;
     std::filesystem::path home;
+    std::filesystem::path systemData;
     std::filesystem::path bundle;
     std::filesystem::path sysroot;
     std::filesystem::path runtime;
@@ -96,6 +112,7 @@ struct Mounts {
     }
     static constexpr std::string_view app = "/App/";
     static constexpr std::string_view data = "/Data/";
+    static constexpr std::string_view systemDataRoot = "/private/var";
     static constexpr std::string_view runtimeRoot = "/Runtime/";
     static constexpr std::string_view uiLibrary = "iUWPUIKit.dylib";
     static constexpr std::string_view pasteboardLibrary = "iUWPPasteboard.dylib";
@@ -140,6 +157,12 @@ class Files {
         {2, {nullptr, false, true, false, 2, "/dev/console", idroid::darwin::O_WRONLY_}}
     };
     Mounts mounts;
+    // A boot can place both guest volumes on the same Windows drive.
+    // Use the mount order for st_dev and fsid, reserving zero for devices.
+    uint32_t guestDevice(uint32_t serial, std::string_view path) const {
+        if (!hasSystemData()) return serial;
+        return within(path, Mounts::systemDataRoot) ? 2 : 1;
+    }
     std::string cwd = "/";
     mutations::MountRoots readOnlyRoots;
     FileLocks fileLocks;
@@ -148,6 +171,13 @@ class Files {
     static constexpr FileId appDirectory{0, 3}; // device 0 also holds null and console
     static constexpr FileId passwdId{0, 4};
     static constexpr FileId hostsId{0, 5};
+    static constexpr FileId randomId{0, 6};
+    static constexpr FileId urandomId{0, 7};
+    static constexpr std::string_view randomPath = "/dev/random", urandomPath = "/dev/urandom";
+
+    static uint64_t randomInode(std::string_view name) {
+        return name == randomPath ? randomId.second : name == urandomPath ? urandomId.second : 0;
+    }
     static constexpr std::string_view hosts = "127.0.0.1 localhost\n::1 localhost\n";
     // Darwin's file-based account lookup needs a home for the mobile UID.
     // The records live entirely in the guest and never name Windows users.
@@ -193,17 +223,22 @@ public:
         readOnlyRoots.clear();
         mounts = paths;
         cwd = hasHome() ? "/Data" : "/";
-        if (paths.childPid) {
-            if (paths.closeDefault) files.clear();
-            for (const auto& [target, device] : paths.devices) {
-                auto fd = open(device.name, device.flags);
-                if (fd.error || duplicate(int(fd.value), target).error)
-                    throw std::runtime_error("cannot open guest child device");
-                if (fd.value != target) close(fd.value);
+        if (paths.systemParent) {
+            using namespace idroid::darwin;
+            if (!validBootFiles(paths.systemFiles)) throw std::runtime_error("invalid inherited guest descriptors");
+            files.clear();
+            for (auto file : paths.systemFiles) {
+                auto mode = file.flags & O_ACCMODE_;
+                File entry{nullptr, mode != O_WRONLY_, mode != O_RDONLY_, false, uint8_t(file.console),
+                           file.console ? "/dev/console" : "/dev/null", file.flags};
+                entry.description->nonblocking = (file.flags & O_NONBLOCK_) != 0;
+                files.emplace(file.fd, std::move(entry));
             }
         }
         if (hasHome() && !mounts.sysroot.empty()) known[passwdId] = "/etc/passwd";
         if (paths.network != NetworkMode::off) known[hostsId] = "/etc/hosts";
+        known[randomId] = randomPath;
+        known[urandomId] = urandomPath;
         for (auto name : mounts.runtimeLibraries)
             remember(mounts.runtime / name, std::string(Mounts::runtimeRoot) + std::string(name));
         if (standaloneApp()) {
@@ -211,7 +246,41 @@ public:
             executableInode = remember(mounts.executable, mounts.executableName).second;
         }
     }
+    struct SpawnFile {
+        uint32_t flags;
+        uint8_t console;
+        bool synthetic, guarded, explicitInherit = false;
+    };
+    std::map<uint32_t, SpawnFile> spawnFiles() const {
+        std::map<uint32_t, SpawnFile> snapshot;
+        for (auto& [fd, file] : files) {
+            if (file.flags & idroid::darwin::O_CLOFORK_) continue;
+            bool synthetic = !file.handle && !file.guardFlags &&
+                (file.name == "/dev/null" || file.name == "/dev/console");
+            uint32_t flags = file.flags & ~idroid::darwin::O_NONBLOCK_;
+            if (file.description->nonblocking) flags |= idroid::darwin::O_NONBLOCK_;
+            snapshot.emplace(uint32_t(fd), SpawnFile{flags, file.console, synthetic, file.guardFlags != 0});
+        }
+        return snapshot;
+    }
+    bool spawnAtRoot() const { return cwd == "/"; }
+    static bool validBootFiles(std::span<const BootDescriptor> descriptors) {
+        using namespace idroid::darwin;
+        if (descriptors.size() > maxBootDescriptors) return false;
+        uint32_t last = 0;
+        bool first = true;
+        for (auto file : descriptors) {
+            if ((!first && file.fd <= last) || file.fd >= descriptorLimit || file.console > 2 ||
+                (file.flags & ~(O_ACCMODE_ | O_NONBLOCK_)) ||
+                (file.flags & O_ACCMODE_) == O_ACCMODE_) return false;
+            first = false;
+            last = file.fd;
+        }
+        return true;
+    }
+    static constexpr uint32_t spawnDescriptorLimit() { return descriptorLimit; }
     bool hasHome() const { return !mounts.home.empty(); }
+    bool hasSystemData() const { return (mounts.init || mounts.systemPid) && !mounts.systemData.empty(); }
     bool standaloneApp() const {
         return mounts.bundle.empty() && !mounts.executable.empty() && mounts.executableName.starts_with(Mounts::app);
     }
@@ -219,7 +288,7 @@ public:
 
     FileId remember(const std::filesystem::path& file, const std::string& guest) {
         auto info = identity(file);
-        FileId id{uint32_t(info.VolumeSerialNumber), 0};
+        FileId id{guestDevice(uint32_t(info.VolumeSerialNumber), guest), 0};
         std::memcpy(&id.second, info.FileId.Identifier, sizeof id.second);
         if (guest.starts_with('/')) known[id] = guest;
         return id;
@@ -231,6 +300,19 @@ public:
 
 private:
     static constexpr uint32_t executeOnly = 0x40000000; // XNU O_EXEC, part of O_SEARCH
+
+    static bool within(std::string_view path, std::string_view root) {
+        return path.starts_with(root) && (path.size() == root.size() || path[root.size()] == '/');
+    }
+    std::string_view dataRoot() const {
+        return hasSystemData() ? Mounts::systemDataRoot : Mounts::data.substr(0, Mounts::data.size() - 1);
+    }
+    const std::filesystem::path& dataDirectory() const {
+        return hasSystemData() ? mounts.systemData : mounts.home;
+    }
+    std::string_view dataRelative(std::string_view path) const {
+        return path.substr(std::min(path.size(), dataRoot().size() + 1));
+    }
 
     Result normalize(std::string_view path, int32_t dir, std::string& name) const {
         using namespace idroid::darwin;
@@ -254,6 +336,13 @@ private:
         for (auto ch : name)
             if (ch != '/' || !used || name[used - 1] != '/') name[used++] = ch;
         name.resize(used);
+        // /var is the guest's alias of /private/var. Keep one canonical
+        // name for directory descriptors, cwd and rename bookkeeping.
+        constexpr std::string_view alias = "/var";
+        if (hasSystemData() && within(name, alias)) {
+            name.replace(0, alias.size(), Mounts::systemDataRoot);
+            if (name.size() >= idroid::path::kMax) return {ENAMETOOLONG_, true};
+        }
         return {0};
     }
 
@@ -261,9 +350,9 @@ private:
         using namespace idroid::darwin;
         auto result = normalize(path, dir, name);
         if (result.error) return result;
-        if (name == "/Data" || name == Mounts::data) return {EBUSY_, true};
-        if (!name.starts_with(Mounts::data)) return {EROFS_, true};
-        if (!hasHome()) return {ENOENT_, true};
+        if (!within(name, dataRoot())) return {EROFS_, true};
+        if (dataRelative(name).empty()) return {EBUSY_, true};
+        if (dataDirectory().empty()) return {ENOENT_, true};
         if (name.back() == '/') {
             if (!directory) return {ENOTDIR_, true};
             name.pop_back();
@@ -286,7 +375,7 @@ public:
         // Keep the verified parent chain open until the timestamp update
         // completes. The leaf must also pass the link and device checks.
         mutations::Path item;
-        if (int e = item.resolve(mounts.home, std::string_view(name).substr(Mounts::data.size())))
+        if (int e = item.resolve(dataDirectory(), dataRelative(name)))
             return {uint32_t(e), true};
         mutations::Item leaf;
         if (int e = mutations::open(item.parent, item.leaf, FILE_WRITE_ATTRIBUTES, FILE_OPEN, 0,
@@ -299,9 +388,8 @@ public:
         std::string name;
         auto result = dataPath(path, dir, name, operation != Change::unlink);
         if (result.error) return result;
-        auto relative = std::string_view(name).substr(Mounts::data.size());
         auto action = operation == Change::mkdir ? dataMkdir : operation == Change::rmdir ? dataRmdir : dataUnlink;
-        auto error = action(mounts.home, relative);
+        auto error = action(dataDirectory(), dataRelative(name));
         return {uint32_t(error), error != 0};
     }
 
@@ -314,8 +402,7 @@ public:
         if (first.error) return first;
         auto second = dataPath(to, target, newName, false);
         if (second.error) return second;
-        auto error = dataRename(mounts.home, std::string_view(oldName).substr(Mounts::data.size()),
-                                std::string_view(newName).substr(Mounts::data.size()), flags & exclusive);
+        auto error = dataRename(dataDirectory(), dataRelative(oldName), dataRelative(newName), flags & exclusive);
         if (error) return {uint32_t(error), true};
         // Relative operations on a directory descriptor follow that directory
         // after it (or one of its parents) has been renamed.
@@ -366,6 +453,17 @@ public:
             files.emplace(fd, std::move(file));
             return {fd};
         }
+        if (randomInode(path)) {
+            if (flags & O_DIRECTORY_) return {ENOTDIR_, true};
+            if ((flags & O_CREAT_) && (flags & O_EXCL_)) return {EEXIST_, true};
+            if (writable || (flags & O_CREAT_)) return {EROFS_, true};
+            // Both Darwin devices read from the same system random source.
+            // The guest receives neither a Windows handle nor reseed access.
+            File file{nullptr, readable, false, true, 0, name, flags};
+            file.description->nonblocking = (flags & O_NONBLOCK_) != 0;
+            files.emplace(fd, std::move(file));
+            return {fd};
+        }
         if (path == "/dev/null" || path == "/dev/console") {
             if (flags & O_DIRECTORY_) return {ENOTDIR_, true};
             if ((flags & O_CREAT_) && (flags & O_EXCL_)) return {EEXIST_, true};
@@ -375,7 +473,7 @@ public:
             files.emplace(fd, File{nullptr, readable, writable, false, stream, name, flags});
             return {fd};
         }
-        auto base = mounts.home;
+        std::filesystem::path base;
         bool readOnlyMount = false, firmware = false;
         if (path == "/App" || path.starts_with(Mounts::app)) {
             readOnlyMount = true;
@@ -402,8 +500,11 @@ public:
             readOnlyMount = true;
             base = mounts.runtime;
             path.remove_prefix(std::min(path.size(), Mounts::runtimeRoot.size()));
-        } else if (path == "/Data" || path.starts_with(Mounts::data)) {
-            path.remove_prefix(std::min(path.size(), Mounts::data.size()));
+        } else if (within(path, dataRoot())) {
+            base = dataDirectory();
+            path = dataRelative(path);
+        } else if (within(path, "/Data")) {
+            return {ENOENT_, true};
         } else if (path.starts_with('/')) {
             readOnlyMount = true;
             if (mounts.sysroot.empty()) return {EACCES_, true};
@@ -743,10 +844,8 @@ public:
         const auto& file = files.at(fd);
         if (device(fd) || file.description->socket || !file.contents.empty()) return {ENOTSUP_, true};
         std::string_view root = "/";
-        for (auto prefix : {Mounts::app, Mounts::data, Mounts::runtimeRoot}) {
-            auto name = prefix.substr(0, prefix.size() - 1);
-            if (file.name == name || file.name.starts_with(prefix)) root = name;
-        }
+        for (auto name : {std::string_view("/App"), dataRoot(), std::string_view("/Runtime")})
+            if (within(file.name, name)) root = name;
         HANDLE h = file.handle;
         if (file.virtualDirectory()) {
             // A standalone executable represents the virtual /App directory.
@@ -755,6 +854,15 @@ public:
             if (h == INVALID_HANDLE_VALUE) return failure();
         }
         auto error = volumeInfo(h, root, file.readOnlyMount, file.readOnlyMount ? 0 : uid, out);
+        // System Mode projects the APFS system and data volumes. Libinfo uses
+        // this type to select the device-tree fstab provider. Keep the
+        // backing volume's capacity and the mount's actual access flags.
+        if (!error && (mounts.init || mounts.systemPid) && (root == "/" || root == Mounts::systemDataRoot)) {
+            out.f_fsid[0] = int32_t(guestDevice(uint32_t(out.f_fsid[0]), file.name));
+            out.f_type = out.f_fsid[1] = 0x1a;
+            std::memset(out.f_fstypename, 0, sizeof out.f_fstypename);
+            std::memcpy(out.f_fstypename, "apfs", 4);
+        }
         if (file.virtualDirectory()) CloseHandle(h);
         return {uint32_t(error), error != 0};
     }
@@ -778,6 +886,11 @@ public:
                 out.mode = 0040555;
                 out.ino = appDirectory.second;
                 out.nlink = 2;
+            } else if (auto inode = randomInode(files.at(fd).name)) {
+                out.mode = 0020444;
+                out.ino = inode;
+                out.rdev = int32_t(inode);
+                out.nlink = 1;
             } else {
                 out.mode = 0020666;
                 out.ino = console(fd) ? 2 : 1;
@@ -797,7 +910,7 @@ public:
             return {time.QuadPart / perSecond - epoch, time.QuadPart % perSecond * 100};
         };
         out = {};
-        out.dev = int32_t(id.VolumeSerialNumber);
+        out.dev = int32_t(guestDevice(uint32_t(id.VolumeSerialNumber), files.at(fd).name));
         std::memcpy(&out.ino, id.FileId.Identifier, sizeof out.ino);
         out.mode = standard.Directory ? 0040555 : 0100444;
         if (!readOnlyMount(fd) && !(basic.FileAttributes & FILE_ATTRIBUTE_READONLY)) out.mode |= 0200;
@@ -823,7 +936,15 @@ public:
             return {count};
         }
         auto h = file.handle;
-        if (!h) return {writing ? length : 0};
+        if (!h) {
+            if (randomInode(file.name)) {
+                using namespace idroid::darwin;
+                if (!file.readable || writing) return {EBADF_, true};
+                if (length && !randomBytes(data, length)) return {EIO_, true};
+                return {length};
+            }
+            return {writing ? length : 0};
+        }
         DWORD count = 0;
         bool ok = writing ? WriteFile(h, data, length, &count, nullptr) :
                             ReadFile(h, data, length, &count, nullptr);
@@ -934,7 +1055,7 @@ public:
             }
             uint64_t ino = uint64_t(entry.FileId.QuadPart);
             if (std::string_view(name, length) == ".." &&
-                (file.name == "/" || file.name == "/App" || file.name == "/Data" || file.name == "/Runtime")) {
+                (file.name == "/" || file.name == "/App" || file.name == dataRoot() || file.name == "/Runtime")) {
                 // Never report the inode of the host directory above a mount.
                 FILE_ID_INFO self{};
                 if (!GetFileInformationByHandleEx(file.handle, FileIdInfo, &self, sizeof self)) return failure();

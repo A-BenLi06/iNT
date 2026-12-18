@@ -1,0 +1,99 @@
+#requires -Version 7.3
+[CmdletBinding()]
+param(
+    [ValidateSet('Quick', 'Kernel', 'Framework', 'Applications', 'Services', 'Performance', 'SystemBoot', 'Platform', 'Full')]
+    [string]$Suite = 'Quick',
+    [string]$Sysroot,
+    [string]$AidokuIpa,
+    [string]$UtmIpa,
+    [string]$TrustSysroot,
+    [string]$TrustChain,
+    [ValidateRange(1, 20)][int]$Repeat = 3
+)
+$ErrorActionPreference = 'Stop'
+$PSNativeCommandUseErrorActionPreference = $false
+foreach ($parameter in 'Sysroot', 'AidokuIpa', 'UtmIpa', 'TrustSysroot', 'TrustChain') {
+    $value = Get-Variable -Name $parameter -ValueOnly
+    if ($value) { Set-Variable -Name $parameter -Value ([IO.Path]::GetFullPath($value, $PWD.Path)) }
+}
+Push-Location $PSScriptRoot
+try {
+    $report = New-Item -ItemType Directory -Path "build/test-results/$([Guid]::NewGuid())" -Force
+    $results = [Collections.Generic.List[object]]::new()
+    $python = '.venv/Scripts/python.exe'
+    $architecture = [Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString()
+    $hostFile = if ($architecture -eq 'Arm64') { 'build/iuwp-arm64.exe' } else { 'build/iuwp.exe' }
+
+    function Invoke-RegressionCase {
+        param(
+            [string]$Group,
+            [string]$Name,
+            [string[]]$Arguments,
+            [string[]]$RequiredFiles = @(),
+            [string]$Unavailable
+        )
+        if ($Suite -ne 'Full' -and $Suite -ne $Group) { return }
+        $missing = @($python) + $RequiredFiles | Where-Object { -not (Test-Path -LiteralPath $_ -PathType Leaf) }
+        $reason = if ($Unavailable) { $Unavailable } elseif ($missing) { "Missing files: $($missing -join ', ')" }
+        $log = $null
+        $code = $null
+        $elapsed = 0.0
+        if ($reason) {
+            $status = 'unavailable'
+        } else {
+            $log = "$Name.log"
+            $timer = [Diagnostics.Stopwatch]::StartNew()
+            & "./$python" -B @Arguments *> (Join-Path $report.FullName $log)
+            $code = $LASTEXITCODE
+            $elapsed = $timer.Elapsed.TotalSeconds
+            $status = if ($code -eq 0) { 'passed' } else { 'failed' }
+        }
+        $results.Add([pscustomobject]@{
+            group = $Group; name = $Name; status = $status; exitCode = $code
+            elapsedSeconds = [math]::Round($elapsed, 3); log = $log; reason = $reason
+        })
+        Write-Host "$Name $status $reason"
+    }
+
+    $systemMissing = if (!$Sysroot) { 'Specify -Sysroot with a local iOS system directory.' }
+    $appMissing = if (!$AidokuIpa) { 'Specify -AidokuIpa with the verified Aidoku fixture.' } else { $systemMissing }
+    $parallelMissing = if (!$UtmIpa) { 'Specify -UtmIpa with the verified UTM Remote fixture.' } else { $appMissing }
+    $serviceMissing = if ($architecture -ne 'X64') { 'The WSM service bridge currently targets x64.' } else { $systemMissing }
+    $trustMissing = if (!$TrustSysroot -or !$TrustChain) { 'Specify -TrustSysroot and -TrustChain for offline replay.' }
+    $bootMissing = if (!(Select-String -Path tests/cache.py -Pattern 'def test_boot_identity' -Quiet)) {
+        'System Mode boot tests are available on the System Mode development branch.'
+    }
+    Invoke-RegressionCase Quick launcher @('-m', 'unittest', 'discover', '-s', 'tests', '-p', 'ipa.py', '-k', 'Launcher')
+    Invoke-RegressionCase Quick window-drop @('-m', 'unittest', 'discover', '-s', 'tests', '-p', 'window_picker.py', '-k', 'test_drop')
+    Invoke-RegressionCase Kernel runtime @('tests/runtime.py') @($hostFile, 'build/hello', 'build/memory')
+    Invoke-RegressionCase Kernel cache @('tests/cache.py') @($hostFile)
+    Invoke-RegressionCase Framework frameworks @('tests/frameworks.py', $Sysroot) @($hostFile, "$Sysroot/usr/lib/dyld") $systemMissing
+    Invoke-RegressionCase Framework persistence @('tests/persistence.py', $Sysroot) @($hostFile, "$Sysroot/usr/lib/dyld") $systemMissing
+    Invoke-RegressionCase Applications aidoku @('tests/aidoku.py', $Sysroot, $AidokuIpa) @($hostFile, "$Sysroot/usr/lib/dyld", $AidokuIpa, 'build/Runtime/iUWPUIKit.dylib') $appMissing
+    Invoke-RegressionCase Applications parallel-aidoku-utm @('tests/parallel_apps.py', $Sysroot, $AidokuIpa, $UtmIpa) @($hostFile, "$Sysroot/usr/lib/dyld", $AidokuIpa, $UtmIpa, 'build/Runtime/iUWPUIKit.dylib') $parallelMissing
+    Invoke-RegressionCase Services named-session @('tests/named_session.py', $Sysroot, '--on-demand') @($hostFile, 'build/phase3-sessiond.exe', 'build/iuwp_phase3.dll', '.cache/ioswine/.git/HEAD', "$Sysroot/usr/lib/dyld") $serviceMissing
+    Invoke-RegressionCase Services named-catalog @('tests/named_session.py', $Sysroot, '--catalog') @($hostFile, 'build/phase3-sessiond.exe', 'build/iuwp_phase3.dll', '.cache/ioswine/.git/HEAD', "$Sysroot/usr/lib/dyld") $serviceMissing
+    Invoke-RegressionCase Services pasteboard-parallel @('tests/pasted.py', $Sysroot, '--parallel') @($hostFile, 'build/phase3-sessiond.exe', 'build/iuwp_phase3.dll', 'build/Runtime/iUWPPasted', '.cache/ioswine/.git/HEAD', "$Sysroot/usr/lib/dyld") $serviceMissing
+    Invoke-RegressionCase Services secitem @('tests/secitem.py', $Sysroot) @($hostFile, '.cache/ioswine/.git/HEAD', "$Sysroot/usr/lib/dyld") $systemMissing
+    Invoke-RegressionCase Services trust-offline @('tests/public_trust.py', $TrustSysroot, '--chain', $TrustChain) @($hostFile, "$TrustSysroot/usr/libexec/trustd", $TrustChain) $trustMissing
+    Invoke-RegressionCase Performance aidoku-first-frame @('tests/aidoku_benchmark.py', $Sysroot, $AidokuIpa, '--repeat', "$Repeat") @($hostFile, "$Sysroot/usr/lib/dyld", $AidokuIpa, 'build/Runtime/iUWPUIKit.dylib') $appMissing
+    $bootIpcMissing = if ($architecture -ne 'X64') { 'Cross-process bootstrap currently needs the x64 WSM bridge.' }
+    Invoke-RegressionCase SystemBoot boot-abi @('tests/cache.py', '-k', 'boot_identity', '-k', 'boot_spawns', '-k', 'boot_requires', '-k', 'boot_rejects') @($hostFile, 'build/boot', 'build/linker-probe', 'build/spawn') $bootMissing
+    Invoke-RegressionCase SystemBoot boot-bootstrap @('tests/cache.py', '-k', 'boot_inherits_bootstrap') @($hostFile, 'build/linker-probe', 'build/bootipc', 'build/iuwp_phase3.dll') $bootIpcMissing
+    $platformName = if ($architecture -eq 'Arm64') { 'arm64-runtime' } else { 'pe-headers-and-x64-runtime' }
+    Invoke-RegressionCase Platform $platformName @('tests/arm64.py') @('build/iuwp.exe', 'build/iuwp-arm64.exe', 'build/iuwp-native-arm64.exe')
+    $commit = git rev-parse HEAD 2>$null
+    $manifest = [pscustomobject]@{
+        schema = 1; suite = $Suite; commit = $commit; architecture = $architecture
+        osVersion = [Environment]::OSVersion.Version.ToString()
+        startedFromDirtySource = [bool](git status --porcelain --untracked-files=normal 2>$null)
+        completedAt = [DateTimeOffset]::Now.ToString('o'); cases = $results.ToArray()
+    }
+    $resultPath = Join-Path $report.FullName 'results.json'
+    $manifest | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $resultPath -Encoding utf8
+    Write-Host $resultPath
+    if ($results.status -contains 'failed') { exit 1 }
+    if ($results.status -contains 'unavailable') { exit 2 }
+} finally {
+    Pop-Location
+}
