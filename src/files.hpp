@@ -116,6 +116,8 @@ struct Mounts {
     uint64_t instructionLimit = 0;
     uint32_t timeoutMs = 0;
 
+    bool systemMode() const { return !applicationChild && (init || systemPid); }
+
     static uint32_t resolve(const std::filesystem::path& base, std::string_view path, std::wstring& host) {
         using namespace idroid::darwin;
         if (base.empty() || path.empty()) return ENOENT_;
@@ -311,7 +313,7 @@ public:
     }
     static constexpr uint32_t spawnDescriptorLimit() { return descriptorLimit; }
     bool hasHome() const { return !mounts.home.empty(); }
-    bool hasSystemData() const { return (mounts.init || mounts.systemPid) && !mounts.systemData.empty(); }
+    bool hasSystemData() const { return mounts.systemMode() && !mounts.systemData.empty(); }
     bool standaloneApp() const {
         return mounts.bundle.empty() && !mounts.executable.empty() && mounts.executableName.starts_with(Mounts::app);
     }
@@ -345,6 +347,17 @@ private:
         return path.substr(std::min(path.size(), dataRoot().size() + 1));
     }
 
+    static constexpr uint32_t apfsVolumeType = 0x1a;
+    std::string_view volumeRoot(std::string_view path) const {
+        for (auto name : {std::string_view("/App"), dataRoot(), std::string_view("/Runtime")})
+            if (within(path, name)) return name;
+        return "/";
+    }
+
+    uint32_t volumeType(std::string_view root) const {
+        return mounts.systemMode() && (root == "/" || root == Mounts::systemDataRoot) ? apfsVolumeType : 1;
+    }
+
     Result normalize(std::string_view path, int32_t dir, std::string& name) const {
         using namespace idroid::darwin;
         if (path.empty()) return {ENOENT_, true};
@@ -368,8 +381,7 @@ private:
             if (ch != '/' || !used || name[used - 1] != '/') name[used++] = ch;
         name.resize(used);
         // Preserve Darwin's root aliases without following host symlinks.
-        if ((mounts.init || (mounts.systemPid && !mounts.applicationChild)) &&
-            (within(name, "/etc") || within(name, "/var") || within(name, "/tmp"))) {
+        if (mounts.systemMode() && (within(name, "/etc") || within(name, "/var") || within(name, "/tmp"))) {
             name.insert(0, "/private");
             if (name.size() >= idroid::path::kMax) return {ENAMETOOLONG_, true};
         }
@@ -887,14 +899,14 @@ public:
         return !file.handle && !file.virtualDirectory() && file.contents.empty() && !file.description->socket;
     }
 
+    uint32_t volumeType(uint64_t fd) const { return volumeType(volumeRoot(guestPath(fd))); }
+
     Result volume(uint64_t fd, uint32_t uid, VolumeInfo& out) const {
         using namespace idroid::darwin;
         if (!files.contains(fd)) return {EBADF_, true};
         const auto& file = files.at(fd);
         if (device(fd) || file.description->socket || !file.contents.empty()) return {ENOTSUP_, true};
-        std::string_view root = "/";
-        for (auto name : {std::string_view("/App"), dataRoot(), std::string_view("/Runtime")})
-            if (within(file.name, name)) root = name;
+        auto root = volumeRoot(file.name);
         HANDLE h = file.handle;
         if (file.virtualDirectory()) {
             // A standalone executable represents the virtual /App directory.
@@ -906,9 +918,9 @@ public:
         // System Mode projects the APFS system and data volumes. Libinfo uses
         // this type to select the device-tree fstab provider. Keep the
         // backing volume's capacity and the mount's actual access flags.
-        if (!error && (mounts.init || mounts.systemPid) && (root == "/" || root == Mounts::systemDataRoot)) {
+        if (!error && volumeType(root) == apfsVolumeType) {
             out.f_fsid[0] = int32_t(guestDevice(uint32_t(out.f_fsid[0]), file.name));
-            out.f_type = out.f_fsid[1] = 0x1a;
+            out.f_type = out.f_fsid[1] = apfsVolumeType;
             std::memset(out.f_fstypename, 0, sizeof out.f_fstypename);
             std::memcpy(out.f_fstypename, "apfs", 4);
         }
@@ -967,8 +979,7 @@ public:
         // Windows extraction loses POSIX execute bits. Identify runnable
         // thin binaries on the immutable system mount. The launch path
         // still validates the full image, signature and launch constraints.
-        if (!standard.Directory && readOnlyMount(fd) && (mounts.init ||
-            (mounts.systemPid && !mounts.applicationChild)) && standard.EndOfFile.QuadPart >= 32) {
+        if (!standard.Directory && readOnlyMount(fd) && mounts.systemMode() && standard.EndOfFile.QuadPart >= 32) {
             using namespace idroid::macho;
             auto input = ReOpenFile(h, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, 0);
             if (input != INVALID_HANDLE_VALUE) {

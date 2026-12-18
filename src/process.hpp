@@ -910,7 +910,7 @@ class Process {
             if (attrs.common & device) words[next++] = uint32_t(info.dev);
             if (attrs.common & fsid) {
                 words[next++] = uint32_t(info.dev);
-                words[next++] = processSigning ? 0x1a : 1; // Matches Files::volume.
+                words[next++] = files.volumeType(fd.value);
             }
             if (attrs.common & type) {
                 // VREG, VDIR and VCHR are the vnode types exposed by Files.
@@ -1919,7 +1919,7 @@ public:
                                                 bool(image.auth), memory.hasThreadPointer());
             if (address == kCommpage)
                 sysctls.configure(data, bool(image.auth), children || paths.systemPid ? system_process::Table::processLimit : 1,
-                                  paths.init || (paths.systemPid && !paths.applicationChild) ? &files : nullptr);
+                                  paths.systemMode() ? &files : nullptr);
             reserve(address, kPage, 1, data, false);
         }
         for (auto s : image.segments) {

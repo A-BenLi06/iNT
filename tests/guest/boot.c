@@ -99,7 +99,16 @@ static int boot_volumes(void) {
         call(347, (word)volume, sizeof volume, 2, 0, 0, 0) != count ||
         !equal(volume[0] + 72, "apfs") || !equal(volume[0] + 88, "/") || !(volume[0][64] & 1) ||
         call(347, 1, sizeof volume, 2, 0, 0, 0) != -14) return 64;
+    struct {
+        unsigned short count, reserved;
+        unsigned common, volume, directory, file, fork;
+    } attr = {5, 0, 4, 0, 0, 0, 0}; // ATTR_CMN_FSID
+    unsigned identity[3];
+    if (call(220, (word)"/", (word)&attr, (word)identity, sizeof identity, 0, 0) ||
+        identity[0] != sizeof identity || identity[2] != 0x1a) return 72;
     if (count == 1) return 0;
+    if (call(220, (word)"/var", (word)&attr, (word)identity, sizeof identity, 0, 0) ||
+        identity[0] != sizeof identity || identity[1] != 2 || identity[2] != 0x1a) return 73;
     if (!equal(volume[1] + 72, "apfs") || !equal(volume[1] + 88, "/private/var") ||
         (volume[1][64] & 1)) return 65;
     // Write through the short alias and read back through the mount point.
