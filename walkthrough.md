@@ -2238,3 +2238,7 @@ Windows x64 passed 39 runtime, 42 IPA and 49 cache tests including guarded regis
 Windows 10 x64 重建宿主和两个 ARM64 夹具。25 项 SystemRoot 通过，包含 WSM 特殊槽、带 guard 的注册槽、跨 exec、退出监听、签名身份和只读系统根。单独运行的应用助手测试通过。主线合并树使用原版 24C69 固件、独立 guest /var 和客体禁网。第二次挂载用 Windows PID 35224、WSM task 103 跨 exec 执行 apfs_boot_util。原版 xpcproxy（客体 PID 8/9 对应 Windows 12184/34524）继承真实发送权。日志中原版 launchd 收到消息 0x40000388，发送 112 字节的 0x20000000 回复，代理扩大缓冲后成功读取，审计发送者仍为 WSM task 100。代理随后在 libxpc.dylib+0x3c2d0 处中止。直接 SpringBoard 请求已通过 0x460c flags 校验，停在附加凭据和资源属性。当前没有 SpringBoard 进程、可见桌面或原版常驻服务成功登记。
 
 启动检查逐项通过至直接 SpringBoard 请求，宿主在预算耗尽时返回 125。日志是 build/merged-registered-990b970/startup.stderr.log，SHA-256 为 2ea67d445237971c705e4d5cd3f76cedf379e6043d687375e964660939bfb1fa。ARM64 真机尚待验证。
+
+## 2026-12-19 07:42:10 UTC+08:00 将 WSM 注册槽回归纳入 SystemBoot
+
+复用现有带 guard 的 Mach 注册端口跨进程用例，在标准 SystemBoot 入口与任务 bootstrap 槽用例一同运行。Windows 10 x64 使用 e8190bc 合并宿主，15 项 boot-abi 和 2 项 boot-bootstrap 均通过。结果位于 build/test-results/a3fd6c25-165a-426a-9d2d-48eb7cf93e69/results.json。

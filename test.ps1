@@ -90,7 +90,8 @@ try {
     )
     $bootFixtures = @($hostFile, 'build/boot', 'build/linker-probe', 'build/spawn', 'build/spawn.o', 'build/signed-probe')
     Invoke-RegressionCase SystemBoot boot-abi $bootAbi $bootFixtures $bootMissing
-    Invoke-RegressionCase SystemBoot boot-bootstrap @('tests/cache.py', '-k', 'boot_inherits_bootstrap') @($hostFile, 'build/linker-probe', 'build/bootipc', 'build/iuwp_phase3.dll') $bootIpcMissing
+    $bootIpc = @('tests/cache.py', '-k', 'boot_inherits_bootstrap', '-k', 'boot_inherits_registered')
+    Invoke-RegressionCase SystemBoot boot-bootstrap $bootIpc @($hostFile, 'build/linker-probe', 'build/bootipc', 'build/iuwp_phase3.dll') $bootIpcMissing
     $platformName = if ($architecture -eq 'Arm64') { 'arm64-runtime' } else { 'pe-headers-and-x64-runtime' }
     Invoke-RegressionCase Platform $platformName @('tests/arm64.py') @('build/iuwp.exe', 'build/iuwp-arm64.exe', 'build/iuwp-native-arm64.exe')
     if ($PortableZip) {
