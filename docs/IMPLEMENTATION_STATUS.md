@@ -1,17 +1,17 @@
 # iNT 0.5 实施状态
 
-初始核对基线为主线 `704fb25`、System Mode `3e1d7c4`（远端检查点为 `87d310d`）。下表记录各项验收需要的证据和现有覆盖范围。测试详情和实际提交见 [walkthrough.md](../walkthrough.md)。阶段状态仍在开发中。
+初始核对基线为主线 `704fb25`、System Mode `3e1d7c4`。最新核对的完整用户态分支检查点为 `9062f8b`。下表记录各项验收需要的证据和现有覆盖范围。测试详情和实际提交见 [walkthrough.md](../walkthrough.md)。阶段状态仍在开发中。
 
 | 验收项 | 现有证据 | 仍需验证或实现 |
 | --- | --- | --- |
-| launchd 启动真实客体子进程 | iOS 27.3 原版 launchd 进入系统域和 boot tasks。主线以原版静态信任缓存核对 24C69 launchd、DER 崩溃策略权限和 PID 1 的父进程约束。受控 ARM64 客体验证独立进程 `posix_spawn`、稳定 PID、挂起、SIGCONT、`wait4` 和 `NOTE_EXIT`。签名权限允许关键子进程正常返回非零值时结束对应启动 Job。完整用户态分支 `87d310d` 实际运行 fsck 和 mount，mount 遇到未支持的 fork。 | 主线原版任务的 launch-type=1、交互式守护进程策略和信号终止策略需要继续接入。系统服务待验收。 |
+| launchd 启动真实客体子进程 | iOS 27.3 原版 launchd 进入系统域和 boot tasks。主线按原版静态信任缓存、PID 1 父进程约束和只读系统根验证启动类型 1。原版首个 fsck 请求已通过该验证，随后在客体信号终止策略处停止。完整用户态分支 `9062f8b` 已复用宿主 Job 和 WSM 启动原版 fsck 及 mount，并通过隔离目录提供可写客体数据卷。首个 mount 退出 0。 | 主线还需合入虚拟数据卷并核对崩溃策略和 Mach importance。完整用户态在第二个 mount 尝试 `execve apfs_boot_util` 后停止。系统服务待验收。 |
 | 系统启动链中的真实系统服务 | 应用模式的原版 trustd 已有独立进程和证书请求回复。 | 由原版 launchd 启动、登记和调用的系统守护程序。 |
 | 多进程 Mach IPC | Windows x64 上标准 Mach、Foundation XPC、一次性回复权和任务身份。WSM 目录验证同会话两个 Foundation 服务及查询权限拒绝。System Mode 受控进程以私有 WSM 通道继承 bootstrap 权利并完成标准 Mach 请求及一次性回复。 | 真实应用授权路径。 |
 | 服务自动启动、重连与回收 | 单服务 WSM 会话可按需启动、强退替代和原代理重连。剪贴板双客户端测试覆盖强退和六个句柄退出。多服务目录可独立按需启动并按客户端授权。 | 应用库持久授权、服务依赖及真实应用联测。 |
 | 多应用权限与数据隔离 | 私有数据目录、服务会话入口、文件身份与重解析点回归。 | 越权、撤销、崩溃、更新和 OS 沙箱完整验收。 |
 | 通用共享内存和跨任务传输 | 16 MiB OOL、VM_COPY 内存项、Mach 消息辅助向量及强退回收。 | 常见多应用混合负载、架构矩阵。 |
-| 两种模式共用底层 | 共用 CPU 和 Darwin 实现。System Mode 分支已整合先前 WSM 服务。 | 主线 `a0c66c2` 已整合 System Mode，启动 ABI 和 trustd 并发回归通过。需补真实固件与应用联测。 |
-| 五款 IPA 完成主要操作 | Aidoku 0.9-4 上已验证书源、阅读、续读和设置。iSH 494 样本完成离线检查。官方 UTM Remote 已显示原版 SwiftUI 服务器选择页。 | 第二至第五款真实应用。 |
+| 两种模式共用底层 | 共用 CPU、Darwin、Windows Job 和客体 PID/等待实现。受控安装应用使用原版 dyld，从同一版本 Bundle 启动独立 Windows 助手进程，并共享该应用私有数据、继承禁网设置。 | 实际第三方应用助手及跨进程 XPC 权限。需补原版系统服务和真实应用的共同底层联测。 |
+| 五款 IPA 完成主要操作 | Aidoku 0.9-4 验证书源、阅读、续读和设置。Calculator 1.1.1 验证 Win32 鼠标运算和重启历史。BlindRSS 已保存本机订阅和文章列表。UTM Remote 可完成回环发现与 TLS 连接。 | 五款目标还缺其余三款主要流程证据。 |
 | 两个不同应用并行 | Windows 10 x64 上 Aidoku 与 UTM Remote 同一隔离桌面同时显示，强退 UTM 后 Aidoku 打开设置并正常关闭。 | UTM 核心连接和两款真实应用使用授权共享服务。 |
 | 原版 Objective-C、Swift、UIKit 和 SwiftUI | iOS 27.3 原版运行时和控件通过部分探针及 Aidoku。 | 两种宿主架构和更多实际框架工作流。 |
 | 网络 / 文件 / 偏好 / 数据库 | URLSession、SQLite、持久化和 Aidoku 本机 HTTP 有回归。 | 多应用和发行物复测。 |
@@ -26,7 +26,7 @@
 | 鼠标 / 键盘 / 触摸 / 中文输入 | 现有输入桥和文本探针。 | 真机触摸和中文 IME 组合文本。 |
 | 系统剪贴板 | UIKit 文本往返和一次性授权已测。 | 实际 Windows 剪贴板和窗口焦点。 |
 | 拖放及选择 | UIKit 文件、照片选择有定向探针。UIKit 窗口接收 Windows OLE 文件拖放并复制到应用私有的 `Documents/Inbox`。隔离桌面以真实 Windows Shell 数据对象验证 Unicode 文件、可编辑副本、仅复制和整组拒绝目录。 | 资源管理器交互式拖放、应用拖出及授权分享、UIKit 放置回调。 |
-| 用户故障诊断 | 启动器错误及命令行跟踪。 | 图形化故障定位和发行包验证。 |
+| 用户故障诊断 | Manager 应用启动失败时显示最近的有界错误输出，原版共享缓存中的客体异常可附上库名和偏移。 | 重新打包后复测发行物上的错误展示。 |
 | Windows 10 x64 / Windows 11 x64 / ARM64 | Windows 10 x64 已验证解压自包含便携预览，并在隔离 PATH 下导入、启动和关闭样例。ARM64 便携预览已交叉构建，含可选原生提取器，包内 14 项原生组件的 PE 架构通过核对。 | Windows 11、ARM64 真机、DPI/尺寸和无开发工具的独立机器。 |
 
 ## 真实应用兼容性
@@ -36,9 +36,12 @@
 | 应用 | Bundle ID | 版本 | 参考环境 | 当前等级 |
 | --- | --- | --- | --- | --- |
 | Aidoku | `app.aidoku.Aidoku` | 0.9-4 | Windows 10 x64，Unicorn，CPU 渲染，iOS 27.3 24C69 | B。书源、阅读、设置及续读已覆盖。性能、在线同步和其余宿主待验证。 |
+| Calculator | `com.c12n.calculator` | 1.1.1 (3) | Windows 10 x64，Unicorn，iOS 27.3 24C69 | B。禁网的独立 Win32 鼠标运算、正常关闭、重启历史通过。部分 Liquid Glass 底色、转换器和 ARM64 待验收。 |
+| BlindRSS | `org.serrebidev.BlindRSS` | 0.1.36 (36) | Windows 10 x64，Unicorn，iOS 27.3 24C69 | C。真实本机订阅、文章列表、禁网重启通过。默认进入文章时触发原版 ImagePlayground 断点。 |
 | UTM Remote | `com.utmapp.UTM-Remote` | 5.0.9 (132) | Windows 10 x64，Unicorn，iOS 27.3 24C69 | C。已验证回环服务发现、PKCS#12 身份和原版 TLS 1.3 连接。指纹确认、远程会话和持久化待验收。 |
 | Yattee | `stream.yattee.app` | 2.0.0 beta.278 | Windows 10 x64，Unicorn，iOS 27.3 | D。已越过 GnuTLS 随机设备初始化。CloudKit 异常阻止首帧。 |
 | SpeedyNote | `org.speedynote.speedynote` | 1.6.3 | Windows 10 x64，Unicorn，iOS 27.3 | D。Qt 线程初始化通过，提交的画面仍为黑色，需继续验证 Metal/IOSurface。 |
+| ClassiPod | `com.adeeteya.classipod` | 2.1.0 (27) | Windows 10 x64，Unicorn，iOS 27.3 24C69 | D。原版 Flutter 已加载，Metal 的 IOMainPort 请求失败后在首帧前退出。 |
 | iSH | 见[离线核对脚本](../tests/ish.py) | 494 | 本地 IPA 仅做离线核对 | U。运行需要有效来源与可用样本。 |
 
 UTM Remote 维护者发布的原始 IPA SHA-256 为 `1b0911ebb7675312518c6e592a9d8d478688f893b5d500125ed2d5d434f69c0b`。三次全新安装到首帧为 13.303、17.631 和 15.436 秒，RGB 一致。应用通过原版 Security 和独立 `trustd` 导入 PKCS#12，并在本次进程的 Keychain 保存证书与私钥。显式回环提供者完成 PTR、SRV/TXT 和 lo0 地址查询，原版客户端随后通过 `connectx` 连接真实本地监听器。监听器记录 TLS 1.3，应用提示核对服务端证书指纹。远程 RPC、虚拟机操作和重启后身份复用仍待验收。与 Aidoku 的并行窗口和强退已验证。[官方发布](https://github.com/utmapp/UTM/releases/tag/v5.0.9-2)

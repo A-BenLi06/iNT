@@ -1966,3 +1966,9 @@ Windows x64 构建通过。现有缓存探针在已编译客体库中触发真�
 Windows 10 x64 宿主编译及现有 14 项 SystemRoot 回归通过。在可丢弃的只读虚拟根禁网运行原版 launchd，未配置任何客体磁盘设备。首个 /sbin/fsck 请求通过 PID 1 身份、256 字节属性、三个合成描述符动作和目标类别 3，随后返回 ENOTSUP。单独用原版 mount 镜像检查同一目标认证入口，确认类别 12 同样通过。替换无可信签名的测试目标、改动静态缓存 UUID 各有一次拒绝对照，分别记录 system-service-image 和 launch-type-firmware。四次均未启动 Windows 子进程，本地日志为 build/launchd-system-policy-24C69.log、build/launchd-system-policy-category12.log、build/launchd-system-policy-untrusted.log 及 build/launchd-system-policy-different-policy-cache.log。
 
 原版 fsck 请求的 0x3 崩溃策略和 DAEMON_INTERACTIVE 进程类型 0x400 尚未实现，拒绝发生在崩溃策略检查。待落实真实客体崩溃状态和 Mach importance 后，才能验证实际执行 fsck、mount、后续 fork 及服务通信。该固件验证限定于系统模式 x64。
+
+## 2026-12-19 01:59:20 UTC+08:00 · 核对真实应用及完整用户态的最新验收
+
+将 Calculator 原版 1.1.1 的 Win32 鼠标运算和重启历史记为 B，ClassiPod 2.1.0 的 Flutter Metal 启动故障记为 D。官方 BlindRSS 0.1.36 以 24C69、独立 Win32 窗口和临时应用库验证。用户操作的回环订阅收到 HTTP 200，原版 SwiftData 保存订阅和文章。默认点击文章触发原版 ImagePlayground BRK，禁网重启后仍显示文章清单。应用关闭前的正文读取无验收，兼容表记 C。另核验了官方 0.1.16 的发布摘要，该版本保存了同一受控 RSS 内容，随后达到 16,384 页的共享缓存上限。仅记录本地样本、日志和摘要。
+
+fetch 复核完整用户态远端 9062f8b。该分支复用主线共享任务、WSM 和独立可写客体 /var，证据显示原版 fsck 和首个 mount 完成，第二个 mount 调用 execve apfs_boot_util 后退出 69。主线 2f731bb 的固定信任缓存和 PID 1 校验已通过原版 fsck 启动类型，当前拒绝未完成的崩溃策略。两条分支的实际进度分别记录。iUWP 研究分支仍为 e6216e7。

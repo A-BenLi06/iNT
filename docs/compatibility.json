@@ -239,6 +239,38 @@
         ".cache/roadmap-calculator/calculator-window-suite.log"
       ]
     },
+    "blindrss": {
+      "bundle_id": "org.serrebidev.BlindRSS",
+      "release": "0.1.36",
+      "build": "36",
+      "ipa_sha256": "5c526270d70b112b5fb72c3d3b8a8663cafb65ad5da78593f74c041403423893",
+      "source": "https://github.com/serrebidev/BlindRSS-iOS/releases/tag/v0.1.36",
+      "grade": "C",
+      "runtime": "iOS 27.3 24C69",
+      "host": "Windows 10 x64",
+      "cpu": "Unicorn",
+      "graphics": "UIKit local CAContext and CPU snapshot",
+      "services": ["UIKit", "SwiftUI", "SwiftData", "loopback URLSession"],
+      "permissions": ["loopback for the fixture RSS feed", "network off on relaunch", "private app data"],
+      "verified": [
+        "original app displays the feed library and accepts a local subscription through the Win32 window",
+        "the local HTTP server records the original app's feed request and sends HTTP 200",
+        "SwiftData persists the feed and article, and the article list reappears on offline relaunch"
+      ],
+      "known_issues": [
+        "opening the article with defaults hits an original ImagePlayground BRK",
+        "navigating farther through Settings exhausted the previous 256 MiB resident cache budget",
+        "the full reader, audio and ARM64 host remain unverified"
+      ],
+      "evidence": [
+        "4e338ac",
+        "build/blindrss-actions/loopback/requests.log",
+        "build/blindrss-actions/loopback/04-article-list.png",
+        "build/blindrss-actions/loopback/windows/stderr.log",
+        "build/blindrss-actions/reopen/05-offline-relaunch.png",
+        "build/blindrss-actions/reopen/stderr.log"
+      ]
+    },
     "classipod": {
       "bundle_id": "com.adeeteya.classipod",
       "release": "2.1.0",
