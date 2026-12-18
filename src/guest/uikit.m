@@ -32,6 +32,25 @@ __attribute__((objc_root_class))
 + (instancetype)defaultCenter;
 - (void)addObserver:(id)observer selector:(SEL)method name:(id)name object:(id)sender;
 @end
+@class NSString;
+extern NSString *NSHomeDirectory(void);
+@interface NSString : NSObject
++ (instancetype)stringWithUTF8String:(const char *)bytes;
++ (instancetype)stringWithFormat:(NSString *)format, ...;
+@end
+@interface NSBundle : NSObject
++ (instancetype)mainBundle;
+- (NSString *)bundleIdentifier;
+@end
+@interface NSDictionary : NSObject
++ (instancetype)dictionaryWithContentsOfFile:(NSString *)path;
+- (unsigned long)count;
+- (_Bool)isEqualToDictionary:(NSDictionary *)other;
+@end
+@interface NSUserDefaults : NSObject
++ (instancetype)standardUserDefaults;
+- (NSDictionary *)persistentDomainForName:(NSString *)name;
+@end
 @class UIWindow;
 @interface UIApplication : NSObject
 + (instancetype)sharedApplication;
@@ -65,9 +84,23 @@ __attribute__((objc_root_class))
 @end
 
 static _Bool trace, interactive, needsFrame, background;
-static double terminateAfter, scrollQuietAt;
+static double terminateAfter, nextPreferenceCheck, scrollQuietAt;
 static unsigned followups;
 #define TRACE(s) do { if (trace) write(2, "iUWPUIKit " s "\n", sizeof("iUWPUIKit " s)); } while (0)
+
+// Foundation coalesces writes to an existing domain. Even synchronize
+// can return before the file changes. Compare only the app's persistent
+// domain, excluding registered defaults and command-line overrides.
+static _Bool preferencesPending(void) {
+    NSString *name = [[NSBundle mainBundle] bundleIdentifier];
+    if (!name) return 0;
+    NSDictionary *current = [[NSUserDefaults standardUserDefaults] persistentDomainForName:name];
+    NSString *format = [NSString stringWithUTF8String:"%@/Library/Preferences/%@.plist"];
+    NSString *path = [NSString stringWithFormat:format, NSHomeDirectory(), name];
+    NSDictionary *saved = [NSDictionary dictionaryWithContentsOfFile:path];
+    if (![current count] && ![saved count]) return 0;
+    return !saved || ![current isEqualToDictionary:saved];
+}
 
 // A synchronous bitmap can take longer than an entire swipe. Coalesce
 // the main-thread scroll clock's pulses and sample the settled position.
@@ -93,7 +126,14 @@ static void tick(CFRunLoopTimerRef timer, void *context) {
             if (iuwp_poll_background() == 1) {
                 double now = CFAbsoluteTimeGetCurrent();
                 if (!terminateAfter) terminateAfter = now + 1;
-                else if (now >= terminateAfter) {
+                else if (now >= terminateAfter && now >= nextPreferenceCheck) {
+                    // Leave time for UIKit termination within the host's
+                    // 12-second close deadline even if storage is read-only.
+                    if (now < terminateAfter + 7 && preferencesPending()) {
+                        if (!nextPreferenceCheck) TRACE("waiting for preferences");
+                        nextPreferenceCheck = now + .4;
+                        return;
+                    }
                     UIApplication *app = [UIApplication sharedApplication];
                     if ([app respondsToSelector:@selector(terminateWithSuccess)]) {
                         TRACE("terminate");
@@ -228,6 +268,7 @@ static void tick(CFRunLoopTimerRef timer, void *context) {
     iuwp_install_webkit(trace);
     background = 0;
     terminateAfter = 0;
+    nextPreferenceCheck = 0;
     needsFrame = 1;
     if (timer) return;
     timer = CFRunLoopTimerCreate(0, CFAbsoluteTimeGetCurrent(), 1. / 30, 0, 0, tick, 0);

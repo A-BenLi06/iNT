@@ -117,7 +117,7 @@ static uint32_t editingKey(std::wstring_view name) {
 
 int wmain(int argc, wchar_t** argv) {
     int first = 1;
-    bool trace = false, window = false, localPasteboard = false;
+    bool trace = false, window = false, localPasteboard = false, closeAfterFrame = false;
     auto network = iuwp::NetworkMode::off;
     iuwp::Display display;
     std::string bundleIdentifier;
@@ -162,6 +162,7 @@ int wmain(int argc, wchar_t** argv) {
             continue;
         }
         if (arg == L"--window") { window = true; ++first; continue; }
+        if (arg == L"--close-after-frame") { closeAfterFrame = true; ++first; continue; }
         if (arg == L"--cancel-picker") { cancelPicker = true; ++first; continue; }
         if (arg == L"--pick-file") {
             if (first + 1 >= argc || !*argv[first + 1] || pickedFiles.size() >= IUWP_DOCUMENT_COUNT) {
@@ -320,6 +321,10 @@ int wmain(int argc, wchar_t** argv) {
         std::fprintf(stderr, "--window cannot be used with --frame, --tap, --swipe, --wait-frames, --wait-picker, --key or --type-text\n");
         return 125;
     }
+    if (closeAfterFrame && (!runtime || !framePath || !display.available())) {
+        std::fprintf(stderr, "--close-after-frame requires --uikit-runtime, --display and --frame\n");
+        return 125;
+    }
     if (editing && (!runtime || !framePath)) {
         std::fprintf(stderr, "--type-text and --key require --uikit-runtime and --frame\n");
         return 125;
@@ -338,7 +343,7 @@ int wmain(int argc, wchar_t** argv) {
         return 2;
     }
     if (argc <= first || (framePath && !display.available()) || (!steps.empty() && !framePath)) {
-        std::fprintf(stderr, "usage: iuwp [--trace] [--local-pasteboard] [--network off|loopback|client] [--timeout-ms N] [--instruction-limit N] [--window] [--display WIDTHxHEIGHT[@SCALE] [--frame FILE.bmp [--tap X,Y | --swipe X1,Y1,X2,Y2 | --wait-frames N | --wait-picker]... [--type-text TEXT] [--key ACTION]... [--pick-file FILE ... | --cancel-picker]]] [--guest-env NAME=VALUE]... [--bundle-id ID] [--sysroot <dir>] [--uikit-runtime <dir>] [--dyld <MH_DYLINKER>] [--cache <dyld_shared_cache>] [--home <dir>] <ARM64 Mach-O> [args...]\n");
+        std::fprintf(stderr, "usage: iuwp [--trace] [--local-pasteboard] [--network off|loopback|client] [--timeout-ms N] [--instruction-limit N] [--window] [--display WIDTHxHEIGHT[@SCALE] [--frame FILE.bmp [--close-after-frame] [--tap X,Y | --swipe X1,Y1,X2,Y2 | --wait-frames N | --wait-picker]... [--type-text TEXT] [--key ACTION]... [--pick-file FILE ... | --cancel-picker]]] [--guest-env NAME=VALUE]... [--bundle-id ID] [--sysroot <dir>] [--uikit-runtime <dir>] [--dyld <MH_DYLINKER>] [--cache <dyld_shared_cache>] [--home <dir>] <ARM64 Mach-O> [args...]\n");
         return 125;
     }
     try {
@@ -389,7 +394,9 @@ int wmain(int argc, wchar_t** argv) {
                 paths.localInfo = std::filesystem::is_regular_file(file);
             }
         }
-        bool done = false;
+        bool done = false, closeTimedOut = false;
+        iuwp::SceneVisibility scene;
+        uint64_t closeDeadline = 0;
         size_t pickerReplies = 0;
         // A standalone guest may consume a single tap and exit without redrawing.
         const bool requireFinalFrame = runtime || steps.size() > 1 ||
@@ -400,7 +407,9 @@ int wmain(int argc, wchar_t** argv) {
             // clipboard across taps and waits within the same launch.
             auto local = std::make_shared<std::optional<std::u16string>>();
             paths.present = [framePath, queue, &steps, next = size_t{0}, local,
-                             &done, requirePicker, &pickerReplies](iuwp::Frame frame) mutable {
+                             &done, requirePicker, &pickerReplies, closeAfterFrame,
+                             &scene, &closeDeadline](iuwp::Frame frame) mutable {
+                if (done && closeAfterFrame) return; // Preserve the requested foreground frame.
                 saveFrame(framePath, frame);
                 if (!queue->empty()) return;
                 if (next < steps.size()) {
@@ -450,13 +459,23 @@ int wmain(int argc, wchar_t** argv) {
                     queue->push(IUWP_POINTER_UP, 1, step.point);
                 } else if (!requirePicker || pickerReplies) {
                     done = true;
+                    if (closeAfterFrame) {
+                        closeDeadline = GetTickCount64() + iuwp::SceneVisibility::closeTimeoutMs;
+                        scene.close();
+                    }
                 }
             };
             paths.pollPointer = [queue] { return queue->poll(); };
             paths.pollInput = [queue] { return queue->pollInput(); };
-            // Ordinary apps continue their main run loop after presenting.
-            // A host-driven capture ends after the requested frame.
-            if (runtime) paths.cancelled = [&done] { return done; };
+            // Opt-in captures use the same FrontBoard transition as WM_CLOSE.
+            // A timeout cannot stand in for a successful scripted shutdown.
+            if (closeAfterFrame) {
+                paths.visibility = &scene;
+                paths.cancelled = [&] {
+                    if (done && GetTickCount64() >= closeDeadline) closeTimedOut = true;
+                    return closeTimedOut;
+                };
+            } else if (runtime) paths.cancelled = [&done] { return done; };
         }
         paths.bundleIdentifier = bundleIdentifier;
         // A UIKit capture covers framework startup and a main loop iteration.
@@ -525,6 +544,8 @@ int wmain(int argc, wchar_t** argv) {
         int status = run(paths);
         if (!status && requireFinalFrame && framePath && !done)
             throw std::runtime_error("application exited before the requested frame");
+        if (!status && closeAfterFrame && (closeTimedOut || !scene.terminateInBackground()))
+            throw std::runtime_error("UIKit did not finish closing after capture");
         return status;
     } catch (const std::exception& e) {
         std::fprintf(stderr, "iuwp: %s\n", e.what());

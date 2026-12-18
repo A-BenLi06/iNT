@@ -16,13 +16,14 @@ struct Frame {
 };
 using Present = std::function<void(Frame)>;
 
-// Win32 is the only producer. Preserve minimize/restore pairs even when
-// UIKit spends several seconds rendering one frame. Odd edges hide the scene.
+// Each session has one producer, either Win32 or a capture script. Preserve
+// minimize/restore pairs even when UIKit spends seconds rendering a frame.
 class SceneVisibility {
     std::atomic<uint64_t> requested{0};
     std::atomic<bool> closing{false};
     uint64_t sent = 0; // Guest thread only, including the display polls.
 public:
+    static constexpr uint64_t closeTimeoutMs = 12000;
     void show(bool visible) {
         if (closing) return;
         auto count = requested.load();

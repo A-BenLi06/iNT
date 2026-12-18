@@ -405,6 +405,36 @@ class Lifecycle(unittest.TestCase):
         self.assertEqual([line.partition(" t_ms=")[0] for line in events], expected, output)
         self.assertTrue(all(line.endswith(" anims=1") for line in events), output)
 
+    def test_close_after_frame(self):
+        root, data, cmd = self.installed("SceneLifecycleProbe", "320x480")
+        cmd.remove("--window")
+        checkpoint = data / "Documents/SceneLifecycleProbe-page.txt"
+
+        def capture(name, *options):
+            frame = root / (name + ".bmp")
+            p = subprocess.run([cmd[0], "--frame", frame, *options, *cmd[1:]],
+                               capture_output=True, timeout=185)
+            self.assertEqual(p.returncode, 0, p.stderr[-1500:])
+            with Image.open(frame) as raw:
+                self.assertEqual(raw.size, (320, 480))
+                return raw.convert("RGB").tobytes(), p
+
+        initial, fast = capture("initial")
+        self.assertFalse(checkpoint.exists())
+        self.assertNotIn(b"iUWPUIKit background", fast.stderr)
+        selected, closed = capture("selected", "--tap", "0.5,0.5", "--close-after-frame")
+        self.assertNotEqual(initial, selected)
+        self.assertEqual(checkpoint.read_bytes(), b"B")
+        self.assertEqual(closed.stderr.count(b"iUWPUIKit background"), 1)
+        self.assertEqual(closed.stderr.count(b"iUWPUIKit terminate"), 1)
+        self.assertEqual(closed.stdout.count(b"outcome=file-written page=B"), 1)
+        self.assertLess(closed.stdout.index(b"outcome=file-written page=B"),
+                        closed.stdout.index(b"event=appWillTerminate"))
+        restored, reopened = capture("restored", "--close-after-frame")
+        self.assertIn(b"outcome=file-restored page=B", reopened.stdout)
+        self.assertNotIn(b"event=tap ", reopened.stdout)
+        self.assertTrue(restored == selected, "restored page differs from the final foreground frame")
+
     def test_minimize_restore_close(self):
         root, data, cmd = self.installed("SceneLifecycleProbe", "320x480")
         checkpoint = data / "Documents/SceneLifecycleProbe-page.txt"

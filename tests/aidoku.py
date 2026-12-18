@@ -118,9 +118,9 @@ class Aidoku(InstalledAidoku):
             if prefs.get("Flag.libraryRefreshInProgress"):
                 action.extend(["--tap", "0.5,0.594"])
             if stage == "toggle":
-                # The switch can turn green before Foundation writes the
-                # existing preferences domain. Keep the guest loop running.
-                action.extend(["--tap", "0.875,0.214", "--wait-frames", "1"])
+                # A green switch can precede the asynchronous preferences
+                # write. Ask UIKit to close normally after the capture.
+                action.extend(["--tap", "0.875,0.214", "--close-after-frame"])
             result = subprocess.run([*cli, "run", "--host", args.host, "--auto-uikit",
                                      "--sysroot", args.sysroot, "--display", "390x844",
                                      "--instruction-limit", "6200000000", "--timeout-ms", "360000",

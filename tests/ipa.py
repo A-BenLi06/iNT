@@ -162,6 +162,48 @@ class Launcher(unittest.TestCase):
         self.cli.extend(["--host", "test.exe", "--uikit", "--sysroot", "ios"])
         return self.executable.with_name("Info.plist")
 
+    def test_close_after_frame(self):
+        from catalog import executable
+        cli = self.cli.copy()
+        self.prepare_uikit().write_bytes(plistlib.dumps({}))
+        # An imported presenter symbol still needs the local UIKit runtime.
+        self.executable.write_bytes(executable(kind=1))
+        capture = ["--sysroot", "ios", "--display", "320x480", "--frame", "画面.bmp"]
+        flag = "--close-after-frame"
+        for mode in ("--uikit", "--auto-uikit"):
+            for options in ([], [flag], [flag, flag]):
+                with self.subTest(mode=mode, options=options):
+                    self.start.reset_mock()
+                    code = launcher.main([*cli, mode, *capture, *options, self.identifier, "--guest"])
+                    self.assertEqual(code, 42)
+                    self.start.assert_called_once()
+                    command = self.start.call_args.args[0]
+                    self.assertIn("--uikit-runtime", command)
+                    self.assertEqual(command[-2:], [self.executable, "--guest"])
+                    self.assertEqual(command.count(flag), int(bool(options)))
+
+    def test_close_after_frame_requires_uikit_capture(self):
+        from catalog import executable
+        cli = self.cli.copy()
+        self.prepare_uikit().write_bytes(plistlib.dumps({}))
+        # This version defines its own presenter, so --auto-uikit skips UIKit.
+        self.executable.write_bytes(executable())
+        system = ["--sysroot", "ios"]
+        display = ["--display", "320x480"]
+        frame = ["--frame", "out.bmp"]
+        for options in (["--uikit", *system, *display], ["--uikit", *system, *frame],
+                        ["--uikit", *display, *frame], ["--uikit", *system, "--window"],
+                        ["--uikit", *system, *display, *frame, "--window"],
+                        [*system, *display, *frame], ["--auto-uikit", *system, *display, *frame]):
+            with self.subTest(options=options), mock.patch("sys.stderr", new_callable=io.StringIO) as errors:
+                try:
+                    code = launcher.main([*cli, *options, "--close-after-frame", self.identifier])
+                except SystemExit as error:
+                    code = error.code
+                self.assertIn(code, (2, 125))
+                self.assertNotIn("unrecognized arguments", errors.getvalue())
+                self.start.assert_not_called()
+
     def test_local_pasteboard_opt_in(self):
         self.prepare_uikit().write_bytes(plistlib.dumps({}))
         args = [*self.cli, "--local-pasteboard", "--window", self.identifier]

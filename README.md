@@ -38,7 +38,7 @@ $apps = '.cache/aidoku-local/desktop'
 .venv/Scripts/python.exe -B tests/aidoku.py .cache/sysroot $ipa -v Aidoku.test_local_cbz
 ```
 
-- 书库与设置检查核对原始主程序、Info.plist 和 AsyncDisplayKit。三个进程依次打开书库、开启 Incognito Mode、重启后回到设置。无窗口抓帧时，开关变绿可能早于偏好落盘，因此点击后额外等待一帧。检查偏好文件、开关颜色、SQLite WAL、数据库完整性与存储标识。截图写入 `build/aidoku-check-{library,toggle,settings}.png`。
+- 书库与设置检查核对原始主程序、Info.plist 和 AsyncDisplayKit。三个进程依次打开书库、开启 Incognito Mode、重启后回到设置。开关变绿可能早于偏好落盘，因此第二次启动使用 `--close-after-frame`。检查偏好文件、开关颜色、SQLite WAL、数据库完整性与存储标识。截图写入 `build/aidoku-check-{library,toggle,settings}.png`。
 - 窗口设置检查在全新安装中确认开关初始关闭，投递鼠标消息开启无痕模式，发送 `WM_CLOSE` 并等待 UIKit 退后台和终止。重开后只进入设置，核对开关仍为绿色、偏好仍为真，两份数据库标识不变。窗口截图写入 `build/aidoku-check-window-settings.png`。
 - 设置页还检查底部五个标签图标是否可见，以及下方列表的图标和文字是否穿透标签栏。CPU 绘制暂时用纯色替代系统默认标签栏的背景模糊，仅在系统背景效果可见时生效。滚动边缘的透明状态、应用设置的背景图片和自定义底色保留原样。
 - 添加书源面板检查从真实窗口读取 Browse 页，点击加号，核对导入按钮和四个 GET 按钮，点击 × 后逐像素比对 Browse 页，再进入设置。面板截图写入 `build/aidoku-check-add-source.png`。这项检查覆盖打开和关闭后的状态，中间帧另用 [ModalProbe](#弹窗和模态转场) 验证。
@@ -112,7 +112,9 @@ ARM64 机器使用 `build/Library-arm64/iUWP.Library.exe`。只构建 x64 时可
 
 窗口把鼠标按下事件立即交给 UIKit。若鼠标保持静止且 300 毫秒后仍未松开，窗口开始绘制按压状态。这样正常点击可以在两次整屏绘制之间完成，拖动仍会进入手势识别。松开或输入文字后，窗口会在首帧之后再采样两次，捕捉延迟生效的变化。大面积转场可以在这期间插入动画帧。滑动减速期间每次最多额外等 500 毫秒。无窗口的 `--frame` 与 `--wait-frames` 保持原有节奏。
 
-已有画面时点击 Windows 关闭按钮，窗口先关闭。UIKit 进入后台后，桥继续运行主循环约一秒，给应用处理保存任务的时间，再请求 UIKit 正常终止。如果应用无响应，宿主在约 12 秒后请求停止执行。启动时还没有画面可直接取消。无窗口的 `--frame` 仍在完成指定抓帧后结束。强制终止、超时或应用本身不保存时，进度可能丢失。
+已有画面时点击 Windows 关闭按钮，窗口先关闭。UIKit 进入后台后，桥继续运行主循环约一秒，给应用处理保存任务的时间。如果应用自己的持久化偏好和磁盘上的 plist 仍有差异，最多再等约七秒，再请求 UIKit 正常终止。检查只读取应用偏好，写入由 Foundation 负责。若应用无响应，宿主在约 12 秒后请求停止执行。启动时还没有画面可直接取消。强制终止、超时或应用本身不保存时，进度可能丢失。
+
+无窗口的 `--frame` 默认在指定帧保存后结束。测试应用保存行为时，可给使用本地 UIKit 运行库的脚本加 `--close-after-frame`，保留最后一张前台画面，再走与关窗相同的退后台和终止流程。关闭超时会返回失败，原有的总时间和指令限制仍然生效。用 `tests/lifecycle.py` 中的 `Lifecycle.test_close_after_frame` 检查默认抓帧不写检查点、点击后退后台保存 B 页、重启后无需再次点击即可恢复同一画面。
 
 目前没有 RunningBoard 提供后台执行时长，因此应用对象对后台任务接口的能力查询返回否，直接申请也会得到 UIKit 的 `UIBackgroundTaskInvalid`。可用 `Firmware.test_desktop_foreground` 验证此行为。
 

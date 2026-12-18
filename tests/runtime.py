@@ -103,6 +103,19 @@ class Runtime(unittest.TestCase):
                 self.assertIn(b"--guest-env", guest.stderr)
                 self.assertEqual(guest.stdout, b"")
 
+    def test_close_after_frame_requires_uikit(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            capture = Path(tmp) / "never.bmp"
+            for options in ([], ["--display", "320x480", "--frame", capture],
+                            ["--uikit-runtime", tmp, "--display", "320x480"],
+                            ["--uikit-runtime", tmp, "--frame", capture]):
+                with self.subTest(options=options):
+                    p = subprocess.run([HOST, "--close-after-frame", *options, BUILD / "hello"],
+                                       capture_output=True, timeout=10)
+                    self.assertEqual(p.returncode, 125)
+                    self.assertIn(b"--close-after-frame requires", p.stderr)
+                    self.assertFalse(capture.exists())
+
     def test_document_picker_requires_capture(self):
         for options in (["--wait-picker"], ["--cancel-picker"], ["--pick-file", "abc.txt"],
                         ["--pick-file", "a.txt", "--pick-file", "b.txt"]):

@@ -370,7 +370,7 @@ def frame_count(value):
 def run(library, identifier, args, dyld, cache=None, sysroot=None, *, host=None, window=False,
         network=None, display=None, frame=None, trace=False, timeout_ms=None, instruction_limit=None, tap=None,
         uikit=False, auto_uikit=False, type_text=None, keys=(), pick_file=None, guest_env=(), cancel_picker=False,
-        local_pasteboard=False):
+        local_pasteboard=False, close_after_frame=False):
     if network is not None and network not in NETWORK_MODES:
         raise ValueError(f"--network must be one of {', '.join(NETWORK_MODES)}")
     home = location(library, identifier)
@@ -389,6 +389,10 @@ def run(library, identifier, args, dyld, cache=None, sysroot=None, *, host=None,
     if len(files) > 16 or (files and cancel_picker):
         raise ValueError("use up to 16 --pick-file arguments or --cancel-picker")
     command = [host or default_host(), "--bundle-id", identifier]
+    if close_after_frame:
+        if window or not (uikit and sysroot and display and frame):
+            raise ValueError("--close-after-frame requires a UIKit runtime, --sysroot, --display and --frame")
+        command.append("--close-after-frame")
     if local_pasteboard:
         if not sysroot or ((window or frame) and not uikit):
             raise ValueError("--local-pasteboard requires --sysroot and, for window or frame output, --uikit")
@@ -497,6 +501,8 @@ def main(argv=None):
     launch.add_argument("--sysroot", type=Path)
     launch.add_argument("--display")
     launch.add_argument("--frame", type=Path)
+    launch.add_argument("--close-after-frame", action="store_true",
+                        help="after the last capture, let UIKit enter the background and terminate")
     picker = launch.add_mutually_exclusive_group()
     picker.add_argument("--pick-file", type=Path, action="append",
                         help="supply a local file to a UIKit import, repeat for one selection of up to 16 files")
@@ -536,7 +542,7 @@ def main(argv=None):
             launch.error(f"{option} requires --sysroot and either --window or --display with --frame")
         return run(cli.library, cli.identifier, cli.args, cli.dyld, cli.cache, cli.sysroot,
                    host=cli.host, window=cli.window, network=cli.network, uikit=cli.uikit, auto_uikit=cli.auto_uikit,
-                   local_pasteboard=cli.local_pasteboard,
+                   local_pasteboard=cli.local_pasteboard, close_after_frame=cli.close_after_frame,
                    display=cli.display, frame=cli.frame, trace=cli.trace, timeout_ms=cli.timeout_ms,
                    instruction_limit=cli.instruction_limit, tap=cli.steps,
                    pick_file=cli.pick_file, guest_env=cli.guest_env, cancel_picker=cli.cancel_picker)

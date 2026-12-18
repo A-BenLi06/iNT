@@ -267,7 +267,7 @@ struct Desktop {
                 if (self->usesUIKit && !self->image.bgra.empty() && !self->finished) {
                     // The window goes away immediately. Give UIKit a bounded
                     // interval to deliver scene callbacks and finish saving.
-                    self->closeDeadline = GetTickCount64() + 12000;
+                    self->closeDeadline = GetTickCount64() + SceneVisibility::closeTimeoutMs;
                     self->scene.close();
                 }
                 [[fallthrough]];
