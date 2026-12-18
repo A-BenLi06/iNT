@@ -1891,3 +1891,8 @@ Windows 10 x64 上复用缓存完成两架构构建。ARM64 提取器和两组�
 Windows x64 Unicorn 的现有非阻塞 TCP 和新增定向回归通过。验证了 IPv4 与 IPv6 lo0、拒绝其他接口和非回环目的地址，以及使用复制描述符完成数据传输。官方原始 IPA 继续通过此前的身份登记、Bonjour Resolve 和地址解析，真实监听端 127.0.0.1:62605 收到 TCP 和 ClientHello，并协商 TLS 1.3。
 
 同一次测试中，原版 UTM 显示主机尚未受信任，并要求核对指纹后手动确认。证书评估请求经现有桥接记录为 decode=4，表示存在未知字段；该改动未调整证书策略。夹具是普通 TLS 服务，未确认主机信任，未验收 UTM RPC、互认证或虚拟机控制。脚本在停留于确认界面时达到执行预算。证据位于主工作区 .cache/roadmap-app002/utm-native-connectx.log、utm-native-tls.log、utm-native-tls-listener.log 和 utm-native-tls.png。
+
+## 2026-12-19 01:25:05 UTC+08:00
+
+- 更新 UTM Remote 的验收边界。原版客户端在明确授权的回环环境中完成证书/私钥登记、Bonjour 解析、lo0 地址查询及 connectx。真实本地监听器记录 TLS 1.3，应用显示服务端证书指纹确认，远程 RPC 和虚拟机操作仍待验收。
+- 整合 Windows 10 x64 宿主通过 14 项 SystemRoot（含签名非零退出自动回归）、缓存分支权限、执行预算、异常及重映射，以及 6 项回环 DNS 和网络权限回归。便携包测试继续把架构静态检查与真机执行分开。

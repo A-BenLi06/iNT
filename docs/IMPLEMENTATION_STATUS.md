@@ -36,12 +36,12 @@
 | 应用 | Bundle ID | 版本 | 参考环境 | 当前等级 |
 | --- | --- | --- | --- | --- |
 | Aidoku | `app.aidoku.Aidoku` | 0.9-4 | Windows 10 x64，Unicorn，CPU 渲染，iOS 27.3 24C69 | B。书源、阅读、设置及续读已覆盖。性能、在线同步和其余宿主待验证。 |
-| UTM Remote | `com.utmapp.UTM-Remote` | 5.0.9 (132) | Windows 10 x64，Unicorn，iOS 27.3 24C69 | C。已验证真实回环服务发现、编辑地址和导入原版 PKCS#12 身份。连接和持久化待验收。 |
+| UTM Remote | `com.utmapp.UTM-Remote` | 5.0.9 (132) | Windows 10 x64，Unicorn，iOS 27.3 24C69 | C。已验证回环服务发现、PKCS#12 身份和原版 TLS 1.3 连接。指纹确认、远程会话和持久化待验收。 |
 | Yattee | `stream.yattee.app` | 2.0.0 beta.278 | Windows 10 x64，Unicorn，iOS 27.3 | D。已越过 GnuTLS 随机设备初始化。CloudKit 异常阻止首帧。 |
 | SpeedyNote | `org.speedynote.speedynote` | 1.6.3 | Windows 10 x64，Unicorn，iOS 27.3 | D。Qt 线程初始化通过，提交的画面仍为黑色，需继续验证 Metal/IOSurface。 |
 | iSH | 见[离线核对脚本](../tests/ish.py) | 494 | 本地 IPA 仅做离线核对 | U。运行需要有效来源与可用样本。 |
 
-UTM Remote 维护者发布的原始 IPA SHA-256 为 `1b0911ebb7675312518c6e592a9d8d478688f893b5d500125ed2d5d434f69c0b`。三次全新安装到首帧为 13.303、17.631 和 15.436 秒，RGB 一致。显式回环 DNS-SD 下可选真实发现项并进入连接表单。应用生成 RSA-4096 密钥并通过原版 Security 和独立 `trustd` 导入 PKCS#12，随后把证书和私钥保存到本次进程的 Keychain。原版客户端通过 `DNSServiceResolve` 获得真实回环服务的 SRV/TXT 和监听端口。测试服务尚未观察到 TCP 连接，地址查询、TLS、会话和重启后复用仍需验收。与 Aidoku 的并行窗口和强退已验证。[官方发布](https://github.com/utmapp/UTM/releases/tag/v5.0.9-2)
+UTM Remote 维护者发布的原始 IPA SHA-256 为 `1b0911ebb7675312518c6e592a9d8d478688f893b5d500125ed2d5d434f69c0b`。三次全新安装到首帧为 13.303、17.631 和 15.436 秒，RGB 一致。应用通过原版 Security 和独立 `trustd` 导入 PKCS#12，并在本次进程的 Keychain 保存证书与私钥。显式回环提供者完成 PTR、SRV/TXT 和 lo0 地址查询，原版客户端随后通过 `connectx` 连接真实本地监听器。监听器记录 TLS 1.3，应用提示核对服务端证书指纹。远程 RPC、虚拟机操作和重启后身份复用仍待验收。与 Aidoku 的并行窗口和强退已验证。[官方发布](https://github.com/utmapp/UTM/releases/tag/v5.0.9-2)
 
 Yattee 为官方维护者发布的原始 ARM64 IPA，SHA-256 `144be06eed90a11b38a8866e9d236a4e4580777dc5b594857d9ade84981f94c1`。未运行媒体播放。启动日志显示原版客户端的 `csops_audittoken` 状态和 DER 权限查询缺失，随后发生 CloudKit 异常。[官方发布](https://github.com/yattee/yattee/releases/tag/2.0.0-beta.278)
 
