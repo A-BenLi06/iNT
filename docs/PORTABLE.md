@@ -39,11 +39,11 @@
 
 ### 本地预览验收
 
-打包与宿主源码均为 `10bf655`。此快照包含合入后的系统启动组件和 DirectComposition 滚动预览。Windows 10 x64 上，解包版 Manager 实际导入了样例 IPA，包内宿主启动了同一安装并核对首帧。ARM64 在 x64 上完成包内容与原生 PE 检查。
+最新本地打包快照为 `a0920ef`，宿主来自 `14ea777`。打包使用独立 WPF 运行时，包含新版 Foundation 固件准备清单和 DirectComposition 滚动预览。固件提取器与对应源码归档沿用先前核验的二进制。Windows 10 x64 上，解包版 Manager 实际导入了样例 IPA，包内宿主启动了同一安装并核对首帧。ARM64 在 x64 上完成包内容与原生 PE 检查。
 
 | 架构 | 本地文件 | 包 SHA-256 | 验证 |
 | --- | --- | --- | --- |
-| x64 | `build/iNT-portable-win-x64-firmware-10bf655.zip` | `5650545103ea120eee956443312f595635e574497b71b0e2a98105ca941e8159` | 574 项内容、15 项原生组件、Manager 导入和首帧 |
-| ARM64 | `build/iNT-portable-win-arm64-firmware-10bf655.zip` | `cbab0e700bbfbfb52ecd42389b08171953418bdd32214a010aa4f55ddf7b4fc1` | 572 项内容、14 项原生组件，真机运行待验证 |
+| x64 | `build/iNT-portable-win-x64-firmware-a0920ef.zip` | `c464c0f1c47e78828212274e703840f35427c7451afdb531881484836683da60` | 574 项内容、15 项原生组件、Manager 导入和首帧 |
+| ARM64 | `build/iNT-portable-win-arm64-firmware-a0920ef.zip` | `4590b739c90628be701d156cbcc83860c1171dbc3d03e7f6cd0b808322b71900` | 572 项内容、14 项原生组件，真机运行待验证 |
 
 可用 `./test.ps1 -Suite Platform -PortableZip <ZIP>` 检查归档文件和原生组件 PE。传入 `-Sysroot <目录>` 后，匹配架构的机器会再运行包内 TapLamp 和 Manager。Windows 10 x64 已完成运行复测，Windows 11 与 ARM64 真机仍待验收。

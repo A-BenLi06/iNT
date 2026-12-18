@@ -2266,3 +2266,7 @@ Windows 10 x64 重建宿主和两个 ARM64 夹具。25 项 SystemRoot 通过，�
 从同版 iPhone14,7 24C69 的 LaunchDaemons 配置确认路径，使用原有官方范围提取器补齐 UserEventAgent、backboardd、cfprefsd 和 notifyd。新接收 3.48 MiB，资产仍只放在独立固件根。以主线 14ea777、隔离 guest /var 和客体禁网运行，预算为 40 亿指令和 90 秒。重复观察到原版 launchd 的审计 PID 1 回复和原版 SpringBoard 请求，启动检查逐项通过到现有检查点。backboardd 调度到代理启动后收到 ENOTSUP，SpringBoard 在附加凭据和资源属性校验处停止。本轮未出现前述 libxpc 断点，也未观察到这四个守护程序实际进入或登记服务。宿主预算耗尽后退出 125。
 
 日志为 build/official-24c69-14ea777-services/startup.stderr.log，SHA-256 为 423ea462537948804f230a67fb97abd6f8e4c402ed0d16b12ae2268e2f741b95。补齐固件资产可消除这些文件的本地缺失，现阶段需要继续实现请求的 ABI。
+
+## 2026-12-19 07:53:53 UTC+08:00 更新 Windows x64 和 ARM64 自包含预览包
+
+从干净的 a0920ef 源码发布两架构的 Manager，使用与 14ea777 合并代码同步构建的宿主，以及已核验且保持绑定的固件提取器和源码归档。打包收录新的 Foundation 运行环境准备清单。Windows 10 x64 从 Unicode 解包路径和仅含 System32 的 PATH 启动，Manager 导入 TapLamp，包内 Python 和宿主打开同一安装，读回预期蓝色首帧。TapLamp 仍记录旧快照也有的四条宿主未支持诊断。ARM64 的 572 项包内容和 14 项 PE 头、x64 的 574 项包内容和 15 项 PE 头均通过。验证范围仍以本机 Windows 10 x64 和 ARM64 静态检查为准。新 ZIP 和摘要见 docs/PORTABLE.md，原始结果在 build 下同名 .qa.log 和 .qa.json。
