@@ -108,7 +108,17 @@ class Benchmark(InstalledAidoku):
                     events.clear()
                     started = time.perf_counter()
                     app.wheel(delta)
-                    if args.wheel_preview:
+                    if args.wheel_overlap and delta > 0:
+                        # The previous refresh has not polled the reverse input.
+                        # Inspect after it arrives, before the new offset is drawn.
+                        app.wait(lambda: reached(b"input"), "reverse wheel pickup", 10)
+                        self.assertTrue(reached(b"settled"), "previous refresh missed the overlap")
+                        preview = app.client_image().resize(image.size)
+                        self.assertFalse(reached(b"submitted", 2), "reverse frame already submitted")
+                        shift = wheel_shift(current, preview)
+                        print(f"{host.name} reverse shift across preceding refresh={shift}", flush=True)
+                        self.assertGreater(shift, 0, "preceding refresh erased reverse wheel preview")
+                    elif args.wheel_preview:
                         # Bound the observation window and verify that no
                         # UIKit frame contributed the displacement.
                         time.sleep(.025)
@@ -122,6 +132,12 @@ class Benchmark(InstalledAidoku):
                     app.wait(lambda: reached(b"wheel"), "UIKit wheel offset", 10)
                     applied = next(t for p, t in events if p == b"wheel")
                     received = next(t for p, t in events if p == b"input")
+                    if args.wheel_overlap and delta < 0:
+                        app.wait(lambda: reached(b"compose", 2, applied), "wheel refresh started", 10)
+                        current = app.client_image().resize(image.size)
+                        self.check_tab(current, 3, "before reverse wheel")
+                        self.assertFalse(reached(b"settled", 1, applied), "refresh already finished")
+                        continue
                     app.wait(lambda: reached(b"settled", 1, applied), "wheel redraw", 15)
                     settled = next(t for p, t in events if p == b"settled" and t >= applied)
                     frames = [t for p, t in events if p == b"submitted" and applied <= t <= settled]
@@ -269,6 +285,8 @@ if __name__ == "__main__":
                       help="Time a Win32 settings tap from UIKit release to the next frame submission")
     parser.add_argument("--profile-guest", action="store_true", help="Sample Unicorn guest PCs by dyld image")
     parser.add_argument("--reactivate", action="store_true", help="Measure reopening minimized Settings")
+    parser.add_argument("--wheel-overlap", action="store_true",
+                        help="Reverse during the first wheel refresh and check preview continuity")
     parser.add_argument("--wheel-preview", action="store_true", help="Also check host motion before UIKit redraws")
     parser.add_argument("--wheel", action="store_true", help="Scroll Settings down and back with WM_MOUSEWHEEL")
     parser.add_argument("--scroll", action="store_true", help="Drag the Win32 settings list after the tap")
@@ -281,6 +299,8 @@ if __name__ == "__main__":
         os.environ["IUWP_PROFILE_GUEST"] = "1"
     if args.reactivate and not args.window_settings:
         parser.error("--reactivate requires --window-settings")
+    if args.wheel_overlap:
+        args.wheel_preview = True
     if args.wheel_preview:
         args.wheel = True
     if args.wheel and not args.window_settings:

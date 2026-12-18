@@ -65,6 +65,10 @@ struct Desktop {
     std::optional<PickerRequest> request;
     std::vector<std::filesystem::path> selected;
     Frame pending{};
+    // The guest worker polls and submits serially. Publish the number of
+    // wheel events consumed with the frame, even if another frame replaces
+    // it before the HWND thread wakes up.
+    uint64_t polledWheels = 0, pendingWheels = 0, shownWheels = 0;
     std::atomic<bool> closing{false}, finished{false};
     SceneVisibility scene;
     bool usesUIKit = false;
@@ -131,6 +135,15 @@ struct Desktop {
         }
         KillTimer(window, 2);
         setShift(0);
+    }
+    bool keepWheelPreview(const Frame& next, uint64_t wheels) const {
+        // A previous layout refresh may land while the next detent is
+        // still queued. Apply its pixels without snapping the list back.
+        const auto& a = image.list;
+        const auto& b = next.list;
+        return wheelMotion && wheels == shownWheels &&
+               image.width == next.width && image.height == next.height &&
+               a.top == b.top && a.bottom == b.bottom && a.up == b.up && a.down == b.down;
     }
     void advanceWheel() {
         if (!wheelMotion) return; // a timer message may already be queued
@@ -555,6 +568,7 @@ struct Desktop {
         {
             std::lock_guard lock(mutex);
             std::swap(pending, frame);
+            pendingWheels = polledWheels;
         }
         SetEvent(changed);
     }
@@ -562,7 +576,11 @@ struct Desktop {
     int run(Mounts paths, std::function<int(const Mounts&)> guest) {
         paths.present = [this](Frame frame) { submit(std::move(frame)); };
         paths.pollPointer = [this] { return pointers.poll(); };
-        paths.pollInput = [this] { return pointers.pollInput(); };
+        paths.pollInput = [this] {
+            auto input = pointers.pollInput();
+            if (input && input->key == IUWP_KEY_WHEEL) ++polledWheels;
+            return input;
+        };
         if (!paths.home.empty() && !paths.runtime.empty()) {
             paths.pickDocument = [this, home = paths.home]
                                  (std::optional<PickFilter> filter) -> std::vector<std::string> {
@@ -598,10 +616,12 @@ struct Desktop {
                 // later will wake us again, even if its last frame was taken.
                 bool done = finished.load();
                 Frame next{};
+                uint64_t wheels;
                 std::optional<PickerRequest> picker;
                 {
                     std::lock_guard lock(mutex);
                     std::swap(next, pending);
+                    wheels = pendingWheels;
                     picker = request;
                 }
                 if (!next.bgra.empty()) {
@@ -611,7 +631,8 @@ struct Desktop {
                     // when the aspect ratio changes.
                     if (uint64_t(next.width) * image.height != uint64_t(next.height) * image.width)
                         cancelContact();
-                    endPreview();
+                    if (!keepWheelPreview(next, wheels)) endPreview();
+                    shownWheels = wheels;
                     compositor.replace(image, next);
                     image = std::move(next);
                     InvalidateRect(window, nullptr, FALSE);
