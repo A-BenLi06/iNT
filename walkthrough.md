@@ -1864,3 +1864,11 @@ Windows x64 上重建 spawn 夹具。具备签名权限的父进程正常回收�
 原版 UTM Resolve 回包后，请求 GetAddrInfo 的 flags 为 0xc010d000、接口为 1、协议为 0。诊断记录显示原路径因附带的 0x00100000 标志而拒绝请求。按 Apple 的 kDNSServiceFlagsIncludeAWDL 仅在明确启用回环提供者、接口为客体 lo0 且目标为 localhost 保留域的情况下识别该附加标志。沿用原有 IPv4 和 IPv6 回环答复，不引入 AWDL 接口或其他 DNS 路径。Apple mDNSResponder d4658af3 参考：https://github.com/apple-oss-distributions/mDNSResponder/blob/d4658af3/mDNSShared/dns_sd.h
 
 Windows x64 Unicorn 通过现有本地 DNS、browse/TXT 与 Resolve 定向回归。测试核对两族回环地址，并拒绝关闭提供者、client 模式和非回环名称上的同一标志。原版 UTM Remote 5.0.9-2 读取 localhost 地址结果并创建 AF_INET/TCP 套接字，随后两次 connectx 返回 EOPNOTSUPP。该次回放未观测到 TCP 或 TLS 握手，未验收远程服务。主工作区证据见 .cache/roadmap-app002/utm-native-addrinfo.log 和 utm-native-loopaddr.log。
+
+## 2026-12-19 01:07:52 UTC+08:00
+
+复用 Unicorn 2.1.4 的块入口预算和退出检查，把客体 PC 同步放到可能调用 iNT block helper 的路径。Aidoku 已有采样在启动和设置交互都命中短消息分派块。两个正常运行的分支在进入 helper 前同步 PC，各指令保留原有的 PC 恢复元数据，预算和退出判断的顺序保持一致。
+
+Windows x64 两版链接成功。通过既有运行边界、故障、可执行重映射、线程退役、工作队列和共享缓存撤销执行回归七项，以及 ARM64e 调用与认证返回检查。最初的线程退役测试用了本地旧 semawait 夹具，两版均复现空输出。用当前夹具复测通过。原版和候选在只读写入、取消映射访问和错误 SVC 的跟踪中分别报告同一故障 PC 0x1000006b0、0x100000748、0x10000095c。
+
+同版 Aidoku、iOS 固件和 UIKit 桥的无插桩 A/B 通过设置页完整 RGB 比对。首帧为 15.651 和 13.940 秒，抬手到提交为 15.374 和 13.103 秒。另一应用运行与该轮重叠，端到端效果待重复测量。原始记录在 build/entry-pc-runtime.log 和 build/aidoku-entry-pc-ab.log。ARM64 真机待验证。
