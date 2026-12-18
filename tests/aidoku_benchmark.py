@@ -106,12 +106,18 @@ class Benchmark(InstalledAidoku):
         start = time.perf_counter()
         with desktop_window(command, self.work) as app:
             events = []
+            wheel_paints = []
             pending = b""
 
             def reached(name, count=1, since=0):
                 nonlocal pending
                 *lines, pending = (pending + app.trace.read()).split(b"\n")
                 for line in lines:
+                    if line.startswith(b"iUWPWheel "):
+                        fields = line.split()
+                        if len(fields) == 3 and fields[1].isdigit() and fields[2].removeprefix(b"-").isdigit():
+                            wheel_paints.append((int(fields[1]), int(fields[2])))
+                        continue
                     # --trace prefixes writes to stderr with syscall arguments.
                     start_marker = line.find(b"iUWPFrame ")
                     if start_marker < 0:
@@ -138,6 +144,7 @@ class Benchmark(InstalledAidoku):
                 current = image
                 for delta in (-120, 120):
                     events.clear()
+                    wheel_paints.clear()
                     started = time.perf_counter()
                     app.wheel(delta)
                     if args.wheel_overlap and delta > 0:
@@ -180,6 +187,15 @@ class Benchmark(InstalledAidoku):
                         scrolled = current
                         continue
                     app.wait(lambda: reached(b"settled", 1, applied), "wheel redraw", 15)
+                    if wheel_paints and not args.wheel_overlap:
+                        # Count distinct painted positions, not WM_PAINT retries.
+                        times = [t for i, (t, y) in enumerate(wheel_paints)
+                                 if i == 0 or wheel_paints[i - 1][1] != y]
+                        gaps = [b - a for a, b in zip(times, times[1:])]
+                        print(f"{host.name} wheel={delta} preview-paints={len(times)} "
+                              f"first={times[0]/1000:.1f}ms last={times[-1]/1000:.1f}ms "
+                              f"median-gap={median(gaps)/1000 if gaps else 0:.1f}ms "
+                              f"max-gap={max(gaps, default=0)/1000:.1f}ms", flush=True)
                     settled = next(t for p, t in events if p == b"settled" and t >= applied)
                     frames = [t for p, t in events if p == b"submitted" and applied <= t <= settled]
                     self.assertGreaterEqual(len(frames), 2)

@@ -72,6 +72,8 @@ struct Desktop {
     ATOM registration = 0;
     DPI_AWARENESS_CONTEXT previousDpi = nullptr;
     HANDLE changed = nullptr;
+    HANDLE wheelTimer = nullptr;
+    bool wheelArmed = false, wheelFallback = false, frameTiming = false;
     PointerQueue pointers;
     std::atomic<uint64_t> focusSession{0};
     char16_t highSurrogate = 0;
@@ -111,6 +113,7 @@ struct Desktop {
         if (largeIcon) DestroyIcon(largeIcon);
         if (smallIcon) DestroyIcon(smallIcon);
         if (registration) UnregisterClassW(className, instance);
+        if (wheelTimer) CloseHandle(wheelTimer);
         if (changed) CloseHandle(changed);
         if (previousDpi) SetThreadDpiAwarenessContext(previousDpi);
         if (owner) {
@@ -160,11 +163,16 @@ struct Desktop {
         shift = value;
         InvalidateRect(window, nullptr, FALSE);
     }
+    void stopWheelClock() {
+        if (wheelArmed) CancelWaitableTimer(wheelTimer);
+        if (wheelFallback) KillTimer(window, 3);
+        wheelArmed = wheelFallback = false;
+    }
     void endPreview() {
         listStart.reset();
         if (!wheelMotion && !shift) return;
         if (wheelMotion) {
-            KillTimer(window, 3);
+            stopWheelClock();
             wheelMotion.reset();
         }
         KillTimer(window, 2);
@@ -194,8 +202,8 @@ struct Desktop {
         motion.base = 0;
         motion.target = wheelTarget(next, motion.base, motion.batch.delta);
         if (!motion.target) return false;
-        KillTimer(window, 3);
-        // A previously queued WM_TIMER must not interpolate from old pixels.
+        stopWheelClock();
+        // Do not interpolate from the previous frame after rebasing.
         motion.from = int(std::lround(motion.target));
         setShift(motion.from);
         return true;
@@ -219,16 +227,28 @@ struct Desktop {
         using namespace std::chrono;
         const auto& motion = *wheelMotion;
         auto elapsed = duration<double, std::milli>(steady_clock::now() - motion.start).count();
-        // Show one step immediately. A late WM_TIMER catches up in time
-        // instead of extending the gesture by another frame.
-        double left = std::max(0., 1. - (elapsed + 16.) / 144.);
+        // Show the first of nine steps immediately. Anchor subsequent
+        // deadlines to the input time so late paints cannot accumulate drift.
+        constexpr double interval = 1000. / 60;
+        double left = std::max(0., 1. - (elapsed + interval) / (9 * interval));
         int target = int(std::lround(motion.target));
         setShift(int(std::lround(target + (motion.from - target) * left * left)));
         if (shift == target) {
-            KillTimer(window, 3);
             // Even a zero shift may reverse a wheel frame still being drawn.
             // Keep the batch until its frame or the safety timeout arrives.
+            stopWheelClock();
+            return;
         }
+        if (wheelFallback) return;
+        if (wheelTimer) {
+            double next = (std::floor(elapsed / interval) + 1) * interval;
+            LARGE_INTEGER due{};
+            due.QuadPart = -LONGLONG(std::ceil((next - elapsed) * 10000.)); // relative 100 ns units
+            wheelArmed = SetWaitableTimer(wheelTimer, &due, 0, nullptr, nullptr, FALSE) != FALSE;
+            if (wheelArmed) return;
+        }
+        wheelFallback = SetTimer(window, 3, 15, nullptr) != 0;
+        if (!wheelFallback) setShift(target);
     }
     void preview(unsigned phase, PointerPosition point) {
         const auto& list = image.list;
@@ -326,6 +346,11 @@ struct Desktop {
                          hardware ? compositor.uploadBytes() : 0);
         if (dc && !hardware) drawClient(dc, ps.rcPaint);
         EndPaint(window, &ps);
+        if (frameTiming && wheelMotion) {
+            auto elapsed = std::chrono::steady_clock::now() - wheelMotion->start;
+            std::fprintf(stderr, "iUWPWheel %lld %d\n",
+                (long long)std::chrono::duration_cast<std::chrono::microseconds>(elapsed).count(), shift);
+        }
     }
 
     void printClient(HDC dc) {
@@ -377,15 +402,15 @@ struct Desktop {
         double target = wheelTarget(image, base, batch.delta);
         if (target == base && !wheelMotion) return;
         if (!SetTimer(window, 2, 1200, nullptr)) return endPreview();
+        stopWheelClock();
         wheelMotion = WheelMotion{shift, target, base, batch, *point, std::chrono::steady_clock::now()};
         BOOL animate = TRUE;
         SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &animate, 0);
-        if (animate && std::abs(target - shift) >= 3 && SetTimer(window, 3, 15, nullptr)) {
+        if (animate && std::abs(target - shift) >= 3) {
+            if (!wheelTimer) wheelTimer = CreateWaitableTimerExW(nullptr, nullptr,
+                CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_MODIFY_STATE | SYNCHRONIZE);
             advanceWheel();
-        } else {
-            KillTimer(window, 3);
-            setShift(int(std::lround(target)));
-        }
+        } else setShift(int(std::lround(target)));
     }
 
     void pointer(UINT message, WPARAM flags, LPARAM location) {
@@ -514,7 +539,7 @@ struct Desktop {
             case WM_ERASEBKGND: return 1;
             case WM_TIMER:
                 if (w == 2) self->endPreview();
-                if (w == 3) self->advanceWheel();
+                if (w == 3 && self->wheelFallback) self->advanceWheel();
                 if (self->image.bgra.empty()) InvalidateRect(hwnd, nullptr, FALSE);
                 return 0;
             case WM_PAINT: self->paint(); return 0;
@@ -729,6 +754,8 @@ struct Desktop {
                 return stageDocuments(home, files, *filter, [this] { return closing.load(); });
             };
         }
+        frameTiming = std::find(paths.environment.begin(), paths.environment.end(), "IUWP_FRAME_TIMING=1")
+                      != paths.environment.end();
         usesUIKit = !paths.runtime.empty();
         localPasteboard = usesUIKit && paths.localPasteboard;
         if (usesUIKit) paths.visibility = &scene;
@@ -741,9 +768,16 @@ struct Desktop {
             SetEvent(changed);
         });
         while (!closing) {
-            auto result = MsgWaitForMultipleObjectsEx(1, &changed, INFINITE, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+            HANDLE events[] = {changed, wheelTimer};
+            DWORD count = wheelArmed ? 2 : 1;
+            auto result = MsgWaitForMultipleObjectsEx(count, events, INFINITE, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
             if (result == WAIT_FAILED) winError("wait for desktop events");
             if (closing) break; // A synchronous close may have destroyed the HWND during the wait.
+            if (count == 2 && result == WAIT_OBJECT_0 + 1 && wheelArmed) {
+                wheelArmed = false;
+                advanceWheel();
+                UpdateWindow(window);
+            }
             if (result == WAIT_OBJECT_0) {
                 // Read completion before taking the frame. A guest finishing
                 // later will wake us again, even if its last frame was taken.
