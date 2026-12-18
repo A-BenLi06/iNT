@@ -1572,3 +1572,11 @@ Roadmap 2.0 APP-002 / OS-1A。用 UTM 官方发布的 UTM Remote 5.0.9（132）�
 Windows x64 的 Unicorn 宿主原先在 MRS CNTPCT_EL0 停止。按照 Arm Generic Timer 寄存器编码处理物理计数器，并复用现有 24 MHz commpage 时基。客体没有 hypervisor 计数偏移。继续复用寄存器和 XZR 处理，不引入应用专用逻辑。扩展 Firmware.test_webkit_agent，让两个计数器按顺序落在两次 Darwin 时间查询之间，同时检查频率及 XZR。旧宿主复现 CNTPCT 指令异常，新宿主构建通过并完成现有 WebKit 交互测试。
 
 重新运行 UTM Remote 后进入 UIKit 场景创建，写入 TipKit SQLite 数据库，并查询 com.apple.CARenderServer。原版 UIKitCore 抛出 Failed to create remote render context，宿主退出 125，未生成首帧。核心连接流程、与 Aidoku 并行、Windows ARM64 和其他执行后端均未验收。后续需复用公共 CoreAnimation 图层和远程上下文兼容工作。
+
+## 2026-12-18 23:16:52 UTC+08:00
+
+Roadmap 2.0 APP-002。复用 ioswine 6abc931e 的 libsystem_kernel/src/snapshot.c 中 renders_locally_install（MIT）。在应用模式的 UIKit 桥初始化时设置 UIApplication 的基类渲染方法，兼容 SwiftUI 自己选择的 principal class。保留应用原有类和 UIKit 的场景回调，使用真实本地 CoreAnimation 上下文和现有画面提交路径。未修改 CARenderServer 的 Mach 分派。参考的 ioswine carender.c 只提供启动 QuartzCore 本地渲染线程的实验，未能核对 iOS 27.3 原版 CARenderServer 40202 的完整请求及响应契约。
+
+Windows 10 x64、Unicorn、iOS 27.3 24C69。重新构建 UIKit 桥，Firmware.test_unmodified_taplamp、Firmware.test_webkit_agent 通过。原始 UTM Remote 5.0.9（132）用 tools/ipa.py 的 --auto-uikit --network off --display 390x844 --frame 路径启动，退出 0，可看到 Select a UTM Server、DISCOVERED、帮助和加号。三轮均使用全新临时安装，计时从启动宿主到 390×844 BMP 完整写出，依次为 13.303、17.631、15.436 秒，中位数 15.436 秒，包含宿主执行和抓帧，不含 IPA 安装。RGB SHA-256 均为 761470da9d0a06b628d89517e6417d0ccaf468fe42479d5678e61c44f918bb54。首帧和发现报错截图留在 .cache/roadmap-app002。
+
+自动点按加号所在 0.929,0.036。等场景就绪后，禁网和回环分别出现 NWError -65539、-65551，均显示 Open Settings 和 Retry，未进入编辑器。回环已连接来宾 /var/run/mDNSResponder，随后 sendmsg_nocancel 返回 errno 66，现有桥仅能处理连接、地址查询、记录查询和取消。UTM 另报应用私有场景状态路径 component 带冒号无法建目录，本轮不改 VFS。主要远程连接、服务器配置持久化、同 Aidoku 并行、独立 Win32 窗口和 ARM64 尚未验收。未访问真实 UTM 服务，所有 IPA 和固件留在本机。
