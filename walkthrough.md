@@ -1966,3 +1966,9 @@ Windows x64 构建通过。现有缓存探针在已编译客体库中触发真�
 Windows 10 x64 宿主编译及现有 14 项 SystemRoot 回归通过。在可丢弃的只读虚拟根禁网运行原版 launchd，未配置任何客体磁盘设备。首个 /sbin/fsck 请求通过 PID 1 身份、256 字节属性、三个合成描述符动作和目标类别 3，随后返回 ENOTSUP。单独用原版 mount 镜像检查同一目标认证入口，确认类别 12 同样通过。替换无可信签名的测试目标、改动静态缓存 UUID 各有一次拒绝对照，分别记录 system-service-image 和 launch-type-firmware。四次均未启动 Windows 子进程，本地日志为 build/launchd-system-policy-24C69.log、build/launchd-system-policy-category12.log、build/launchd-system-policy-untrusted.log 及 build/launchd-system-policy-different-policy-cache.log。
 
 原版 fsck 请求的 0x3 崩溃策略和 DAEMON_INTERACTIVE 进程类型 0x400 尚未实现，拒绝发生在崩溃策略检查。待落实真实客体崩溃状态和 Mach importance 后，才能验证实际执行 fsck、mount、后续 fork 及服务通信。该固件验证限定于系统模式 x64。
+
+## 2026-12-19 01:58:38 UTC+08:00
+
+复用既有 Windows 宿主线程上下文采样与匹配 PDB，按 UIKit 标记分段。Aidoku 抬手至合成在 3,454 个宿主 PC 样本中有 604 个 PAC 辅助、151 个虚拟地址参数及 49 个 QARMA 样本。沿用 Unicorn 2.1.4 的地址范围、TSZ 与 TBI/TBID 计算，将其共享给页表遍历和 PAC 指令。PAC 路径省去页粒度、EPD 与 HPD 处理。保留原版密钥、缓存、认证和故障语义。
+
+3,145,728 种原版与候选地址参数组合一致。Windows x64 五项既有缓存回归与 ARM64e 三种 ABI、认证返回、AUTDA/AUTDB 标签和坏签名探针通过。同一宿主前端的四次 Aidoku 设置页 RGB 摘要一致。两种顺序中抬手至提交分别观察到 14.691→12.650 和 14.047→13.163 秒，首帧差值方向相反。同期长测 PID 35232 在 4 秒内消耗 1.11 CPU 秒，稳定端到端收益与 ARM64 真机仍待验收。本地原始记录为 build/aidoku-native-pc.json、build/aidoku-pac-va-ab.log 和 build/aidoku-pac-va-ba.log。
