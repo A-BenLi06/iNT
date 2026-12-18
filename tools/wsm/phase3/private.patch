@@ -1,0 +1,35 @@
+--- a/ipc.rs
++++ b/ipc.rs
+@@ -75,2 +75,3 @@
+     Remote(Connection),
++    Private(crate::trust::Pipe),
+ }
+@@ -94,3 +95,7 @@
+ impl Client {
+-    fn local(k: Arc<Kernel>) -> Self {
++    pub(crate) fn private(mut pipe: crate::trust::Pipe) -> Option<Self> {
++        let Reply::Value(Ok(pid)) = pipe.call(Request::Pid).ok()? else { return None };
++        Some(Self { service: Service::Private(pipe), pid, last_sender: 0 })
++    }
++    pub(crate) fn local(k: Arc<Kernel>) -> Self {
+         let task = k.attach();
+@@ -141,2 +146,9 @@
+             Service::Local(k, task) => k.dispatch(*task, req),
++            Service::Private(pipe) => match pipe.call(req) {
++                Ok(reply) => reply,
++                Err(_) => {
++                    self.service = Service::Disconnected;
++                    Reply::Value(Err(0x10000003))
++                }
++            },
+             Service::Remote(c) => match c.call(req) {
+--- a/session.rs
++++ b/session.rs
+@@ -22,2 +22,2 @@
+-fn write_frame(stream: &mut TcpStream, value: &impl Serialize) -> io::Result<()> {
++pub(crate) fn write_frame(stream: &mut impl Write, value: &impl Serialize) -> io::Result<()> {
+     let mut frame = vec![0u8; 4];
+@@ -33,2 +33,2 @@
+-fn read_frame<T: DeserializeOwned>(stream: &mut TcpStream) -> io::Result<T> {
++pub(crate) fn read_frame<T: DeserializeOwned>(stream: &mut impl Read) -> io::Result<T> {
+     let mut size = [0u8; 4];

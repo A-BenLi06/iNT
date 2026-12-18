@@ -6,6 +6,12 @@
 pwsh -NoProfile -File tools/wsm/phase3/build.ps1 -RuntimeOnly -OutputDirectory build
 ```
 
+### 独立 trustd 的专用会话
+
+新版 x64 宿主在首次受支持的证书评估时启动工作进程。需要同时更新宿主和 DLL。运行 `tests/public_trust.py` 的离线回放时，传入含有原版 trustd 和证书资源的系统目录及已保存的公开证书链。测试核对两个 Windows PID 和 WSM 任务号，连续请求复用同一个服务。无需另启 phase3-sessiond。
+
+`private.patch` 让 WSM 875f781 的会话帧支持继承的管道句柄。`trust.rs` 在工作进程内创建独立的 WSM Kernel，服务任务登记 com.apple.trustd。应用侧的 Client 通过管道接入另一个任务。此会话没有 TCP 监听端口，不读取 WSM_SESSION。桥使用 COPY_SEND 和 MAKE_SEND_ONCE 发出请求，服务以 MOVE_SEND_ONCE 回复。两端检查消息类型、接收端口和发送任务。应用中的异步队列保留客体原始回复权和截止时间。当前只中转原有 ioswine 信任桥支持的内联 op 8，未将客体的完整引导端口空间跨应用共享。
+
 完整验证需要先完成[实验宿主构建](../README.md)。
 
 ```powershell

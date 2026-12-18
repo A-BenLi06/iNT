@@ -44,14 +44,19 @@ static int runSystemProcess(Mounts& paths, bool trace) {
 #ifndef IUWP_NATIVE_BACKEND
 static int runTrust(int argc, wchar_t** argv) {
     try {
-        if (argc != 7) return 125;
+        bool mach = argc == 8 && std::wstring_view(argv[7]) == L"--mach";
+        if (!mach && argc != 7) return 125;
+        bool trace = std::wstring_view(argv[6]) == L"1";
+        trust::MachRoute route(true, trace);
         trust::Channel txn;
         txn.client = std::stoul(argv[2]);
         auto input = reinterpret_cast<HANDLE>(std::stoull(argv[3]));
         auto output = reinterpret_cast<HANDLE>(std::stoull(argv[4]));
         if (!txn.client || GetFileType(input) != FILE_TYPE_PIPE || GetFileType(output) != FILE_TYPE_PIPE)
             return 125;
-        txn.exchange = [=](const auto& reply, auto& request) {
+        if (mach && (input == output || !route.open(input, output))) return 125;
+        txn.exchange = [=, &route](const auto& reply, auto& request) {
+            if (mach) return route.call(reply, request);
             return (reply.empty() || trust::sendBody(output, reply)) && trust::readBody(input, request);
         };
         if (!txn.receive()) return 125;
@@ -61,7 +66,7 @@ static int runTrust(int argc, wchar_t** argv) {
         daemon.executableName = "/usr/libexec/trustd";
         daemon.interactive = true;
         daemon.cancelled = [&] { return txn.closed(); };
-        return runSystemProcess(daemon, std::wstring_view(argv[6]) == L"1");
+        return runSystemProcess(daemon, trace);
     } catch (const std::exception& e) {
         std::fprintf(stderr, "trustd stopped: %s\n", e.what());
         return 125;

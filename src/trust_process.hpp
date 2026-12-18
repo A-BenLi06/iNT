@@ -4,6 +4,7 @@
 #include "trust_service.hpp"
 #include "trust_bootstrap.hpp"
 #include <windows.h>
+#include <bit>
 #include <filesystem>
 #include <memory>
 #include <thread>
@@ -31,6 +32,48 @@ inline bool sendBody(HANDLE output, const std::vector<uint8_t>& body) {
     return WriteFile(output, &n, sizeof n, &sent, nullptr) && sent == sizeof n &&
            WriteFile(output, body.data(), n, &sent, nullptr) && sent == n;
 }
+
+// Use a dedicated WSM namespace when its matching x64 bridge is installed.
+// Never join the app's ambient session or downgrade after a transport error.
+class MachRoute {
+    void* route = nullptr;
+    void (*close)(void*) = nullptr;
+    uint32_t (*exchange)(void*, const uint8_t*, uint32_t, uint8_t*, uint32_t*) = nullptr;
+    bool worker, trace;
+public:
+    MachRoute(bool worker, bool trace) : worker(worker), trace(trace) {}
+    MachRoute(const MachRoute&) = delete;
+    ~MachRoute() { if (route) close(route); }
+    bool open(HANDLE input, HANDLE output) {
+        // The service dispatcher can outlive the last exchange. Keep the
+        // one DLL reference until process exit on both sides.
+        static auto dll = LoadLibraryExW(L"iuwp_phase3.dll", nullptr,
+            LOAD_LIBRARY_SEARCH_APPLICATION_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
+        if (dll) {
+            auto start = std::bit_cast<void*(*)(HANDLE, HANDLE, uint32_t)>(GetProcAddress(dll, "phase3_trust_open"));
+            close = std::bit_cast<decltype(close)>(GetProcAddress(dll, "phase3_trust_close"));
+            exchange = std::bit_cast<decltype(exchange)>(GetProcAddress(dll, "phase3_trust_exchange"));
+            if (start && close && exchange) {
+                route = start(input, output, worker);
+                return route != nullptr;
+            }
+        }
+        CloseHandle(input);
+        CloseHandle(output);
+        return false;
+    }
+    bool call(const std::vector<uint8_t>& send, std::vector<uint8_t>& receive) {
+        if (!route || send.size() > Channel::maxBytes) return false;
+        receive.resize(Channel::maxBytes);
+        uint32_t info[3]{};
+        auto size = exchange(route, send.data(), uint32_t(send.size()), receive.data(), info);
+        if (!size || size > receive.size()) return false;
+        receive.resize(size);
+        if (trace) std::fprintf(stderr, " trustd mach=%s task=%u sender=%u receive=%x bytes=%u\n",
+                                worker ? "request" : "reply", info[0], info[1], info[2], size);
+        return true;
+    }
+};
 
 class Worker {
     struct Close { void operator()(HANDLE h) const { CloseHandle(h); } };
@@ -84,9 +127,14 @@ class Worker {
         auto n = GetModuleFileNameW(nullptr, exe.data(), DWORD(exe.size()));
         check(n && n < exe.size());
         exe.resize(n);
+        bool mach = false;
+#if defined(__x86_64__) || defined(_M_X64)
+        mach = std::filesystem::exists(std::filesystem::path(exe).parent_path() / L"iuwp_phase3.dll");
+#endif
         auto cmd = L"iuwp --trust-worker " + std::to_wstring(GetCurrentProcessId()) + L" " +
             std::to_wstring(uintptr_t(input.get())) + L" " + std::to_wstring(uintptr_t(output.get())) +
             L" \"" + (root / L".").wstring() + (trace ? L"\" 1" : L"\" 0");
+        if (mach) cmd += L" --mach";
         // No app environment, inherited WSM endpoint or app file handles.
         std::wstring env = L"SystemRoot=";
         wchar_t system[MAX_PATH];
@@ -106,10 +154,17 @@ class Worker {
         CloseHandle(process.hThread);
         CloseHandle(process.hProcess);
         if (trace) std::fprintf(stderr, " trustd client=%lu worker=%lu\n", GetCurrentProcessId(), process.dwProcessId);
-        relay = std::thread([this, tx=std::move(send), rx=std::move(receive)] {
+        relay = std::thread([this, mach, trace, tx=std::move(send), rx=std::move(receive)]() mutable {
+            MachRoute route(false, trace);
+            if (mach && !route.open(rx.release(), tx.release())) {
+                channel.close();
+                return;
+            }
             std::vector<uint8_t> body;
             while (channel.receive(std::move(body))) {
-                if (!sendBody(tx.get(), channel.request) || !readBody(rx.get(), body) || !validateReply(body)) break;
+                bool ok = mach ? route.call(channel.request, body) :
+                    sendBody(tx.get(), channel.request) && readBody(rx.get(), body);
+                if (!ok || !validateReply(body)) break;
             }
             channel.close();
         });

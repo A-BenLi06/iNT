@@ -3,6 +3,7 @@ pub mod ipc;
 pub mod session;
 pub mod shared;
 pub mod vm;
+mod trust;
 
 use ipc::Client;
 use shared::SharedMapping;

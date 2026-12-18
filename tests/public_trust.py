@@ -116,6 +116,18 @@ class PublicTrust(unittest.TestCase):
             client, worker = map(int, starts[0])
             self.assertEqual(client, app.pid)
             self.assertNotEqual(client, worker)
+            routes = re.findall(rb" trustd mach=(request|reply) task=(\d+) sender=(\d+) receive=([0-9a-f]+) bytes=(\d+)", err)
+            if options.host.resolve().with_name("iuwp_phase3.dll").is_file():
+                self.assertEqual(len(routes), 4 if mode == "parallel" else 2, err[-1200:])
+                for request, reply in zip(routes[::2], routes[1::2]):
+                    self.assertEqual((request[0], reply[0]), (b"request", b"reply"))
+                    self.assertNotEqual(request[1], request[2])
+                    self.assertEqual(request[1:3], reply[2:0:-1])
+                    self.assertEqual(request[1:4], routes[0][1:4])
+                    self.assertEqual(reply[1:4], routes[1][1:4])
+                    self.assertTrue(all(int(r[3], 16) and 0 < int(r[4]) <= 65512 for r in (request, reply)))
+            else:
+                self.assertFalse(routes)
             self.assertNotIn(b" trust=", err)
             return subprocess.CompletedProcess(command, app.returncode, out, err)
 

@@ -1558,3 +1558,9 @@ Windows x64、iOS 27.3 实测 --parallel 通过。第一组客户端、会话、
 把原版 trustd 从应用内翻译线程移到按需启动的同宿主独立 Windows 进程。沿用 ioswine 的内联 op 8 解码、回复校验和原有 Channel 的 16 个请求上限、顺序、超时及本地 Mach 回复权。匿名管道只传带长度的消息体，并在应用端复核回复。启动时限定继承句柄和环境，以 Windows 作业对象回收子进程，超时也会停止服务。服务损坏或中断后拒绝未完成请求，不退回宿主验证。复用完整用户态分支 9c3b4fa 的 runSystemProcess，按系统根和客体路径打开受检文件，避免将扩展路径前缀传入挂载目录遍历器。
 
 Windows x64 重建默认宿主，tests/public_trust.py .cache/trust-launch-24C69 --chain .cache/public-netprobe/public-chain.plist 五项离线回放通过（应用和服务 PID 分离，示例 30892 / 29472）。tests/tls.py 的损坏服务拒绝测试及 trust_ports.exe 通过。精简 .cache/sysroot 不含守护程序，已让测试提前说明。独立服务按应用分配，尚未接入通用 WSM 会话，未验证 Dynarmic、ARM64 或不可信应用沙箱。远端用户态分支已推进到 80cd34b，合并时 configureTrust 保留独立 Worker 和共用 runSystemProcess，ports.hpp 的 localDescriptor 与主线 holdsDestinationSend、memoryReply 需一并保留。本轮未合并分支。
+
+## 2026-12-18 22:32:03 UTC+08:00
+
+Windows x64 桌面宿主在安装配套 iuwp_phase3.dll 时，复用 teamCreating/wsm 875f781 的 Client、Kernel、会话帧、端口权、消息队列和 VmSpace，通过继承的匿名管道建立每应用独立的双任务会话。工作进程内的服务桥按名称登记 com.apple.trustd，应用桥查询后为各请求生成一次性回复权，核对接收端口、消息类型和发送任务。沿用 ioswine 6abc931e 的内联 op 8 及回复检查和应用本地的原始客体回复权。无需新增 TCP 监听，不连接剪贴板会话。未安装桥时保留独立管道模式，选择 WSM 后出错不切换。
+
+实测 Windows x64、Unicorn、iOS 27.3 24C69。有效链样例 PID 20288 / 29080，任务 101 向任务 100 发出 3644 字节请求并收到 2552 字节回复。tests/public_trust.py 五项离线回放核对双向任务号、各自接收端口及评估结果，损坏服务返回拒绝，未装 DLL 时并发回放通过。构建桥的四项 Rust 回归和 tests/named_session.py --on-demand 通过，Foundation 客户端跨监听任务 101 到 102 恢复请求。现阶段为两端桥接，未直接转移原始客体端口，未跨应用共享 trustd，未验证 ARM64、Dynarmic 或不可信代码隔离。
