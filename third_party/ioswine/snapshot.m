@@ -173,11 +173,17 @@ static unsigned collect(NSArray *windows, UIScreen *screen, Entry *entries, unsi
 // layout. Direct snapshot callers keep the original model-layer path.
 typedef void *(*SampleWindow)(void *window);
 typedef void (*PaintWindow)(void *window, void *context);
+// Optional observer installed by the injected bridge. Standalone snapshots
+// do not need to link a clock, logger or any additional frameworks.
+void (*iuwp_frame_marker)(const char *);
+#define MARK(phase) do { if (iuwp_frame_marker) iuwp_frame_marker(phase); } while (0)
 static int render(Entry *entries, unsigned count, UIScreen *screen, double scale,
                   SampleWindow sample, PaintWindow paint, _Bool *motion, _Bool deferFirst) {
     if (!count || !(scale > 0)) return -1;
+    MARK("layout");
     [objc_getClass("CATransaction") flush];
     for (unsigned i = 0; i < count; ++i) [entries[i].view layoutIfNeeded];
+    MARK("sample");
     CGRect bounds = screen ? [screen bounds] : [entries[0].view bounds];
     double w = bounds.size.width * scale + 0.5, h = bounds.size.height * scale + 0.5;
     if (!(w >= 1 && w < maxDimension + 1 && h >= 1 && h < maxDimension + 1)) return -1;
@@ -229,10 +235,12 @@ retry:
             CGRect frame = [view frame], local = [view bounds];
             CGContextTranslateCTM(ctx, frame.origin.x - local.origin.x, frame.origin.y - local.origin.y);
         }
+        MARK("paint");
         if (poses[i]) [poses[i] renderInContext:ctx];
         else if (paint) paint(view, ctx);
         else [[view layer] renderInContext:ctx];
         CGContextRestoreGState(ctx);
+        MARK("painted");
         if (split && i + 1 < count) {
             CGContextRelease(ctx);
             ctx = 0;
@@ -242,6 +250,7 @@ retry:
     int status = -1;
     if (ctx) {
         CGContextRelease(ctx);
+        MARK("submit");
         status = split ? iuwp_submit_layers(pixels, width, height, count)
                        : iuwp_submit_frame(pixels, width, height, stride);
     }

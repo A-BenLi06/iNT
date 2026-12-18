@@ -84,6 +84,20 @@ extern NSString *NSHomeDirectory(void);
 @end
 
 static _Bool trace, interactive, needsFrame, background;
+extern void (*iuwp_frame_marker)(const char *);
+extern int snprintf(char *, unsigned long, const char *, ...);
+
+// Monotonic timestamps, independent of syscall tracing. Keep guest text,
+// layer names and input coordinates out of the performance log.
+static void frameMarker(const char *phase) {
+    static double epoch;
+    double now = CACurrentMediaTime();
+    if (!epoch) epoch = now;
+    char line[96];
+    int n = snprintf(line, sizeof line, "iUWPFrame %llu %s\n",
+                     (unsigned long long)((now - epoch) * 1000000), phase);
+    if (n > 0 && (unsigned)n < sizeof line) write(2, line, n);
+}
 static double terminateAfter, nextPreferenceCheck, scrollQuietAt;
 static unsigned followups;
 #define TRACE(s) do { if (trace) write(2, "iUWPUIKit " s "\n", sizeof("iUWPUIKit " s)); } while (0)
@@ -153,6 +167,7 @@ static void tick(CFRunLoopTimerRef timer, void *context) {
         // Keep DOWN, UP and keyboard events on separate run-loop turns.
         int status = window ? (pending ? 1 : iuwp_poll_input(&event)) : 0;
         if (status > 0) {
+            if (iuwp_frame_marker) frameMarker("input");
             pending = 0;
             if (event.key) {
                 deliveringKey = 1;
@@ -195,6 +210,7 @@ static void tick(CFRunLoopTimerRef timer, void *context) {
                 if (candidate) iuwp_focus_selection(window, candidate);
                 if (interactive && event.pointer.phase == IUWP_POINTER_UP) {
                     TRACE("pointer up");
+                    if (iuwp_frame_marker) frameMarker("released");
                     followups = 2;
                 }
                 contact = 0;
@@ -231,7 +247,10 @@ static void tick(CFRunLoopTimerRef timer, void *context) {
         _Bool motion = 0;
         _Bool sample = interactive && followups && !contact && start < motionUntil;
         // Retry next turn while the scene attaches or a transition starts.
-        if (iuwp_compose_windows(sample ? &motion : 0)) return;
+        if (iuwp_frame_marker) frameMarker("compose");
+        int result = iuwp_compose_windows(sample ? &motion : 0);
+        if (iuwp_frame_marker) frameMarker(result ? "deferred" : "submitted");
+        if (result) return;
         if (needsFrame) TRACE("frame submitted");
         else if (motion) TRACE("animation frame submitted");
         else if (followups) {
@@ -287,6 +306,11 @@ __attribute__((constructor))
 static void observeApplication(void) {
     const char *value = getenv("IUWP_TRACE");
     trace = value && !strcmp(value, "1");
+    value = getenv("IUWP_FRAME_TIMING");
+    if (value && !strcmp(value, "1")) {
+        iuwp_frame_marker = frameMarker;
+        frameMarker("loaded");
+    }
     value = getenv("IUWP_INTERACTIVE");
     interactive = value && !strcmp(value, "1");
     TRACE("loaded");

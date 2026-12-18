@@ -226,6 +226,12 @@ Start-Process ./build/ControlProbe.lnk
 
 测试脚本用 `--guest-env NAME=VALUE` 显式传入应用自己的校验开关，宿主不会自动转发 Windows 环境变量。命令行和诊断跟踪可能包含文件名，请使用测试数据。
 
+定位窗口响应延迟时，可在宿主的应用路径前加 `--guest-env IUWP_FRAME_TIMING=1`，使用新构建的 UIKit 桥。无需开启全量 `--trace`。标准错误中的 `iUWPFrame` 行以桥加载为零点，时间单位为微秒。相邻标记可区分以下阶段。
+
+- `input` 记录主循环取出事件的时刻，`released` 记录交互窗口处理完抬手的时刻。二者均晚于 Windows 收到鼠标消息。
+- `compose` 到 `layout` 包括窗口收集，`layout` 到 `sample` 包括事务刷新与布局。每对 `paint` 和 `painted` 对应一个可见窗口。
+- `submit` 到 `submitted` 包含显示请求、释放缓冲区和退出合成函数。宿主异步绘制，提交完成时间不能当成屏幕显示时间。`deferred` 表示本轮没有成功提交，包含等待动画和绘制失败。
+
 ```powershell
 .venv/Scripts/python.exe -B tests/firmware.py .cache/sysroot -k document_picker -v
 .venv/Scripts/python.exe -B tests/window_picker.py .cache/sysroot WindowPicker.test_shell -v
