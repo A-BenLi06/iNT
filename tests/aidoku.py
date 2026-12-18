@@ -84,6 +84,17 @@ class Aidoku(InstalledAidoku):
                     if self.pink_pixels(image, (78 * i, 831, 78 * (i + 1), 844)) >= 20]
         self.assertEqual(selected, [tab], stage)
 
+    def check_incognito(self, image, stage, enabled=True):
+        # Incognito Mode adds a banner at startup. Include both positions
+        # of the switch, before and after restarting the app.
+        switch = image.crop((305, 164, 356, 225))
+        green = sum(n for n, (r, g, b) in switch.getcolors(51 * 61)
+                    if g > 145 and g - r > 65 and g - b > 30)
+        if enabled:
+            self.assertGreater(green, 300, stage)
+        else:
+            self.assertLess(green, 30, stage)
+
     def test_launch_and_switch_tabs(self):
         cli, identifier, home = self.install(args.ipa)
         _, bundle = launcher.installation(home, identifier)
@@ -98,7 +109,9 @@ class Aidoku(InstalledAidoku):
             if prefs.get("Flag.libraryRefreshInProgress"):
                 action.extend(["--tap", "0.5,0.594"])
             if stage == "toggle":
-                action.extend(["--tap", "0.875,0.214"])
+                # The switch can turn green before Foundation writes the
+                # existing preferences domain. Keep the guest loop running.
+                action.extend(["--tap", "0.875,0.214", "--wait-frames", "1"])
             result = subprocess.run([*cli, "run", "--host", args.host, "--auto-uikit",
                                      "--sysroot", args.sysroot, "--display", "390x844",
                                      "--instruction-limit", "6200000000", "--timeout-ms", "360000",
@@ -124,14 +137,7 @@ class Aidoku(InstalledAidoku):
                 initial = stores
             else:
                 self.assertEqual(stores, initial)
-                # The switch must still be green in a fresh process
-                # without another tap on the switch.
-                # Incognito Mode also adds a banner above the navigation
-                # bar at startup. Include both positions of the first row.
-                switch = image.crop((305, 164, 356, 225))
-                green = sum(n for n, (r, g, b) in switch.getcolors(51 * 61)
-                            if g > 145 and g - r > 65 and g - b > 30)
-                self.assertGreater(green, 300, stage)
+                self.check_incognito(image, stage)
         changed = ImageChops.difference(frames["library"], frames["settings"]).crop((0, 145, 390, 794)).convert("L")
         self.assertGreater(sum(changed.histogram()[24:]), 1500, "tab body did not change")
         with zipfile.ZipFile(args.ipa) as source:
@@ -151,38 +157,66 @@ class Aidoku(InstalledAidoku):
     def window(self, identifier, home):
         from lifecycle import desktop_window
         record, bundle = launcher.installation(home, identifier)
-        runtime = self.work / "Runtime"
-        runtime.mkdir()
+        runtime = Path(tempfile.mkdtemp(dir=self.work, prefix="Runtime-"))
         launcher.stage_uikit(bundle, runtime)
         command = [args.host.resolve(), "--window", "--trace", "--bundle-id", identifier,
                    "--display", "390x844", "--sysroot", args.sysroot, "--home", launcher.prepare_data(home),
                    "--uikit-runtime", runtime, bundle / record["executable"]]
         return desktop_window(command, self.work)
 
+    @staticmethod
+    def window_click(app, x, y):
+        app.click(x, y)
+        app.marker(b"pointer up")
+        for _ in range(2):
+            app.marker(b"idle frame submitted after input")
+        return app.client_image().resize((390, 844))
+
+    def test_window_settings(self):
+        _, identifier, home = self.install(args.ipa)
+        plist = home / "data/Library/Preferences" / (identifier + ".plist")
+        prefs = {}
+        for stage in ("first launch", "relaunch"):
+            with self.window(identifier, home) as app:
+                app.marker(b"frame submitted")
+                settings = self.window_click(app, .70, .966)
+                if prefs.get("Flag.libraryRefreshInProgress"):
+                    settings = self.window_click(app, .5, .594)
+                self.check_tab(settings, 3, stage)
+                if stage == "first launch":
+                    self.check_incognito(settings, stage, enabled=False)
+                    settings = self.window_click(app, .875, .214)
+                else:
+                    settings.save(BUILD / "aidoku-check-window-settings.png")
+                self.check_incognito(settings, stage)
+                app.close()
+                app.marker(b"background")
+                app.marker(b"terminate")
+            prefs = plistlib.loads(plist.read_bytes())
+            self.assertIs(prefs.get("General.incognitoMode"), True, stage)
+            stores = self.stores(home)
+            if stage == "first launch":
+                initial = stores
+            else:
+                self.assertEqual(stores, initial)
+
     def test_window_source_sheet(self):
         _, identifier, home = self.install(args.ipa)
         with self.window(identifier, home) as app:
             app.marker(b"frame submitted")
 
-            def click(x, y):
-                app.click(x, y)
-                app.marker(b"pointer up")
-                for _ in range(2):
-                    app.marker(b"idle frame submitted after input")
-                return app.client_image().resize((390, 844))
-
-            browse = click(.30, .966)
+            browse = self.window_click(app, .30, .966)
             self.check_tab(browse, 1, "Browse")
-            sheet = click(.928, .026)
+            sheet = self.window_click(app, .928, .026)
             sheet.save(BUILD / "aidoku-check-add-source.png")
             # Verify the Import Source button and the four built-in GET
             # buttons. Do not actually install a source in this test.
             self.assertGreater(self.pink_pixels(sheet, (120, 106, 270, 143)), 150)
             for y in (249, 327, 405, 483):
                 self.assertGreater(self.pink_pixels(sheet, (298, y - 12, 351, y + 12)), 40, y)
-            restored = click(.072, .082)
+            restored = self.window_click(app, .072, .082)
             self.assertIsNone(ImageChops.difference(browse, restored).getbbox())
-            self.check_tab(click(.70, .966), 3, "Settings after dismissal")
+            self.check_tab(self.window_click(app, .70, .966), 3, "Settings after dismissal")
             app.close()
         self.stores(home)
 
