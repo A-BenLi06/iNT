@@ -1,8 +1,8 @@
-# iUWP · Windows 桌面上的 iOS 应用运行环境
+# iNT · Windows 上的 Darwin 用户态兼容子系统
 
-我们要让用户把 IPA 导入一次，之后从 Windows 直接打开应用，在独立窗口中操作，重启或更新后保留数据。宿主只面向 **Windows 桌面 x64 和 ARM64**。iUWP 沿用项目名。原 UWP、AppX 和 AppContainer 实验保存在研究分支 `codex/uwp-research`（`e6216e7`），可用 `git show codex/uwp-research:README.md` 查阅原部署流程。
+我们要让用户把 IPA 导入一次，之后从 Windows 直接打开应用，在独立窗口中操作，重启或更新后保留数据。宿主只面向 **Windows 桌面 x64 和 ARM64**。项目当前以 iOS 27.3 为参考，后续扩展至 macOS 27。原 UWP、AppX 和 AppContainer 实验保存在研究分支 `codex/uwp-research`（`e6216e7`），可用 `git show codex/uwp-research:README.md` 查阅原部署流程。
 
-可先运行[双架构离线验证](#双架构离线验证)，或直接查看[项目目标与验收](#项目目标与验收)。
+[Roadmap 2.0](docs/ROADMAP.md) · [iNT 0.5 实施状态](docs/IMPLEMENTATION_STATUS.md) · [架构](docs/ARCHITECTURE.md) · [统一测试入口](docs/TESTING.md) · [双架构离线验证](#双架构离线验证)
 
 ## 用真实 IPA 验证书库、设置和阅读
 
@@ -790,7 +790,9 @@ Unicorn 后端直接映射 Windows 文件视图，用于 SQLite WAL 的共享索
 - **目标系统**直接面向 iOS 27 和 Golden Gate（讨论中指 macOS 27）。两者可以共享 Darwin 兼容层，但需要分别验证应用框架和桌面服务。首版覆盖程度尚未确定。
 - **项目定位**参考 iDroid 与 Megler，探索在 Windows 用户态运行现有 Apple 应用二进制的方式。原创贡献需要能通过实验单独验证。
 
-### 开发优先级
+当前排期与验收条件见 [Roadmap 2.0](docs/ROADMAP.md)。下列早期记录保留用于理解历史实现。
+
+### 早期开发优先级
 
 日常体验参考 WSLg、Chromebook 的 Android 应用和 Megler。用户通过图形界面准备环境、导入一次 IPA，之后从开始菜单或快捷方式直接启动。每个应用有独立 Win32 窗口和任务栏身份，可用 Alt+Tab 切换、缩放、键鼠和触摸操作。多个应用可以并行运行、交换数据，关闭和更新后保留状态。日常操作无需命令行或完整 SpringBoard。
 

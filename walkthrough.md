@@ -1564,3 +1564,9 @@ Windows x64 重建默认宿主，tests/public_trust.py .cache/trust-launch-24C69
 Windows x64 桌面宿主在安装配套 iuwp_phase3.dll 时，复用 teamCreating/wsm 875f781 的 Client、Kernel、会话帧、端口权、消息队列和 VmSpace，通过继承的匿名管道建立每应用独立的双任务会话。工作进程内的服务桥按名称登记 com.apple.trustd，应用桥查询后为各请求生成一次性回复权，核对接收端口、消息类型和发送任务。沿用 ioswine 6abc931e 的内联 op 8 及回复检查和应用本地的原始客体回复权。无需新增 TCP 监听，不连接剪贴板会话。未安装桥时保留独立管道模式，选择 WSM 后出错不切换。
 
 实测 Windows x64、Unicorn、iOS 27.3 24C69。有效链样例 PID 20288 / 29080，任务 101 向任务 100 发出 3644 字节请求并收到 2552 字节回复。tests/public_trust.py 五项离线回放核对双向任务号、各自接收端口及评估结果，损坏服务返回拒绝，未装 DLL 时并发回放通过。构建桥的四项 Rust 回归和 tests/named_session.py --on-demand 通过，Foundation 客户端跨监听任务 101 到 102 恢复请求。现阶段为两端桥接，未直接转移原始客体端口，未跨应用共享 trustd，未验证 ARM64、Dynarmic 或不可信代码隔离。
+
+## 2026-12-18 23:07:25 UTC+08:00
+
+将 iNT Roadmap 2.0 的双模式架构、OS 与工程范围、并行工作线、首批任务、0.5 发布目标及后续版本写入 docs。状态表按 704fb25 与 3e1d7c4 区分已有证据和仍缺的验收，记录首款真实应用及已知性能。README 采用 iNT 名称并链接新文档，历史部署路径留作兼容。
+
+新增 test.ps1，复用已有启动、内核、框架、应用、服务、性能、启动和平台检查。每次运行生成独立日志和 JSON 报告，以独立退出码区分失败和缺少资产。Windows 10 x64 实跑 Quick（25 项）和 Kernel（运行时、缓存）通过。当前主线缺 System Mode 启动测试时，SystemBoot 忠实记录 unavailable，退出码为 2。还未验收新环境全量构建及发布矩阵。
