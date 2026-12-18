@@ -35,6 +35,7 @@ $wsm = '.cache/wsm-probe/probe.exe'
 & $py -B tests/named_listener.py .cache/sysroot --host $wsm -v
 & $py -B tests/pasted.py .cache/sysroot --host $wsm -v
 & $py -B tests/pasted.py .cache/sysroot --host $wsm --client -v
+& $py -B tests/board.py .cache/sysroot --host $wsm -v
 & $py -B tests/public_trust.py .cache/sysroot --chain .cache/public-chain.plist --host $wsm -v
 ```
 

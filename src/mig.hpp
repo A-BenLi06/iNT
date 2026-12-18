@@ -22,6 +22,7 @@ class KernelMessages {
     static_assert(sizeof(Range) == 16);
     std::vector<Range> ranges;
     ClipboardAction clipboard;
+    uint32_t clipboardListener = 0;
 
     // Inline lookup replies follow ioswine libsystem_kernel/src/launchd.c.
     std::vector<uint8_t> lookup(const idroid::ipc::MsgArgs& m, Bytes request) const {
@@ -106,10 +107,12 @@ public:
     // The display bridge is local to this task. Never expose a guest
     // pointer to the UI thread, or copy the unused end of a padded row.
     template<class Read, class Write>
-    std::vector<uint8_t> submit(const idroid::ipc::MsgArgs& m, Bytes request, Read read, Write write) {
+    std::vector<uint8_t> submit(const idroid::ipc::MsgArgs& m, Bytes request, Read read, Write write,
+                                uint32_t pasteboard = 0) {
         // The action is single use and expires on the next display request,
         // including a failed transfer, a new poll or a frame submission.
         auto action = std::exchange(clipboard, {});
+        auto listener = std::exchange(clipboardListener, 0u);
         if (m.id == IUWP_DECLINE_DOCUMENT) {
             if (request.size() != 24) return response(m, badArguments);
             if (!pickDocument) return response(m, invalidArgument);
@@ -141,6 +144,7 @@ public:
             return response(m, 0, count);
         }
         if (m.id == IUWP_COPY_TEXT || m.id == IUWP_PASTE_TEXT) {
+            if (listener && listener != pasteboard) return response(m, invalidArgument);
             if (request.size() != 44 || field<uint32_t>(request.data() + 24) != 0 ||
                 field<uint32_t>(request.data() + 28) != 1) return response(m, badArguments);
             auto address = field<uint64_t>(request.data() + 32);
@@ -179,7 +183,13 @@ public:
             IuwpInput input{};
             if (event) {
                 input = *event;
-                clipboard = std::move(event->clipboard);
+                // Bind explicit transfers to this instance of the local
+                // listener. Editing shortcuts do not require a pasteboard.
+                bool boardKey = input.key == IUWP_KEY_EXPORT_BOARD || input.key == IUWP_KEY_IMPORT_BOARD;
+                if (!boardKey || pasteboard) {
+                    clipboard = std::move(event->clipboard);
+                    if (boardKey) clipboardListener = pasteboard;
+                }
             }
             return response(m, 0, std::bit_cast<std::array<uint32_t, 40>>(input));
         }

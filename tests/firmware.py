@@ -34,11 +34,12 @@ def build_scene_probe(folder, sample):
     frameworks = [ROOT / "tests/system/Foundation.tbd"] if sample == "page" else []
     if sample == "webkit":
         frameworks.append(ROOT / "tests/system/WebKit.tbd")
+    ui_stub = guest / ("board.tbd" if sample == "board" else "scroll.tbd")
     subprocess.run([ZIG, "clang", "-target", "arm64-apple-ios17.0", "-ffreestanding", "-nostdlib",
                     "-fno-stack-protector", "-fblocks", "-O2", "-fobjc-arc", "-c", guest / f"{sample}.m",
                     "-o", obj], check=True)
     subprocess.run([*linker(), "-arch", "arm64", "-platform_version", "ios", "17.0", "17.0",
-                    "-fixup_chains", "-e", "_main", "-o", exe, obj, guest / "scroll.tbd", *frameworks,
+                    "-fixup_chains", "-e", "_main", "-o", exe, obj, ui_stub, *frameworks,
                     shared / "libobjc.tbd", shared / "CoreFoundation.tbd", shared / "libSystem.tbd"], check=True)
     check_image(exe.read_bytes(), frameworks)
     return exe, info["CFBundleIdentifier"]
@@ -144,6 +145,18 @@ class Firmware(unittest.TestCase):
         # Both runtime libraries must load. A delayed save may no longer
         # report a missing pasteboard server after focus changes.
         self.interleaved_edit("EditProbe-local.png", "--local-pasteboard")
+
+    def test_explicit_pasteboard_transfer(self):
+        # Import Mango. Replace both the selection and the capture clipboard.
+        # Export must recover Mango without editing the control or copying
+        # the current selection. Only the final ordinary paste edits it.
+        stdout, _ = self.edit_destination(
+            "Mango", ["select-all", "copy", "import-pasteboard"], "EditProbe-transfer.png",
+            then=["--local-pasteboard", "--wait-frames", "1", "--type-text", "Plum",
+                  "--key", "select-all", "--key", "copy", "--key", "export-pasteboard", "--key", "paste"])
+        edits = [line.split(b"textLength=")[1] for line in stdout.splitlines()
+                 if line.startswith(b"EditProbe: edit field=destination ")]
+        self.assertEqual(edits, [b"5 matchesFixture=1", b"4 matchesFixture=0", b"5 matchesFixture=1"])
 
     def interleaved_edit(self, output, *flags):
         # Preserve the private clipboard across a frame, then tap outside

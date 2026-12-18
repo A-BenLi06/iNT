@@ -129,11 +129,11 @@ public:
 
     bool pushKey(uint32_t key, std::u16string_view text = {}, ClipboardAction clipboard = {}) {
         std::lock_guard lock(mutex);
-        if (bool(clipboard.copy) != (key == IUWP_KEY_COPY || key == IUWP_KEY_CUT) ||
-            bool(clipboard.paste) != (key == IUWP_KEY_PASTE)) return false;
+        if (bool(clipboard.copy) != writesClipboard(key) || bool(clipboard.paste) != readsClipboard(key))
+            return false;
         const auto available = capacity - count - active.has_value();
         if (key != IUWP_KEY_TEXT) {
-            if (!available || !text.empty() || key < IUWP_KEY_DELETE || key > IUWP_KEY_PASTE) return false;
+            if (!available || !text.empty() || key < IUWP_KEY_DELETE || key > IUWP_KEY_IMPORT_BOARD) return false;
             auto& entry = append();
             entry.key = key;
             entry.clipboard = std::move(clipboard);

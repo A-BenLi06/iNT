@@ -49,6 +49,12 @@ struct ClipboardAction {
     std::function<bool(std::u16string_view)> copy;
     std::function<std::optional<std::u16string>()> paste;
 };
+inline bool writesClipboard(uint32_t key) {
+    return key == IUWP_KEY_COPY || key == IUWP_KEY_CUT || key == IUWP_KEY_EXPORT_BOARD;
+}
+inline bool readsClipboard(uint32_t key) {
+    return key == IUWP_KEY_PASTE || key == IUWP_KEY_IMPORT_BOARD;
+}
 struct PendingInput : IuwpInput {
     ClipboardAction clipboard;
 };

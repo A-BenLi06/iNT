@@ -22,6 +22,12 @@ typedef struct { unsigned long location, length; } NSRange;
 - (unsigned long)length;
 - (void)getCharacters:(uint16_t *)characters range:(NSRange)range;
 @end
+// SDK-free declarations from ioswine's PasteboardProbe. Resolve the class
+// only for explicit transfers, keeping the regular keyboard path independent.
+@interface UIPasteboard : NSObject
++ (instancetype)generalPasteboard;
+@property(nonatomic, copy) NSString *string;
+@end
 @interface UITextRange : NSObject
 - (_Bool)isEmpty;
 @end
@@ -91,6 +97,17 @@ static _Bool selectAll(UIView *target) {
     return 1;
 }
 
+static _Bool sendText(NSString *text) {
+    unsigned long length = [text length];
+    if (!length || length > IUWP_CLIPBOARD_UNITS) return 0;
+    uint16_t *units = malloc(length * sizeof(*units));
+    if (!units) return 0;
+    [text getCharacters:units range:(NSRange){0, length}];
+    int status = iuwp_copy_text(units, (uint32_t)length);
+    free(units);
+    return status == 0;
+}
+
 static _Bool copySelection(UIView *target, _Bool cut) {
     if (([target respondsToSelector:@selector(isSecureTextEntry)] && [target isSecureTextEntry]) ||
         ![target respondsToSelector:@selector(selectedTextRange)] ||
@@ -100,15 +117,7 @@ static _Bool copySelection(UIView *target, _Bool cut) {
         ![target canPerformAction:cut ? @selector(cut:) : @selector(copy:) withSender:0]) return 0;
     UITextRange *range = [target selectedTextRange];
     if (!range || [range isEmpty]) return 0;
-    NSString *text = [target textInRange:range];
-    unsigned long length = [text length];
-    if (!length || length > IUWP_CLIPBOARD_UNITS) return 0;
-    uint16_t *units = malloc(length * sizeof(*units));
-    if (!units) return 0;
-    [text getCharacters:units range:(NSRange){0, length}];
-    int status = iuwp_copy_text(units, (uint32_t)length);
-    free(units);
-    if (status) return 0;
+    if (!sendText([target textInRange:range])) return 0;
     if (cut) {
         // With an empty selection deleteBackward would remove the preceding character.
         range = [target selectedTextRange];
@@ -118,7 +127,7 @@ static _Bool copySelection(UIView *target, _Bool cut) {
     return 1;
 }
 
-static _Bool paste(UIView *target) {
+static NSString *receiveText(void) {
     uint16_t *units = malloc(IUWP_CLIPBOARD_UNITS * sizeof(*units));
     if (!units) return 0;
     int length = iuwp_paste_text(units, IUWP_CLIPBOARD_UNITS);
@@ -126,6 +135,11 @@ static _Bool paste(UIView *target) {
     if (length > 0 && (uint32_t)length <= IUWP_CLIPBOARD_UNITS)
         text = [objc_getClass("NSString") stringWithCharacters:units length:(unsigned long)length];
     free(units);
+    return text;
+}
+
+static _Bool paste(UIView *target) {
+    NSString *text = receiveText();
     // Deliver desktop text as one UIKeyInput edit so UIKit can validate
     // the replacement and notify the delegate.
     if (!text) return 0;
@@ -134,6 +148,15 @@ static _Bool paste(UIView *target) {
 }
 
 _Bool iuwp_deliver_key(void *keyWindow, const IuwpInput *event) {
+    if (event->key == IUWP_KEY_EXPORT_BOARD || event->key == IUWP_KEY_IMPORT_BOARD) {
+        UIPasteboard *board = [objc_getClass("UIPasteboard") generalPasteboard];
+        if (!board) return 0;
+        if (event->key == IUWP_KEY_EXPORT_BOARD) return sendText(board.string);
+        NSString *text = receiveText();
+        if (!text) return 0;
+        board.string = text;
+        return 1;
+    }
     UIView *window = keyWindow;
     // A field can delegate editing to an internal view. Ask the key window
     // for the public control, with a bounded hierarchy walk as a fallback.

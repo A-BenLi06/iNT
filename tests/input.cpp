@@ -38,6 +38,7 @@ int main() {
         ++gets;
         return local;
     }};
+    uint32_t listener = 0;
     auto submit = [&](uint32_t id, uint32_t units = 0, uint64_t address = base,
                       size_t size = 44, uint32_t ndr = 1) {
         idroid::ipc::MsgArgs message{};
@@ -48,7 +49,7 @@ int main() {
         args[8] = uint32_t(address);
         args[9] = uint32_t(address >> 32);
         args[10] = units;
-        auto result = kernel.submit(message, {reinterpret_cast<uint8_t*>(args), size}, read, write);
+        auto result = kernel.submit(message, {reinterpret_cast<uint8_t*>(args), size}, read, write, listener);
         if (result.size() < 36 || field<uint32_t>(&result[4]) != result.size() ||
             field<uint32_t>(&result[20]) != id + 100) return -1;
         auto kr = field<int32_t>(&result[32]);
@@ -121,7 +122,37 @@ int main() {
     CHECK(submit(IUWP_COPY_TEXT, length) == 4 && sets == 1);
     CHECK(queue.pushKey(IUWP_KEY_CUT, {}, {[](std::u16string_view) { return false; }, {}}));
     CHECK(poll() == IUWP_KEY_CUT && submit(IUWP_COPY_TEXT, length) == 5);
-    std::puts("Clipboard shortcut delivery, one-shot access and guest memory: ok");
+    // A board key has no transfer rights until its service is published.
+    CHECK(!queue.pushKey(IUWP_KEY_EXPORT_BOARD, {}, paste));
+    CHECK(!queue.pushKey(IUWP_KEY_IMPORT_BOARD, {}, copy));
+    CHECK(!queue.pushKey(IUWP_KEY_EXPORT_BOARD) && !queue.pushKey(IUWP_KEY_IMPORT_BOARD));
+    auto fromBoard = [&] {
+        return queue.pushKey(IUWP_KEY_EXPORT_BOARD, {}, copy) && poll() == IUWP_KEY_EXPORT_BOARD;
+    };
+    auto toBoard = [&] {
+        return queue.pushKey(IUWP_KEY_IMPORT_BOARD, {}, paste) && poll() == IUWP_KEY_IMPORT_BOARD;
+    };
+    CHECK(fromBoard() && submit(IUWP_COPY_TEXT, length) == 4);
+    CHECK(toBoard() && submit(IUWP_PASTE_TEXT, length) == 4);
+    auto previousGets = gets, previousSets = sets;
+    listener = 0x1203;
+    CHECK(toBoard());
+    listener = 0x1303; // Re-registration does not inherit an earlier grant.
+    CHECK(submit(IUWP_PASTE_TEXT, length) == 4);
+    CHECK(fromBoard());
+    listener = 0;
+    CHECK(submit(IUWP_COPY_TEXT, length) == 4);
+    listener = 0x1403;
+    CHECK(fromBoard() && submit(IUWP_PASTE_TEXT, length) == 4 && submit(IUWP_COPY_TEXT, length) == 4);
+    CHECK(toBoard() && !poll() && submit(IUWP_PASTE_TEXT, length) == 4);
+    CHECK(sets == previousSets && gets == previousGets);
+    local.clear();
+    destination.clear();
+    CHECK(fromBoard() && !submit(IUWP_COPY_TEXT, length) && local == source);
+    CHECK(submit(IUWP_COPY_TEXT, length) == 4 && sets == previousSets + 1);
+    CHECK(toBoard() && !submit(IUWP_PASTE_TEXT, length) && destination == source);
+    CHECK(submit(IUWP_PASTE_TEXT, length) == 4 && gets == previousGets + 1);
+    std::puts("Clipboard shortcuts, listener lifetime, one-shot access and guest memory: ok");
 
     // The guest describes acceptable file types and supplies an output
     // buffer. Never ask the user to pick a file for malformed messages.

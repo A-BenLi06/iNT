@@ -415,6 +415,8 @@ def run(library, identifier, args, dyld, cache=None, sysroot=None, *, host=None,
         elif isinstance(step, EditKey):
             if not uikit or not frame or window:
                 raise ValueError("--key requires a UIKit runtime and --frame")
+            if step in ("export-pasteboard", "import-pasteboard") and not local_pasteboard:
+                raise ValueError(f"--key {step} requires --local-pasteboard")
             option = "--key"
         elif isinstance(step, (int, Swipe)):
             option = "--swipe" if isinstance(step, Swipe) else "--wait-frames"
@@ -506,7 +508,8 @@ def main(argv=None):
     launch.add_argument("--type-text", dest="steps", action="append", type=TypeText, metavar="TEXT",
                         help="insert text in script order, repeat for multiple fields (UIKit only)")
     launch.add_argument("--key", dest="steps", action="append", type=EditKey, metavar="KEY",
-                        help="send an editing key in script order, using a private clipboard for captures")
+                        help="send an editing key in order. With --local-pasteboard use export-pasteboard "
+                             "or import-pasteboard to exchange text with the private capture clipboard")
     launch.add_argument("--trace", action="store_true")
     launch.add_argument("--timeout-ms", type=int)
     launch.add_argument("--instruction-limit", type=int)

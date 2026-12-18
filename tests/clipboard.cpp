@@ -8,6 +8,17 @@ using namespace std::literals;
 
 static int conversion() {
     using namespace clipboard;
+    for (bool enabled : {true, false}) {
+        CHECK(shortcutKey('A', true, false, false, enabled) == IUWP_KEY_SELECT_ALL);
+        CHECK(shortcutKey('C', true, false, false, enabled) == IUWP_KEY_COPY);
+        CHECK(shortcutKey('X', true, false, false, enabled) == IUWP_KEY_CUT);
+        CHECK(shortcutKey('V', true, false, false, enabled) == IUWP_KEY_PASTE);
+        CHECK(shortcutKey('C', true, false, true, enabled) == (enabled ? IUWP_KEY_EXPORT_BOARD : 0));
+        CHECK(shortcutKey('V', true, false, true, enabled) == (enabled ? IUWP_KEY_IMPORT_BOARD : 0));
+        CHECK(!shortcutKey('X', true, false, true, enabled));
+        CHECK(!shortcutKey('C', false, false, true, enabled));
+        CHECK(!shortcutKey('V', true, true, true, enabled));
+    }
     constexpr auto mixed = u"中\r\n文\ra\n\U0001f642"sv;
     CHECK(convert(mixed, Target::guest) == u"中\n文\na\n\U0001f642");
     CHECK(convert(mixed, Target::windows) == u"中\r\n文\r\na\r\n\U0001f642");

@@ -16,6 +16,22 @@
 
 namespace iuwp {
 namespace clipboard {
+inline uint32_t shortcutKey(WPARAM vk, bool control, bool alt, bool shift, bool localPasteboard) {
+    if (!control || alt) return 0;
+    if (shift) {
+        if (localPasteboard && vk == 'C') return IUWP_KEY_EXPORT_BOARD;
+        if (localPasteboard && vk == 'V') return IUWP_KEY_IMPORT_BOARD;
+        return 0;
+    }
+    switch (vk) {
+    case 'A': return IUWP_KEY_SELECT_ALL;
+    case 'C': return IUWP_KEY_COPY;
+    case 'X': return IUWP_KEY_CUT;
+    case 'V': return IUWP_KEY_PASTE;
+    default: return 0;
+    }
+}
+
 // Like ioswine's pasteboard_bridge, validate and bound the entire payload.
 // Clipboard contents must never appear in diagnostics.
 constexpr size_t limit = IUWP_CLIPBOARD_UNITS;

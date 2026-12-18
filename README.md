@@ -159,6 +159,8 @@ Start-Process ./build/ControlProbe.lnk
 | Ctrl+C | 把当前选区复制为 Windows 纯文本。 |
 | Ctrl+X | Windows 接受选区内容后，才在可编辑控件中删除该选区。 |
 | Ctrl+V | 把 Windows 纯文本作为一次编辑插入光标位置或替换选区。 |
+| Ctrl+Shift+C | 启用应用内剪贴板后，把应用内通用剪贴板的文字复制到 Windows，替换 Windows 剪贴板的内容。 |
+| Ctrl+Shift+V | 启用应用内剪贴板后，把 Windows 剪贴板的文字复制到应用内通用剪贴板，不在当前控件中插入文字。 |
 
 复制和剪切遵循控件的操作权限，密码框禁止导出。每次快捷键只允许一次对应的传输，窗口失焦、剪贴板被其他应用更新或占用时将取消操作。单次最多传输 16,384 个 UTF-16 代码单元。宿主转换 Windows 与 UIKit 的换行格式。应用通过 `UIPasteboard` 自行读写的内容可使用下方的[应用内剪贴板](#应用内剪贴板)。
 
@@ -493,7 +495,11 @@ Windows x64 上，iOS 27.3 的 [URLSession 测试](tests/system/urlsession.m)对
 .venv/Scripts/python.exe tools/ipa.py --library .cache/desktop-apps run --uikit --window --local-pasteboard --sysroot .cache/sysroot --display 360x780 org.ioswine.fixture.editprobe
 ```
 
-每次启动都从空剪贴板开始。进程退出后内容即消失，其他应用无法读取。Windows 的 Ctrl+C、Ctrl+X 和 Ctrl+V 仍走原来的快捷键通道，两边不会自动同步。当前支持一个通用板、最多 16 个命名板和单项纯文本。服务拒绝超过 256 KiB 的数据、文件、URL 类型、富文本和图片。实际验证覆盖短文本、中文、换行和表情，尚未验证接近大小上限的传输。
+每次启动都从空剪贴板开始。进程退出后内容即消失。当前支持一个通用板、最多 16 个命名板和单项纯文本。服务拒绝超过 256 KiB 的数据、文件、URL 类型、富文本和图片。已验证中文、换行和表情。大于 16 KiB 的 XPC 传输仍有限制。
+
+应用内和 Windows 剪贴板不会自动同步。打开应用窗口后，按 **Ctrl+Shift+C** 从应用内通用板导出文字到 Windows，按 **Ctrl+Shift+V** 从 Windows 导入文字到应用内通用板。这两个操作无需选中文本，不改变当前控件或命名板。导入后，应用就可以读取这段文字。导出后的文字会保留在 Windows 剪贴板中。普通 Ctrl+C、Ctrl+X 和 Ctrl+V 仍操作当前控件。每个快捷键只允许一次指定方向的传输，窗口失焦、服务实例更换或其他应用改写 Windows 剪贴板时会取消传输。
+
+`--frame` 脚本可用 `--key export-pasteboard` 和 `--key import-pasteboard` 复测，数据只在来宾通用板与脚本的临时剪贴板间传输。两者均需 `--local-pasteboard`。`tests/board.py` 通过真实按钮写入、覆盖并读回文字，逐个核对 UTF-16 码元和修改计数。没有导入操作的对照组应只读到覆盖后的值。Windows 系统剪贴板往返仍待在独立窗口站实测。
 
 服务复用 [ioswine 的数据提供程序](third_party/ioswine/pasted/README.md)。宿主校验并挂载独立的 `iUWPPasteboard.dylib`，来宾的 dyld 加载它。只有启用时才允许在进程内登记 `com.apple.pasteboard.pasted`。原版 Pasteboard.framework 负责调用，服务通过匿名 XPC 连接按需读取文本。
 
@@ -502,7 +508,8 @@ Windows x64 上，iOS 27.3 的 [URLSession 测试](tests/system/urlsession.m)对
 ```powershell
 .venv/Scripts/python.exe -B tests/pasted.py .cache/sysroot -v
 .venv/Scripts/python.exe -B tests/pasted.py .cache/sysroot --client -v
-.venv/Scripts/python.exe -B tests/firmware.py .cache/sysroot Firmware.test_local_pasteboard_edit
+.venv/Scripts/python.exe -B tests/firmware.py .cache/sysroot Firmware.test_local_pasteboard_edit Firmware.test_explicit_pasteboard_transfer
+.venv/Scripts/python.exe -B tests/board.py .cache/sysroot -v
 ```
 
 ### 应用内命名 XPC 服务

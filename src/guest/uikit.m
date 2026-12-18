@@ -81,7 +81,11 @@ static void tick(CFRunLoopTimerRef timer, void *context) {
     static _Bool moved;
     static IuwpInput event;
     static _Bool pending;
+    static _Bool deliveringKey;
     static double nextRefresh, holdUntil, motionUntil;
+    // A synchronous UIKit call can run a nested loop. Do not consume the
+    // next key or expire a clipboard action while the first is in progress.
+    if (deliveringKey) return;
     @autoreleasepool {
         if (background) {
             // Allow asynchronous writes scheduled by the scene delegates and
@@ -111,8 +115,10 @@ static void tick(CFRunLoopTimerRef timer, void *context) {
         if (status > 0) {
             pending = 0;
             if (event.key) {
-                if (!iuwp_deliver_key(contact ? iuwp_key_window() : window, &event))
-                    TRACE("input ignored");
+                deliveringKey = 1;
+                _Bool handled = iuwp_deliver_key(contact ? iuwp_key_window() : window, &event);
+                deliveringKey = 0;
+                if (!handled) TRACE("input ignored");
                 else if (interactive) followups = 2;
                 needsFrame = 1;
                 return;

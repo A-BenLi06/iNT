@@ -184,6 +184,21 @@ class Launcher(unittest.TestCase):
             command = self.start.call_args.args[0]
             self.assertFalse(command[command.index("--uikit-runtime") + 1].exists())
 
+    def test_pasteboard_transfer_keys(self):
+        self.prepare_uikit().write_bytes(plistlib.dumps({}))
+        (launcher.ROOT / "build/Runtime/iUWPPasteboard.dylib").write_bytes(b"local service")
+        frame = ["--display", "360x480", "--frame", "out.bmp"]
+        for key in ("export-pasteboard", "import-pasteboard"):
+            with mock.patch("sys.stderr", new_callable=io.StringIO) as errors:
+                self.assertEqual(launcher.main([*self.cli, *frame, "--key", key, self.identifier]), 125)
+                self.assertIn(f"--key {key} requires --local-pasteboard", errors.getvalue())
+        self.start.assert_not_called()
+        steps = ["--key", "export-pasteboard", "--tap", ".2,.3", "--key", "import-pasteboard"]
+        self.assertEqual(launcher.main([*self.cli, *frame, *steps, "--local-pasteboard", self.identifier]), 42)
+        self.start.assert_called_once_with([Path("test.exe"), "--bundle-id", self.identifier,
+                                            "--local-pasteboard", *frame, *steps, "--sysroot", Path("ios"),
+                                            "--uikit-runtime", mock.ANY, *self.paths])
+
     def test_ordered_keyboard_and_pointer_input(self):
         self.prepare_uikit().write_bytes(plistlib.dumps({}))
         options = ["--display", "390x844", "--frame", "画面.bmp",

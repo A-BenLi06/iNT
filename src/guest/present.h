@@ -37,6 +37,10 @@ typedef struct {
 #define IUWP_KEY_COPY 6u
 #define IUWP_KEY_CUT 7u
 #define IUWP_KEY_PASTE 8u
+// Explicit transfers between UIPasteboard.generalPasteboard and the desktop.
+// Unlike editing keys these do not require or modify a first responder.
+#define IUWP_KEY_EXPORT_BOARD 9u
+#define IUWP_KEY_IMPORT_BOARD 10u
 
 #define IUWP_CLIPBOARD_UNITS 16384u
 #define IUWP_DOCUMENT_PATH 1024u

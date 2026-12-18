@@ -850,3 +850,11 @@ Windows 10 x64 和 iOS 27.3 实测。6 项 Rust、33 项运行时、19 项网络
 PowerShell 7 在 Windows 10 x64 运行 ./build.ps1 -Test -Arm64 -Library 和 WSM 构建均成功。iOS 27.3 上 Unicorn 和 WSM/Dynarmic 同时验证了三条路径。上游自带服务在未启用时返回 1102，开启后通用板和命名板均经过 provider 回调、匹配文本、推进修改计数并完成命名板删除。独立原版客户端通过 iUWP 的新服务完成查询、创建、写入、读回及删除。第三个用例用应用库把同一份 IPA 连续启动两次，每次均从空板开始，中文、换行、表情和替换文本一致。
 
 EditProbe 同时加载显示和剪贴板运行库，交替输入、剪切、粘贴、切换焦点后没有出现服务不可用警告。两个后端及默认关闭模式的最终 PNG SHA-256 一致。默认宿主另通过密码框和只读控件快捷键、损坏签名及缺少服务文件检查。dotnet run --file tests/library-network.cs --artifacts-path .cache/library-ui 通过，检查了两种语言、最小和默认尺寸、自动清除和启动参数，另用离屏渲染复核界面。重新生成 34 项验证包，解压校验 CRC、核对三个宿主和启动脚本并通过 x64 离线测试。Windows ARM64 仅交叉编译及 PE 检查。私有窗口站不可用，系统剪贴板读写仍未实测。
+
+## 2026-12-18 09:28:40 UTC+08:00
+
+启用应用内剪贴板后可明确按 Ctrl+Shift+C 将当前来宾通用板导出到 Windows，按 Ctrl+Shift+V 将 Windows 文字导入通用板。普通快捷键保留文本控件的权限限制。复用 ioswine 的键盘、UIPasteboard 声明、原来的 Win32 UTF-16 转换和单次 Mach 消息，未增加后台同步。新操作无需文本控件焦点，只处理通用板。限定前台会话、剪贴板版本、传输方向和已发布的服务端口实例，下一次显示请求消耗或取消授权。补了中英文提示。无窗口脚本使用 export-pasteboard 和 import-pasteboard，复用进程内临时剪贴板。
+
+Windows 10 x64、PowerShell 7 下 ./build.ps1 -Test -Arm64 -Library、tools/wsm/build.ps1、应用库两种语言及启动参数检查通过。复用 ioswine EditProbe 的声明和 ControlProbe 场景建立按钮测试。Unicorn 和 WSM/Dynarmic 用 iOS 27.3 的真实 UIPasteboard 验证导出后覆盖、显式导入、完整 UTF-16 恢复、计数递增与绿色画面。省略导入时保持覆盖值，计数不变，画面变黑。未开启服务时两个脚本按键均被拒绝。默认宿主另通过选区复制和板间传输交替操作、密码框、只读控件及原始编辑回归。单元测试覆盖授权失效、方向、重放和服务替换。独立非交互窗口站无法新建，错误 183，系统剪贴板实测跳过，未打开用户剪贴板。ARM64 仅交叉构建和 PE 检查。
+
+长文本另测到 4096 个汉字读回通过，8192 个汉字触发未实现的 Mach 内存条目请求 4817，下一步补充大数据传输。

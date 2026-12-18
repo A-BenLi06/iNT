@@ -71,6 +71,12 @@ class Ports {
     static_assert(sizeof(Header) == 24);
     std::map<uint32_t, Port> ports;
     std::map<std::string, uint32_t, std::less<>> services;
+    static constexpr std::string_view pasteboardName = "com.apple.pasteboard.pasted";
+    uint32_t pasteboardListener() const {
+        if (!localPasteboard) return 0;
+        auto entry = services.find(pasteboardName);
+        return entry != services.end() && ports.at(entry->second).published ? entry->second : 0;
+    }
     struct Connection {
         uint32_t callback;
         std::optional<FrontBoard> board;
@@ -665,7 +671,7 @@ class Ports {
         }
         // Accept application names in this task only. The guest cannot
         // publish a replacement for a system daemon or the host display.
-        bool pasted = localPasteboard && *key == "com.apple.pasteboard.pasted";
+        bool pasted = localPasteboard && *key == pasteboardName;
         if ((!pasted && key->starts_with("com.apple.")) || *key == "com.apple" || *key == IUWP_DISPLAY_SERVICE)
             return deliverService(m.local, ioswine::xpc::reply(124), true);
         if (entry != services.end()) return deliverService(m.local, ioswine::xpc::reply(16), true);
@@ -799,7 +805,7 @@ class Ports {
             std::vector<uint8_t> outOfLine;
             auto read = [&](auto... args) { return guest.copyIn(args...); };
             auto write = [&](auto... args) { return guest.copyOut(args...); };
-            auto bytes = m.remote == kernel.presentPort ? kernel.submit(m, request, read, write) :
+            auto bytes = m.remote == kernel.presentPort ? kernel.submit(m, request, read, write, pasteboardListener()) :
                 kernel.reply(m, request, outOfLine, [&](uint32_t count, uint32_t policy) {
                 auto name = semaphores.size() < 4096 ? newName() : 0;
                 if (name) semaphores.emplace(name, Semaphore{count, (policy & 2u) != 0});

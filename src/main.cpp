@@ -107,6 +107,8 @@ static uint32_t editingKey(std::wstring_view name) {
     if (name == L"copy") return IUWP_KEY_COPY;
     if (name == L"cut") return IUWP_KEY_CUT;
     if (name == L"paste") return IUWP_KEY_PASTE;
+    if (name == L"export-pasteboard") return IUWP_KEY_EXPORT_BOARD;
+    if (name == L"import-pasteboard") return IUWP_KEY_IMPORT_BOARD;
     if (name == L"backspace") return IUWP_KEY_DELETE;
     if (name == L"enter") return IUWP_KEY_RETURN;
     if (name == L"escape") return IUWP_KEY_ESCAPE;
@@ -134,7 +136,7 @@ int wmain(int argc, wchar_t** argv) {
     };
     std::vector<FrameStep> steps;
     size_t pickerSteps = 0;
-    bool editing = false;
+    bool editing = false, transferBoard = false;
     uint64_t instructions = 0;
     uint32_t timeout = 0;
     const wchar_t *dyld = nullptr, *home = nullptr, *cache = nullptr, *sysroot = nullptr;
@@ -255,10 +257,11 @@ int wmain(int argc, wchar_t** argv) {
         if (arg == L"--key" && first + 1 < argc) {
             auto key = editingKey(argv[first + 1]);
             if (!key) {
-                std::fprintf(stderr, "expected --key select-all, copy, cut, paste, backspace, enter or escape\n");
+                std::fprintf(stderr, "expected --key select-all, copy, cut, paste, export-pasteboard, import-pasteboard, backspace, enter or escape\n");
                 return 125;
             }
             editing = true;
+            if (key == IUWP_KEY_EXPORT_BOARD || key == IUWP_KEY_IMPORT_BOARD) transferBoard = true;
             steps.push_back({.key = key});
             first += 2;
             continue;
@@ -319,6 +322,10 @@ int wmain(int argc, wchar_t** argv) {
     }
     if (editing && (!runtime || !framePath)) {
         std::fprintf(stderr, "--type-text and --key require --uikit-runtime and --frame\n");
+        return 125;
+    }
+    if (transferBoard && !localPasteboard) {
+        std::fprintf(stderr, "pasteboard keys require --local-pasteboard\n");
         return 125;
     }
     const bool requirePicker = pickedFile || cancelPicker;
@@ -421,12 +428,12 @@ int wmain(int argc, wchar_t** argv) {
                         do {
                             auto key = steps[next++].key;
                             iuwp::ClipboardAction action;
-                            if (key == IUWP_KEY_COPY || key == IUWP_KEY_CUT)
+                            if (iuwp::writesClipboard(key))
                                 action.copy = [local](std::u16string_view value) {
                                     local->emplace(value);
                                     return true;
                                 };
-                            if (key == IUWP_KEY_PASTE) action.paste = [local] { return *local; };
+                            if (iuwp::readsClipboard(key)) action.paste = [local] { return *local; };
                             if (!queue->pushKey(key, {}, std::move(action)))
                                 throw std::runtime_error("too many --key events");
                         } while (next < steps.size() && steps[next].key && steps[next].key != IUWP_KEY_TEXT);

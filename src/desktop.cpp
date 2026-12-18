@@ -41,6 +41,7 @@ struct Desktop {
     std::atomic<bool> closing{false}, finished{false};
     SceneVisibility scene;
     bool usesUIKit = false;
+    bool localPasteboard = false;
     std::atomic<uint64_t> closeDeadline{0};
     std::exception_ptr guestError, windowError;
     int status = 0;
@@ -159,17 +160,10 @@ struct Desktop {
     }
 
     bool shortcut(WPARAM vk, LPARAM flags) {
-        if (finished || image.bgra.empty() || GetFocus() != window ||
-            !(GetKeyState(VK_CONTROL) & 0x8000) || (GetKeyState(VK_MENU) & 0x8000) ||
-            (GetKeyState(VK_SHIFT) & 0x8000)) return false;
-        uint32_t key;
-        switch (vk) {
-        case 'A': key = IUWP_KEY_SELECT_ALL; break;
-        case 'C': key = IUWP_KEY_COPY; break;
-        case 'X': key = IUWP_KEY_CUT; break;
-        case 'V': key = IUWP_KEY_PASTE; break;
-        default: return false;
-        }
+        if (finished || image.bgra.empty() || GetFocus() != window) return false;
+        auto down = [](int key) { return (GetKeyState(key) & 0x8000) != 0; };
+        auto key = clipboard::shortcutKey(vk, down(VK_CONTROL), down(VK_MENU), down(VK_SHIFT), localPasteboard);
+        if (!key) return false;
         highSurrogate = 0;
         if (flags & (1u << 30)) return true; // Don't repeat a destructive edit.
         if (key == IUWP_KEY_SELECT_ALL) return pointers.pushKey(key);
@@ -182,11 +176,12 @@ struct Desktop {
                         sequence = GetClipboardSequenceNumber()]() -> std::optional<DWORD> {
             if (closing || focusSession != session || GetForegroundWindow() != hwnd) return {};
             DWORD now = GetClipboardSequenceNumber();
+            if (!now || !sequence) return {};
             if (now != sequence && GetClipboardOwner() != hwnd) return {};
             return now;
         };
         ClipboardAction action;
-        if (key == IUWP_KEY_PASTE) {
+        if (readsClipboard(key)) {
             action.paste = [current, hwnd = window]() -> std::optional<std::u16string> {
                 if (auto sequence = current()) return readClipboard(hwnd, *sequence);
                 return {};
@@ -372,6 +367,7 @@ struct Desktop {
             };
         }
         usesUIKit = !paths.runtime.empty();
+        localPasteboard = usesUIKit && paths.localPasteboard;
         if (usesUIKit) paths.visibility = &scene;
         paths.cancelled = [this] { return closing && GetTickCount64() >= closeDeadline; };
         paths.interactive = true;
