@@ -265,6 +265,7 @@ public:
     // XNU host_special_ports.h reserves 0..7 for the kernel.
     static constexpr uint32_t lastKernelPort = 7;
     std::array<uint32_t, 36> hostPorts{};
+    std::array<uint32_t, 3> registered{};
     uint64_t memorySize = maxMapped;
     KernelMessages() = default;
     KernelMessages(Image::Code images, bool pac, uint32_t process)
@@ -438,6 +439,29 @@ public:
                 field<uint32_t>(request.data() + 24) != 1 || request[39] != 0 ||
                 (request[38] != 17 && request[38] != 19)) return response(m, badArguments);
             return response(m, destroySemaphore(field<uint32_t>(request.data() + 28)));
+        }
+        if (m.remote == kTaskName && m.id == MIG_mach_ports_lookup) {
+            if (request.size() != 24) return response(m, badArguments);
+            // _kernelrpc_mach_ports_lookup3 returns three inline rights, including null slots.
+            uint32_t words[] = {0x80001200, 64, 0, m.local, 0, m.id + 100, 3,
+                                registered[0], 0, 17u << 16, registered[1], 0, 17u << 16,
+                                registered[2], 0, 17u << 16};
+            std::vector<uint8_t> bytes(sizeof words);
+            std::memcpy(bytes.data(), words, sizeof words);
+            return bytes;
+        }
+        if (m.remote == kTaskName && m.id == MIG_mach_ports_register) {
+            if (request.size() != 64 || field<uint32_t>(request.data() + 24) != registered.size())
+                return response(m, badArguments);
+            std::array<uint32_t, 3> names{};
+            for (size_t i = 0; i < names.size(); ++i) {
+                auto d = request.data() + 28 + 12 * i;
+                if (d[10] != 19 || d[11]) return response(m, badArguments);
+                names[i] = field<uint32_t>(d);
+                if (auto error = replace(registered[i], names[i], true)) return response(m, error);
+            }
+            for (size_t i = 0; i < names.size(); ++i) replace(registered[i], names[i], false);
+            return response(m, 0);
         }
         if ((m.id == MIG_task_set_special_port_from_user && m.remote == kTaskName) ||
             (m.id == MIG_host_set_special_port_from_user && m.remote == kHostName)) {

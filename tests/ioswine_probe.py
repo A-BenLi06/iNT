@@ -8,8 +8,8 @@ ROOT = Path(__file__).resolve().parents[1]
 REVISION = "6abc931e37d9c687ef03eb7d73f2ecf081ef236a"
 
 
-def build(repo, output, name):
-    """Read only local Git objects. Keep the app and its SDK-free headers intact."""
+def build(repo, output, name, *, adapt_source=None):
+    """Build from local Git objects, optionally adapting only the temporary main.m."""
     app = output / (name + ".app")
     app.mkdir(parents=True, exist_ok=True)
     exe = app / name
@@ -26,6 +26,9 @@ def build(repo, output, name):
             dest.write_bytes(data)
 
         source = work / "apps" / name
+        if adapt_source:
+            main = source / "main.m"
+            main.write_text(adapt_source(main.read_text(encoding="utf-8")), encoding="utf-8")
         extra = []
         if name == "NamedListenerProbe":
             # This revision declares NSDate twice. Import the shared header

@@ -16,6 +16,7 @@
 #include <filesystem>
 #include <map>
 #include <memory>
+#include <optional>
 #include <span>
 #include <string>
 #include <vector>
@@ -128,6 +129,7 @@ class Files {
         {2, {nullptr, false, true, false, 2, "/dev/console", idroid::darwin::O_WRONLY_}}
     };
     Mounts mounts;
+    std::string cwd = "/";
     mutations::MountRoots readOnlyRoots;
     FileLocks fileLocks;
     using FileId = std::pair<uint32_t, uint64_t>;
@@ -179,6 +181,7 @@ public:
     void mount(const Mounts& paths) {
         readOnlyRoots.clear();
         mounts = paths;
+        cwd = hasHome() ? "/Data" : "/";
         if (hasHome() && !mounts.sysroot.empty()) known[passwdId] = "/etc/passwd";
         if (paths.network != NetworkMode::off) known[hostsId] = "/etc/hosts";
         for (auto name : mounts.runtimeLibraries)
@@ -218,7 +221,7 @@ private:
                 auto& file = files.at(dir);
                 if (!(file.flags & O_DIRECTORY_)) return {ENOTDIR_, true};
                 name = file.name;
-            } else name = mounts.home.empty() ? "/" : "/Data";
+            } else name = cwd;
             if (path != ".") {
                 if (!name.ends_with('/')) name += '/';
                 name += path;
@@ -297,6 +300,8 @@ public:
         // Relative operations on a directory descriptor follow that directory
         // after it (or one of its parents) has been renamed.
         auto prefix = oldName + "/";
+        if (cwd == oldName || cwd.starts_with(prefix))
+            cwd.replace(0, oldName.size(), newName);
         for (auto& [fd, file] : files)
             if (file.name == oldName || file.name.starts_with(prefix))
                 file.name.replace(0, oldName.size(), newName);
@@ -341,10 +346,13 @@ public:
             files.emplace(fd, std::move(file));
             return {fd};
         }
-        if (path == "/dev/null") {
+        if (path == "/dev/null" || path == "/dev/console") {
             if (flags & O_DIRECTORY_) return {ENOTDIR_, true};
             if ((flags & O_CREAT_) && (flags & O_EXCL_)) return {EEXIST_, true};
-            files.emplace(fd, File{nullptr, readable, writable, false, false, name, flags});
+            // A reopened guest console writes to the diagnostic stream.
+            // It never acquires a handle to the host's interactive input.
+            uint8_t stream = path == "/dev/console" ? 2 : 0;
+            files.emplace(fd, File{nullptr, readable, writable, false, stream, name, flags});
             return {fd};
         }
         auto base = mounts.home;
@@ -482,14 +490,33 @@ public:
     }
     bool nonblocking(uint64_t fd) const { return files.at(fd).description->nonblocking; }
 
-    Result duplicate(int fd) {
+    Result changeDirectory(uint64_t fd) {
+        if (!files.contains(fd)) return {idroid::darwin::EBADF_, true};
+        const auto& file = files.at(fd);
+        if (!(file.flags & idroid::darwin::O_DIRECTORY_)) return {idroid::darwin::ENOTDIR_, true};
+        cwd = file.name;
+        return {0};
+    }
+
+    Result duplicate(int fd, std::optional<unsigned> target = {}) {
         using namespace idroid::darwin;
         if (fd < 0 || !files.contains(fd)) return {EBADF_, true};
         auto& original = files.at(fd);
+        if (target && *target >= descriptorLimit) return {EBADF_, true};
+        if (target && *target == unsigned(fd)) return {*target};
         if (original.guardFlags & 2) return {EPERM_, true}; // GUARD_DUP
-        if (files.size() >= descriptorLimit) return {EMFILE_, true};
         uint64_t next = 0;
-        while (files.contains(next)) ++next;
+        if (target) {
+            next = *target;
+            if (files.contains(next)) {
+                auto status = checkGuard(next, false, nullptr);
+                if (status.error) return status;
+                close(next, true);
+            }
+        } else {
+            if (files.size() >= descriptorLimit) return {EMFILE_, true};
+            while (files.contains(next)) ++next;
+        }
         auto& copy = files.emplace(next, original).first->second;
         copy.flags &= ~(O_CLOEXEC_ | O_CLOFORK_);
         return {next};

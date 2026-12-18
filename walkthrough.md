@@ -1465,6 +1465,49 @@ WSM Phase 3 独立验证将内联收发改走标准 mach_msg 和 mach_msg2 陷�
 
 Windows x64 验证两个方向的真实 ARM64 进程请求和回复、本地回环、零超时、混用权利拒绝、会话资源恢复。两套临时宿主的 machwait 均通过，未复跑上游测试。当前限固定长度内联消息和同步等待，未改正式宿主。
 
+## 2026-12-18 21:21:13 UTC+08:00
+
+P3 复用 WSM 875f781 的每连接任务命名空间，增加 sender.patch，固定补丁 LF 以适配 Windows 检出。会话服务在入队时从已分配的任务取发送者编号，并随接收结果交付，不采信消息正文或应用自报身份。内核产生的死名通知为 0，每次 mach_msg 清空上一条身份，仅在成功拷出并确认收取后提供 Client::last_sender()。它是会话内的任务编号，不是 Windows PID 或可信签名。客户端和守护进程需要一同重建。
+
+隔离目录 git apply 检查、Windows x64 Rust release 编译和 maximum_protection 回归通过。此提交只提供补丁，接入构建及正式 Ports 另行提交。核对 darlinghq/darlingserver ae6f63dd58d04d0397b8722eeb79101108b05f00 的 src/process.cpp 和 src/server.cpp，文件标注 GPL-3.0-or-later。其 notifyDead 先标记退出再释放锁异步清理，监视及唤醒依赖 Linux pidfd、epoll、eventfd，Windows 继续使用 WSM 的连接断开与任务拆除，未引入第二套内核。
+
+## 2026-12-18 21:25:47 UTC+08:00
+
+正式 Windows x64 宿主增加按会话和精确服务名选择的 WSM IPC。使用已有 bootstrap、ioswine XPC 字典、MIG 连接归属、端口集、kqueue、接收等待和超时。共享名由宿主分配，WSM 负责跨任务入队、握手端口转移、回复权与发送方身份。只禁止转移不可移动接收权，仍允许向这类接收端口发放发送权。未参与的端口保持本地路径。去掉了私有 SVC 和源码副本注入。-RuntimeOnly 构建会话服务和 DLL，可脱离 Dynarmic 原生库。
+
+Windows x64 实测无固件 ARM64 注册、查询、不同长度消息、普通及打包陷入、一次性回复权与资源回收，Unicorn 和 Dynarmic 两个方向均通过。trust_ports 既有三组回归通过。与主线程联测真实 Foundation NamedListenerProbe，WSM 任务 100 与 101 握手、请求、回复的 audit sender 和随机值对应，断连完成。仅限可信包，当前共享队列尚不接收 OOL、任意辅助向量或全部端口通知。
+
+## 2026-12-18 21:26:28 UTC+08:00
+
+P3 复用 ioswine 6abc931 的 NamedListenerProbe，仅改写临时 main.m，把同一个 Mach-O 分成监听端与客户端。两个独立 Windows 进程使用不同数据目录，运行 iOS 27.3 原版 Foundation NSXPCListener 和 NSXPCConnection。测试通过私有启动管道接收 WSM 会话信息，核对双方 PID、WSM 任务、标准 Mach 路由、MIG 3240 归属、随机数及断连。默认关闭共享，--logs 可保存双方独立记录。README 包含复测方法。
+
+Windows 10 x64，初版共享查找成功但握手报 1000000a。对照原单进程记录定位不可移动的回调接收权，保留禁止移交接收权的约束，允许派生发送权。ee39666 路径已通过。build/xpc-split-full 的监听 PID 27920、任务 100，客户端 PID 17896、任务 101。握手 77303074 为 52 字节，请求 10000000 为 232 字节，回复 20000000 为 104 字节，双方 nonce 6476730092402 一致。强退用例 build/xpc-live-latest 在 Foundation 验证回复后结束 PID 12488，监听 PID 18004 收到无发送者通知、一次断连并正常退出。未共享和同会话不同服务名均返回 4099，原始单进程回归通过。跨进程路径未在 ARM64 上启用，ARM64 宿主交叉构建及 PE 核验通过。仍限可信程序，尚未完成多应用共享服务及安全沙箱。
+
+补记前次列表预览同机对照。旧宿主首帧 35.116 秒、点击至提交 15.638 秒，新宿主 17.033 和 18.960 秒，RGB 一致。两端计时波动，未能确定此前长延迟原因。
+
+## 2026-12-18 21:31:19 UTC+08:00
+
+WSM 会话的跨任务 OOL 复用 SharedMapping 和 VmSpace::import_shared。先验证客体地址、读取权限及可释放性并拍下快照，全部描述符通过且入队成功才释放请求 deallocate 的页。接收端将整页 section 直接交给 Process 的共享视图路径，随队列或最后一个客体页释放；非整页使用独立零填充区段。每条消息限制 16 MiB 和 64 个非空区段。源端仍是快照语义，不支持实时共享或保留页内偏移。
+
+Windows x64 实测 Unicorn 和 Dynarmic 双向运行 ARM64 客体，逐页核对 16 MiB 共 1024 页，覆盖第二个无效描述符回滚、非执行权限、源端隔离、17 字节尾页清零、部分解除映射和会话资源恢复。两个 Unicorn 进程的跟踪也确认接收长度 16777216 和 17。宿主需要配套更新 DLL。
+
+## 2026-12-18 21:33:08 UTC+08:00
+
+P3 处理跨任务接收权移交后的服务端强退。原先只查询注册了死名通知的别名，导致 libxpc 注册的 69 号端口销毁通知一直不触发。现在也检查有备用接收者的 WSM 端口，复用已有通知与接收权交付逻辑，归还前释放旧会话名。只覆盖本地备用端口恢复，未实现 WSM 内核保留在途队列。
+
+复用 ioswine NamedListenerProbe 增加 --restart-server。Windows x64 重新构建桌面宿主，使用 64a0560 的 WSM 桥和守护进程。客户端 PID 13256 / 任务 101 经历服务端 27912 / 100 强退和 6692 / 102 重新登记，收到一次 Foundation 中断回调。两轮握手、请求、应答分别为 52、232、104 字节，发送任务和两个不同随机数均核对通过。测试以私有空文件同步登记就绪，显式重建 NSXPCConnection。原代理会提前尝试旧服务端口并报 4099，尚不支持透明重连。--kill-client、--private 和 --other-service 定向回归通过。仍限定可信程序，未验证 ARM64 宿主。
+
+## 2026-12-18 21:34:15 UTC+08:00
+
+P3 缩小桌面应用的会话权限范围。应用库、快捷方式和命令行通过 IPA 启动器运行普通应用时，子进程不应继承开发终端的 WSM_SESSION 和 IUWP_IPC_SERVICE。仅从传给宿主的环境副本删除这两项，保留父进程和其他环境变量，专用 XPC 测试仍由独立启动器显式授权。此改动不提供完整的进程沙箱。
+
+Windows x64 运行 unittest discover -s tests -p ipa.py -k Launcher，25 项通过，覆盖控制台和无控制台窗口两条启动路径。另核对 origin/codex/ios27-userspace 的 ae588c2，独立 PID 1 的改动未涉及 IPA 启动器。
+
+## 2026-12-18 21:36:19 UTC+08:00
+
+补齐未订阅端口的死亡状态查询。旧路径只在轮询 backup 或通知订阅时检查远端，强退后孤立队列中的接收权已被 WSM 清理，发送方查询却仍显示 TYPE_SEND。新测试复现退出码 43。现按端口操作向 WSM 查询并转换本地别名，保留无订阅时的低轮询开销。一次性回复权也计入名额。按 WSM runtime/mach.rs 的 sync 语义处理已经死亡的端口，失败保留一次性目标，立即登记时送出通知并增加死名引用。
+
+Windows x64 复用上游 phase3_ipc 的强退场景，Unicorn 与 Dynarmic 双向执行标准 ARM64 陷入。待未读队列含 OOL 映射和接收权才强退服务端，核对端口集仅收到一次 72、取消登记并复用返回的一次性权利、未订阅的孤立权利转为死名、释放两份死名引用。两轮会话资源计数恢复且 sessiond 句柄未增加。原 16 MiB OOL 和本地 notifications、portset、portattrs、machwait 通过。主线程联测 Foundation --restart-server，原服务 PID 2264、客户端 19528、新服务 9212，任务 100、101、102。原客户端一次中断并完成两轮握手、请求和回复。
 ## 2026-12-18 21:23:06 UTC+08:00
 
 Added an explicit --boot --sysroot entry for the firmware's /sbin/launchd and shared the mounted image loader with trustd. A system process keeps its real guest path and has no synthetic /App directory. PID 1 starts with guest root credentials, no parent and no inherited app bootstrap service. BSD and Mach expose the same identity. The Windows account and read-only firmware mount are unchanged.
@@ -1474,3 +1517,9 @@ Fast-forwarded to origin/master 1f79148 and rebuilt the x64 host. All 33 cache t
 ## 2026-12-18 21:38:19 UTC+08:00
 
 Implemented task bootstrap and local host special-port registration using the XNU MIG layouts. Host service slots are local to this guest and require guest root. Pending replies keep a separate send right until delivery or queue destruction. The kernel sender identity is preserved. The ARM64 probe checks independent slots, visible references and no-senders notification after the last slot is cleared. All nine SystemRoot tests passed on x64. The full 87-file Cryptex cache set was extracted locally. With iOS 27.3 24C69 the original dyld reaches libSystem initialization as PID 1 and stops on the unsupported root device status fsctl. This does not yet exercise the special ports from Apple launchd.
+
+## 2026-12-18 22:21:38 UTC+08:00
+
+Merged upstream 55d342d and retained the independent PID 1 bootstrap state alongside WSM. Added the per-boot executable hash, root device status, console duplication, working directory, session controls, guest hostname and atomic registered-port handling. Kernel-held rights survive caller deallocation. Invalid port tuples leave prior registrations intact.\
+\
+On Windows x64 with the original iOS 27.3 24C69 dyld, shared cache and launchd, PID 1 creates the system domain, registers the host service and starts the exclaves-boot and fsck tasks. Main-thread termination still fails. The x64 runtime, IPA and cache suites passed 37, 40 and 33 tests respectively. All nine SystemRoot tests passed again with the expanded ARM64 fixture.

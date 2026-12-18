@@ -5,10 +5,12 @@ pub mod shared;
 pub mod vm;
 
 use ipc::Client;
+use shared::SharedMapping;
+use std::sync::Arc;
 use vm::{GUEST_PAGE_SIZE, PROT_READ, PROT_WRITE, VmSpace};
 
 const BUF: u64 = 0x2_0010_0000;
-const SERVICE: &str = "iuwp.phase3.echo";
+const STAGING: u64 = 5 * GUEST_PAGE_SIZE;
 const INVALID: u32 = 4;
 const RW: u32 = PROT_READ | PROT_WRITE;
 
@@ -16,8 +18,8 @@ pub struct Task(Client, VmSpace);
 
 fn staging() -> Result<VmSpace, String> {
     let mut vm = VmSpace::new();
-    vm.map_anon_fixed(BUF, GUEST_PAGE_SIZE, PROT_READ, RW)?;
-    vm.protect(BUF, GUEST_PAGE_SIZE, RW)?;
+    vm.map_anon_fixed(BUF, STAGING, PROT_READ, RW)?;
+    vm.protect(BUF, STAGING, RW)?;
     Ok(vm)
 }
 
@@ -40,53 +42,103 @@ pub unsafe extern "C" fn phase3_close(task: *mut Task) {
 }
 
 /// # Safety
-/// # Safety
-/// The host owns this task exclusively until phase3_close.
+/// The host owns this task exclusively. Never return raw names to guests.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn phase3_control(task: &mut Task, op: u32, port: u32) -> u32 {
+pub unsafe extern "C" fn phase3_v2_control(task: &mut Task, op: u32, port: u32, arg: u32) -> u32 {
     let client = &mut task.0;
     match op {
         1 => client.allocate(1).unwrap_or(0),
-        2 => client.publish(SERVICE, port),
-        3 => {
-            let start = std::time::Instant::now();
-            while start.elapsed().as_secs() < 5 {
-                if let Ok(name) = client.lookup(SERVICE) {
-                    return name;
-                }
-                std::thread::sleep(std::time::Duration::from_millis(10));
-            }
-            0
+        2 | 3 => {
+            let Ok(key) = std::env::var("IUWP_IPC_SERVICE") else { return 0 };
+            if op == 2 { client.publish(&key, port) } else { client.lookup(&key).unwrap_or(0) }
         }
+        4 => client.destroy(port),
+        5 => client.insert(port, port, 20),
+        6 => client.deallocate(port),
+        7 => client.port_type(port).unwrap_or(0),
+        8 => client.set_qlimit(port, arg),
+        9 => client.pid(),
+        10 => client.status(port).map(|s| s[6]).unwrap_or(0),
+        11 => client.last_sender(),
         _ => INVALID,
     }
 }
 
 /// # Safety
-/// Caller supplies an exclusive task and a 36-byte host scratch buffer.
+/// Caller supplies an exclusive task and an initialized host buffer of len bytes.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn phase3_message(
-    task: &mut Task, port: u32, options: u64, timeout: u32, data: &mut [u8; 36],
+pub unsafe extern "C" fn phase3_v2_message(
+    task: &mut Task, port: u32, ptr: *mut u8, len: u32, timeout: u32,
 ) -> u32 {
+    if !(24..=65536).contains(&len) || ptr.is_null() { return INVALID; }
+    let data = unsafe { std::slice::from_raw_parts_mut(ptr, len as usize) };
     let Task(client, vm) = task;
-    match options & 3 {
-        1 => {
-            let bits = u32::from_le_bytes(data[..4].try_into().unwrap());
-            if !matches!(bits, 0x1513 | 18) || data[4..8] != 28u32.to_le_bytes()
-                || !vm.guest_write_bytes(BUF, &data[..28]) {
-                return INVALID;
-            }
-            client.mach_msg(vm, BUF, 28, 0, 0, 0, options, timeout)
-        }
-        2 => {
-            let result = client.mach_msg(vm, 0, 0, BUF, 36, port, options, timeout);
-            if result != 0 { return result; }
-            if !vm.guest_read_bytes(BUF, data) || data[4..8] != 28u32.to_le_bytes() {
-                return INVALID;
-            }
-            0
-        }
-        _ => INVALID,
+    if port == 0 {
+        if !vm.guest_write_bytes(BUF, data) { return INVALID; }
+        return client.mach_msg(vm, BUF, len, 0, 0, 0, 0x11, timeout);
+    }
+    // WSM adds a minimal trailer. The host constructs the requested trailer
+    // at delivery, after resolving guest names and the local context.
+    let result = client.mach_msg(vm, 0, 0, BUF, len + 8, port, 0x102, 0);
+    if result != 0 { return result; }
+    let size = vm.read_u32(BUF + 4).unwrap_or(0);
+    if !(24..=len).contains(&size) || !vm.guest_read_bytes(BUF, &mut data[..size as usize]) {
+        return INVALID;
+    }
+    0
+}
+
+// The transport VM has no running CPU. Flush its pending translation cache
+// invalidations whenever a temporary OOL address is retired.
+fn retire(vm: &mut VmSpace, addr: u64, len: u32) {
+    vm.unmap(addr, len as u64);
+    let _ = vm.take_icache_invalidations();
+}
+
+/// # Safety
+/// Only the session owner may call this function. Sending creates a private
+/// snapshot section. On receive, addr must come from WSM's copy_out.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn phase3_section(
+    task: &mut Task, addr: &mut u64, len: u32, lease: &mut *const SharedMapping,
+) -> *mut u8 {
+    if len == 0 || len > 16 << 20 { return std::ptr::null_mut(); }
+    let vm = &mut task.1;
+    let size = len as usize;
+    if *addr == 0 {
+        let Ok(mapping) = SharedMapping::create(size).map(Arc::new) else {
+            return std::ptr::null_mut();
+        };
+        let Ok(base) = vm.import_shared(mapping.clone()) else { return std::ptr::null_mut() };
+        *addr = base;
+        // Sender keeps the view alive in the transport VM until send finishes.
+        return mapping.page_ptr(0);
+    }
+    let mapping = vm.shared_mapping(*addr, size).or_else(|| {
+        // WSM promotes only full pages. For an unaligned length, copy into
+        // a private, zero-padded section to avoid exposing trailing bytes.
+        let private = SharedMapping::create(size).ok()?;
+        let bytes = unsafe { std::slice::from_raw_parts_mut(private.page_ptr(0), size) };
+        vm.guest_read_bytes(*addr, bytes).then(|| Arc::new(private))
+    });
+    retire(vm, *addr, len);
+    let Some(mapping) = mapping else { return std::ptr::null_mut() };
+    let view = mapping.page_ptr(0);
+    *lease = Arc::into_raw(mapping);
+    view
+}
+
+/// # Safety
+/// A non-null lease is returned by phase3_section and consumed exactly once.
+/// For an outgoing section the task remains alive through this call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn phase3_release_section(
+    task: *mut Task, addr: u64, len: u32, lease: *const SharedMapping,
+) {
+    if lease.is_null() {
+        retire(&mut unsafe { &mut *task }.1, addr, len);
+    } else {
+        drop(unsafe { Arc::from_raw(lease) });
     }
 }
 
@@ -97,7 +149,7 @@ fn maximum_protection() {
     assert!(vm.guest_write_bytes(BUF, &[42]));
     // Reproduce probe_map's old (prot, prot) contract, then supply the
     // actual maximum for a read-only mapping which may later become RW.
-    let page = BUF + GUEST_PAGE_SIZE;
+    let page = BUF + STAGING;
     for max in [PROT_READ, RW] {
         vm.map_bytes_fixed(page, GUEST_PAGE_SIZE, &[], PROT_READ, max, false).unwrap();
         assert_eq!(vm.protect(page, GUEST_PAGE_SIZE, RW).is_ok(), max == RW);

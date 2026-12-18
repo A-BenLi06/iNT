@@ -592,16 +592,25 @@ def run(library, identifier, args, dyld, cache=None, sysroot=None, *, host=None,
 
 
 def launch_host(command, identifier, window):
+    # A library launch has no grant to join a session inherited from a
+    # development shell. Dedicated IPC launchers start the host directly.
+    options = {}
+    if "WSM_SESSION" in os.environ or "IUWP_IPC_SERVICE" in os.environ:
+        env = os.environ.copy()
+        env.pop("WSM_SESSION", None)
+        env.pop("IUWP_IPC_SERVICE", None)
+        options["env"] = env
     if window and sys.stderr is None:
         # pythonw has no console. Keep diagnostics for failed launches.
         with tempfile.TemporaryFile() as errors:
-            code = subprocess.run(command, creationflags=subprocess.CREATE_NO_WINDOW, stderr=errors).returncode
+            code = subprocess.run(command, creationflags=subprocess.CREATE_NO_WINDOW, stderr=errors,
+                                  **options).returncode
             if code:
                 errors.seek(0)
                 details = errors.read(4096).decode("utf-8", "replace").strip()
                 show_error(f"{identifier} exited with code {code}\n{details}")
             return code
-    return subprocess.run(command).returncode
+    return subprocess.run(command, **options).returncode
 
 
 def main(argv=None):

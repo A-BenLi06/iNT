@@ -7,6 +7,7 @@
 #include "trust_bootstrap.hpp"
 #include "trust_service.hpp"
 #include "deadline.hpp"
+#include "session_ipc.hpp"
 #include <array>
 #include <chrono>
 #include <cstring>
@@ -22,7 +23,7 @@ namespace iuwp {
 using Args = std::array<uint64_t, 8>;
 
 class Ports {
-    enum class Sender { normal, trustd, client };
+    enum class Sender { normal, trustd, client, session };
     static constexpr uint32_t trustPid = 2, trustUid = 282;
     struct Envelope {
         std::vector<uint8_t> bytes, aux;
@@ -33,6 +34,9 @@ class Ports {
         Sender sender = Sender::normal;
         bool holdsDestinationSend = false;
         uint32_t memoryReply = 0;
+        uint32_t senderTask = 0;
+        std::vector<std::shared_ptr<void>> sections{};
+        size_t sectionBytes = 0;
         bool localDescriptor = false;
     };
     struct Vector { uint64_t data, receive; uint32_t sendSize, receiveSize; };
@@ -44,6 +48,7 @@ class Ports {
                               sendTooLarge = 0x1000000e, sendInvalidType = 0x1000000f,
                               receiveVmError = 0x1000400c | 0x1000; // BODY_ERROR | VM_SPACE
     struct Port {
+        uint32_t shared = 0; // task-private WSM alias
         uint32_t sends = 0;
         uint32_t sequence = 0;
         uint32_t transit = 0; // queue that currently holds this receive right
@@ -138,7 +143,8 @@ class Ports {
     };
 
     uint32_t newName() {
-        if (ports.size() + sets.size() + kernelSends.size() + sendOnce.size() + deadNames.size() >= 4096 ||
+        if (ports.size() + sets.size() + kernelSends.size() + sendOnce.size() +
+                sessionOnce.size() + deadNames.size() >= 4096 ||
             next > UINT32_MAX - 256) return 0;
         auto name = next;
         next += 256;
@@ -250,6 +256,7 @@ class Ports {
             if (!kernelSends.contains(name)) semaphores.erase(name);
         }
         queued -= bytes.size() + envelope.aux.size() + envelope.outOfLine.size();
+        pendingSessionBytes -= envelope.sectionBytes;
     }
 
     // Mach notifications are sent by the kernel using one send-once right.
@@ -269,18 +276,20 @@ class Ports {
     }
 
     void checkSenders(Port& port) {
+        if (port.shared) return; // Checked against WSM after the queue drains.
         if (!port.sends && !port.inFlight && port.noSenders)
             notify(std::exchange(port.noSenders, 0u), 70, port.makeCount);
     }
 
-    uint32_t replaceSpecial(uint32_t& slot, uint32_t name) {
+    uint32_t replaceSpecial(uint32_t& slot, uint32_t name, bool validateOnly) {
         // COPY_SEND keeps the caller's urefs. The slot itself holds a send
         // right even after the caller drops its last visible reference.
         if (name) {
             auto it = ports.find(name);
             if (it == ports.end() || !it->second.sends) return invalidRight;
-            ++it->second.inFlight;
+            if (!validateOnly) ++it->second.inFlight;
         }
+        if (validateOnly) return success;
         auto old = ports.find(std::exchange(slot, name));
         if (old != ports.end()) {
             --old->second.inFlight;
@@ -312,7 +321,8 @@ class Ports {
         for (auto& [_, port] : ports) {
             count += (port.noSenders == name) + (port.backup == name);
             for (auto& e : port.queue) {
-                if (e.local && e.bytes[0] == 18 && field<uint32_t>(e.bytes.data() + 8) == name)
+                if (e.local && e.sender != Sender::session && e.bytes[0] == 18 &&
+                    field<uint32_t>(e.bytes.data() + 8) == name)
                     ++count;
             }
         }
@@ -387,8 +397,10 @@ class Ports {
         if (a[0] != idroid::ipc::kTaskName || !a[1] || a[1] >= UINT32_MAX) return invalidArgument;
         if (!guest.accessible(a[6], 4, 2)) return invalidAddress;
         auto name = uint32_t(a[1]), kind = uint32_t(a[2]), target = uint32_t(a[4]);
+        if (!session.service.empty()) refreshSharedName(name);
         auto it = ports.find(name);
-        if (it == ports.end() && !kernelSends.contains(name) && !deadNames.contains(name)) return invalidName;
+        if (it == ports.end() && !kernelSends.contains(name) && !deadNames.contains(name) &&
+            !sessionOnce.contains(name)) return invalidName;
         if (it != ports.end() && it->second.transit && !it->second.sends) return invalidName;
         auto once = sendOnce.find(target);
         bool consumeOnce = target && a[5] == 18;
@@ -402,7 +414,10 @@ class Ports {
             if (!canReceive(name)) return invalidRight;
             slot = kind == 70 ? &it->second.noSenders : &it->second.backup;
         } else if (kind == 72 || kind == 66) {
-            if (kind == 72 && target && deadNames.contains(name)) return invalidArgument;
+            // WSM runtime/mach.rs passes sync != 0 for an immediate dead
+            // name request. Failed registration must preserve the once right.
+            if (kind == 72 && deadNames.contains(name) && (!a[3] || !target)) return invalidRight;
+            if (sessionOnce.contains(name)) sessionPoll = Clock::now();
             slot = &deathNotices[name].target;
         } else return invalidArgument;
         uint32_t previous = 0;
@@ -542,7 +557,7 @@ class Ports {
             case moveReceive:
                 if (port.transit || delta.receive || !port.movable) return MACH_SEND_INVALID_RIGHT;
                 // No cycles in chains of rights held inside other messages.
-                for (auto target = remote; target && !kernel.serviceEndpoint(target); target = ports.at(target).transit)
+                for (auto target = remote; target && target != UINT32_MAX && !kernel.serviceEndpoint(target); target = ports.at(target).transit)
                     if (target == name) return MACH_SEND_INVALID_RIGHT;
                 delta.receive = true;
                 break;
@@ -608,6 +623,12 @@ class Ports {
             auto& port = it->second;
             auto backup = std::exchange(port.backup, 0u);
             if (backup != it->first && canReceive(backup) && notify(backup, 69, it->first)) {
+                // The backup notification carries the receive right back to
+                // this task. Retire the old WSM name before local copyout.
+                if (port.shared) {
+                    session.call(SessionIpc::destroy, std::exchange(port.shared, 0u));
+                    if (trace) std::fprintf(stderr, " ipc=port-destroyed port=%x ", it->first);
+                }
                 port.transit = backup;
                 port.guarded = port.strict = false;
                 port.context = 0;
@@ -621,14 +642,16 @@ class Ports {
             auto dying = detached.key();
             if (kernel.bootstrapPort == dying) kernel.bootstrapPort = 0;
             std::replace(kernel.hostPorts.begin(), kernel.hostPorts.end(), dying, 0u);
+            std::replace(kernel.registered.begin(), kernel.registered.end(), dying, 0u);
             if (!services.empty()) std::erase_if(services, [&](const auto& e) { return e.second == dying; });
             timers.erase(dying);
             auto& old = detached.mapped();
+            if (old.shared) session.call(SessionIpc::destroy, old.shared);
             if (old.sends) deadNames[dying] = old.sends;
             nameGone(dying, old.sends != 0);
             notify(old.noSenders, 71, 0);
             for (auto& e : old.queue) {
-                if (e.local && e.bytes[0] == 18) notify(field<uint32_t>(e.bytes.data() + 8), 71, 0);
+                dropReply(e);
                 auto rest = std::span(e.bytes).subspan(sizeof(Header));
                 auto count = descriptors(e);
                 if (count) rest = rest.subspan(4);
@@ -653,10 +676,28 @@ class Ports {
         if (!count) return success;
         auto rest = std::span(envelope.bytes).subspan(28);
         Bytes data = envelope.outOfLine;
+        size_t section = 0;
         for (size_t i = 0; i < count; ++i) {
             auto desc = takeDescriptor(rest);
             if (desc[11]) {
                 auto size = field<uint32_t>(desc + 12);
+                if (envelope.sender == Sender::session) {
+                    if (!drop && size) {
+                        uint64_t address = 0;
+                        if constexpr (requires { guest.mapSessionView(address, size, envelope.sections.at(section)); }) {
+                            if (guest.mapSessionView(address, size, envelope.sections.at(section))) {
+                                result |= receiveVmError;
+                                std::memset(desc + 12, 0, 4);
+                            }
+                        } else {
+                            result |= receiveVmError;
+                            std::memset(desc + 12, 0, 4);
+                        }
+                        std::memcpy(desc, &address, 8);
+                        ++section;
+                    }
+                    continue;
+                }
                 if (!drop) result |= mapPayload(guest, desc, data.first(size));
                 data = data.subspan(size);
                 continue;
@@ -859,15 +900,20 @@ class Ports {
         return success;
     }
 
+    #include "ports_session.inc"
+
     std::optional<uint32_t> namedService(const idroid::ipc::MsgArgs& m, Bytes body) {
         bool checkIn = m.id == 0x40000325;
-        if (!checkIn && (services.empty() || (m.id != 0x40000324 && m.id != 0x400000cf))) return {};
+        if (!checkIn && ((services.empty() && session.service.empty()) ||
+                         (m.id != 0x40000324 && m.id != 0x400000cf))) return {};
         auto key = checkIn ? launchd::checkInName(body) : ioswine::xpc::lookupName(body);
         if (!key) {
             if (!checkIn) return {};
             auto error = ioswine::xpc::lookupName(body) ? 124 : 22;
             return deliverService(m.local, ioswine::xpc::reply(error), true);
         }
+        if (!session.service.empty() && *key == session.service && *key != IUWP_DISPLAY_SERVICE)
+            return sharedService(m, checkIn);
         auto entry = services.find(*key);
         if (!checkIn) {
             if (entry == services.end() || !ports.at(entry->second).published) return {};
@@ -977,6 +1023,12 @@ class Ports {
                 ((m.bits >> 16) & 0xff) != copySend) return 0x10000005; // MACH_SEND_INVALID_VOUCHER
             m.bits &= ~0xff0000u;
         }
+        if (!session.service.empty() && (sessionOnce.contains(m.remote) ||
+            (ports.contains(m.remote) && ports.at(m.remote).shared && ports.at(m.remote).transit == UINT32_MAX))) {
+            auto kr = aux.empty() ? sendShared(guest, m, count) : MACH_SEND_INVALID_DATA;
+            if (trace) std::fprintf(stderr, " ipc=send port=%x id=%x size=%u kr=%x", m.remote, m.id, m.send_size, kr);
+            return kr;
+        }
         if (kernel.serviceEndpoint(m.remote) && kernelSends.contains(m.remote)) {
             std::vector<uint8_t> request(m.send_size);
             if (!guest.copyIn(m.buf, request.data(), request.size())) return MACH_SEND_INVALID_DATA;
@@ -991,7 +1043,8 @@ class Ports {
         if (kernelSends.contains(m.remote)) {
             constexpr uint32_t makeSendOnce = 21;
             uint32_t expected = copySend | (makeSendOnce << 8);
-            if (m.id == idroid::gen::MIG_task_set_special_port_from_user ||
+            if (m.id == idroid::gen::MIG_mach_ports_register ||
+                m.id == idroid::gen::MIG_task_set_special_port_from_user ||
                 m.id == idroid::gen::MIG_host_set_special_port_from_user ||
                 m.id == idroid::gen::MIG_semaphore_destroy || m.id == idroid::gen::MIG_mach_vm_map ||
                 KernelMessages::makesMemoryEntry(m.id) ||
@@ -1042,8 +1095,8 @@ class Ports {
                              ports.at(connection).connectionFor == service && ports.at(service).published;
                 if (trace) std::fprintf(stderr, " connection=%x service=%x match=%d", connection, service, match);
                 return match;
-            }, [&](uint32_t& slot, uint32_t name) {
-                return replaceSpecial(slot, name);
+            }, [&](uint32_t& slot, uint32_t name, bool validateOnly = false) {
+                return replaceSpecial(slot, name, validateOnly);
             });
             if (trace && m.remote == KernelMessages::bootstrap && request.size() >= 24) {
                 auto name = ioswine::xpc::lookupName(Bytes(request).subspan(24));
@@ -1064,7 +1117,12 @@ class Ports {
             // A special-port reply carries a guest right with a kernel
             // sender. Retain it until copyout or destruction of the queue.
             auto& envelope = reply->second.queue.back();
-            if ((m.id == idroid::gen::MIG_task_get_special_port_from_user ||
+            if (m.remote == idroid::ipc::kTaskName && m.id == idroid::gen::MIG_mach_ports_lookup &&
+                envelope.bytes.size() == 64) {
+                for (auto name : kernel.registered)
+                    if (name) ++ports.at(name).inFlight;
+                envelope.localDescriptor = true;
+            } else if ((m.id == idroid::gen::MIG_task_get_special_port_from_user ||
                  m.id == idroid::gen::MIG_host_get_special_port_from_user) &&
                 envelope.bytes.size() == 40 && (field<uint32_t>(envelope.bytes.data()) & complexMessage)) {
                 auto it = ports.find(field<uint32_t>(envelope.bytes.data() + 28));
@@ -1172,9 +1230,11 @@ class Ports {
             bool local = envelope.local;
             if (local && bytes[0] == 18) {
                 auto target = field<uint32_t>(bytes.data() + 8);
-                auto name = ports.contains(target) ? newName() : UINT32_MAX;
+                bool remote = envelope.sender == Sender::session;
+                auto name = remote || ports.contains(target) ? newName() : UINT32_MAX;
                 if (!name) return MACH_RCV_INVALID_DATA;
-                if (name != UINT32_MAX) sendOnce.emplace(name, target);
+                if (remote) sessionOnce.emplace(name, target);
+                else if (name != UINT32_MAX) sendOnce.emplace(name, target);
                 std::memcpy(bytes.data() + 8, &name, 4);
             }
             uint32_t uid = local ? kernel.uid : 0, gid = local ? kernel.gid : 0;
@@ -1189,6 +1249,11 @@ class Ports {
                 pid = trustServer->client;
             }
             auto asid = local && !envelope.bootstrap && envelope.sender == Sender::normal ? selfPid : 0u;
+            if (envelope.sender == Sender::session) {
+                // Sessiond assigns the identity, never the Mach header.
+                pid = asid = envelope.senderTask;
+                uid = gid = pid ? 501u : 0u;
+            }
             auto context = it->second.context;
             uint32_t trailer[] = {0, trailerBytes, it->second.sequence, uid, pid ? gid : 1u,
                                   uid, uid, gid, uid, gid, pid, asid, pid ? 1u : 0u,
@@ -1216,7 +1281,7 @@ class Ports {
             }
         }
         if (small) {
-            if (envelope.local && bytes[0] == 18) notify(field<uint32_t>(bytes.data() + 8), 71, 0);
+            dropReply(envelope);
             copyout(guest, envelope, true);
         }
         ++it->second.sequence;
@@ -1302,6 +1367,7 @@ class Ports {
             m.rcv_size = uint32_t(a[3]);
             m.rcv_name = uint32_t(a[4]);
         }
+        m.timeout_ms = (m.options & 0x10) ? uint32_t(a[packed ? 7 : 5]) : 0;
         if (m.options & 1)
             if (auto code = send(guest, m, std::move(aux), packed ? std::optional(uint32_t(a[5])) : std::nullopt))
                 return code;
@@ -1331,12 +1397,13 @@ public:
     bool awaitingService() const { return !pendingTrust.empty(); }
     void waitForService(Clock::time_point when) { trustClient->waitUntil(when); }
     Clock::time_point nextTimer() const {
-        auto next = awaitingService() ? pendingTrust.front().deadline : Clock::time_point::max();
+        auto next = awaitingService() ? std::min(sessionPoll, pendingTrust.front().deadline) : sessionPoll;
         for (auto& [_, deadline] : timers)
             if (deadline) next = std::min(next, machDeadline(*deadline));
         return next;
     }
     void fireTimers() {
+        if (sessionPoll != Clock::time_point::max()) pollShared();
         if (awaitingService()) collectTrust();
         if (timers.empty()) return;
         auto now = idroid::commpage::absolute_time();
@@ -1724,6 +1791,7 @@ public:
         default: return unsupported;
         }
         if (a[0] != kTaskName) return invalidArgument;
+        if (!session.service.empty()) refreshSharedName(uint32_t(a[1]));
         if (auto set = sets.find(uint32_t(a[1])); set != sets.end()) {
             if (number == M__kernelrpc_mach_port_type_trap) {
                 uint32_t type = TYPE_PORT_SET;
@@ -1747,6 +1815,17 @@ public:
             if (count < 0 || count > 65535) return invalidArgument;
             if (count) dead->second = uint32_t(count);
             else deadNames.erase(dead);
+            return success;
+        }
+        if (auto once = sessionOnce.find(uint32_t(a[1])); once != sessionOnce.end()) {
+            if (number == M__kernelrpc_mach_port_type_trap) {
+                uint32_t type = TYPE_SEND_ONCE;
+                return guest.copyOut(a[2], &type, sizeof type) ? success : invalidAddress;
+            }
+            if (number != M__kernelrpc_mach_port_deallocate_trap) return invalidRight;
+            session.call(SessionIpc::release, once->second);
+            sessionOnce.erase(once);
+            nameGone(uint32_t(a[1]), false);
             return success;
         }
         if (auto once = sendOnce.find(uint32_t(a[1])); once != sendOnce.end()) {
@@ -1816,6 +1895,8 @@ public:
             if (p.transit) return invalidRight;
             destroy(it->first);
         }
+        if (ports.contains(uint32_t(a[1])) && p.shared && !p.sends && !p.inFlight && p.transit == UINT32_MAX)
+            destroy(uint32_t(a[1]));
         releaseConnections();
         return success;
     }

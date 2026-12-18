@@ -23,6 +23,48 @@ inline bool randomBytes(void* buffer, ULONG count) {
                            BCRYPT_USE_SYSTEM_PREFERRED_RNG) >= 0;
 }
 
+// XNU kern_exec.c hashes a per-boot salt, the NUL-terminated session UUID
+// and the executable's 20-byte CodeDirectory hash. One host owns one boot.
+inline std::string executableBootHash(Bytes file) {
+    auto signature = codesign::signature(file);
+    if (!signature) return {};
+    auto cd = codesign::directory(file.subspan(signature->dataoff, signature->datasize));
+    if (cd.empty()) return {};
+    static const auto session = [] {
+        std::array<uint8_t, 4 + 37 + 20> input{};
+        uint8_t uuid[16];
+        if (!randomBytes(input.data(), 4) || !randomBytes(uuid, sizeof uuid))
+            throw std::runtime_error("cannot initialize boot session");
+        uuid[6] = (uuid[6] & 15) | 0x40;
+        uuid[8] = (uuid[8] & 63) | 0x80;
+        size_t pos = 4;
+        constexpr char hex[] = "0123456789ABCDEF";
+        for (size_t i = 0; i < sizeof uuid; ++i) {
+            if (i == 4 || i == 6 || i == 8 || i == 10) input[pos++] = '-';
+            input[pos++] = hex[uuid[i] >> 4];
+            input[pos++] = hex[uuid[i] & 15];
+        }
+        return input;
+    }();
+    auto input = session;
+    uint8_t digest[32];
+    auto sha256 = [&](Bytes bytes) {
+        if (BCryptHash(BCRYPT_SHA256_ALG_HANDLE, nullptr, 0, const_cast<PUCHAR>(bytes.data()),
+                       ULONG(bytes.size()), digest, sizeof digest) < 0)
+            throw std::runtime_error("cannot hash guest image");
+    };
+    sha256(cd);
+    std::copy_n(digest, 20, input.end() - 20);
+    sha256(input);
+    std::string result = "executable_boothash=";
+    constexpr char hex[] = "0123456789abcdef";
+    for (size_t i = 0; i < 20; ++i) {
+        result += hex[digest[i] >> 4];
+        result += hex[digest[i] & 15];
+    }
+    return result;
+}
+
 class Memory {
 public:
     virtual void map(uint64_t base, uint64_t length, unsigned prot, Bytes data) = 0;
@@ -53,6 +95,8 @@ class Process {
     friend class LegacyQueue;
     Sysctls sysctls;
     Ports ports;
+    uint32_t sessionId = 0, groupId = 0;
+    std::array<char, 256> login{};
     Files files;
     VnodeMonitor vnodes;
     Network network;
@@ -830,6 +874,18 @@ class Process {
         for (auto p = address; p < address + size; p += kPage) pages.at(p).purgeState = state;
     }
 
+    // Incoming session sections own page-aligned, zero-padded storage. Keep
+    // the lease with each mapped page, including after a partial unmap.
+    uint32_t mapSessionView(uint64_t& address, uint32_t length, std::shared_ptr<void> view) {
+        if (!length || !view || !memory.supportsSharedFiles()) return krUnsupported;
+        auto size = round_up(length);
+        uint64_t base = 0;
+        if (auto error = prepareMapping(base, size, 0, 1)) return error;
+        reserve(base, size, 3, {}, true, 3, {}, std::move(view));
+        address = base;
+        return krSuccess;
+    }
+
     uint32_t mapAnonymous(uint64_t& address, uint64_t length, uint64_t mask,
                           uint32_t flags, uint32_t prot, uint32_t maximum, Bytes initial = {}) {
         if (ports.trace) std::fprintf(stderr, " addr=%llx size=%llx mask=%llx flags=%x prot=%u/%u",
@@ -1436,6 +1492,7 @@ public:
         cache = image.cache;
         loadDynamicRegion(paths);
         if (paths.init) ports.selfPid = 1;
+        sessionId = groupId = paths.init ? 0 : 1;
         ports.kernel = {image.allImages, bool(image.auth), ports.selfPid};
         if (paths.init) {
             ports.kernel.uid = ports.kernel.gid = 0;
@@ -1545,6 +1602,8 @@ public:
             add("th_port", {ports.threadSelf()});
             addFile("executable_file", paths.executable, args.front());
             addFile("dyld_file", paths.interpreter, image.interpreter);
+            if (auto hash = executableBootHash(file); !hash.empty())
+                pointers.push_back(push(hash.c_str(), hash.size() + 1));
         }
         pointers.push_back(0);
         if (pointers.size() % 2) pointers.push_back(0);
@@ -1632,6 +1691,14 @@ public:
         case B_recvmsg: case B_recvmsg_nocancel: case B_sendmsg: case B_sendmsg_nocancel:
             return network.syscall(*this, number, a);
         case B_open: case B_open_nocancel: return openFile(a[0], uint32_t(a[1]));
+        case B_chdir: {
+            auto fd = openFile(a[0], O_DIRECTORY_, true);
+            if (fd.error) return fd;
+            auto result = files.changeDirectory(fd.value);
+            files.close(fd.value);
+            return result;
+        }
+        case B_fchdir: return files.changeDirectory(a[0]);
         case B_guarded_open_np: {
             // XNU guarded_open_np requires GUARD_DUP and immutable O_CLOEXEC.
             auto guardFlags = uint32_t(a[2]), flags = uint32_t(a[3]);
@@ -1662,6 +1729,21 @@ public:
         case B_renameat: case B_renameatx_np:
             return renamePath(int32_t(a[0]), a[1], int32_t(a[2]), a[3], number == B_renameatx_np ? uint32_t(a[4]) : 0);
         case B_fstatat64: return statFile(a[1], a[2], true, int32_t(a[0]));
+        case B_fsctl: case B_ffsctl: {
+            // iOS 27 libSystem queries APFS device status with _IOR('J', 106, uint64_t).
+            // A directory-backed system root has no underlying APFS device flags.
+            constexpr uint32_t deviceStatus = 0x40084a6a;
+            if (uint32_t(a[1]) != deviceStatus || a[3]) return {ENOTSUP_, true};
+            auto fd = number == B_fsctl ? openFile(a[0], 0, true) : Result{a[0]};
+            if (fd.error) return fd;
+            VolumeInfo info{};
+            auto status = files.volume(fd.value, ports.kernel.uid, info);
+            if (number == B_fsctl) files.close(fd.value);
+            if (status.error) return status;
+            if (std::string_view(info.f_mntonname) != "/") return {ENOTSUP_, true};
+            uint64_t flags = 0;
+            return copyOut(a[2], &flags, sizeof flags) ? Result{0} : Result{EFAULT_, true};
+        }
         case B_statfs64: case B_fstatfs64: {
             auto fd = number == B_statfs64 ? openFile(a[0], 0, true) : Result{a[0]};
             if (fd.error) return fd;
@@ -1724,6 +1806,12 @@ public:
             return transfer(a[0], a[2], a[3], true, number == B_guarded_pwrite_np ? &a[4] : nullptr, &guard);
         }
         case B_dup: return files.duplicate(int(a[0]));
+        case B_dup2: {
+            auto target = uint32_t(a[1]);
+            auto result = files.duplicate(int(a[0]), target);
+            if (!result.error && target != uint32_t(a[0])) work.closeDescriptor(target);
+            return result;
+        }
         case B_change_fdguard_np: {
             // XNU kern_guarded.c. fdflagsp is an in/out pointer. Return the
             // previous close flags before switching guard ownership.
@@ -1749,8 +1837,36 @@ public:
         case B_lseek: return files.seek(a[0], int64_t(a[1]), a[2]);
         case B_getpid: return {ports.selfPid};
         case B_getppid: return {ports.kernel.parentPid};
+        case B_setsid:
+            if (groupId == ports.selfPid) return {EPERM_, true};
+            sessionId = groupId = ports.selfPid;
+            return {sessionId};
+        case B_getpgrp: return {groupId};
+        case B_setlogin: {
+            if (ports.kernel.uid) return {EPERM_, true};
+            std::array<char, 256> next{};
+            for (size_t i = 0; i < next.size(); ++i) {
+                if (!copyIn(a[0] + i, &next[i], 1)) return {EFAULT_, true};
+                if (!next[i]) {
+                    login = next;
+                    return {0};
+                }
+            }
+            return {EINVAL_, true};
+        }
+        case B_getlogin:
+            return copyOut(a[0], login.data(), std::min<uint64_t>(a[1], login.size()))
+                ? Result{0} : Result{EFAULT_, true};
+        case B_getsid: case B_getpgid:
+            if (uint32_t(a[0]) && uint32_t(a[0]) != ports.selfPid) return {ESRCH_, true};
+            return {number == B_getsid ? sessionId : groupId};
         case B_getuid: case B_geteuid: return {ports.kernel.uid};
         case B_getgid: case B_getegid: return {ports.kernel.gid};
+        case B_proc_rlimit_control:
+            if (int32_t(a[0]) != -1 && uint32_t(a[0]) != ports.selfPid) return {ESRCH_, true};
+            // XNU kern_resource.c retired RLIMIT_WAKEUPS_MONITOR. No argument is read.
+            if (uint32_t(a[1]) == 1) return {0};
+            return {ENOTSUP_, true};
         case B_getrlimit: {
             // Darwin libc asks for the POSIX variant before opening a FILE.
             // As in iDroid, use the guest descriptor table's own ceiling.

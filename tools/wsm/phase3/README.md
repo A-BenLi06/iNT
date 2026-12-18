@@ -1,18 +1,26 @@
-# WSM Phase 3 跨任务验证（Windows x64）
+# 可选 WSM 会话与跨任务 Mach IPC（Windows x64）
 
-先完成[现有实验宿主构建](../README.md)，再从仓库根目录运行。需要 PowerShell 7.3 以上。
+在仓库根目录使用 PowerShell 7.3 以上、Visual Studio MSVC x64、Rust 1.90 x86_64-pc-windows-msvc 及 Cargo。只构建 IPC 组件时无需 Dynarmic。下面的命令把会话服务和 DLL 复制到已有宿主旁。
+
+```powershell
+pwsh -NoProfile -File tools/wsm/phase3/build.ps1 -RuntimeOnly -OutputDirectory build
+```
+
+完整验证需要先完成[实验宿主构建](../README.md)。
 
 ```powershell
 pwsh -NoProfile -File tools/wsm/phase3/build.ps1
 # 需要复核上游三个测试集时增加 -UpstreamTests
 ```
 
-脚本校验 [WSM 875f781](https://github.com/teamCreating/wsm/tree/875f7815d13b744dede55eb4701d214bb811a7cf) 归档 SHA-256，在 `.cache/wsm-phase3` 内构建。它用 Git HEAD 的 src 副本生成两份临时宿主。日常宿主、原有 Dynarmic DLL 与 sources.lock 保持不变。仅限可信测试程序。
+## 接入与边界
 
-- DLL 和独立守护进程直接编译上游 session、ipc（含 kernel、queue 和 message）、shared 与 vm，复用 wsm-sessiond 入口。每次验证由 Session 启动服务，两个 Windows 进程用同一会话分别运行同一个 ARM64 Mach-O，交换角色后再执行。两端分别返回 77 和 78，观察连接确认任务、端口、消息、映射和等待者计数恢复。
-- 实验 SVC -20001 仅供分配共享收件端口、发布和查找固定服务。收发走标准 mach_msg (-31) 和 mach_msg2 (-47)。两者复用 Ports 的参数解析，每个进程在本地名字空间预留共享端口别名，转换后调用 WSM Client::mach_msg。分配、发送和接收都不把 WSM 原始端口号交给客体。成功发送回复后移除一次性别名。
-- 客户端用 mach_msg2 寄存器头一次发送并接收，服务端用 mach_msg 分别接收和发送。每个任务也在同一会话内测试本地端口回环。本地消息仍走原队列。共享请求不能携带本地回复权，也不能把两种队列合并在一次调用里。仅支持 28 字节内联请求与回复、8 字节尾部和同步等待。接收会阻塞宿主线程。
-- 映射按初始 R、最大 RW 建立。原 probe_map 将当前权限同时当作上限，直接切换新版 VM 会阻止合法的 R→RW。迁移时需要从 Process 的 Page.maximum 单独传递上限。未调整旧的 CPU 桥，也未放宽上游权限检查。
-- 上游测试单独链接已有 Dynarmic 静态库，适配缓存内的构建脚本。16 MiB OOL、强退死亡通知和系统句柄回收只在上游测试覆盖。本地尚未桥接客体 OOL 地址、向量、完整端口生命周期和通用服务发现。尚未验证 Windows ARM64，也不提供不可信应用隔离。
+- [WSM 875f781](https://github.com/teamCreating/wsm/tree/875f7815d13b744dede55eb4701d214bb811a7cf) 归档以 SHA-256 校验。脚本在 `.cache/wsm-phase3` 内编译上游 session、ipc（含 kernel、queue、message）、shared、vm 和 wsm-sessiond 入口。sender.patch 让内核在入队时附加会话任务号，接收时传给 audit trailer。DLL 与守护进程需要一起更新。
+- 每次运行由 Session 启动服务，Session::configure 为子宿主传入临时 WSM_SESSION。只有同时指定 IUWP_IPC_SERVICE 且客体请求的服务名与之完全一致时，宿主才加载 DLL 并连接。不要将会话参数写入命令行或日志。服务名限 127 字节以内的 ASCII 字母、数字、点、连字符和下划线，排除 com.apple 系统服务和宿主显示服务。仅限可信程序。共享会话不提供不可信包的隔离边界。
+- 复用 iUWP 的 launchd check-in、lookup、mach_msg、mach_msg2、端口集、kqueue、接收超时和 MIG 连接归属检查。各进程独立分配客体端口名，WSM 处理跨任务权利与传输。服务端通过消息获得连接的接收权，客户端保留发送权。常规本地消息沿用原本的队列。支持普通内联消息、一次性回复和 XPC 握手的端口描述符。共享端口每 3 毫秒非阻塞轮询，非零发送超时由 WSM 处理。暂未覆盖任意辅助向量、完整通知语义或 Windows ARM64。
+- 自带 echo.c 不使用私有 SVC。它通过任务特殊端口获取 bootstrap，发送 ioswine 格式的注册和查找字典，跨进程交换不同长度的消息，校验私有回环、端口类型、发送者和一次性权利消费。Unicorn 和 Dynarmic 各自承担服务端及客户端角色。verify.exe 还会等待未读的跨进程消息同时持有 OOL 映射与接收权，再强制结束服务端。客体经端口集接收一次 MACH_NOTIFY_DEAD_NAME，查询未订阅的转移端口并复用取消订阅时取回的一次性回复权。验证器检查任务、端口、消息、映射和等待者计数回到基线，并核对 sessiond 句柄数没有增加。
+- 跨任务 OOL 每条消息最多 16 MiB，最多 64 个非空区段。先校验客体地址和权限，再将内容快照到 WSM 的 SharedMapping，提交成功后才按 deallocate 标志释放源页。接收方直接映射完整页区段，非整页长度则复制到独立的零填充页。映射按客体内存预算分配，只允许读写，支持部分解除映射。普通 OOL 不暴露发送方原始内存，也不保留其页内偏移。echo.c 检查 16 MiB 逐页内容、失败回滚、源端隔离、17 字节尾页和回收。
+- DLL 暂存区初始 R、最大 RW。原 probe_map 将上限设为当前权限，直接切换新版 VM 会阻止合法的 R→RW。迁移 CPU 桥时需要从 Page.maximum 单独传递上限。原 CPU 桥与 sources.lock 保持原版本。
+- 上游三个测试集单独链接已有 Dynarmic 静态库。强退死亡通知和系统句柄回收也在上游测试覆盖。
 
-WSM 及本实验采用 GPL-3.0-only。本目录 Cargo.lock 固定 IPC 层依赖。Windows x64 的 Cargo 元数据显示依赖均可选 MIT，unicode-ident 另含 Unicode-3.0。分发时需保留相应许可、声明以及 GPL 对应源码。CPU 宿主相关依赖沿用[原实验说明](../README.md)。
+WSM 及本组件采用 GPL-3.0-only。Cargo.lock 固定 IPC 层依赖。Windows x64 的 Cargo 元数据显示依赖均可选 MIT，unicode-ident 另含 Unicode-3.0。分发时需保留相应许可、声明和 GPL 对应源码。CPU 宿主相关依赖沿用[原实验说明](../README.md)。

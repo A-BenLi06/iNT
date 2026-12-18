@@ -243,6 +243,7 @@ class SystemRoot(unittest.TestCase):
         image = self.install_init()
         p = subprocess.run([HOST, "--boot", "--sysroot", self.root], capture_output=True, timeout=10)
         self.assertEqual((p.returncode, p.stdout), (0, struct.pack("<q", 1)), p.stderr)
+        self.assertEqual(p.stderr, b"console")
         # Running the same file directly must retain the normal app identity.
         p = self.run_image(image)
         self.assertEqual(p.returncode, 0, p.stderr)
