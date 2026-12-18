@@ -1724,3 +1724,11 @@ Windows x64 主线重建与 SystemBoot 两组通过。原版 24C69 在普通文�
 ## 2026-12-19 00:14:08 UTC+08:00
 
 验证 SpeedyNote 1.6.3 的维护者发布 IPA，SHA-256 6902b1bbb55ffe455bdb8fe588b67e65103e5beaaf5e93a39d67ebf67528498d，原生 ARM64、未加密、无嵌入预配文件。Windows x64 使用临时应用库、禁网和原版 24C69 框架。初试因精简系统缺 SystemVersion.plist，Qt 将版本识别为 -1。补入同版 Apple 原始版本文件与 UTF-8 LC_CTYPE 后，成功通过版本与 locale 检查，之后仍在 0x2d13ea890 的 ARM64 BRK 处退出 125，没有首帧。更新机器可读记录，保留 build/speedynote-locale.log。未修改 IPA、伪造系统版本或验收编辑/持久化。
+
+## 2026-12-19 00:27:40 UTC+08:00
+
+按 XNU 12377.121.6 的签名槽及 spawn 权限检查，复用现有 iDroid SuperBlob 和 SHA-256 页校验，从同一份已校验 CodeDirectory 核对 DER 权限以及签名约束槽。只有可信本地静态缓存中的 SHA-256 项和有效 DER 布尔项才能识别崩溃策略权限。带有未实现约束、非零缓存约束类别或无效约束数据的系统子映像在派发 WSM bootstrap 权利及创建 Windows 进程前明确拒绝。声明签名但签名校验失败的子执行文件返回 ENOEXEC。按 87d310d 对照原版固件，保留在独立 Windows 子进程中使用同一只读固定映像的主线路径。[XNU 签名槽](https://github.com/apple-oss-distributions/xnu/blob/ac9718fb/osfmk/kern/cs_blobs.h) · [XNU spawn 权限](https://github.com/apple-oss-distributions/xnu/blob/ac9718fb/bsd/kern/kern_exec.c)
+
+Windows x64 重建通过，13 项 SystemRoot 全部通过，现有 spawn 夹具增加损坏签名分支。受控缓存类别 0 的签名子进程实际取得 Windows PID，父进程读取客体退出码 37。缓存类别 2 和损坏签名均在创建子进程前拒绝。损坏 DER 权限、损坏父进程约束以及重复约束槽分别通过离线拒绝检查。原版 iPhone14,7 24C69 launchd 的槽 7 和槽 9 核对通过，确认拥有签名保护的 com.apple.private.spawn-panic-crash-behavior，三次签名状态为 0x24000003 并进入系统域。
+
+同版固件在缺少 fsck 和 mount 的隔离根下复测。原版首个 spawn 请求为 spawn-crash=3、spawn-launch=1，仍返回 ENOTSUP。启动约束求值和崩溃策略执行尚待实现，Windows ARM64 真机尚待验证。

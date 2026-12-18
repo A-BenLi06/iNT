@@ -51,7 +51,12 @@ struct Mounts {
     uint32_t systemPid = 0, systemParent = 0, systemGroup = 0, systemSession = 0, systemSignalMask = 0;
     std::vector<BootDescriptor> systemFiles;
     std::shared_ptr<BootstrapEndpoint> systemBootstrap;
-    struct Signing { uint32_t flags = 0; std::string identifier; };
+    struct Signing {
+        uint32_t flags = 0;
+        std::string identifier;
+        bool panicCrashEntitled = false;
+        bool hasLaunchConstraint = false;
+    };
     Signing signing;
     std::shared_ptr<const codesign::BootTrust> bootTrust;
     trust::Client systemTrust;

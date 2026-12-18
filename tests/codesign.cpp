@@ -1,4 +1,4 @@
-#include "../src/static_trust.hpp"
+#include "../src/boot_policy.hpp"
 #include "../src/link.hpp"
 #include <filesystem>
 #include <fstream>
@@ -31,6 +31,18 @@ static int verifyTrustCache(const std::filesystem::path& cachePath, const std::f
         std::cerr << "Verified CodeDirectory is absent from the supplied SHA-256 trust cache entries\n";
         return 5;
     }
+    for (auto slot : {iuwp::codesign::SpecialSlot::derEntitlements, iuwp::codesign::SpecialSlot::launchSelf,
+                      iuwp::codesign::SpecialSlot::launchParent, iuwp::codesign::SpecialSlot::launchResponsible,
+                      iuwp::codesign::SpecialSlot::libraryConstraint}) {
+        auto policy = iuwp::codesign::verifiedSpecialSlot(*code, slot);
+        if (!policy) {
+            std::cerr << "Missing or invalid signature special slot " << uint32_t(slot) << '\n';
+            return 6;
+        }
+        if (!policy->empty()) std::cout << "Verified signature special slot " << uint32_t(slot) << '\n';
+    }
+    if (iuwp::codesign::verifiedBooleanEntitlement(*code, iuwp::codesign::panicCrashEntitlement))
+        std::cout << "Verified signed panic-on-crash entitlement\n";
     std::cout << "CDHash ";
     for (auto byte : code->hash) std::cout << std::hex << std::setfill('0') << std::setw(2) << unsigned(byte);
     std::cout << std::dec << " matches the supplied trust cache (" << cache->size()

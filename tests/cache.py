@@ -276,6 +276,28 @@ class SystemRoot(unittest.TestCase):
                            capture_output=True, timeout=15)
         self.assertEqual((p.returncode, p.stdout, p.stderr), (0, b"spawn child\nspawn child\n", b""))
 
+        # Keep the Mach-O and signature load command parseable, but damage its
+        # SuperBlob. The parent must get ENOEXEC without using a guest PID.
+        signed_probe = BUILD / "signed-probe"
+        if signed_probe.is_file():
+            child = bytearray(signed_probe.read_bytes())
+            count, = struct.unpack_from("<I", child, 16)
+            offset = 32
+            for _ in range(count):
+                kind, size = struct.unpack_from("<II", child, offset)
+                if kind == 0x1D:  # LC_CODE_SIGNATURE
+                    signature, = struct.unpack_from("<I", child, offset + 8)
+                    child[signature] ^= 1
+                    break
+                offset += size
+            else:
+                self.fail("build/signed-probe has no code signature")
+            (image.parent / "invalid-child").write_bytes(child)
+            p = subprocess.run([HOST, "--boot", "--sysroot", self.root, "--trace", "--timeout-ms", "10000"],
+                               capture_output=True, timeout=15)
+            self.assertEqual(p.returncode, 0, p.stderr)
+            self.assertIn(b"invalid-system-image-signature -> errno 8", p.stderr)
+
     def test_boot_inherits_bootstrap_send_right(self):
         if not HOST.resolve().with_name("iuwp_phase3.dll").is_file():
             self.skipTest("build the matching x64 WSM IPC bridge to test cross-process bootstrap")

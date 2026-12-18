@@ -6,6 +6,36 @@
 namespace iuwp::codesign {
 using CdHash = std::array<uint8_t, 20>;
 
+struct DerValue {
+    uint8_t tag;
+    Bytes bytes;
+};
+
+inline std::optional<DerValue> derValue(Bytes& input) {
+    if (input.size() < 2 || (input[0] & 0x1f) == 0x1f) return {};
+    const auto tag = input[0];
+    auto length = size_t(input[1]);
+    input = input.subspan(2);
+    if (length & 0x80) {
+        const auto lengthBytes = length & 0x7f;
+        if (!lengthBytes || lengthBytes > 4 || lengthBytes > input.size() || !input.front()) return {};
+        length = 0;
+        for (auto byte : input.first(lengthBytes)) length = (length << 8) | byte;
+        if (length < 128) return {};
+        input = input.subspan(lengthBytes);
+    }
+    if (length > input.size()) return {};
+    auto value = input.first(length);
+    input = input.subspan(length);
+    return DerValue{tag, value};
+}
+
+inline std::optional<Bytes> derField(Bytes& input, uint8_t expected) {
+    auto value = derValue(input);
+    if (!value || value->tag != expected) return {};
+    return value->bytes;
+}
+
 struct StaticTrustEntry {
     uint8_t hashType, flags, constraintCategory;
 };
@@ -16,28 +46,8 @@ class StaticTrustIndex {
 
     explicit StaticTrustIndex(Bytes items) : entries(items) {}
 
-    // The firmware extractor supplies an uncompressed StaticTrustCache IM4P.
-    // Decode definite, canonical DER lengths and reject partial or extra data.
-    static std::optional<Bytes> field(Bytes& input, uint8_t tag) {
-        if (input.size() < 2 || input[0] != tag) return {};
-        auto length = size_t(input[1]);
-        input = input.subspan(2);
-        if (length & 0x80) {
-            const auto lengthBytes = length & 0x7f;
-            if (!lengthBytes || lengthBytes > 4 || lengthBytes > input.size() || !input.front()) return {};
-            length = 0;
-            for (auto byte : input.first(lengthBytes)) length = (length << 8) | byte;
-            if (length < 128) return {};
-            input = input.subspan(lengthBytes);
-        }
-        if (length > input.size()) return {};
-        auto payload = input.first(length);
-        input = input.subspan(length);
-        return payload;
-    }
-
     static bool identifier(Bytes& input, std::string_view expected) {
-        auto value = field(input, 0x16); // IA5String
+        auto value = derField(input, 0x16); // IA5String
         return value && value->size() == expected.size() &&
             std::memcmp(value->data(), expected.data(), expected.size()) == 0;
     }
@@ -48,10 +58,10 @@ class StaticTrustIndex {
 
 public:
     static std::optional<StaticTrustIndex> parse(Bytes input) {
-        auto sequence = field(input, 0x30);
+        auto sequence = derField(input, 0x30);
         if (!sequence || !input.empty() || !identifier(*sequence, "IM4P") ||
-            !identifier(*sequence, "trst") || !field(*sequence, 0x16)) return {};
-        auto payload = field(*sequence, 0x04);
+            !identifier(*sequence, "trst") || !derField(*sequence, 0x16)) return {};
+        auto payload = derField(*sequence, 0x04);
         if (!payload || !sequence->empty() || payload->size() < headerBytes ||
             little32(payload->data()) != 2) return {};
         auto entries = payload->subspan(headerBytes);
@@ -86,6 +96,8 @@ struct VerifiedCodeDirectory {
     uint64_t bytes;
     uint32_t flags;
     std::string identifier;
+    // Both ranges refer to the same image whose code pages were verified.
+    Bytes superblob, directory;
 };
 
 inline std::optional<VerifiedCodeDirectory> verifiedCodeDirectory(Bytes image) {
@@ -93,12 +105,13 @@ inline std::optional<VerifiedCodeDirectory> verifiedCodeDirectory(Bytes image) {
     if (!sig) return {};
     auto verified = signedRange(image, sig->dataoff, sig->datasize);
     if (!verified) return {};
-    auto cd = directory(image.subspan(sig->dataoff, sig->datasize));
+    auto superblob = image.subspan(sig->dataoff, sig->datasize);
+    auto cd = directory(superblob);
     std::array<uint8_t, 32> digest{};
     if (BCryptHash(BCRYPT_SHA256_ALG_HANDLE, nullptr, 0, const_cast<PUCHAR>(cd.data()),
                    ULONG(cd.size()), digest.data(), ULONG(digest.size())) < 0) return {};
     auto id = reinterpret_cast<const char*>(cd.data() + be32(cd.data() + 20));
-    VerifiedCodeDirectory result{{}, *verified, be32(cd.data() + 12), id};
+    VerifiedCodeDirectory result{{}, *verified, be32(cd.data() + 12), id, superblob, cd};
     std::copy_n(digest.begin(), result.hash.size(), result.hash.begin());
     return result;
 }
