@@ -11,12 +11,24 @@ int main(int argc, char **argv) {
         {0x80402010, 0xff123456, 0x00000000, 0xcafef00d}
     };
     if (argc > 1 && argv[1][0] == 'l') {
-        static const uint32_t layers[] = {0xff0000ff, 0x80402010, 0x80800000, 0, 0, 0x80008000};
+        static uint32_t layers[] = {0xff0000ff, 0x80402010, 0x80800000, 0, 0, 0x80008000};
         if (iuwp_submit_layers(layers, 2, 1, 3)) return 33;
         if (iuwp_submit_layers(layers, 2, 1, 0) != 4 ||
             iuwp_submit_layers(layers, 2, 1, IUWP_MAX_LAYERS + 1) != 4 ||
             iuwp_submit_layers(layers, 4096, 4096, 2) != 4 ||
             iuwp_submit_layers((void *)(UINTPTR_MAX - 8), 2, 1, 2) != 1) return 34;
+        if (argc > 2) {
+            // Wait for the desktop to consume the stack before clearing
+            // just its last texel. The lower layers must remain intact.
+            IuwpPointer p;
+            int status;
+            do {
+                status = iuwp_poll_pointer(&p);
+                if (status < 0) return 35;
+            } while (!status || p.phase != IUWP_POINTER_UP);
+            layers[5] = 0;
+            if (iuwp_submit_layers(layers, 2, 1, 3)) return 36;
+        }
         return 0;
     }
     if (iuwp_submit_frame(first, 2, 1, sizeof first)) return 1;

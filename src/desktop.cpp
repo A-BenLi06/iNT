@@ -80,7 +80,7 @@ struct Desktop {
     }
 
     void drawClient(HDC dc, const RECT& area) {
-        image.flatten();
+        compositor.flatten(image);
         if (image.bgra.empty()) {
             // A cold dyld launch can take several seconds. Keep the client
             // responsive and show activity until the first guest frame.
@@ -124,8 +124,9 @@ struct Desktop {
         HDC dc = BeginPaint(window, &ps);
         bool hardware = dc && compositor.paint(window, dc, viewport(), image);
         if (trace && !image.bgra.empty())
-            std::fprintf(stderr, "desktop paint %ux%u layers=%u backend=%s\n",
-                         image.width, image.height, image.layers, hardware ? "d2d" : "cpu");
+            std::fprintf(stderr, "desktop paint %ux%u layers=%u backend=%s upload=%zu\n",
+                         image.width, image.height, image.layers, hardware ? "d2d" : "cpu",
+                         hardware ? compositor.uploadBytes() : 0);
         if (dc && !hardware) drawClient(dc, ps.rcPaint);
         EndPaint(window, &ps);
     }
@@ -409,6 +410,7 @@ struct Desktop {
                     // when the aspect ratio changes.
                     if (uint64_t(next.width) * image.height != uint64_t(next.height) * image.width)
                         cancelContact();
+                    compositor.replace(image, next);
                     image = std::move(next);
                     InvalidateRect(window, nullptr, FALSE);
                     UpdateWindow(window);

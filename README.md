@@ -276,7 +276,7 @@ Start-Process ./build/ControlProbe.lnk
 
 多窗口时沿用 ioswine 的窗口收集和从后到前的绘制顺序。每个可见 UIWindow 由来宾 QuartzCore 绘制成一张屏幕大小的预乘 BGRA8 纹理。宿主使用本地 Mach 显示消息一次接收整组像素，上限 64 层、合计 64 MiB。超过字节预算时来宾仍可合为一张位图。单窗口继续只提交一张图。当前没有拆分窗口内部的 CALayer，也没有实现通用 IWM2 命令流。
 
-加上 `--window --trace` 可在标准错误查看 `desktop paint`、图层数及实际后端 `d2d` 或 `cpu`。无窗口 `--frame` 使用 CPU 合成。可用 `tests/lifecycle.py .cache/sysroot Lifecycle.test_layer_stack` 检查真实窗口，用 `tests/firmware.py .cache/sysroot Firmware.test_window_layers` 检查相同的三层像素和非法请求。
+加上 `--window --trace` 可在标准错误查看 `desktop paint`、图层数及实际后端 `d2d` 或 `cpu`。Direct2D 在同一窗口内按层保留位图，比较相邻帧的实际像素，每层只上传包围变化像素的矩形。缩放重绘可复用原纹理。尺寸改变或渲染目标失效时重建。`upload` 是本次传给 Direct2D 的像素字节数，不包含来宾绘制、Mach 传送或驱动内部操作。无窗口 `--frame` 使用 CPU 合成。可用 `tests/lifecycle.py .cache/sysroot Lifecycle.test_layer_stack` 检查真实窗口，用 `tests/firmware.py .cache/sysroot Firmware.test_window_layers` 检查相同的三层像素和非法请求。
 
 ### 创建本地快捷方式
 

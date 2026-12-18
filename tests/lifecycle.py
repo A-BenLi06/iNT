@@ -251,7 +251,7 @@ class Lifecycle(unittest.TestCase):
     def test_layer_stack(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         cmd = [args.host, "--window", "--trace", "--display", "320x480", "--sysroot", args.sysroot,
-               BUILD / "present", "layers"]
+               BUILD / "present", "layers", "update"]
         with desktop_window(cmd, root) as app:
             def painted():
                 return b"layers=3 backend=" in (root / "stderr.log").read_bytes()
@@ -261,6 +261,14 @@ class Lifecycle(unittest.TestCase):
             for x, expected in ((w // 4, (128, 0, 127)), (3 * w // 4, (32, 144, 8))):
                 actual = image.getpixel((x, h // 2))
                 self.assertLessEqual(max(abs(a - b) for a, b in zip(actual, expected)), 2, actual)
+            app.click()
+            def updated():
+                pixel = app.client_image().getpixel((3 * w // 4, h // 2))
+                return max(abs(a - b) for a, b in zip(pixel, (64, 32, 16))) <= 2
+            app.wait(updated, "transparent texel update", 10)
+            output = (root / "stderr.log").read_bytes()
+            if b"backend=d2d" in output and b"backend=cpu" not in output:
+                self.assertIn(b"layers=3 backend=d2d upload=4\n", output.replace(b"\r\n", b"\n"))
             app.close()
 
     def test_print_client(self):
@@ -278,8 +286,12 @@ class Lifecycle(unittest.TestCase):
             app.wait(lambda: app.client_size() == (480, 480), "resize", 10)
 
             def check_lamp(color):
-                app.wait(lambda: app.client_image().getpixel((120, 120)) == color, "lamp color", 10)
-                self.assertEqual(app.client_image().getbbox(), (80, 0, 400, 480))
+                # GetClientRect can already report the new size while
+                # PrintWindow still returns the pre-resize surface.
+                def resized_lamp():
+                    image = app.client_image()
+                    return image.getpixel((120, 120)) == color and image.getbbox() == (80, 0, 400, 480)
+                app.wait(resized_lamp, "lamp color and letterbox", 10)
 
             check_lamp((0, 0, 255))
             app.click(.05, .4)  # The black margin must not trigger the lamp.

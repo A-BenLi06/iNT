@@ -3,17 +3,58 @@
 #include "display.hpp"
 #include <d2d1.h>
 #include <bit>
+#include <cstring>
 
 namespace iuwp {
-// Owned by the Win32 message thread. No guest pointers or graphics handles
-// survive a paint. Only the factory and render target persist across frames.
+// Owned by the Win32 message thread. Textures never outlive their target.
+// Compare actual host snapshots, not guest object addresses or damage hints.
 class WindowCompositor {
     HMODULE dll = nullptr;
     ID2D1Factory* factory = nullptr;
     ID2D1DCRenderTarget* target = nullptr;
     bool unavailable = false;
+    struct Layer {
+        ID2D1Bitmap* bitmap = nullptr;
+        D2D1_RECT_U dirty{};
+    } cache[IUWP_MAX_LAYERS];
+    uint32_t count = 0;
+    size_t uploaded = 0;
+
+    static void damage(D2D1_RECT_U& rect, const uint8_t* old, const uint8_t* now,
+                       uint32_t width, uint32_t height) {
+        size_t pitch = size_t(width) * 4;
+        // Merge skipped frames too (e.g. while minimized). Compare whole
+        // rows first, then inspect only pixels outside the known bounds.
+        for (uint32_t y = 0; y < height; ++y, old += pitch, now += pitch) {
+            if (!std::memcmp(old, now, pitch)) continue;
+            if (!rect.bottom) rect = {width, y, 0, y + 1};
+            if (y < rect.top) rect.top = y;
+            if (y >= rect.bottom) rect.bottom = y + 1;
+            for (uint32_t x = 0; x < rect.left; ++x) {
+                if (std::memcmp(old + 4*x, now + 4*x, 4)) {
+                    rect.left = x;
+                    break;
+                }
+            }
+            for (uint32_t x = width; x > rect.right; --x) {
+                if (std::memcmp(old + 4*(x-1), now + 4*(x-1), 4)) {
+                    rect.right = x;
+                    break;
+                }
+            }
+        }
+    }
+
+    void trim(uint32_t keep) {
+        while (count > keep) {
+            auto& item = cache[--count];
+            item.bitmap->Release();
+            item = {};
+        }
+    }
 
     void discard() {
+        trim(0);
         if (target) target->Release();
         target = nullptr;
     }
@@ -52,7 +93,25 @@ public:
         if (dll) FreeLibrary(dll);
     }
 
+    void replace(const Frame& previous, const Frame& next) {
+        if (previous.width != next.width || previous.height != next.height) return trim(0);
+        trim(next.layers);
+        size_t bytes = size_t(next.width) * next.height * 4;
+        for (uint32_t i = 0; i < count; ++i) {
+            damage(cache[i].dirty, previous.bgra.data() + i * bytes,
+                   next.bgra.data() + i * bytes, next.width, next.height);
+        }
+    }
+    void flatten(Frame& frame) {
+        if (frame.layers > 1) {
+            trim(0);
+            frame.flatten();
+        }
+    }
+    size_t uploadBytes() const { return uploaded; }
+
     bool paint(HWND window, HDC dc, RECT viewport, const Frame& frame) {
+        uploaded = 0;
         RECT client{};
         if (frame.bgra.empty() || !GetClientRect(window, &client) || client.right <= 0 || client.bottom <= 0)
             return false;
@@ -64,21 +123,32 @@ public:
                               float(viewport.right), float(viewport.bottom));
         auto props = D2D1::BitmapProperties(D2D1::PixelFormat(
             DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED), 96, 96);
-        ID2D1Bitmap* textures[IUWP_MAX_LAYERS]{};
-        uint32_t n = 0;
-        for (; n < frame.layers; ++n) {
+        for (uint32_t n = 0; n < frame.layers; ++n) {
             const auto* pixels = frame.bgra.data() + size_t(n) * frame.width * frame.height * 4;
-            if (FAILED(target->CreateBitmap(D2D1::SizeU(frame.width, frame.height), pixels,
-                                            frame.width * 4, props, &textures[n]))) break;
+            auto& layer = cache[n];
+            auto& r = layer.dirty;
+            if (!layer.bitmap) {
+                if (FAILED(target->CreateBitmap(D2D1::SizeU(frame.width, frame.height), pixels,
+                                                frame.width * 4, props, &layer.bitmap))) {
+                    discard();
+                    return false;
+                }
+                ++count;
+                uploaded += size_t(frame.width) * frame.height * 4;
+            } else if (r.bottom) {
+                auto start = pixels + (size_t(r.top) * frame.width + r.left) * 4;
+                if (FAILED(layer.bitmap->CopyFromMemory(&r, start, frame.width * 4))) {
+                    discard();
+                    return false;
+                }
+                uploaded += size_t(r.right - r.left) * (r.bottom - r.top) * 4;
+                r = {};
+            }
         }
-        bool ok = false;
-        if (n == frame.layers) {
-            target->BeginDraw();
-            target->Clear(D2D1::ColorF(D2D1::ColorF::Black));
-            for (uint32_t i = 0; i < n; ++i) target->DrawBitmap(textures[i], dst);
-            ok = SUCCEEDED(target->EndDraw());
-        }
-        while (n) textures[--n]->Release();
+        target->BeginDraw();
+        target->Clear(D2D1::ColorF(D2D1::ColorF::Black));
+        for (uint32_t i = 0; i < count; ++i) target->DrawBitmap(cache[i].bitmap, dst);
+        bool ok = SUCCEEDED(target->EndDraw());
         if (!ok) discard();
         return ok;
     }
