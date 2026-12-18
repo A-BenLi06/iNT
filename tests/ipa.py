@@ -521,6 +521,48 @@ class Installation(unittest.TestCase):
         allowed = subprocess.run(cmd, capture_output=True, timeout=10)
         self.assertEqual((allowed.returncode, allowed.stdout), (0, b"public 1\n"), allowed.stderr)
 
+    def test_mounted_image_links(self):
+        import _winapi
+        package(self.ipa, image=(BUILD / "import").read_bytes(),
+                library=(BUILD / "libadd.dylib").read_bytes())
+        self.invoke("install", self.ipa)
+        home = launcher.location(self.library, "org.iuwp.counter")
+        record, bundle = launcher.installation(home)
+        exe = bundle / record["executable"]
+        cmd = [HOST, "--home", home / "data", exe]
+
+        def run(args, code, reason=b""):
+            result = subprocess.run(args, capture_output=True, timeout=10)
+            self.assertEqual(result.returncode, code, result.stderr)
+            self.assertIn(reason, result.stderr)
+
+        run(cmd, 56)
+        for file, reason in ((exe, b"invalid mounted image"),
+                             (bundle / "Frameworks/libadd.dylib", b"unavailable library")):
+            alias = Path(self.tmp.name) / "outside"
+            alias.hardlink_to(file)
+            try:
+                run(cmd, 125, reason)
+            finally:
+                alias.unlink()
+        real = bundle / "Original"
+        frameworks = bundle / "Frameworks"
+        frameworks.rename(real)
+        _winapi.CreateJunction(str(real), str(frameworks))
+        try:
+            run(cmd, 125, b"unavailable library")
+        finally:
+            frameworks.rmdir()
+            real.rename(frameworks)
+        run(cmd, 56)
+        # The runtime must reject the link before parsing or signing it.
+        runtime = home / "Runtime"
+        runtime.mkdir()
+        (runtime / "iUWPUIKit.dylib").hardlink_to(exe)
+        run([HOST, "--home", home / "data", "--sysroot", self.tmp.name, "--bundle-id", "org.iuwp.counter",
+             "--uikit-runtime", runtime, "--display", "320x480", "--frame", home / "screen.bmp",
+             BUILD / "system"], 125, b"invalid mounted image")
+
     def test_update(self):
         for identifier in ("org.iuwp.one", "org.iuwp.two"):
             package(self.ipa, identifier)

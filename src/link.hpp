@@ -1,5 +1,6 @@
 #pragma once
 #include "cache.hpp"
+#include "mutations.hpp"
 #include "../third_party/ioswine/fixups.hpp"
 #include "../third_party/ioswine/chains.hpp"
 #include <deque>
@@ -10,14 +11,7 @@
 namespace iuwp {
 namespace fs = std::filesystem;
 
-inline std::vector<uint8_t> readImage(const fs::path& path) {
-    std::ifstream input(path, std::ios::binary | std::ios::ate);
-    auto size = input.tellg();
-    if (size < 0 || size > std::streamoff(maxMapped))
-        throw std::runtime_error("cannot open image or file exceeds memory budget");
-    std::vector<uint8_t> bytes(static_cast<size_t>(size));
-    if (!input.seekg(0).read(reinterpret_cast<char*>(bytes.data()), size))
-        throw std::runtime_error("cannot read image");
+inline std::vector<uint8_t> selectImage(std::vector<uint8_t> bytes) {
     ioswine::macho_slice slice;
     auto status = ioswine::macho_select_slice(bytes.data(), bytes.size(), &slice);
     if (status == ioswine::MACHO_SLICE_OK && slice.is_fat) {
@@ -27,6 +21,44 @@ inline std::vector<uint8_t> readImage(const fs::path& path) {
         throw std::runtime_error("truncated Mach-O or invalid universal binary");
     }
     return bytes;
+}
+
+inline std::vector<uint8_t> readImage(const fs::path& path) {
+    std::ifstream input(path, std::ios::binary | std::ios::ate);
+    auto size = input.tellg();
+    if (size < 0 || size > std::streamoff(maxMapped))
+        throw std::runtime_error("cannot open image or file exceeds memory budget");
+    std::vector<uint8_t> bytes(static_cast<size_t>(size));
+    if (!input.seekg(0).read(reinterpret_cast<char*>(bytes.data()), size))
+        throw std::runtime_error("cannot read image");
+    return selectImage(std::move(bytes));
+}
+
+// Directly loaded application code must meet the same link policy as
+// guest open(). Keep the validated file handle through the complete read.
+inline bool openMountedImage(const fs::path& path, inbox::Entry& file) {
+    std::deque<inbox::Entry> chain;
+    auto parent = inbox::directory(chain, path.parent_path());
+    BY_HANDLE_FILE_INFORMATION info{};
+    return parent && !mutations::open(parent, path.filename().native(), GENERIC_READ, FILE_OPEN,
+                                      FILE_NON_DIRECTORY_FILE, FILE_SHARE_READ, file.handle, info);
+}
+
+inline std::vector<uint8_t> readMountedImage(const inbox::Entry& file) {
+    LARGE_INTEGER size{};
+    if (!GetFileSizeEx(file.handle, &size) || size.QuadPart < 0 || uint64_t(size.QuadPart) > maxMapped)
+        throw std::runtime_error("cannot open image or file exceeds memory budget");
+    std::vector<uint8_t> bytes(size_t(size.QuadPart));
+    DWORD n = 0;
+    if (!ReadFile(file.handle, bytes.data(), DWORD(bytes.size()), &n, nullptr) || n != bytes.size())
+        throw std::runtime_error("cannot read image");
+    return selectImage(std::move(bytes));
+}
+
+inline std::vector<uint8_t> readMountedImage(const fs::path& path) {
+    inbox::Entry file;
+    if (!openMountedImage(path, file)) throw std::runtime_error("invalid mounted image");
+    return readMountedImage(file);
 }
 
 class BundleLinker {
@@ -62,7 +94,7 @@ class BundleLinker {
         modules.push_back({std::move(path), std::move(image), std::move(bytes), slide, {}});
     }
 
-    fs::path locate(const Module& parent, std::string_view name) const {
+    fs::path locate(const Module& parent, std::string_view name, inbox::Entry& file) const {
         auto sep = name.find('/');
         auto token = name.substr(0, sep);
         if (sep == name.npos || (token != "@executable_path" && token != "@loader_path"))
@@ -71,10 +103,9 @@ class BundleLinker {
         auto relative = name.substr(sep + 1);
         if (relative.find_first_of("\\:") != relative.npos || relative.starts_with('/')) return {};
         path /= fs::path(std::u8string_view(reinterpret_cast<const char8_t*>(relative.data()), relative.size()));
-        std::error_code ec;
-        path = fs::canonical(path, ec);
+        path = path.lexically_normal();
         auto local = path.lexically_relative(root);
-        if (ec || local.empty() || *local.begin() == "..") return {};
+        if (local.empty() || *local.begin() == ".." || !openMountedImage(path, file)) return {};
         return path;
     }
 
@@ -103,11 +134,12 @@ class BundleLinker {
             return child(parent, cachedIndices.at(address));
         }
         if (parent.cached) throw std::runtime_error("unsupported cache dependency: " + name);
-        auto path = locate(parent, name);
+        inbox::Entry file;
+        auto path = locate(parent, name, file);
         if (name.starts_with("@rpath/")) {
             for (auto owner : {&parent, &modules.front()}) {
                 for (auto& dir : owner->image.rpaths) {
-                    path = locate(*owner, dir + name.substr(6));
+                    path = locate(*owner, dir + name.substr(6), file);
                     if (!path.empty()) break;
                 }
                 if (!path.empty() || &parent == &modules.front()) break;
@@ -115,7 +147,7 @@ class BundleLinker {
         }
         if (path.empty()) throw std::runtime_error("unavailable library: " + name);
         if (!indices.contains(path)) {
-            auto bytes = readImage(path);
+            auto bytes = readMountedImage(file);
             auto image = parse(bytes, LoadMode::library, next);
             add(path, std::move(image), std::move(bytes), next);
         }

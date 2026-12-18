@@ -370,7 +370,9 @@ int wmain(int argc, wchar_t** argv) {
                 throw std::runtime_error("--frame and --pick-file must refer to different files");
         }
         if (reuse && iuwp::activateDesktop(home)) return 0;
-        auto bytes = iuwp::readImage(argv[first]);
+        std::filesystem::path executable;
+        if (home) executable = std::filesystem::absolute(argv[first]).lexically_normal();
+        auto bytes = home ? iuwp::readMountedImage(executable) : iuwp::readImage(argv[first]);
         auto mode = (dyld || sysroot) ? iuwp::LoadMode::dynamic :
                     (home || cache) ? iuwp::LoadMode::embedded : iuwp::LoadMode::direct;
         auto image = iuwp::parse(bytes, mode);
@@ -383,14 +385,11 @@ int wmain(int argc, wchar_t** argv) {
         if (runtime) {
             if (!sysroot || !home || bundleIdentifier.empty() || (!window && !framePath && !localPasteboard))
                 throw std::runtime_error("runtime requires an installed app, a sysroot and a window, frame or local pasteboard");
-            paths.runtime = std::filesystem::canonical(runtime);
+            paths.runtime = std::filesystem::absolute(runtime).lexically_normal();
             if (window || framePath) paths.runtimeLibraries.push_back(iuwp::Mounts::uiLibrary);
             if (localPasteboard) paths.runtimeLibraries.push_back(iuwp::Mounts::pasteboardLibrary);
             for (auto name : paths.runtimeLibraries) {
-                std::wstring file;
-                if (iuwp::Mounts::resolve(paths.runtime, name, file))
-                    throw std::runtime_error("invalid UIKit runtime path");
-                auto library = iuwp::readImage(file);
+                auto library = iuwp::readMountedImage(paths.runtime / name);
                 auto sig = iuwp::codesign::signature(library);
                 if (!sig || !iuwp::signedRange(library, sig->dataoff, sig->datasize))
                     throw std::runtime_error("invalid UIKit runtime signature");
@@ -506,10 +505,12 @@ int wmain(int argc, wchar_t** argv) {
             // Standard NSArgumentDomain preference used by ioswine's qrun.
             args.insert(args.begin() + 1, {"-_UIRemoteKeyboardsEnabled", "NO"});
         }
-        if (!image.viaDyld && (home || cache || !image.initSections.empty()))
-            iuwp::BundleLinker{}.resolve(std::filesystem::canonical(argv[first]), image, bytes);
+        bool embedded = !image.viaDyld && (home || cache || !image.initSections.empty());
+        if (!home && (embedded || image.viaDyld)) executable = std::filesystem::canonical(argv[first]);
+        if (embedded)
+            iuwp::BundleLinker{}.resolve(executable, image, bytes);
         if (home || image.viaDyld) {
-            auto exe = std::filesystem::canonical(argv[first]);
+            const auto& exe = executable;
             if (image.viaDyld) paths.executable = exe;
             if (home) {
                 paths.home = std::filesystem::canonical(home);

@@ -1236,3 +1236,9 @@ P4 扩展未导航 WKWebView 的可选客体 JavaScriptCore 桥。在应用脚�
 P1 第二个真实应用的离线核验。仅从 https://github.com/ish-app/ish/releases/tag/builds/494 获取官方资产 109072757 到 .cache/p1，未安装、运行或提交 IPA。此旧发布没有独立 digest，tests/ish.py 固定本次观测的 SHA-256 74b22a209340c5dc6e94975d8c07e4814ae2299dfe0b62cfa22640090d80f36c。另用本机 OpenSSL 和 Apple 官网根证书核对主程序 CMS，按发布时间、通用用途并忽略 OpenSSL 不认识的关键扩展时通过。签名证书 Theodore Dubois (CK5SXRTBR7) 已于 2023-12-28 到期，这不代表当前 Apple 信任或可安全运行。
 
 执行 .venv/Scripts/python.exe -B tests/ish.py .cache/sysroot .cache/p1/iSH-494.ipa。复用 iDroid 预检确认 app.ish.iSH 1.3.2 arm64 minOS 11.0 cryptid=0。核对主程序 CodeDirectory 的 254 个代码页、特殊槽和 85 份资源的 SHA-256，17 个直接依赖都匹配本机 iOS 27.3 dyld 镜像索引。模拟替换代码页、term.js 和错误 IPA 均被拒绝。未核验所有传递依赖、插件独立签名或运行时功能。真实终端仍需 WKWebView 本地 HTML、JavaScript 消息处理、group.app.ish.iSH 存储与 shell I/O，未计为主操作验收通过。
+
+## 2026-12-18 14:45:50 UTC+08:00
+
+P3 应用镜像加载隔离。旧宿主在安装包主程序有第二条硬链接时仍执行至返回 56。现在带 --home 启动的主程序、直接加载的嵌入库和 /Runtime 注入库均复用 inbox::directory 与 mutations::open 逐级检查目录和目标文件。保持原始路径中可见的联接点，从验证过的同一文件句柄读取，再交给 ioswine 选择 Mach-O 切片。保留系统 dyld、共享缓存与 trustd 的加载路径，未修改固件。
+
+.cache/p3 中的 Windows x64、ARM64 宿主均构建通过。x64 新用例覆盖普通程序、主程序和嵌入库的多重硬链接、Frameworks 目录联接、运行库硬链接及还原后再次启动。另通过挂载只读硬链接、嵌入依赖、初始化器、链式指针、两种运行库签名拒绝、Foundation 目录枚举、文件映射和安装更新，共 10 项。ARM64 尚未实机运行。本次限定为直接读取应用代码时的文件边界，未解决运行期间其他进程替换整个目录的全部情况。
