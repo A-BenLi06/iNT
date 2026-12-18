@@ -1796,3 +1796,8 @@ Windows x64 下 trust_wire 回归通过，含禁用 NoNetworkAccess 的反向测
 ## 2026-12-19 00:54:09 UTC+08:00
 
 - 根据现有 Windows 宿主、应用容器、会话授权、剪贴板和 System Mode 签名检查记录权限边界，供 Roadmap 2.0 的隔离验收使用。检查架构与测试入口链接。当前仍仅限可信 IPA 和固件，持续跟踪真实应用授权撤销和两种架构的 Windows 资源隔离。
+
+## 2026-12-19 00:54:20 UTC+08:00
+
+- 增加可选 IUWP_DIRECT_COMPOSITION 路径。每个提交的 UIWindow 纹理映射到 DirectComposition 表面，D3D11 按既有纹理差异更新数据。显式引用下方图层，依次建立预乘 Alpha 的合成树。按视口缩放，窗口绘制回退时保留 CPU 读回和原有 Direct2D 拖动预览。
+- Windows 10 x64 三层、透明叠放、4 字节局部更新和既有两条图层路径均通过。初轮用空参照层会反向叠放，修正后 DWM 实际窗口读回通过。Windows x64、ARM64 翻译和 ARM64 原生宿主均编译，ARM64 实机未运行。真实 Aidoku 滚动、设备丢失注入及帧率验收另行记录。刷新状态表中的已合并 boot、SpeedyNote、UTM Remote 和 BTYPE 证据。

@@ -9,6 +9,7 @@
 #include "document_dialog.hpp"
 #include "document_drop.hpp"
 #include "window_compositor.hpp"
+#include "composition_layers.hpp"
 #include <atomic>
 #include <bit>
 #include <chrono>
@@ -83,6 +84,7 @@ struct Desktop {
     char16_t highSurrogate = 0;
     bool trace = false;
     WindowCompositor compositor;
+    CompositionLayers composition;
     Frame image{};
     std::mutex mutex;
     std::condition_variable picked;
@@ -280,7 +282,13 @@ struct Desktop {
     }
 
     void drawClient(HDC dc, const RECT& area) {
-        compositor.flatten(image);
+        Frame flattened;
+        if (composition.enabled && image.layers > 1) {
+            // The paint/print fallback cannot consume the retained visual tree.
+            flattened = image;
+            flattened.flatten();
+        } else compositor.flatten(image);
+        const auto& frame = flattened.bgra.empty() ? image : flattened;
         if (image.bgra.empty()) {
             // A cold dyld launch can take several seconds. Keep the client
             // responsive and show activity until the first guest frame.
@@ -303,8 +311,8 @@ struct Desktop {
         if (!IsRectEmpty(&r)) {
             BITMAPINFO info{};
             info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-            info.bmiHeader.biWidth = LONG(image.width);
-            info.bmiHeader.biHeight = -LONG(image.height); // top-down BGRA
+            info.bmiHeader.biWidth = LONG(frame.width);
+            info.bmiHeader.biHeight = -LONG(frame.height); // top-down BGRA
             info.bmiHeader.biPlanes = 1;
             info.bmiHeader.biBitCount = 32;
             info.bmiHeader.biCompression = BI_RGB;
@@ -312,27 +320,27 @@ struct Desktop {
             SetBrushOrgEx(dc, 0, 0, nullptr);
             // For GDI and PrintWindow, translate just the clipped band in
             // a temporary copy. Never feed a preview back into the cache.
-            const auto* pixels = image.bgra.data();
+            const auto* pixels = frame.bgra.data();
             std::vector<uint8_t> previewPixels;
             if (shift) {
-                previewPixels = image.bgra;
-                size_t pitch = size_t(image.width) * 4;
-                auto edge = image.edgeBand(shift);
-                for (int y = int(image.list.top); y < int(image.list.bottom); ++y) {
+                previewPixels = frame.bgra;
+                size_t pitch = size_t(frame.width) * 4;
+                auto edge = frame.edgeBand(shift);
+                for (int y = int(frame.list.top); y < int(frame.list.bottom); ++y) {
                     auto row = previewPixels.data() + y * pitch;
                     int src = y - shift;
-                    if (src >= int(image.list.top) && src < int(image.list.bottom))
+                    if (src >= int(frame.list.top) && src < int(frame.list.bottom))
                         std::memcpy(row, pixels + src * pitch, pitch);
                     else if (y >= edge.destination && y < edge.destination + edge.rows)
-                        std::memcpy(row, image.edges.data() + (edge.source + y - edge.destination) * pitch, pitch);
+                        std::memcpy(row, frame.edges.data() + (edge.source + y - edge.destination) * pitch, pitch);
                     else for (size_t x = 0; x < pitch; x += 4)
-                        std::memcpy(row + x, pixels + image.list.top * pitch, 4);
+                        std::memcpy(row + x, pixels + frame.list.top * pitch, 4);
                 }
                 pixels = previewPixels.data();
             }
             // Premultiplied RGB is already composited over black.
             StretchDIBits(dc, r.left, r.top, r.right - r.left, r.bottom - r.top,
-                          0, 0, int(image.width), int(image.height), pixels,
+                          0, 0, int(frame.width), int(frame.height), pixels,
                           &info, DIB_RGB_COLORS, SRCCOPY);
             ExcludeClipRect(dc, r.left, r.top, r.right, r.bottom);
         }
@@ -342,17 +350,21 @@ struct Desktop {
     void paint() {
         PAINTSTRUCT ps{};
         HDC dc = BeginPaint(window, &ps);
-        bool hardware = dc && compositor.paint(window, dc, viewport(), image, shift);
+        const auto bounds = viewport();
+        bool composed = dc && !shift && composition.paint(window, bounds, image, trace);
+        if (!composed) composition.hide(trace);
+        bool hardware = !composed && dc && compositor.paint(window, dc, bounds, image, shift);
         if (trace && shift) std::fprintf(stderr, "desktop list preview shift=%d\n", shift);
         if (trace && !image.bgra.empty())
             std::fprintf(stderr, "desktop paint %ux%u layers=%u backend=%s upload=%zu\n",
-                         image.width, image.height, image.layers, hardware ? "d2d" : "cpu",
-                         hardware ? compositor.uploadBytes() : 0);
+                         image.width, image.height, image.layers, composed ? "dcomp" : hardware ? "d2d" : "cpu",
+                         composed ? composition.uploadBytes() : hardware ? compositor.uploadBytes() : 0);
         if (trace && image.retainedFrame)
             std::fprintf(stderr, "desktop retained frame=%u base=%u changed=%llx\n",
                          image.retainedFrame, image.retainedBase,
                          static_cast<unsigned long long>(image.changedLayers));
-        if (dc && !hardware) drawClient(dc, ps.rcPaint);
+        if (composed) FillRect(dc, &ps.rcPaint, static_cast<HBRUSH>(GetStockObject(BLACK_BRUSH)));
+        else if (dc && !hardware) drawClient(dc, ps.rcPaint);
         EndPaint(window, &ps);
         if (frameTiming && wheelMotion) {
             auto elapsed = std::chrono::steady_clock::now() - wheelMotion->start;
@@ -616,6 +628,7 @@ struct Desktop {
                 return 0;
             }
             case WM_DESTROY:
+                self->composition.hide(self->trace);
                 if (self->documentDrop) self->documentDrop->revoke();
                 if (!self->key.empty()) RemovePropW(hwnd, self->key.c_str());
                 break;
@@ -842,6 +855,7 @@ struct Desktop {
                     if (!held && !keepWheelPreview(next, wheels)) endPreview();
                     shownWheels = wheels;
                     compositor.replace(image, next);
+                    composition.replace(image, next);
                     image = std::move(next);
                     if (held) preview(IUWP_POINTER_MOVE, latestPoint);
                     InvalidateRect(window, nullptr, FALSE);
@@ -945,6 +959,8 @@ int runDesktop(std::wstring_view title, Mounts paths, std::function<int(const Mo
         paths.bundle.parent_path() == paths.home.parent_path())
         desktop.iconPath = paths.home.parent_path() / L"shell.ico";
     desktop.trace = trace;
+    desktop.composition.enabled = std::find(paths.environment.begin(), paths.environment.end(),
+        "IUWP_DIRECT_COMPOSITION=1") != paths.environment.end();
     desktop.create(title, paths.display, paths.runtime.empty() ? std::filesystem::path{} : paths.home);
     return desktop.run(std::move(paths), std::move(runGuest));
 }

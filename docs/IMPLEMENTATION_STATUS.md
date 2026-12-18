@@ -4,7 +4,7 @@
 
 | 验收项 | 现有证据 | 仍需验证或实现 |
 | --- | --- | --- |
-| launchd 启动真实客体子进程 | iOS 27.3 原版 launchd 进入系统域和 boot tasks。受控 ARM64 客体通过 `posix_spawn` 在独立 Windows 进程运行，验证稳定客体 PID、argv/env、挂起、SIGCONT、`wait4` 和 `NOTE_EXIT`。完整用户态分支 `368c6cf` 记录原版 launchd 创建挂起的 `/sbin/fsck` PID 2，随后停止于平台二进制检查。远端 87d310d 保留平台身份校验并实际运行 fsck 和 mount，mount 遇到未支持的 fork。 | 主线以原版静态信任缓存核对 24C69 launchd，三次 CS_OPS_STATUS 成功。实测 256 字节布局已接入。原版任务请求的 launch-type=1 仍返回 ENOTSUP，通用描述符和系统服务待验收。 |
+| launchd 启动真实客体子进程 | iOS 27.3 原版 launchd 进入系统域和 boot tasks。主线以原版静态信任缓存核对 24C69 launchd、DER 崩溃策略权限和 PID 1 的父进程约束。受控 ARM64 客体验证独立进程 `posix_spawn`、稳定 PID、argv/env、挂起、SIGCONT、`wait4` 和 `NOTE_EXIT`。完整用户态分支 `87d310d` 实际运行 fsck 和 mount，mount 遇到未支持的 fork。 | 主线原版任务的 launch-type=1、交互式守护进程策略和崩溃动作需要继续接入。系统服务待验收。 |
 | 系统启动链中的真实系统服务 | 应用模式的原版 trustd 已有独立进程和证书请求回复。 | 由原版 launchd 启动、登记和调用的系统守护程序。 |
 | 多进程 Mach IPC | Windows x64 上标准 Mach、Foundation XPC、一次性回复权和任务身份。WSM 目录验证同会话两个 Foundation 服务及查询权限拒绝。System Mode 受控进程以私有 WSM 通道继承 bootstrap 权利并完成标准 Mach 请求及一次性回复。 | 真实应用授权路径。 |
 | 服务自动启动、重连与回收 | 单服务 WSM 会话可按需启动、强退替代和原代理重连。剪贴板双客户端测试覆盖强退和六个句柄退出。多服务目录可独立按需启动并按客户端授权。 | 应用库持久授权、服务依赖及真实应用联测。 |
@@ -18,8 +18,8 @@
 | 正常关闭 / 异常退出 / 重启恢复 | Aidoku 窗口关闭保存及续读，WSM 受控强退回收。 | 真实应用崩溃后的数据和重启恢复。 |
 | 冷启动 ≤8 s | 三轮中位数 14.596 s，范围 12.892–19.515 s。见[性能基线](PERFORMANCE.md)。 | 优化后多轮对照。 |
 | 窗口唤回 ≤1 s | 同进程直接唤回并读回画面中位数 0.101–0.130 s。 | Windows Shell 快捷方式端到端。 |
-| 点击 ≤300 ms | Aidoku 设置页点击至客体提交中位数 12.854 s。 | 单次插桩测得整个点击到提交约 12% 为翻译生成，执行和分派占主要部分。仍待优化和复测。 |
-| 真实滚动 ≥30 FPS / GPU 增量合成 | iOS 27.3 Aidoku 已通过可选 UIWindow 增量纹理路径滚动。390×844 两层合成上传 2,633,280、1,316,640、0、0 字节。 | 设置页两种路径逐像素一致。通用 CALayer 变换/裁剪、D3D/DirectComposition 与真实滚动 FPS 待验收。 |
+| 点击 ≤300 ms | Aidoku 设置页点击至客体提交中位数 12.854 s。BTYPE 优化使 BR、BLR 回退命中减少约 98.1%，四次设置页画面一致。 | 无插桩耗时受同期构建负载干扰，端到端收益仍需复测。 |
+| 真实滚动 ≥30 FPS / GPU 增量合成 | iOS 27.3 Aidoku 已通过可选 UIWindow 增量纹理路径滚动。新增可选 D3D11/DirectComposition 合成，Windows x64 三层测试通过叠放、透明度和 4 字节更新。 | DirectComposition 的真实应用滚动、通用 CALayer 和 ARM64 真机待验收。 |
 | 连续运行两小时 | 有短时联测。 | 连续两小时资源和行为记录。 |
 | GUI 运行环境与 IPA 管理 | iNT Manager 支持本地 IPSW 准备、运行环境检查、IPA 导入和更新、可恢复卸载。Windows x64 使用原版 24C69 缓存范围重建的本地稀疏 IPSW，完成提取和验证，并在新系统目录通过 PhotoPickerProbe。另验证目标目录保护、失败清理、运行占用拒绝卸载、归档与恢复。 | 完整 IPSW 的首次 GUI 操作、包含提取器的便携包及 GUI 卸载和更新端到端。 |
 | 开始菜单及任务栏 | 现有快捷方式和 AppUserModelID。 | 不同 DPI 和安装/升级后的 Windows Shell 验收。 |
@@ -36,15 +36,15 @@
 | 应用 | Bundle ID | 版本 | 参考环境 | 当前等级 |
 | --- | --- | --- | --- | --- |
 | Aidoku | `app.aidoku.Aidoku` | 0.9-4 | Windows 10 x64，Unicorn，CPU 渲染，iOS 27.3 24C69 | B。书源、阅读、设置及续读已覆盖。性能、在线同步和其余宿主待验证。 |
-| UTM Remote | `com.utmapp.UTM-Remote` | 5.0.9 (132) | Windows 10 x64，Unicorn，iOS 27.3 24C69 | C。已验证真实回环服务发现、手动输入和选择发现项。连接和持久化待验收。 |
+| UTM Remote | `com.utmapp.UTM-Remote` | 5.0.9 (132) | Windows 10 x64，Unicorn，iOS 27.3 24C69 | C。已验证真实回环服务发现、编辑地址和导入原版 PKCS#12 身份。连接和持久化待验收。 |
 | Yattee | `stream.yattee.app` | 2.0.0 beta.278 | Windows 10 x64，Unicorn，iOS 27.3 | D。已越过 GnuTLS 随机设备初始化。CloudKit 异常阻止首帧。 |
-| SpeedyNote | `org.speedynote.speedynote` | 1.6.3 | Windows 10 x64，Unicorn，iOS 27.3 | D。加载原版系统版本和 UTF-8 locale 后进入 Qt/UIKit，首帧前仍触发 ARM64 BRK。 |
+| SpeedyNote | `org.speedynote.speedynote` | 1.6.3 | Windows 10 x64，Unicorn，iOS 27.3 | D。Qt 线程初始化通过，提交的画面仍为黑色，需继续验证 Metal/IOSurface。 |
 | iSH | 见[离线核对脚本](../tests/ish.py) | 494 | 本地 IPA 仅做离线核对 | U。运行需要有效来源与可用样本。 |
 
-UTM Remote 维护者发布的原始 IPA SHA-256 为 `1b0911ebb7675312518c6e592a9d8d478688f893b5d500125ed2d5d434f69c0b`。三次全新安装到首帧为 13.303、17.631 和 15.436 秒，RGB 一致。显式回环 DNS-SD 提供器下已打开连接编辑器并输入回环地址。按下真实回环发现项后进入连接表单。临时 SecItem 路径对空身份返回 -25300，应用开始生成密钥。身份导入、连接和持久化还需验证。与 Aidoku 的并行窗口和强退已验证。[官方发布](https://github.com/utmapp/UTM/releases/tag/v5.0.9-2)
+UTM Remote 维护者发布的原始 IPA SHA-256 为 `1b0911ebb7675312518c6e592a9d8d478688f893b5d500125ed2d5d434f69c0b`。三次全新安装到首帧为 13.303、17.631 和 15.436 秒，RGB 一致。显式回环 DNS-SD 下可选真实发现项并进入连接表单。原版应用生成 RSA-4096 密钥并通过原版 Security 和独立 `trustd` 导入 PKCS#12。实测随后在 `SecItemAdd` 返回 -4，仍需身份保存和连接验收。与 Aidoku 的并行窗口和强退已验证。[官方发布](https://github.com/utmapp/UTM/releases/tag/v5.0.9-2)
 
 Yattee 为官方维护者发布的原始 ARM64 IPA，SHA-256 `144be06eed90a11b38a8866e9d236a4e4580777dc5b594857d9ade84981f94c1`。未运行媒体播放。启动日志显示原版客户端的 `csops_audittoken` 状态和 DER 权限查询缺失，随后发生 CloudKit 异常。[官方发布](https://github.com/yattee/yattee/releases/tag/2.0.0-beta.278)
 
-SpeedyNote 的原始 IPA 经过发布摘要及 ARM64 未加密检查，没有预配文件。补全与原版 dyld 一致的 24C69 `SystemVersion.plist` 和 `/usr/share/locale/UTF-8/LC_CTYPE` 后，Qt 开始运行并能读取 UTF-8 locale。仍出现 `BRK 0xC471`，未出首帧。日志位于本地 `build/speedynote-locale.log`。[官方发布](https://github.com/alpha-liu-01/SpeedyNote/releases/tag/v1.6.3)
+SpeedyNote 的原始 IPA 经过发布摘要及 ARM64 未加密检查。原版固件资源、`hw.machine` 和 Darwin 匿名管道让 Qt 越过先前的 ARM64 异常并启动事件循环。原版应用提交窗口帧并正常退出。1024×768 的初始与后续捕获均为黑色。日志显示 Metal 加速服务和 IOSurface 失败，界面及编辑流程仍待验证。[官方发布](https://github.com/alpha-liu-01/SpeedyNote/releases/tag/v1.6.3)
 
 Aidoku 测试分别使用本地书库和受控本机 HTTP，IPA 摘要由[测试](../tests/aidoku.py)核对。受控客体与 ioswine 探针不计入真实应用数量。新增证据时在此表记录版本、环境、任务覆盖和提交，保留原始日志及指标。

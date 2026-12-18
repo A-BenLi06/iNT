@@ -294,10 +294,15 @@ class Lifecycle(unittest.TestCase):
     def test_retained_layer_stack(self):
         self.layer_stack(True)
 
-    def layer_stack(self, retained):
+    def test_direct_composition_layers(self):
+        self.layer_stack(True, composition=True)
+
+    def layer_stack(self, retained, *, composition=False):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         cmd = [args.host, "--window", "--trace", "--display", "320x480", "--sysroot", args.sysroot,
                BUILD / "present", "retained" if retained else "layers", "update"]
+        if composition:
+            cmd[1:1] = ["--guest-env", "IUWP_DIRECT_COMPOSITION=1"]
         with desktop_window(cmd, root) as app:
             def painted():
                 return b"layers=3 backend=" in (root / "stderr.log").read_bytes()
@@ -319,6 +324,11 @@ class Lifecycle(unittest.TestCase):
             if b"backend=d2d" in output and b"backend=cpu" not in output:
                 self.assertIn(b"layers=3 backend=d2d upload=4\n", output.replace(b"\r\n", b"\n"))
             app.close()
+        if composition:
+            if b"backend=dcomp" not in output:
+                self.skipTest(output.decode(errors="replace"))
+            self.assertIn(b"DirectComposition adapter=", output)
+            self.assertIn(b"layers=3 backend=dcomp upload=4\n", output.replace(b"\r\n", b"\n"))
 
     def test_list_texture_scroll(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
