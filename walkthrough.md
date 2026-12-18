@@ -1634,3 +1634,9 @@ Windows x64 WPF 发布构建成功。tests/library-network.cs 通过，核对新
 在 Windows 作业对象管理的子进程上接入完整用户态分支 368c6cf 的客体 PID、挂起启动、SIGCONT、wait4 与 EVFILT_PROC NOTE_EXIT。真实 Windows 进程在挂起时尚未运行翻译器。按 XNU f6217f8 的 ARM64 spawn ABI 核对进程组、会话、信号掩码与 CLOEXEC_DEFAULT，并按顺序应用合成控制台和空设备描述符动作。描述符方案不会给客体增加 Windows 文件句柄。未建模的属性、端口动作和真实文件继承返回错误。依赖父 bootstrap 权利的挂起客体在跨任务权利移交实现前保持挂起。BOOT 模式报告进程容量 9，普通应用维持现有 sysctl 值。
 
 本地 Windows x64 独立重建 368c6cf 并复跑其九项 SystemRoot，另重建本线并通过十项 SystemRoot。受控 ARM64 客体验证 PID 2/3、原始可执行路径、进程组及会话、信号掩码、描述符白名单、WNOHANG、SIGCONT 与退出码 37。禁用的 NOTE_EXIT 在父进程回收后重新启用，仍只返回一次对应状态。368c6cf 的实机记录确认原版 24C69 launchd 可创建挂起的 fsck PID 2，随后停在平台二进制检查。本轮未重新运行原版 launchd 或实际维护工具。ARM64 宿主、跨任务 bootstrap 和真实系统守护服务尚待验证。
+
+## 2026-12-18 23:28:04 UTC+08:00
+
+为 System Mode 增加 WSM 875f781 的启动端口权移交接口。复用匿名管道会话、任务空间及 Mach COPY_SEND。宿主创建每次启动专用内核，并将确实持有的发送权复制至一个新任务。调用方无法选择接收任务编号，接收权保留在原任务。子侧从继承的两根管道接入任务，并校验自己的端口名只含发送权。应用模式的服务目录和现有 trustd 会话继续复用同样的帧格式。
+
+Windows x64 IPC DLL 和守护进程构建成功，五项 Rust 定向检查通过。新增验证覆盖无发送权拒绝、独立任务和端口名、Mach 请求和一次性回复、禁止再次使用回复权，以及关闭管道后任务和端口资源回到基线。本轮验证使用同一 Windows 进程内的匿名管道与真实 WSM Mach 任务，尚未将该接口接入 Windows 子进程启动或客体 TASK_BOOTSTRAP_PORT。
