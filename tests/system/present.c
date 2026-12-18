@@ -87,6 +87,41 @@ int main(int argc, char **argv) {
         }
         return 0;
     }
+    if (argc > 1 && argv[1][0] == 'r') {
+        static uint32_t pixels[] = {0xff0000ff, 0x80402010, 0x80800000, 0, 0, 0x80008000};
+        static IuwpRetainedScene scene = {.scene = {2, 1, 3, IW_SCENE_READBACK, 1}, .changed = 7};
+        for (unsigned i = 0; i < 3; ++i)
+            scene.draws[i] = (IWLayerDraw){.kind = IW_SCENE_TEXTURE, .texture = i + 1,
+                .dst = {0, 0, 2, 1}, .clip = {0, 0, 2, 1}, .uv = {0, 0, 1, 1}, .opacity = 1};
+        IuwpList noList = {0};
+        scene.changed = 4;
+        if (iuwp_submit_retained(pixels, noList, 0, &scene) != 4) return 45;
+        scene.changed = 7;
+        if (iuwp_submit_retained(pixels, noList, 0, &scene)) return 46;
+        scene.scene.frame = 2;
+        scene.base = 9;
+        if (iuwp_submit_retained(pixels, noList, 0, &scene) != 4) return 47;
+        scene.base = 1;
+        scene.draws[0].texture = 2;
+        if (iuwp_submit_retained(pixels, noList, 0, &scene) != 4) return 48;
+        scene.draws[0].texture = 1;
+        scene.changed = UINT64_C(1) << 63;
+        if (iuwp_submit_retained(pixels, noList, 0, &scene) != 4) return 49;
+        if (argc > 2) {
+            IuwpPointer p;
+            int status;
+            do {
+                status = iuwp_poll_pointer(&p);
+                if (status < 0) return 50;
+            } while (!status || p.phase != IUWP_POINTER_UP);
+        }
+        // Poison the first two supplied textures. The approved base must
+        // restore them so this texture-only update exposes the same pixels.
+        pixels[0] = pixels[1] = pixels[2] = pixels[3] = 0xffffffff;
+        pixels[5] = 0;
+        scene.changed = 4;
+        return iuwp_submit_retained(pixels, noList, 0, &scene) ? 51 : 0;
+    }
     if (argc > 1 && argv[1][0] == 'l') {
         static uint32_t layers[] = {0xff0000ff, 0x80402010, 0x80800000, 0, 0, 0x80008000};
         if (iuwp_submit_layers(layers, 2, 1, 3)) return 33;

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 #include <stdint.h>
+#include "../../third_party/ioswine/layer_scene.h"
 
 #define IUWP_DISPLAY_SERVICE "org.iuwp.display"
 #define IUWP_PRESENT_FRAME 1u
@@ -18,6 +19,7 @@
 #define IUWP_PRESENT_LIST_EDGES 13u
 #define IUWP_INPUT_WAITING 14u
 #define IUWP_WHEEL_WAITING 15u
+#define IUWP_PRESENT_RETAINED 16u
 #define IUWP_DEFER_WHEEL (-2)
 // Full-width list viewport [top,bottom) and available pixel travel.
 typedef struct { uint32_t top, bottom, up, down; } IuwpList;
@@ -32,6 +34,16 @@ static inline uint32_t iuwp_edge_rows(IuwpList list, uint32_t height, int above)
 }
 #define IUWP_MAX_LAYERS 64u
 #define IUWP_BGRA_PREMULTIPLIED 1u
+
+// A complete paint list of retained, full-viewport UIWindow textures.
+// Offset i in BGRA supplies texture i+1 when its changed bit is set. The
+// acknowledged base must still be current before a texture may be reused.
+typedef struct {
+    IWLayerScene scene;
+    uint32_t base;
+    uint64_t changed;
+    IWLayerDraw draws[IUWP_MAX_LAYERS];
+} IuwpRetainedScene;
 
 #define IUWP_POINTER_DOWN 1u
 #define IUWP_POINTER_MOVE 2u
@@ -104,6 +116,8 @@ extern "C" {
 // Keep the buffer readable and unchanged until this call returns. Zero means success.
 int iuwp_submit_frame(const void *bgra, unsigned width, unsigned height, unsigned stride);
 // Consecutive screen-sized, tightly packed textures, back to front.
+int iuwp_submit_retained(const void *bgra, IuwpList list, const void *edges,
+                         const IuwpRetainedScene *scene);
 int iuwp_submit_layers(const void *bgra, unsigned width, unsigned height, unsigned count);
 
 int iuwp_submit_list(const void *bgra, unsigned width, unsigned height, unsigned count, IuwpList list);

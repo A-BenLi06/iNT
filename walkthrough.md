@@ -1628,3 +1628,9 @@ Windows x64 WPF 发布构建成功。tests/library-network.cs 通过，核对新
 集成 codex/int-utm 的 4ba0e61。复用 ioswine 6abc931e 在 UIApplication 基类选择本地渲染上下文的行为，使 SwiftUI 保持原有应用入口仍可通过原版 UIKit 创建本地 CAContext。现有 Mach 服务和远程绘制协议无需改动。
 
 原始 UTM Remote 5.0.9 (132) 三次新装首帧 13.303、17.631、15.436 秒，RGB SHA-256 761470da9d0a06b628d89517e6417d0ccaf468fe42479d5678e61c44f918bb54。Windows x64 合入重建 UIKit 桥后，Firmware.test_webkit_agent 通过，独立分支另通过 TapLamp。已验证服务器选择页，DNS-SD 浏览和远程连接还未完成。状态表补录完整用户态远端 368c6cf 的挂起客体 PID 2 检查点和后续平台二进制失败。
+
+## 2026-12-18 23:21:54 UTC+08:00
+
+集成 codex/int-layer 的 9e4ed1f。复用 ioswine 6abc931e MIT op20 绘制记录和已有 Mach 显示端口，在宿主核对场景、纹理和已确认代次后只读取变化的窗口纹理。保留 CPU 合成帧和现有 Direct2D 缓存。--guest-env IUWP_RETAINED_WINDOWS=1 选择实验路径。全窗口纹理仍由客体 CoreGraphics 绘制，通用 CALayer 属性、完整 DirectComposition 和 ARM64 实测待完成。
+
+Windows x64 集成重建宿主和签名客体桥，三项隔离桌面测试验证未识别代次及命令拒绝、半透明像素、TapLamp 尺寸变化和旧全帧路径。工作树的 Aidoku 设置及滚动实验首帧两层上传 2,633,280 字节，第二帧一层 1,316,640 字节，第三和第四帧未上传，滚动后可见区域发生变化。试验开启完整跟踪，未作同条件性能、同条件像素或实际刷新率对照。此前独立编译的 ARM64 翻译和原生宿主已通过 PE 架构检查和 x64 回归，ARM64 运行以及此次图形改动的 ARM64 构建均未验证。

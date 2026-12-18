@@ -10,6 +10,8 @@ typedef struct { CGPoint origin; CGSize size; } CGRect;
 extern int pthread_main_np(void);
 extern void *calloc(size_t, size_t);
 extern void free(void *);
+extern char *getenv(const char *);
+extern int memcmp(const void *, const void *, size_t);
 extern Class objc_getClass(const char *);
 extern void *CGColorSpaceCreateDeviceRGB(void);
 extern void CGColorSpaceRelease(void *);
@@ -198,6 +200,49 @@ static _Bool paintRows(CALayer *layer, unsigned char *pixels, unsigned width, un
     return 1;
 }
 
+// Adapt ioswine ca_layer_scene.c's paint-order texture records. CoreGraphics
+// still draws each visible window at full viewport size. Keeping the last
+// successful snapshot lets an unchanged texture cross Mach as a reference.
+static unsigned char *retainedPixels;
+static uint32_t retainedWidth, retainedHeight, retainedCount, retainedFrame;
+
+static _Bool retainWindows(void) {
+    static int enabled = -1;
+    if (enabled < 0) {
+        const char *value = getenv("IUWP_RETAINED_WINDOWS");
+        enabled = value && value[0] == '1' && !value[1];
+    }
+    return enabled != 0;
+}
+
+static _Bool submitRetained(unsigned char *pixels, uint32_t width, uint32_t height,
+                            uint32_t count, IuwpList list, const void *edges) {
+    IuwpRetainedScene scene = {0};
+    _Bool sameShape = retainedWidth == width && retainedHeight == height && retainedCount == count;
+    uint32_t next = retainedFrame + 1u;
+    if (!next) next = 1;
+    scene.scene = (IWLayerScene){width, height, count, IW_SCENE_READBACK, next};
+    if (retainedPixels && sameShape && next != 1) scene.base = retainedFrame;
+    const size_t bytes = (size_t)width * height * 4;
+    for (uint32_t i = 0; i < count; ++i) {
+        scene.draws[i] = (IWLayerDraw){
+            .kind = IW_SCENE_TEXTURE, .texture = i + 1,
+            .dst = {0, 0, width, height}, .clip = {0, 0, width, height},
+            .uv = {0, 0, 1, 1}, .opacity = 1
+        };
+        if (!scene.base || memcmp(retainedPixels + i * bytes, pixels + i * bytes, bytes))
+            scene.changed |= UINT64_C(1) << i;
+    }
+    int status = iuwp_submit_retained(pixels, list, edges, &scene);
+    free(retainedPixels);
+    retainedPixels = status ? 0 : pixels;
+    retainedFrame = status ? 0 : next;
+    retainedWidth = width;
+    retainedHeight = height;
+    retainedCount = count;
+    return !status;
+}
+
 static int render(Entry *entries, unsigned count, UIScreen *screen, double scale,
                   SampleWindow sample, PaintWindow paint, _Bool *motion, _Bool deferFirst, _Bool preview, _Bool yieldToWheel) {
     if (!count || !(scale > 0)) return -1;
@@ -302,10 +347,16 @@ retry:
             }
         }
         MARK("submit");
-        if (edges) {
-            status = iuwp_submit_list_edges(pixels, width, height, count, list, edges);
-            free(edges);
+        unsigned layers = split ? count : 1;
+        if (screen && width <= IW_SCENE_MAX_DIM && height <= IW_SCENE_MAX_DIM &&
+            retainWindows() && submitRetained(pixels, width, height, layers, list, edges)) {
+            status = 0;
+            pixels = 0; // The retained snapshot now owns the allocation.
         }
+        if (edges && status) {
+            status = iuwp_submit_list_edges(pixels, width, height, count, list, edges);
+        }
+        free(edges);
         if (status && (list.up || list.down))
             status = iuwp_submit_list(pixels, width, height, count, list);
         if (status)

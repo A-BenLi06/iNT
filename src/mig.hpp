@@ -23,6 +23,8 @@ class KernelMessages {
     std::vector<Range> ranges;
     ClipboardAction clipboard;
     uint32_t clipboardListener = 0;
+    Frame retained{};
+    uint64_t retainedSerial = 0;
 
     // Inline lookup replies follow ioswine libsystem_kernel/src/launchd.c.
     std::vector<uint8_t> lookup(const idroid::ipc::MsgArgs& m, Bytes request) const {
@@ -75,6 +77,57 @@ class KernelMessages {
         std::memcpy(bytes.data(), header, sizeof header);
         if (!payload.empty()) std::memcpy(bytes.data() + sizeof header, payload.data(), payload.size_bytes());
         return bytes;
+    }
+
+    template<class Read>
+    uint32_t windowScene(Frame& frame, uint64_t pixels, uint64_t commands, Read& read) {
+        IuwpRetainedScene input{};
+        const auto size = offsetof(IuwpRetainedScene, draws) + sizeof(IWLayerDraw) * frame.layers;
+        if (!commands || commands > UINT64_MAX - size || !read(commands, &input, size)) return 1;
+        uint64_t all = UINT64_MAX >> (64 - frame.layers);
+        if (input.scene.width != frame.width || input.scene.height != frame.height ||
+            frame.width > IW_SCENE_MAX_DIM || frame.height > IW_SCENE_MAX_DIM ||
+            input.scene.count != frame.layers || input.scene.output != IW_SCENE_READBACK ||
+            !input.scene.frame || input.scene.frame == input.base || (input.changed & ~all))
+            return invalidArgument;
+        if (input.base) {
+            if (input.base != retained.retainedFrame || retained.width != frame.width ||
+                retained.height != frame.height || retained.layers != frame.layers)
+                return invalidArgument;
+        } else if (input.changed != all) {
+            return invalidArgument;
+        }
+        // This version accepts exactly the full viewport texture subset of
+        // ioswine op20. Unrecognized geometry or effects must use snapshots.
+        for (uint32_t i = 0; i < frame.layers; ++i) {
+            const auto& draw = input.draws[i];
+            const float rect[] = {0, 0, float(frame.width), float(frame.height)};
+            const float uv[] = {0, 0, 1, 1};
+            const float zero[4]{};
+            const auto same = [](const float* a, const float (&b)[4]) { return std::equal(b, b + 4, a); };
+            if (draw.kind != IW_SCENE_TEXTURE || draw.texture != i + 1 || draw.opacity != 1 ||
+                draw.corner || draw.sigma || !same(draw.dst, rect) || !same(draw.clip, rect) ||
+                !same(draw.uv, uv) || !same(draw.mask, zero) || !same(draw.rgba, zero))
+                return invalidArgument;
+        }
+        const auto bytes = frame.bgra.size() / frame.layers;
+        for (uint32_t i = 0; i < frame.layers; ++i) {
+            const auto offset = i * bytes;
+            auto dst = frame.bgra.data() + offset;
+            if (input.changed & (1ull << i)) {
+                if (!read(pixels + offset, dst, bytes)) return 1;
+            } else {
+                std::memcpy(dst, retained.bgra.data() + offset, bytes);
+            }
+        }
+        frame.retainedFrame = input.scene.frame;
+        frame.retainedBase = input.base;
+        frame.retainedBaseStamp = input.base ? retained.retainedStamp : 0;
+        // The window may have skipped a full replacement that reused a
+        // guest generation number. Compare host stamps on the UI thread.
+        frame.retainedStamp = ++retainedSerial;
+        frame.changedLayers = input.changed;
+        return 0;
     }
 
 public:
@@ -209,11 +262,12 @@ public:
             }
             return response(m, 0, std::bit_cast<std::array<uint32_t, 40>>(input));
         }
+        bool sceneRequest = m.id == IUWP_PRESENT_RETAINED;
         bool edges = m.id == IUWP_PRESENT_LIST_EDGES;
         bool list = edges || m.id == IUWP_PRESENT_LIST;
-        bool layers = list || m.id == IUWP_PRESENT_LAYERS;
+        bool layers = list || sceneRequest || m.id == IUWP_PRESENT_LAYERS;
         if (!layers && m.id != IUWP_PRESENT_FRAME) return response(m, badId);
-        if (request.size() != (edges ? 80u : list ? 72u : 56u) || request[28] != 1) return response(m, badArguments);
+        if (request.size() != (sceneRequest ? 88u : edges ? 80u : list ? 72u : 56u) || request[28] != 1) return response(m, badArguments);
         uint64_t address = field<uint64_t>(request.data() + 32);
         auto width = field<uint32_t>(request.data() + 40);
         auto height = field<uint32_t>(request.data() + 44);
@@ -232,26 +286,42 @@ public:
         auto span = (uint64_t(height) * count - 1) * stride + row;
         if (!address || address > UINT64_MAX - span) return response(m, 1);
         Frame frame{width, height, std::vector<uint8_t>(row * height * count), count};
-        if (list) {
+        if (list || sceneRequest) {
             auto hint = field<IuwpList>(request.data() + 56);
-            if (hint.top >= hint.bottom || hint.bottom > height ||
-                hint.up > height || hint.down > height) return response(m, invalidArgument);
-            frame.list = hint;
-            if (edges) {
+            list = list || hint.top || hint.bottom || hint.up || hint.down;
+            if (list) {
+                if (hint.top >= hint.bottom || hint.bottom > height ||
+                    hint.up > height || hint.down > height) return response(m, invalidArgument);
+                frame.list = hint;
+            }
+            auto ptr = edges || sceneRequest ? field<uint64_t>(request.data() + 72) : 0;
+            if (edges || ptr) {
+                if (!list) return response(m, invalidArgument);
                 auto rows = iuwp_edge_rows(hint, height, 1) + iuwp_edge_rows(hint, height, 0);
                 auto bytes = row * rows;
                 if (!rows || bytes > maxBytes - frame.bgra.size()) return response(m, invalidArgument);
-                auto ptr = field<uint64_t>(request.data() + 72);
                 if (!ptr || ptr > UINT64_MAX - bytes) return response(m, 1);
                 frame.edges.resize(bytes);
                 if (!read(ptr, frame.edges.data(), bytes)) return response(m, 1);
             }
         }
-        if (stride == row) {
+        if (sceneRequest) {
+            if (auto error = windowScene(frame, address, field<uint64_t>(request.data() + 80), read))
+                return response(m, error);
+        } else if (stride == row) {
             if (!read(address, frame.bgra.data(), frame.bgra.size())) return response(m, 1);
         } else {
             for (size_t y = 0; y < height; ++y)
                 if (!read(address + y * stride, frame.bgra.data() + y * row, row)) return response(m, 1);
+        }
+        if (sceneRequest) {
+            // Retain only the last accepted texture generation. Edge rows
+            // are transient and are always supplied with the associated frame.
+            retained = Frame{width, height, frame.bgra, count};
+            retained.retainedFrame = frame.retainedFrame;
+            retained.retainedStamp = frame.retainedStamp;
+        } else {
+            retained = {};
         }
         present(std::move(frame));
         return response(m, 0);

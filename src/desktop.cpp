@@ -344,6 +344,10 @@ struct Desktop {
             std::fprintf(stderr, "desktop paint %ux%u layers=%u backend=%s upload=%zu\n",
                          image.width, image.height, image.layers, hardware ? "d2d" : "cpu",
                          hardware ? compositor.uploadBytes() : 0);
+        if (trace && image.retainedFrame)
+            std::fprintf(stderr, "desktop retained frame=%u base=%u changed=%llx\n",
+                         image.retainedFrame, image.retainedBase,
+                         static_cast<unsigned long long>(image.changedLayers));
         if (dc && !hardware) drawClient(dc, ps.rcPaint);
         EndPaint(window, &ps);
         if (frameTiming && wheelMotion) {
