@@ -1774,3 +1774,9 @@ Windows x64 通过 13 项 SystemRoot 和现有签名校验。无信任缓存、�
 Windows x64 构建通过。定向验证覆盖禁网管道、双 FD 回传、读写权限、select/poll、复制关闭、EOF/EPIPE、短空间原子写入和描述符耗尽回滚，已有 AF_UNIX socketpair 回归通过。Windows ARM64 实验性原生宿主交叉编译通过，未在 ARM64 实机运行。管道跨进程继承、kqueue 和 SIGPIPE 投递尚未覆盖。
 
 官方 SpeedyNote 1.6.3 IPA、iOS 27.3 24C69、Windows x64 Unicorn 与临时应用库。两次 pipe 调用成功后 Qt 进入帧提交和退出流程，单帧与等待八次额外更新后均以 0 退出。两次 1024×768 捕获均为全黑，未验证可见界面、编辑或持久化。日志见主工作区 .cache/roadmap-app004/pipe-next.log 和 pipe-wait.log，后者请求八次额外更新并记录 Metal IOMainPort 和 IOSurface 事件注册失败。Qt 6.9.3 的 iOS 插件使用 QRhiBackingStore，启用 Metal 时将 RasterSurface 提升为 MetalSurface。源码参考：https://github.com/qt/qtbase/blob/v6.9.3/src/plugins/platforms/ios/qioswindow.mm
+
+## 2026-12-19 00:29:47 UTC+08:00
+
+复用 Unicorn 2.1.4 原有的 BTI 能力判断和动态 BTYPE 合成，让叶子助手和通用查找共用完整 AArch64 标志。单步、调试、缓存键失效及代码权限继续沿用原实现。
+
+Windows x64 链接通过。本地直接比较从上游及候选源码提取的标志计算，分别在普通和调试守卫下覆盖 128 种 AArch64、单步、BTI 能力及缓存/动态 BTYPE 组合。现有指令与时间边界、可执行重映射、异常测试、三种 ARM64e 格式和认证返回检查通过。原版 Aidoku 的设置页画面前缀保持 e8644945aac7fcf9。抬手至合成阶段 BR/BLR 回退命中从 19,360,318 降到 369,037，外层查找约 22.7 万次。原始记录在 build/aidoku-btype-dispatch.log。同期负载不同，尚未用关闭诊断的交替测量确认墙钟收益。ARM64 真机待测。
