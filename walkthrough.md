@@ -1918,3 +1918,7 @@ Application Mode 复用 System Mode 的 Windows 子进程启动、Job、客体 P
 Windows x64 重建及全部 14 项 SystemRoot 通过，包括原有 WSM bootstrap 和签名退出策略。应用库的 25 项启动器回归和同安装助手测试通过。真实安装探针检查同一数据目录的往返、准确的客体 PPID、网络关闭、客体退出码 37 及 reap 后 ECHILD。拒绝了另一已安装应用的实际 Windows 路径、嵌套 .appex、系统守护程序、遍历、启动后添加的助手和篡改摘要的助手。使用原版 iOS 27.3 24C69 dyld 和共享缓存复测签名的受控应用。应用 Windows PID 34568，助手 Windows PID 34588，客体子 PID 2，wait4 正常收集退出。日志在 build/app-spawn-original-24C69.log，未执行系统守护程序。
 
 现有路径只覆盖受信安装的直接子进程、默认 /Data 工作目录及原有合成文件描述符继承。未验收递归启动、嵌套 App 扩展、子进程的 WSM/XPC、剪贴板、共享 Keychain、第三方 IPA 中的实际助手和 Windows ARM64 真机。
+
+## 2026-12-19 01:41:15 UTC+08:00
+
+对 7816d72 已打包 x64 宿主复用既有 Aidoku 客体 PC 采样，使用与三轮复测相同的 IPA、24C69、UIKit 桥和隔离窗口。画面摘要一致。依据原版共享缓存的指令窗口，释放至合成的 6,364 个样本中有 1,416 个含至少一种指针认证相关指令，启动首帧前为 1,264/6,398。Swift 核心库在释放至合成中占 26.9%，263 个去除 PAC 样本中 162 个来自该库。结果用于缩小宿主归因范围，保留原有认证及错误语义。客体 PC 全部保存在本地 build/aidoku-packaged-guest-pc.log，统计见 docs/PERFORMANCE.md。
