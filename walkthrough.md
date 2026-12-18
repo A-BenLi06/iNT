@@ -1646,3 +1646,9 @@ Windows x64 IPC DLL 和守护进程构建成功，五项 Rust 定向检查通过
 将 System Mode 父客体的 TASK_BOOTSTRAP_PORT 发送权接到独立 Windows 子进程。父侧复用旧有特殊端口槽位保留的真实发送权，按需把对应接收端加入启动专用 WSM 会话。只向该子进程的显式继承句柄列表加入两个匿名管道句柄，并在其启动映射中记录新任务自己的端口名。子侧校验手中的发送权，安装任务特殊端口后才开始执行。最后的客体发送引用和特殊端口引用释放时，一并退还 WSM 发送引用。缺少可用桥或无法转移时，要求继承的子进程不能带着空端口开始执行。
 
 Windows x64 Unicorn 和新版 WSM DLL 构建成功。tests/cache.py SystemRoot 11 项通过。受控 PID 1 释放可见发送引用后仍可从特殊端口槽位继承，分别启动两个独立 Windows 子进程和 WSM 任务。两个子客体使用原生 Mach 陷入查询端口并各完成一轮请求和一次性回复，旧回复无法复用，wait4 回收后不会重复交付。原版 trustd 并发离线验证通过。此轮未运行原版 launchd 或维护工具。真实系统服务的审计凭据、跨架构验证和完整系统启动仍待验收。
+
+## 2026-12-18 23:38:44 UTC+08:00
+
+Windows x64 用本地诊断构建在只读 iPhone14,7 iOS 27.3 24C69（launchd UUID ED03D231-C47D-3F71-BEC8-D9A7D8A6E2BC）的临时系统目录运行原版 launchd。系统域建立后，第一个 /sbin/fsck 请求使用 256 字节属性块和 3128 字节文件动作块。标记是 0x408c，包含 CLOEXEC_DEFAULT、START_SUSPENDED、SETSIGMASK 和 SETSIGDEF。默认信号集合为 0xffffffff，信号掩码和组均为 0。三项文件动作均为 PSFA_OPEN，向 0、1、2 打开客体 /dev/console，标记为 0x20000、0x20001、0x20002（O_NOCTTY 加访问模式）。
+
+除公开 XNU 的已知默认值外，观察到属性偏移 36 为 0x400、148 为 3、168 为 1。核对 Apple 公开的 xnu-12377.121.6 后，这些偏移分别对应较早 ABI 中的应用类型、崩溃策略和启动约束类型。24C69 的 256 字节版本和约束行为尚需进一步核实。当前代码对该块返回 ENOTSUP，随后 launchd 触发 BRK 并以宿主退出码 125 停止。临时目录始终未包含 /sbin/fsck，也未执行真实维护工具。诊断保留在工作树 build/launchd-spawn-diag.log，本次只提交记录，不放宽属性和权限处理。
