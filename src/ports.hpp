@@ -853,7 +853,8 @@ class Ports {
                 auto decoded = ioswine::trust::trust_decode_request(payload.data(), uint32_t(payload.size()), q.get());
                 if (trace) std::fprintf(stderr, " trustd op8 decode=%d certs=%u\n", int(decoded), q->presented.count);
                 ioswine::trust::detail::xw_value root;
-                if (decoded == ioswine::trust::TRUST_APPLE_SSL_DECODED &&
+                if ((decoded == ioswine::trust::TRUST_APPLE_SSL_DECODED ||
+                     decoded == ioswine::trust::TRUST_APPLE_BASIC_X509_DECODED) &&
                     trust::bootstrap::dictionary(payload, root) && trust::bootstrap::inlineValue(root))
                     return submitTrust(m.local, payload);
                 body = trust::reply(trust::Verdict::unsupported, {});

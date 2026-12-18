@@ -1738,3 +1738,11 @@ Windows 10 x64、Unicorn、禁网和干净的临时应用库验证通过扩展�
 Windows x64 构建通过。定向验证覆盖禁网管道、双 FD 回传、读写权限、select/poll、复制关闭、EOF/EPIPE、短空间原子写入和描述符耗尽回滚，已有 AF_UNIX socketpair 回归通过。Windows ARM64 实验性原生宿主交叉编译通过，未在 ARM64 实机运行。管道跨进程继承、kqueue 和 SIGPIPE 投递尚未覆盖。
 
 官方 SpeedyNote 1.6.3 IPA、iOS 27.3 24C69、Windows x64 Unicorn 与临时应用库。两次 pipe 调用成功后 Qt 进入帧提交和退出流程，单帧与等待八次额外更新后均以 0 退出。两次 1024×768 捕获均为全黑，未验证可见界面、编辑或持久化。日志见主工作区 .cache/roadmap-app004/pipe-next.log 和 pipe-wait.log，后者请求八次额外更新并记录 Metal IOMainPort 和 IOSurface 事件注册失败。Qt 6.9.3 的 iOS 插件使用 QRhiBackingStore，启用 Metal 时将 RasterSurface 提升为 MetalSurface。源码参考：https://github.com/qt/qtbase/blob/v6.9.3/src/plugins/platforms/ios/qioswindow.mm
+
+## 2026-12-19 00:44:10 +08:00 · UTM Remote 的原版 PKCS#12 导入
+
+扩展 ioswine 派生的 trustd 请求解析器，精确匹配原版 SecPolicyCreateBasicX509 的单项策略与全部布尔检查（含 NoNetworkAccess）。仅在原版隔离 trustd 可用时转发 Basic X.509，保留现有消息大小、类型、任务归属和回复校验路径。未安装测试证书或改动 TLS 判定。Apple 源码：https://github.com/apple-oss-distributions/Security/blob/main/OSX/sec/Security/SecImportExport.c
+
+Windows x64 下 trust_wire 回归通过，含禁用 NoNetworkAccess 的反向测试。复用 ioswine KeychainProbe 生成临时 RSA-4096 及与 UTM 同格式的 PKCS#12，原版 SecPKCS12Import 返回一项，导出的证书 DER 与本地夹具完全一致，自签名证书仍未通过信任评估。原有临时 Keychain 隔离测试、TLS 证书接受/拒绝和 trustd 失败路径也通过。测试使用同版 24C69 原始固件、禁网和独立应用目录。
+
+官方 UTM Remote 5.0.9-2 IPA（SHA-256 1b0911ebb7675312518c6e592a9d8d478688f893b5d500125ed2d5d434f69c0b）在 Windows x64、Unicorn、显式回环 DNS-SD 夹具上验证。原版应用完成 RSA-4096 生成并经原版 trustd 评估导入链，随后首次抵达 SecItemAdd，返回 -4 并显示在连接编辑器内。采集脚本随后耗尽执行预算。未验证身份持久化、TLS 握手或远程连接。复用同版独立固件目录，普通文件为复制件，保持原有硬链接保护。主工作区证据为 .cache/roadmap-app002/utm-native-import.log 和 utm-native-import.png。

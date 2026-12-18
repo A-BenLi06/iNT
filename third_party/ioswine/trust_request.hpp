@@ -29,6 +29,7 @@ inline constexpr uint32_t TRUST_OPTION(unsigned i) { return uint32_t{1} << i; }
 struct trust_request {
     struct trust_chain presented, anchors;
     int has_anchors, has_anchors_only, anchors_only, keychains_allowed;
+    bool basic_x509;
     uint64_t attribution;
     double verify_date_cf;
     char reference_name[254]; /* DNS SAN or textual IP; still requires verifier validation. */
@@ -47,7 +48,7 @@ struct trust_request {
 
 enum trust_decode {
     TRUST_BAD_WIRE = 1, TRUST_BAD_FIELD, TRUST_LIMIT, TRUST_UNKNOWN_FIELD,
-    TRUST_UNSUPPORTED_POLICY, TRUST_APPLE_SSL_DECODED
+    TRUST_UNSUPPORTED_POLICY, TRUST_APPLE_SSL_DECODED, TRUST_APPLE_BASIC_X509_DECODED
 };
 
 namespace detail {
@@ -259,13 +260,16 @@ inline int algorithms(const xw_value *v, int opt, struct trust_request *out) {
 
 inline int policy(const xw_value *v, struct trust_request *out) {
     static const char server_id[] = "1.2.840.113635.100.1.3.1++sslServer";
+    static const char basic_id[] = "1.2.840.113635.100.1.2++basicX509";
     xw_value pair, id, dict;
     uint32_t count;
     if (xw_array_len_v(v, &count)) return TRUST_BAD_FIELD;
     if (count != 1) return TRUST_UNSUPPORTED_POLICY;
     if (xw_array_at_v(v, 0, &pair) || xw_array_len_v(&pair, &count) || count != 2 ||
         xw_array_at_v(&pair, 0, &id) || id.type != wire::string) return TRUST_BAD_FIELD;
-    if (id.len != sizeof(server_id) || std::memcmp(id.ptr, server_id, sizeof(server_id))) return TRUST_UNSUPPORTED_POLICY;
+    out->basic_x509 = id.len == sizeof(basic_id) && !std::memcmp(id.ptr, basic_id, sizeof(basic_id));
+    if (!out->basic_x509 && (id.len != sizeof(server_id) || std::memcmp(id.ptr, server_id, sizeof(server_id))))
+        return TRUST_UNSUPPORTED_POLICY;
     xw_dict_iter it;
     if (xw_array_at_v(&pair, 1, &dict) || xw_dict_iter_init_v(&dict, &it)) return TRUST_BAD_FIELD;
     xw_value val;
@@ -300,7 +304,15 @@ inline int policy(const xw_value *v, struct trust_request *out) {
         }
         if (rc) return rc;
     }
-    return !next && (out->options & TRUST_OPTION(TR_HOSTNAME)) ? 0 : TRUST_BAD_FIELD;
+    if (next) return TRUST_BAD_FIELD;
+    if (!out->basic_x509) return out->options & TRUST_OPTION(TR_HOSTNAME) ? 0 : TRUST_BAD_FIELD;
+    // SecPolicyCreateBasicX509 sets these checks for offline chain building.
+    constexpr auto basic_checks = TRUST_OPTION(TR_BASIC_CONSTRAINTS) | TRUST_OPTION(TR_CRITICAL) |
+        TRUST_OPTION(TR_TEMPORAL) | TRUST_OPTION(TR_WEAK_KEY) | TRUST_OPTION(TR_WEAK_SIG) |
+        TRUST_OPTION(TR_UNPARSEABLE) | TRUST_OPTION(TR_DUP_EXTENSION) | TRUST_OPTION(TR_ID_LINKAGE) |
+        TRUST_OPTION(TR_NONEMPTY_SUBJECT) | TRUST_OPTION(TR_BLACK_LEAF) | TRUST_OPTION(TR_GRAY_LEAF) |
+        TRUST_OPTION(TR_NO_NETWORK);
+    return out->options == basic_checks && out->true_options == basic_checks ? 0 : TRUST_UNSUPPORTED_POLICY;
 }
 
 inline int fields(const xw_value *r, struct trust_request *out) {
@@ -351,7 +363,7 @@ inline int fields(const xw_value *r, struct trust_request *out) {
 } // namespace detail
 
 // Pass only the inline CPX@ body. The caller owns a disjoint output buffer
-// (over 128 KiB). TRUST_APPLE_SSL_DECODED means the fields were decoded.
+// (over 128 KiB). A decoded status identifies the caller's declared policy.
 // The verifier must independently enforce certificate and policy checks.
 inline trust_decode trust_decode_request(const uint8_t *body, uint32_t size, trust_request *out) {
     if (!out) return TRUST_BAD_FIELD;
@@ -366,7 +378,7 @@ inline trust_decode trust_decode_request(const uint8_t *body, uint32_t size, tru
         !detail::scan(reader, root) || !reader.bytes.empty() ||
         (root.type != detail::wire::dictionary && root.type != detail::wire::array)) return TRUST_BAD_WIRE;
     int rc = detail::fields(&root, out);
-    if (!rc) return TRUST_APPLE_SSL_DECODED;
+    if (!rc) return out->basic_x509 ? TRUST_APPLE_BASIC_X509_DECODED : TRUST_APPLE_SSL_DECODED;
     std::memset(out, 0, sizeof(*out));
     return static_cast<trust_decode>(rc);
 }

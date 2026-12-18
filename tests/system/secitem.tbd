@@ -8,5 +8,7 @@ exports:
                _SecPolicyCreateSSL, _kSecClass, _kSecClassGenericPassword, _kSecClassIdentity,
                _kSecAttrAccount, _kSecAttrService, _kSecAttrAccessGroup, _kSecValueData, _kSecReturnData,
                _kSecReturnAttributes, _kSecReturnRef, _kSecMatchLimit, _kSecMatchLimitOne,
-               _kSecMatchPolicy ]
+               _kSecMatchPolicy, _SecPKCS12Import, _SecIdentityCopyCertificate,
+               _SecCertificateCopyData, _SecTrustEvaluateWithError,
+               _kSecImportExportPassphrase, _kSecImportItemIdentity, _kSecImportItemTrust ]
 ...

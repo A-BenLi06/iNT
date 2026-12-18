@@ -161,6 +161,10 @@ int main() {
             CHECK(decoded.key_usage_count == 2 && decoded.key_usage[0] == 1 && decoded.key_usage[1] == 0);
         }
     }
+    auto basic = request(Sample::basic);
+    CHECK(trust_decode_request(basic.data(), uint32_t(basic.size()), &decoded) == TRUST_APPLE_BASIC_X509_DECODED);
+    CHECK(decoded.basic_x509 && !decoded.reference_name[0] && decoded.presented.count == 1);
+    CHECK(rejected(request(Sample::basicOnline), TRUST_UNSUPPORTED_POLICY));
     CHECK(rejected(request(Sample::otherPolicy), TRUST_UNSUPPORTED_POLICY));
     CHECK(rejected(request(Sample::badUsage), TRUST_UNSUPPORTED_POLICY));
     CHECK(rejected(request(Sample::unknownOption), TRUST_UNKNOWN_FIELD));
