@@ -822,7 +822,7 @@ class Process {
     }
 
     uint32_t mapAnonymous(uint64_t& address, uint64_t length, uint64_t mask,
-                          uint32_t flags, uint32_t prot, uint32_t maximum) {
+                          uint32_t flags, uint32_t prot, uint32_t maximum, Bytes initial = {}) {
         if (ports.trace) std::fprintf(stderr, " addr=%llx size=%llx mask=%llx flags=%x prot=%u/%u",
             (unsigned long long)address, (unsigned long long)length, (unsigned long long)mask,
             flags, prot, maximum);
@@ -838,7 +838,7 @@ class Process {
             return replaceCacheData(address, size, prot, maximum);
         }
         if (auto error = prepareMapping(address, size, mask, flags & ~(purgeable | permanent))) return error;
-        reserve(address, size, prot, {}, !(flags & permanent), maximum & 3);
+        reserve(address, size, prot, initial, !(flags & permanent), maximum & 3);
         if (flags & permanent)
             for (auto p = address; p < address + size; p += kPage) pages.at(p).permanent = true;
         if (flags & purgeable) makePurgeable(address, size);

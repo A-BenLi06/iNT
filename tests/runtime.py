@@ -214,6 +214,10 @@ class Runtime(unittest.TestCase):
                 self.assertEqual(p.returncode, 125)
                 self.assertIn(error, p.stderr)
 
+    def test_memory_entry_snapshots(self):
+        p = run("mementry")
+        self.assertEqual((p.returncode, p.stdout, p.stderr), (0, b"", b""))
+
     def test_remap(self):
         p = run("remap")
         self.assertEqual((p.returncode, p.stdout, p.stderr), (0, b"", b""))

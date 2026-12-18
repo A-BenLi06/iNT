@@ -22,11 +22,25 @@ int main(void) {
         UIPasteboard *board = [UIPasteboard generalPasteboard];
         if (!board || board.string.length) return 1;
         if (!replaceText(board, @"书架\n第二行 📖")) return 2;
+        // 192 KiB in UTF-8 forces XPC to transfer a memory entry in both
+        // directions, including the data provider's reply.
+        NSString *bulk = @"汉";
+        for (unsigned i = 0; i < 16; ++i) bulk = [bulk stringByAppendingString:bulk];
+        if (!replaceText(board, bulk)) return 4;
+        // The provider serves at most 256 KiB. Metadata for an oversized
+        // item can advance the generation, but no bytes should be returned.
+        NSString *limit = @"abcd";
+        for (unsigned i = 0; i < 16; ++i) limit = [limit stringByAppendingString:limit];
+        if (!replaceText(board, limit)) return 5;
+        long before = board.changeCount;
+        board.string = [limit stringByAppendingString:@"x"];
+        UIPasteboard *fresh = [UIPasteboard generalPasteboard];
+        if (fresh.changeCount <= before || fresh.string.length) return 6;
         NSString *next = [@"replacement " stringByAppendingString:[NSUUID UUID].UUIDString];
         if (!replaceText(board, next)) return 3;
         // Leave the value set. A second launch with the same data container
         // must still observe an empty general pasteboard at the start.
-        printf("private general board: empty, Unicode, replacement\n");
+        printf("private general board: empty, Unicode, 192 KiB, 256 KiB limit, replacement\n");
         return 0;
     }
 }

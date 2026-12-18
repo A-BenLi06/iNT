@@ -32,6 +32,7 @@ class Ports {
         std::vector<uint8_t> outOfLine{};
         Sender sender = Sender::normal;
         bool holdsDestinationSend = false;
+        uint32_t memoryReply = 0;
     };
     struct Vector { uint64_t data, receive; uint32_t sendSize, receiveSize; };
     static_assert(sizeof(Vector) == 24);
@@ -102,6 +103,14 @@ class Ports {
     struct NameRequest { uint32_t target = 0; bool sendPossible = false; };
     std::map<uint32_t, NameRequest> deathNotices;
     std::map<uint32_t, uint32_t> kernelSends;
+    // kernelSends counts visible names only. Queued messages (including the
+    // creation reply) hold separate references to the immutable snapshot.
+    struct MemoryEntry {
+        std::vector<uint8_t> bytes;
+        uint32_t protection, inFlight;
+    };
+    std::map<uint32_t, MemoryEntry> memoryEntries;
+    size_t entryBytes = 0;
     struct Semaphore { uint32_t count; bool lifo; };
     struct SemaphoreWait {
         size_t thread;
@@ -174,8 +183,61 @@ class Ports {
         return name;
     }
 
+    template<class Guest>
+    uint32_t makeEntry(Guest& guest, uint64_t& length, uint64_t source, uint32_t permission, uint32_t& name) {
+        // ioswine vm.c: snapshot the bytes before the sender can unmap the
+        // source. Never disclose unrelated data at the end of the last page.
+        constexpr uint32_t vmCopy = 0x200000, isMask = 0x40;
+        if (!(permission & vmCopy) || (permission & ~(vmCopy | isMask | 3u))) return unsupported;
+        if (!(permission & 1) || !length) return invalidArgument;
+        if (memoryEntries.size() >= 256 || length > (64u << 20) - entryBytes) return shortage;
+        std::vector<uint8_t> bytes(round_up(length));
+        if (!guest.copyIn(source, bytes.data(), length)) return invalidAddress;
+        name = newName();
+        if (!name) return shortage;
+        length = bytes.size();
+        entryBytes += length;
+        memoryEntries.emplace(name, MemoryEntry{std::move(bytes), permission & 3u, 1});
+        return success;
+    }
+    template<class Guest>
+    uint32_t mapMemory(Guest& guest, uint64_t& address, uint64_t length, uint64_t mask,
+                       uint32_t flags, uint32_t current, uint32_t maximum, uint32_t object,
+                       uint64_t offset, uint32_t copy, uint32_t inherit) {
+        if (!object) return guest.mapAnonymous(address, length, mask, flags, current, maximum);
+        auto it = memoryEntries.find(object);
+        if (it == memoryEntries.end() || !kernelSends.contains(object)) return invalidArgument;
+        const auto& entry = it->second;
+        if (copy != 1 || (flags & ~0xff004001u)) return unsupported;
+        if (inherit > 2 || !length || offset % kPage || offset > entry.bytes.size() ||
+            length > entry.bytes.size() - offset) return invalidArgument;
+        constexpr uint32_t isMask = 0x40;
+        if ((current | maximum) & ~(isMask | 7u)) return invalidArgument;
+        if (current & isMask) current &= entry.protection;
+        if (maximum & isMask) maximum &= entry.protection;
+        if ((current & ~maximum) || (maximum & ~entry.protection)) return invalidRight;
+        return guest.mapAnonymous(address, length, mask, flags, current, maximum,
+                                  Bytes(entry.bytes).subspan(offset, round_up(length)));
+    }
+    void collectEntry(uint32_t name) {
+        auto it = memoryEntries.find(name);
+        if (it != memoryEntries.end() && !it->second.inFlight && !kernelSends.contains(name)) {
+            entryBytes -= it->second.bytes.size();
+            memoryEntries.erase(it);
+        }
+    }
+    bool releaseEntry(uint32_t name, bool deliver) {
+        auto it = memoryEntries.find(name);
+        if (it == memoryEntries.end()) return false;
+        if (deliver) copySendRight(name);
+        --it->second.inFlight;
+        collectEntry(name);
+        return true;
+    }
+
     void discard(const Envelope& envelope) {
         auto& bytes = envelope.bytes;
+        if (envelope.memoryReply) releaseEntry(envelope.memoryReply, false);
         // Drop a never-delivered semaphore when its reply port is destroyed.
         if (!envelope.local && bytes.size() == 40 && (field<uint32_t>(bytes.data()) & complexMessage)
             && field<uint32_t>(bytes.data() + 36) == (moveSend << 16)) {
@@ -364,10 +426,19 @@ class Ports {
                 if (desc[10] != moveSend && desc[10] != moveReceive) return MACH_SEND_INVALID_RIGHT;
                 continue;
             }
+            auto& delta = changes[name];
+            if (memoryEntries.contains(name)) {
+                auto send = kernelSends.find(name);
+                if (send == kernelSends.end() || send->second <= delta.sends ||
+                    (desc[10] != copySend && desc[10] != moveSend)) return MACH_SEND_INVALID_RIGHT;
+                if (desc[10] == moveSend) ++delta.sends;
+                ++delta.held;
+                desc[10] = moveSend;
+                continue;
+            }
             auto found = ports.find(name);
             if (found == ports.end()) return MACH_SEND_INVALID_RIGHT;
             auto& port = found->second;
-            auto& delta = changes[name];
             switch (desc[10]) {
             case moveReceive:
                 if (port.transit || delta.receive || !port.movable) return MACH_SEND_INVALID_RIGHT;
@@ -392,6 +463,16 @@ class Ports {
             }
         }
         for (auto& [name, delta] : changes) {
+            if (auto entry = memoryEntries.find(name); entry != memoryEntries.end()) {
+                entry->second.inFlight += delta.held;
+                auto& refs = kernelSends.at(name);
+                refs -= delta.sends;
+                if (!refs) {
+                    nameGone(name, false);
+                    kernelSends.erase(name);
+                }
+                continue;
+            }
             auto& port = ports.at(name);
             port.sends -= delta.sends;
             port.inFlight += delta.held;
@@ -447,11 +528,12 @@ class Ports {
                 if (e.local && e.bytes[0] == 18) notify(field<uint32_t>(e.bytes.data() + 8), 71, 0);
                 for (size_t i = 0; i < descriptors(e); ++i) {
                     auto desc = e.bytes.data() + 28 + 12 * i;
-                    if (desc[10] == moveReceive) pending.push_back(field<uint32_t>(desc));
-                    else if (auto found = ports.find(field<uint32_t>(desc)); found != ports.end()) {
+                    auto right = field<uint32_t>(desc);
+                    if (desc[10] == moveReceive) pending.push_back(right);
+                    else if (auto found = ports.find(right); found != ports.end()) {
                         --found->second.inFlight;
                         checkSenders(found->second);
-                    }
+                    } else releaseEntry(right, false);
                 }
                 discard(e);
             }
@@ -462,6 +544,7 @@ class Ports {
             auto desc = envelope.bytes.data() + 28 + 12 * i;
             auto name = field<uint32_t>(desc);
             if (!name || name == UINT32_MAX) continue;
+            if (releaseEntry(name, !drop)) continue;
             auto it = ports.find(name);
             if (it == ports.end()) {
                 // ioswine drops stale bootstrap references as MACH_PORT_NULL.
@@ -782,10 +865,12 @@ class Ports {
             if (!guest.copyIn(m.buf, request.data(), request.size())) return MACH_SEND_INVALID_DATA;
             return dispatchService(m, request, it->second);
         }
+        if (memoryEntries.contains(m.remote)) return MACH_SEND_INVALID_DEST;
         if (kernelSends.contains(m.remote)) {
             constexpr uint32_t makeSendOnce = 21;
             uint32_t expected = copySend | (makeSendOnce << 8);
             if (m.id == idroid::gen::MIG_semaphore_destroy || m.id == idroid::gen::MIG_mach_vm_map ||
+                KernelMessages::makesMemoryEntry(m.id) ||
                 m.id == idroid::gen::MIG_mach_vm_remap || m.id == idroid::gen::MIG_mach_vm_remap_new)
                 expected |= 0x80000000u;
             if (m.bits != expected) return MACH_SEND_INVALID_HEADER;
@@ -803,6 +888,7 @@ class Ports {
             const auto maxReply = m.remote == kernel.presentPort ? 36 + sizeof(IuwpInput) : 108;
             if (queued + maxReply > (4u << 20)) return MACH_SEND_TIMED_OUT;
             std::vector<uint8_t> outOfLine;
+            uint32_t memoryReply = 0;
             auto read = [&](auto... args) { return guest.copyIn(args...); };
             auto write = [&](auto... args) { return guest.copyOut(args...); };
             auto bytes = m.remote == kernel.presentPort ? kernel.submit(m, request, read, write, pasteboardListener()) :
@@ -814,8 +900,12 @@ class Ports {
                 if (!kernelSends.contains(name) || !semaphores.erase(name)) return invalidArgument;
                 kernelSends.erase(name);
                 return success;
+            }, [&](uint64_t& length, uint64_t source, uint32_t permission, uint32_t& name) {
+                auto kr = makeEntry(guest, length, source, permission, name);
+                memoryReply = name;
+                return kr;
             }, [&](auto& addr, auto... args) {
-                return guest.mapAnonymous(addr, args...);
+                return mapMemory(guest, addr, args...);
             }, [&](auto&... args) {
                 return guest.remap(args...);
             }, [&](auto&&... args) {
@@ -844,6 +934,7 @@ class Ports {
             queued += cost;
             reply->second.queue.push_back({std::move(bytes), {}, 0, false,
                                            m.remote == KernelMessages::bootstrap, std::move(outOfLine)});
+            reply->second.queue.back().memoryReply = memoryReply;
             if (m.remote == kernel.presentPort && request.size() == sizeof(Header) &&
                 (m.id == IUWP_POLL_INPUT || m.id == IUWP_POLL_BACKGROUND))
                 pollVisibility(m.id == IUWP_POLL_BACKGROUND);
@@ -1547,6 +1638,7 @@ public:
                 if (send->first == threadName) threadName = 0;
                 if (send->first == restrictedName) restrictedName = 0;
                 kernelSends.erase(send);
+                collectEntry(uint32_t(a[1]));
             }
             return success;
         }

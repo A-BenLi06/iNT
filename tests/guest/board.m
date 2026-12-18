@@ -6,11 +6,17 @@
 @end
 @interface NSString (Units)
 - (unsigned short)characterAtIndex:(NSUInteger)index;
+- (NSString *)stringByAppendingString:(NSString *)string;
 @end
 extern int printf(const char *, ...);
 extern int fflush(void *);
 
-static NSString *const original = @"书架 📚\n第二行 👩‍🔬 e\u0301";
+static NSString *originalText(void) {
+    // Force the XPC snapshot path while remaining under the desktop limit.
+    NSString *bulk = @"汉";
+    for (unsigned i = 0; i < 13; ++i) bulk = [bulk stringByAppendingString:bulk];
+    return [@"书架 📚\n第二行 👩‍🔬 e\u0301" stringByAppendingString:bulk];
+}
 static NSString *const replacement = @"替换值";
 
 static BOOL sameText(NSString *actual, NSString *expected) {
@@ -50,7 +56,7 @@ static BOOL sameText(NSString *actual, NSString *expected) {
     if (step == 0) count = board.changeCount;
     // At the last tap the app must only read. Only an explicit import can
     // restore the original value and advance the generation after replacement.
-    NSString *expected = step == 1 ? replacement : original;
+    NSString *expected = step == 1 ? replacement : originalText();
     if (step < 2) board.string = expected;
     UIPasteboard *fresh = [UIPasteboard generalPasteboard];
     BOOL exact = sameText(fresh.string, expected);

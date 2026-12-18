@@ -495,7 +495,9 @@ Windows x64 上，iOS 27.3 的 [URLSession 测试](tests/system/urlsession.m)对
 .venv/Scripts/python.exe tools/ipa.py --library .cache/desktop-apps run --uikit --window --local-pasteboard --sysroot .cache/sysroot --display 360x780 org.ioswine.fixture.editprobe
 ```
 
-每次启动都从空剪贴板开始。进程退出后内容即消失。当前支持一个通用板、最多 16 个命名板和单项纯文本。服务拒绝超过 256 KiB 的数据、文件、URL 类型、富文本和图片。已验证中文、换行和表情。大于 16 KiB 的 XPC 传输仍有限制。
+每次启动都从空剪贴板开始。进程退出后内容即消失。当前支持一个通用板、最多 16 个命名板和单项纯文本。服务按需读取文本，每份数据最多 256 KiB。超限后修改计数可能增加，但读取时拿不到文本。文件、URL 类型、富文本和图片暂不支持。
+
+在 iOS 27.3 上，`tests/pasted.py --client` 检查中文、换行和表情，连续写入并读回 65,536 个汉字（UTF-8 为 192 KiB）和 256 KiB 的 ASCII 文本。再加一个字节后，测试检查服务是否拒绝返回内容，以及下一次普通写入能否正常读回。大文本通过 Mach 内存快照在同一应用的 XPC 连接中传递。Windows 快捷键仍限 16,384 个 UTF-16 代码单元。
 
 应用内和 Windows 剪贴板不会自动同步。打开应用窗口后，按 **Ctrl+Shift+C** 从应用内通用板导出文字到 Windows，按 **Ctrl+Shift+V** 从 Windows 导入文字到应用内通用板。这两个操作无需选中文本，不改变当前控件或命名板。导入后，应用就可以读取这段文字。导出后的文字会保留在 Windows 剪贴板中。普通 Ctrl+C、Ctrl+X 和 Ctrl+V 仍操作当前控件。每个快捷键只允许一次指定方向的传输，窗口失焦、服务实例更换或其他应用改写 Windows 剪贴板时会取消传输。
 
@@ -530,7 +532,7 @@ Windows x64 上，iOS 27.3 的 [URLSession 测试](tests/system/urlsession.m)对
 
 ### 双架构离线验证
 
-在完成 `./build.ps1 -Test -Arm64` 的构建机上运行下面的命令，生成 `build/iUWP-desktop-check.zip`。它包含测试宿主、十四个自编译的 ARM64 Mach-O 程序、一个 ARM64e 测试模板及配套动态库、验证脚本和第三方说明。验证无需 IPA 或 Apple 固件。解压后可另行运行 `python tests/network.py` 做 TCP 回环、进程内套接字对、NECP、经典事件队列和 DNS-SD 测试。
+在完成 `./build.ps1 -Test -Arm64` 的构建机上运行下面的命令，生成 `build/iUWP-desktop-check.zip`。它包含测试宿主、十五个自编译的 ARM64 Mach-O 程序、一个 ARM64e 测试模板及配套动态库、验证脚本和第三方说明。验证无需 IPA 或 Apple 固件。解压后可另行运行 `python tests/network.py` 做 TCP 回环、进程内套接字对、NECP、经典事件队列和 DNS-SD 测试。
 
 ```powershell
 .venv/Scripts/python.exe tests/arm64.py --pack
@@ -540,8 +542,8 @@ Windows x64 上，iOS 27.3 的 [URLSession 测试](tests/system/urlsession.m)对
 
 | 电脑 | 实际执行的宿主 | 验证状态 |
 | --- | --- | --- |
-| Windows x64 | `iuwp.exe` | 已通过参数、内存、匿名共享映射、Mach 虚拟内存、端口、端口通知、向量读写、工作间隔和三种 ARM64e 认证调用测试。 |
-| Windows ARM64 | `iuwp-arm64.exe` 与 `iuwp-native-arm64.exe` | 已交叉编译并检查 PE，待真机执行。翻译宿主执行和 x64 相同的用例。实验性原生宿主缺少工作队列调度和 PAC，只运行前七项。 |
+| Windows x64 | `iuwp.exe` | 已通过参数、内存、匿名共享映射、Mach 虚拟内存、内存快照、端口、端口通知、向量读写、工作间隔和三种 ARM64e 认证调用测试。 |
+| Windows ARM64 | `iuwp-arm64.exe` 与 `iuwp-native-arm64.exe` | 已交叉编译并检查 PE，待真机执行。翻译宿主执行和 x64 相同的用例。实验性原生宿主缺少工作队列调度和 PAC，只运行前八项。 |
 
 认证测试在临时目录中生成 ARM64E、ARM64E_USERLAND 和 ARM64E_USERLAND24 三种链式修复样本。加载器完成指针签名，客体认证调用配套的 `libadd.dylib` 并返回。三次预期退出码均为 56。
 
@@ -553,7 +555,9 @@ Windows x64 上，iOS 27.3 的 [URLSession 测试](tests/system/urlsession.m)对
 
 `./build/iuwp.exe ./build/sysctl` 验证按名称和编号读取系统参数、长度探测和缓冲区错误。页大小、启动时间、CPU 数量、内存与缓存行大小来自客体通信页。ARM 能力位描述当前启用的基础 SIMD 与指针认证。此接口仅提供已实现的只读项，未指定的设备与固件字段返回 ENOENT。
 
-`./build/iuwp.exe ./build/machvm` 验证 Mach 与 BSD 接口共用页表。支持当前任务的 mach_vm_allocate、匿名 mach_vm_map、mach_vm_protect 和 mach_vm_deallocate，涵盖地址提示、对齐掩码、固定空闲地址、按标签选择分配区、降低最大权限和跨空洞释放。分配限于非可执行内存，暂不支持跨任务映射或内存对象。
+`./build/iuwp.exe ./build/machvm` 验证 Mach 与 BSD 接口共用页表。支持当前任务的 mach_vm_allocate、匿名 mach_vm_map、mach_vm_protect 和 mach_vm_deallocate，涵盖地址提示、对齐掩码、固定空闲地址、按标签选择分配区、降低最大权限和跨空洞释放。分配限于非可执行内存。
+
+`./build/iuwp.exe ./build/mementry` 验证同一任务内的 `mach_make_memory_entry_64` 快照。使用 `MAP_MEM_VM_COPY` 时只保留请求的可读字节，最后一页的剩余部分清零。发送方可释放源地址，接收方通过 `mach_vm_map(copy=true)` 获取独立副本。测试覆盖复制或移动发送权、丢弃未读回复、只读映射、偏移边界和多次映射的写入隔离。每个进程最多保留 256 个条目，按 16 KiB 页对齐后总计最多 64 MiB。暂不支持跨任务传递、父条目或通过条目建立共享可写映射。
 
 `./build/iuwp.exe ./build/anonshared` 验证 ImageIO 使用的 `MAP_ANON | MAP_SHARED`。按 XNU 的约定，匿名映射的 fd 可传 VM 标签和分配标志，-1 表示无标志。同一任务的线程共享这些页。带 `VM_FLAGS_PURGABLE` 的整段映射共用一份状态，显式置为 EMPTY 时清零。匿名页仍禁止执行。未实现跨进程共享或因系统内存压力自动回收。
 

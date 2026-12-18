@@ -231,9 +231,14 @@ public:
     // XNU mach_types.defs: mach_port_info_t is a variable length array of
     // at most 17 natural_t values, including mach_port_info_ext_t's padding.
     using PortInfo = std::array<uint32_t, 17>;
-    template<class Create, class Destroy, class Map, class Remap, class Attributes, class Context, class Connection>
+    static bool makesMemoryEntry(uint32_t id) {
+        return id == idroid::gen::MIG__mach_make_memory_entry ||
+               id == idroid::gen::MIG_mach_make_memory_entry_64;
+    }
+    template<class Create, class Destroy, class Entry, class Map, class Remap,
+             class Attributes, class Context, class Connection>
     std::vector<uint8_t> reply(const idroid::ipc::MsgArgs& m, Bytes request, std::vector<uint8_t>& outOfLine,
-                               Create createSemaphore, Destroy destroySemaphore, Map map, Remap remap,
+                               Create createSemaphore, Destroy destroySemaphore, Entry makeEntry, Map map, Remap remap,
                                Attributes attributes, Context context, Connection connection) {
         using namespace idroid::ipc;
         using namespace idroid::gen;
@@ -329,14 +334,33 @@ public:
             ++synchronization;
             return response(m, 0);
         }
+        if (makesMemoryEntry(m.id) && m.remote == kTaskName) {
+            // mach_vm.defs / iDroid: a null parent descriptor precedes NDR.
+            // Success carries a send right and a 64-bit size, no RetCode.
+            if (request.size() != 68 || field<uint32_t>(request.data() + 24) != 1 ||
+                request[38] != 19 || request[39] != 0 || request[44] != 1) return response(m, badArguments);
+            if (field<uint32_t>(request.data() + 28)) return response(m, invalidArgument);
+            auto length = field<uint64_t>(request.data() + 48);
+            uint32_t name = 0;
+            auto kr = makeEntry(length, field<uint64_t>(request.data() + 56),
+                                field<uint32_t>(request.data() + 64), name);
+            if (kr) return response(m, kr);
+            uint32_t out[] = {0x80000000u | (18u << 8), 56, 0, m.local, 0, m.id + 100,
+                              1, name, 0, 17u << 16, 0, 1, uint32_t(length), uint32_t(length >> 32)};
+            std::vector<uint8_t> bytes(sizeof out);
+            std::memcpy(bytes.data(), out, sizeof out);
+            return bytes;
+        }
         if (m.id == MIG_mach_vm_map && m.remote == kTaskName) {
             if (request.size() != 100 || field<uint32_t>(request.data() + 24) != 1 ||
                 request[39] != 0 || request[44] != 1) return response(m, badArguments);
-            if (field<uint32_t>(request.data() + 28)) return response(m, invalidArgument);
+            auto object = field<uint32_t>(request.data() + 28);
+            if (object && request[38] != 19) return response(m, badArguments);
             const auto* args = request.data() + 48;
             auto address = field<uint64_t>(args);
             auto kr = map(address, field<uint64_t>(args + 8), field<uint64_t>(args + 16),
-                          field<uint32_t>(args + 24), field<uint32_t>(args + 40), field<uint32_t>(args + 44));
+                          field<uint32_t>(args + 24), field<uint32_t>(args + 40), field<uint32_t>(args + 44),
+                          object, field<uint64_t>(args + 28), field<uint32_t>(args + 36), field<uint32_t>(args + 48));
             if (kr) return response(m, kr);
             uint32_t out[] = {uint32_t(address), uint32_t(address >> 32)};
             return response(m, 0, out);

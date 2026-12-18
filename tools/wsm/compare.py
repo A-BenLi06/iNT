@@ -121,6 +121,7 @@ if __name__ == "__main__":
     check("memory", code=17, stdout=b"AB", stderr=b"ok\n")
     check("anonshared", stdout=b"anon shared ok\n")
     check("machvm", stdout=b"MVM")
+    check("mementry")
     check("remap")
     check("remap", ("x",))
     # sharedfile opens the data file with O_EXCL. Give each host a clean home.

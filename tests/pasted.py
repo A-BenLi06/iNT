@@ -146,9 +146,11 @@ class Pasteboard(unittest.TestCase):
             for launch in range(2):
                 run = subprocess.run([*cli, "run", "--host", options.host.resolve(), "--network", "off",
                                       "--sysroot", options.sysroot.resolve(), "--timeout-ms", "60000",
-                                      "--local-pasteboard", identifier], capture_output=True, timeout=75)
+                                      "--instruction-limit", "1000000000", "--local-pasteboard", identifier],
+                                     capture_output=True, timeout=75)
                 self.assertEqual(run.returncode, 0, (launch, run.stdout, run.stderr[-1200:]))
-                self.assertEqual(run.stdout.splitlines(), [b"private general board: empty, Unicode, replacement"])
+                self.assertEqual(run.stdout.splitlines(), [
+                    b"private general board: empty, Unicode, 192 KiB, 256 KiB limit, replacement"])
 
 
 if __name__ == "__main__":

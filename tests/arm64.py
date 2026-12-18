@@ -22,6 +22,7 @@ CASES = (
     ("memory", [], (17, b"AB", b"ok\n")),
     ("anonshared", [], (0, b"anon shared ok\n", b"")),
     ("machvm", [], (0, b"MVM", b"")),
+    ("mementry", [], (0, b"", b"")),
     ("ports", [], (0, b"ipc ok\n", b"")),
     ("notifications", [], (0, b"", b"")),
     ("vectorio", [], (0, b"vector ok\n", b"vector ok\n")),
