@@ -102,3 +102,13 @@ BR 和 BLR 的回退命中减少约 98.1%。这两次插桩轮的同期负载不
 | 4 | 原路径 | 10,605 | 1,194.727 | 14.527 |
 
 两个顺序下的整页读取累计耗时均下降约 70%。第一次对照的即时 Win32 抓帧摘要有差异，脚本在后续样本前退出。反向对照继续运行到设置页的稳定画面，两版完整 RGB 摘要一致，前缀为 `e8644945aac7fcf9`。反向对照与另一应用运行有重叠，首次提交的墙钟差值保留为观察值，端到端冷启动收益仍需独立验收。原始记录位于工作树 `build/aidoku-first-frame-cache-abba.log` 和 `build/aidoku-first-frame-cache-ba.log`。
+
+## DirectComposition 的 Aidoku 功能对照
+
+Windows 10 x64、Intel HD Graphics P530、iOS 27.3 24C69 和 Aidoku 0.9-4。开启保留的 UIWindow 纹理和 DirectComposition，在 Win32 窗口打开设置并持续拖动。设置页 RGB SHA-256 前缀仍为 `e8644945aac7fcf9`。一次跟踪跑在 1.610 秒的拖动中观察到两次客体提交，拖动期间兼用 Direct2D 预览。30 FPS 阶段门槛仍待验收。
+
+```powershell
+.venv/Scripts/python.exe -B tests/aidoku_benchmark.py .cache/sysroot .cache/aidoku-local/Aidoku-v0.9-4.ipa --window-settings --direct-composition --scroll --drag-ms 1600
+```
+
+`--direct-composition` 打开跟踪并检查至少有一帧实际经过合成表面，报告累计上传字节。原始记录在本地 `build/aidoku-dcomp-roadmap.log` 和 `build/aidoku-dcomp-integrated.log`。这两次跟踪跑用于行为检查，端到端耗时需要关闭跟踪后独立对照。

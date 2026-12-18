@@ -1825,3 +1825,8 @@ Windows x64 候选链接和全部 14 项 Cache 回归通过。用相同固件、
 Windows x64 Unicorn 下复用原版 KeychainProbe 验证。仅加入证书时身份查询返回未找到。加入完整身份后可以用查得的私钥签名，并以证书公钥验签，导出的证书 DER 与临时夹具相同。另验证重复登记、拒绝未实现的策略、同一数据目录重启后身份为空，以及原有口令条目隔离。该范围未实现持久化、证书策略过滤或删除。
 
 官方 UTM Remote 5.0.9-2、原版 iOS 27.3 24C69 和显式回环 DNS-SD 夹具，实测证书与私钥两次登记均成功。连接编辑器越过先前的 -4，进入连接等待并发出 mDNSResponder DNSServiceResolve 操作 7。目前操作 7 仍未实现，未到达 TLS 握手，也未验收远程连接。主工作区记录为 .cache/roadmap-app002/utm-native-identity.log 和 utm-native-identity.png。
+
+## 2026-12-19 01:01:29 UTC+08:00
+
+- 将实际 Aidoku 图层验证接入既有基准的 --direct-composition。使用原版 Aidoku v0.9-4、iOS 27.3 24C69、Windows 10 x64 和 Intel HD Graphics P530，在 Win32 窗口打开并滚动设置，RGB 摘要 e8644945aac7fcf9 与基线一致。当前整合宿主记录 3 次 DirectComposition 绘制及 5,567,640 字节上传，1.610 秒拖动期间观察到两次客体提交。两轮跟踪用于功能和图层数据验证，未用于关闭跟踪的性能结论。
+- 整合宿主通过 27 项 Cache/SystemRoot、匿名管道和向量 I/O、两项原版 Security/Keychain 用例及 x64 平台回归。普通构建链接的几个客体探针带有 libSystem 依赖，用已有 tests/ld64.py 链接缓存测试所需的独立探针后通过。x64 和两种 ARM64 宿主编译及 PE 架构核对通过，ARM64 真机未运行。实施状态更新页偏移读缓存、应用内易失证书私钥、真实 Aidoku 图层路径和便携提取器证据。

@@ -399,6 +399,15 @@ class Benchmark(InstalledAidoku):
                     self.check_tab(app.client_image().resize(image.size), 3, "restored settings")
                     print(f"{host.name} {launch[1]} restore={elapsed:.3f}s settings={visible:.3f}s", flush=True)
             app.close()
+            if args.direct_composition:
+                paints, uploaded = 0, 0
+                with (self.work / "stderr.log").open("rb") as trace:
+                    for line in trace:
+                        if line.startswith(b"desktop paint ") and b"backend=dcomp upload=" in line:
+                            paints += 1
+                            uploaded += int(line.rsplit(b"=", 1)[-1])
+                self.assertGreater(paints, 0, "Aidoku used the fallback instead of DirectComposition")
+                print(f"{host.name} DirectComposition paints={paints} upload={uploaded} bytes", flush=True)
             if args.profile_guest:
                 report_profile(host, self.work / "stderr.log")
             if args.profile_translation or args.profile_dispatch:
@@ -423,8 +432,11 @@ class Benchmark(InstalledAidoku):
                    "--sysroot", args.sysroot, "--home", launcher.prepare_data(home),
                    "--uikit-runtime", runtime]
         if args.window_settings:
-            return self.window_settings(host, [*command, "--window", "--guest-env",
-                                               "IUWP_FRAME_TIMING=1", bundle / record["executable"]])
+            command.extend(["--window", "--guest-env", "IUWP_FRAME_TIMING=1"])
+            if args.direct_composition:
+                command.extend(["--trace", "--guest-env", "IUWP_DIRECT_COMPOSITION=1",
+                                "--guest-env", "IUWP_RETAINED_WINDOWS=1"])
+            return self.window_settings(host, [*command, bundle / record["executable"]])
         command.extend(["--timeout-ms", "360000", "--instruction-limit", "16000000000", "--frame", frame])
         if args.tabs:
             for x in ("0.7", "0.3", "0.1"):
@@ -498,9 +510,13 @@ if __name__ == "__main__":
     parser.add_argument("--drag-preview", action="store_true",
                         help="Verify movement continues after a live pan frame while held")
     parser.add_argument("--scroll", action="store_true", help="Drag the Win32 settings list after the tap")
+    parser.add_argument("--direct-composition", action="store_true",
+                        help="Verify the retained UIKit textures and traced DirectComposition path")
     parser.add_argument("--drag-ms", type=int, default=350, help="Duration of the ten-step scroll gesture")
     parser.add_argument("--repeat", type=int, default=1)
     args = parser.parse_args()
+    if args.direct_composition and not args.window_settings:
+        parser.error("--direct-composition requires --window-settings")
     if args.profile_translation:
         if not args.window_settings:
             parser.error("--profile-translation requires --window-settings")

@@ -16,12 +16,12 @@
 | 原版 Objective-C、Swift、UIKit 和 SwiftUI | iOS 27.3 原版运行时和控件通过部分探针及 Aidoku。 | 两种宿主架构和更多实际框架工作流。 |
 | 网络 / 文件 / 偏好 / 数据库 | URLSession、SQLite、持久化和 Aidoku 本机 HTTP 有回归。 | 多应用和发行物复测。 |
 | 正常关闭 / 异常退出 / 重启恢复 | Aidoku 窗口关闭保存及续读，WSM 受控强退回收。 | 真实应用崩溃后的数据和重启恢复。 |
-| 冷启动 ≤8 s | 三轮中位数 14.596 s，范围 12.892–19.515 s。见[性能基线](PERFORMANCE.md)。 | 优化后多轮对照。 |
+| 冷启动 ≤8 s | 三轮基线中位数 14.596 s，范围 12.892–19.515 s。显式页偏移让首帧前的累计缓存读取耗时下降约 70%，设置页画面一致。见[性能记录](PERFORMANCE.md)。 | 正式端到端改善需要多轮低负载对照。 |
 | 窗口唤回 ≤1 s | 同进程直接唤回并读回画面中位数 0.101–0.130 s。 | Windows Shell 快捷方式端到端。 |
 | 点击 ≤300 ms | Aidoku 设置页点击至客体提交中位数 12.854 s。BTYPE 优化使 BR、BLR 回退命中减少约 98.1%，四次设置页画面一致。 | 无插桩耗时受同期构建负载干扰，端到端收益仍需复测。 |
-| 真实滚动 ≥30 FPS / GPU 增量合成 | iOS 27.3 Aidoku 已通过可选 UIWindow 增量纹理路径滚动。新增可选 D3D11/DirectComposition 合成，Windows x64 三层测试通过叠放、透明度和 4 字节更新。 | DirectComposition 的真实应用滚动、通用 CALayer 和 ARM64 真机待验收。 |
+| 真实滚动 ≥30 FPS / GPU 增量合成 | iOS 27.3 Aidoku 在 Intel HD Graphics P530 的 DirectComposition 路径打开并滚动设置页，设置页 RGB 摘要与基准一致。Windows x64 三层测试通过叠放、透明度和 4 字节更新。 | 1.610 秒拖动期间观察到两次客体提交。实际滚动 ≥30 FPS、通用 CALayer 和 ARM64 真机仍待验收。 |
 | 连续运行两小时 | 有短时联测。 | 连续两小时资源和行为记录。 |
-| GUI 运行环境与 IPA 管理 | iNT Manager 支持本地 IPSW 准备、运行环境检查、IPA 导入和更新、可恢复卸载。Windows x64 使用原版 24C69 缓存范围重建的本地稀疏 IPSW，完成提取和验证，并在新系统目录通过 PhotoPickerProbe。另验证目标目录保护、失败清理、运行占用拒绝卸载、归档与恢复。 | 完整 IPSW 的首次 GUI 操作、包含提取器的便携包及 GUI 卸载和更新端到端。 |
+| GUI 运行环境与 IPA 管理 | iNT Manager 支持本地 IPSW 准备、运行环境检查、IPA 导入和更新、可恢复卸载。Windows x64 使用原版 24C69 缓存范围重建的本地稀疏 IPSW，完成提取和验证，并在新系统目录通过 PhotoPickerProbe。附提取器的 x64 便携包可用。 | 完整 IPSW 的首次 GUI 操作，以及 GUI 卸载和更新端到端。 |
 | 开始菜单及任务栏 | 现有快捷方式和 AppUserModelID。 | 不同 DPI 和安装/升级后的 Windows Shell 验收。 |
 | 鼠标 / 键盘 / 触摸 / 中文输入 | 现有输入桥和文本探针。 | 真机触摸和中文 IME 组合文本。 |
 | 系统剪贴板 | UIKit 文本往返和一次性授权已测。 | 实际 Windows 剪贴板和窗口焦点。 |
@@ -41,7 +41,7 @@
 | SpeedyNote | `org.speedynote.speedynote` | 1.6.3 | Windows 10 x64，Unicorn，iOS 27.3 | D。Qt 线程初始化通过，提交的画面仍为黑色，需继续验证 Metal/IOSurface。 |
 | iSH | 见[离线核对脚本](../tests/ish.py) | 494 | 本地 IPA 仅做离线核对 | U。运行需要有效来源与可用样本。 |
 
-UTM Remote 维护者发布的原始 IPA SHA-256 为 `1b0911ebb7675312518c6e592a9d8d478688f893b5d500125ed2d5d434f69c0b`。三次全新安装到首帧为 13.303、17.631 和 15.436 秒，RGB 一致。显式回环 DNS-SD 下可选真实发现项并进入连接表单。原版应用生成 RSA-4096 密钥并通过原版 Security 和独立 `trustd` 导入 PKCS#12。实测随后在 `SecItemAdd` 返回 -4，仍需身份保存和连接验收。与 Aidoku 的并行窗口和强退已验证。[官方发布](https://github.com/utmapp/UTM/releases/tag/v5.0.9-2)
+UTM Remote 维护者发布的原始 IPA SHA-256 为 `1b0911ebb7675312518c6e592a9d8d478688f893b5d500125ed2d5d434f69c0b`。三次全新安装到首帧为 13.303、17.631 和 15.436 秒，RGB 一致。显式回环 DNS-SD 下可选真实发现项并进入连接表单。应用生成 RSA-4096 密钥并通过原版 Security 和独立 `trustd` 导入 PKCS#12，随后把证书和私钥保存到本次进程的 Keychain。真实连接已发起 `DNSServiceResolve`，TLS、会话和重启后复用仍需验收。与 Aidoku 的并行窗口和强退已验证。[官方发布](https://github.com/utmapp/UTM/releases/tag/v5.0.9-2)
 
 Yattee 为官方维护者发布的原始 ARM64 IPA，SHA-256 `144be06eed90a11b38a8866e9d236a4e4580777dc5b594857d9ade84981f94c1`。未运行媒体播放。启动日志显示原版客户端的 `csops_audittoken` 状态和 DER 权限查询缺失，随后发生 CloudKit 异常。[官方发布](https://github.com/yattee/yattee/releases/tag/2.0.0-beta.278)
 
