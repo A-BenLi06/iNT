@@ -114,6 +114,10 @@ if __name__ == "__main__":
                     "tests/system/trust.tbd", "tests/system/objc.tbd",
                     "third_party/ioswine/EditProbe/Foundation.tbd", "tests/system/stream.tbd",
                     "third_party/ioswine/TapLamp/libSystem.tbd"], cwd=ROOT, check=True)
+    # Reuse the executable remap fixture with the synthetic 16 KiB cache.
+    # Its normal Zig link imports libSystem, absent from this tiny cache.
+    subprocess.run([*link, "-o", "build/cache-remap", "-e", "_main", "build/remap.o"],
+                   cwd=ROOT, check=True)
     for sample in ("cache", "cacheprotect", "media"):
         subprocess.run([*link, "-o", f"build/{sample}", "-e", "_main", f"build/{sample}.o"],
                        cwd=ROOT, check=True)

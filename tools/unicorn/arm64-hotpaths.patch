@@ -195,13 +195,60 @@ diff --git a/qemu/include/hw/core/cpu.h b/qemu/include/hw/core/cpu.h
 diff --git a/qemu/include/exec/tb-hash.h b/qemu/include/exec/tb-hash.h
 --- a/qemu/include/exec/tb-hash.h
 +++ b/qemu/include/exec/tb-hash.h
-@@ -46,3 +46,5 @@
-     return (((tmp >> (TARGET_PAGE_BITS - TB_JMP_PAGE_BITS)) & TB_JMP_PAGE_MASK)
--           | (tmp & TB_JMP_ADDR_MASK));
-+           /* A64 PCs are word aligned. Fold the instruction index into
-+            * the offset without changing the page invalidation group. */
-+           | (((pc >> 2) ^ (pc >> (TARGET_PAGE_BITS - TB_JMP_PAGE_BITS))) & TB_JMP_ADDR_MASK));
+@@ -25,25 +25,19 @@
+ #include "qemu/xxhash.h"
+
+-/* Only the bottom TB_JMP_PAGE_BITS of the jump cache hash bits vary for
+-   addresses on the same page.  The top bits are the same.  This allows
+-   TLB invalidation to quickly clear a subset of the hash table.  */
+-#define TB_JMP_PAGE_BITS (TB_JMP_CACHE_BITS / 2)
+-#define TB_JMP_PAGE_SIZE (1 << TB_JMP_PAGE_BITS)
+-#define TB_JMP_ADDR_MASK (TB_JMP_PAGE_SIZE - 1)
+-#define TB_JMP_PAGE_MASK (TB_JMP_CACHE_SIZE - TB_JMP_PAGE_SIZE)
+-
+-static inline unsigned int tb_jmp_cache_hash_page(struct uc_struct *uc, target_ulong pc)
++/* A64 instructions are four-byte aligned. Fold the PC into the cache
++ * index in word units so adjacent branches in a large shared-cache page
++ * do not all compete for a small subset of the jump cache. */
++static inline unsigned int tb_jmp_cache_hash_func(struct uc_struct *uc, target_ulong pc)
+ {
+-    target_ulong tmp;
+-    tmp = pc ^ (pc >> (TARGET_PAGE_BITS - TB_JMP_PAGE_BITS));
+-    return (tmp >> (TARGET_PAGE_BITS - TB_JMP_PAGE_BITS)) & TB_JMP_PAGE_MASK;
++    return ((pc >> 2) ^ (pc >> 17) ^ (pc >> 32)) & (TB_JMP_CACHE_SIZE - 1);
  }
+
+-static inline unsigned int tb_jmp_cache_hash_func(struct uc_struct *uc, target_ulong pc)
++/* Page offsets affect only the low (page_bits - 2) index bits. A page
++ * invalidation must cover the corresponding aligned range, even if the
++ * index at the page base is not the first entry in that range. */
++static inline unsigned int tb_jmp_cache_page_slots(struct uc_struct *uc)
+ {
+-    target_ulong tmp;
+-    tmp = pc ^ (pc >> (TARGET_PAGE_BITS - TB_JMP_PAGE_BITS));
+-    return (((tmp >> (TARGET_PAGE_BITS - TB_JMP_PAGE_BITS)) & TB_JMP_PAGE_MASK)
+-           | (tmp & TB_JMP_ADDR_MASK));
++    return TARGET_PAGE_BITS >= TB_JMP_CACHE_BITS + 2
++        ? TB_JMP_CACHE_SIZE : 1u << (TARGET_PAGE_BITS - 2);
+ }
+
+diff --git a/qemu/accel/tcg/translate-all.c b/qemu/accel/tcg/translate-all.c
+--- a/qemu/accel/tcg/translate-all.c
++++ b/qemu/accel/tcg/translate-all.c
+@@ -2147,9 +2147,8 @@
+ static void tb_jmp_cache_clear_page(CPUState *cpu, target_ulong page_addr)
+ {
+-    unsigned int i, i0 = tb_jmp_cache_hash_page(cpu->uc, page_addr);
+-
+-    for (i = 0; i < TB_JMP_PAGE_SIZE; i++) {
+-        cpu->tb_jmp_cache[i0 + i] = NULL;
+-    }
++    unsigned int slots = tb_jmp_cache_page_slots(cpu->uc);
++    unsigned int hash = tb_jmp_cache_hash_func(cpu->uc, page_addr);
++    unsigned int first = hash & ~(slots - 1);
++    memset(&cpu->tb_jmp_cache[first], 0, slots * sizeof(cpu->tb_jmp_cache[0]));
+ }
+
 diff --git a/include/uc_priv.h b/include/uc_priv.h
 --- a/include/uc_priv.h
 +++ b/include/uc_priv.h

@@ -58,11 +58,17 @@ class Cache(unittest.TestCase):
                          (1 << 63) | (1 << 52) | (1 << 50) | (0x1357 << 34) | 128,
                          (1 << 63) | (1 << 51) | (0x2468 << 34) | 64)
 
-    def launch(self, *args):
+    def launch(self, *args, image="cache"):
         self.path.write_bytes(self.main)
         Path(str(self.path) + ".01.data").write_bytes(self.sub)
-        return subprocess.run([HOST, "--cache", self.path, BUILD / "cache", *args],
+        return subprocess.run([HOST, "--cache", self.path, BUILD / image, *args],
                               capture_output=True, timeout=10)
+
+    def test_executable_remap(self):
+        # Use Darwin pages and the virtual TLB for the same cross-page
+        # replacement sequence as Runtime.test_executable_remap.
+        p = self.launch("x", image="cache-remap")
+        self.assertEqual((p.returncode, p.stdout, p.stderr), (0, b"", b""))
 
     def test_read_and_slide(self):
         for _ in range(2):
