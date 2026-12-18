@@ -76,6 +76,9 @@ fn run_demo() -> Result<(), String> {
 
 #[cfg(all(windows, target_arch = "x86_64"))]
 fn run_guest_cli(args: &[String]) -> Result<i32, String> {
+    if let Some(status) = wsm::session::launch_worker().map_err(|e| e.to_string())? {
+        return Ok(status);
+    }
     let mut runtime_dir: Option<PathBuf> = None;
     let mut cwd = "/".to_string();
     let mut trace_syscalls = false;

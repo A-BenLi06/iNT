@@ -10,6 +10,12 @@ mod jit;
 pub mod loader;
 #[cfg(all(windows, target_arch = "x86_64"))]
 pub mod runtime;
+#[cfg(all(windows, target_arch = "x86_64"))]
+pub mod ipc;
+#[cfg(all(windows, target_arch = "x86_64"))]
+pub mod session;
+#[cfg(all(windows, target_arch = "x86_64"))]
+pub mod shared;
 pub mod vfs;
 pub mod vm;
 

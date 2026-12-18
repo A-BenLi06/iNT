@@ -4,6 +4,7 @@ resolver = "3"
 
 [package]
 name = "wsm"
+default-run = "wsm"
 version = "0.1.0"
 edition = "2024"
 license = "GPL-3.0-only"
@@ -13,6 +14,9 @@ publish = false
 wsm-fwprep = { path = "crates/wsm-fwprep" }
 
 [target.'cfg(all(windows, target_arch = "x86_64"))'.dependencies]
+getrandom = "0.4"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
 wsm-dynarmic-sys = { path = "crates/wsm-dynarmic-sys" }
 iced-x86 = { version = "1.22", default-features = false, features = ["std", "code_asm"] }
 windows-sys = { version = "0.61", features = [

@@ -93,6 +93,7 @@
 - **Phase 3 验收标准**：
   - 运行双进程 IPC 测试套件：进程 A 向进程 B 传递端口发送权与 16 MiB OOL 共享内存块；强杀进程 B 后，进程 A 准确收到 `DEAD_NAME` 通知且无内存/句柄泄漏。
   - 复现并 100% 通过 iDroid `tests/abi/` 中的端口集（portsets）与信号量（semaphore）边界测试用例。
+  - **2026-12-18 验证记录**　Windows x64 上的[双进程测试](../tests/phase3_ipc.rs)通过三轮 16 MiB 共享、反向写入、强杀与回收检查。[ABI 复测](../tests/phase3_abi.rs)通过端口集 18/18 和信号量 45/45 条观测。采用固定版本 `834398f` 的 macOS 预期值，按[README](../README.md#phase-3-跨任务-mach-ipc-验收)复测。
 
 ---
 

@@ -1,4 +1,4 @@
-//! Unified 16 KiB guest virtual memory manager for WSM (Phase 2).
+//! Unified 16 KiB guest virtual memory manager for WSM.
 //!
 //! Decouples Apple Silicon's 16 KiB (`0x4000`) guest page granularity from Windows' 64 KiB
 //! allocation granularity and maintains a sparse 128 MiB reserved `page_table` (on-demand
@@ -9,6 +9,9 @@ use std::ffi::c_void;
 use std::fs::File;
 use std::path::Path;
 use std::sync::Arc;
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+use crate::shared::SharedMapping;
 
 pub const GUEST_PAGE_SHIFT: usize = 14;
 pub const GUEST_PAGE_SIZE: u64 = 1 << GUEST_PAGE_SHIFT; // 16 KiB (0x4000)
@@ -184,6 +187,12 @@ pub enum PageBacking {
     LazyZero,
     /// Owned private/shared mutable 16 KiB heap-aligned page (may be shared across aliases via `Arc`).
     Anon(Arc<AlignedPage16K>),
+    /// A page in a cross-process OOL section. Retain it until the last alias is gone.
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    Shared {
+        mapping: Arc<SharedMapping>,
+        offset: usize,
+    },
     /// Read-only view into a memory-mapped host file (offset is 16 KiB aligned or sub-file slice).
     FileView {
         file: Arc<MappedFile>,
@@ -233,7 +242,7 @@ impl AlignedPage16K {
     }
 
     #[inline]
-    pub fn as_mut_slice(&self) -> &mut [u8] {
+    pub fn as_mut_slice(&mut self) -> &mut [u8] {
         unsafe { std::slice::from_raw_parts_mut(self.ptr, GUEST_PAGE_SIZE as usize) }
     }
 }
@@ -254,13 +263,16 @@ pub struct PageEntry {
 }
 
 impl PageEntry {
-    /// Raw read pointer for this 16 KiB page (always valid for `GUEST_PAGE_SIZE` if `Anon` or
-    /// full-page `FileView`).
+    /// Raw read pointer and number of bytes of valid storage in this page.
     #[inline]
     pub fn read_ptr(&self) -> Option<(*const u8, usize)> {
         match &self.backing {
             PageBacking::LazyZero => None,
             PageBacking::Anon(p) => Some((p.as_ptr(), GUEST_PAGE_SIZE as usize)),
+            #[cfg(all(windows, target_arch = "x86_64"))]
+            PageBacking::Shared { mapping, offset } => {
+                Some((mapping.page_ptr(*offset), GUEST_PAGE_SIZE as usize))
+            }
             PageBacking::FileView {
                 file,
                 file_offset,
@@ -275,14 +287,24 @@ impl PageEntry {
         }
     }
 
-    /// Direct writable host pointer eligible for Dynarmic's inline `page_table` fast path:
-    /// only when page is `PROT_READ | PROT_WRITE`, not COW, and backed by mutable `Anon`.
+    /// Used after materialization. The caller must handle protection checks.
+    fn writable_ptr(&self) -> *mut u8 {
+        match &self.backing {
+            PageBacking::Anon(p) => p.as_mut_ptr(),
+            #[cfg(all(windows, target_arch = "x86_64"))]
+            PageBacking::Shared { mapping, offset } => mapping.page_ptr(*offset),
+            _ => unreachable!("page has no writable backing"),
+        }
+    }
+
+    /// Direct writable host pointer eligible for Dynarmic's inline `page_table` fast path.
     #[inline]
     pub fn fast_rw_ptr(&self) -> *mut c_void {
-        if (self.prot & (PROT_READ | PROT_WRITE)) == (PROT_READ | PROT_WRITE) && !self.cow {
-            if let PageBacking::Anon(ref p) = self.backing {
-                return p.as_mut_ptr() as *mut c_void;
-            }
+        if (self.prot & (PROT_READ | PROT_WRITE)) == (PROT_READ | PROT_WRITE)
+            && !self.cow
+            && !matches!(self.backing, PageBacking::LazyZero | PageBacking::FileView { .. })
+        {
+            return self.writable_ptr().cast();
         }
         std::ptr::null_mut()
     }
@@ -696,7 +718,7 @@ impl VmSpace {
 
     /// Create a shared alias of `[src_base, src_base + size)` at `dst_base` (for `mach_vm_remap`
     /// with `copy=false` or dual-view RW/RX JIT buffers). Both virtual addresses share the same
-    /// underlying `Arc<AlignedPage16K>` physical pages!
+    /// underlying physical pages.
     pub fn map_shared_alias(
         &mut self,
         src_base: u64,
@@ -704,30 +726,79 @@ impl VmSpace {
         size: u64,
         dst_prot: u32,
     ) -> Result<(), String> {
-        let src_base = align_down_16k(src_base);
-        let dst_base = align_down_16k(dst_base);
-        if [src_base, dst_base].into_iter().any(|base| {
-            base < GUEST_VA_MIN || base.checked_add(size.max(1)).is_none_or(|end| end > GUEST_VA_MAX)
-        }) {
-            return Err("shared alias outside guest address space".into());
+        self.remap_pages(
+            align_down_16k(src_base),
+            align_down_16k(dst_base),
+            size.max(1),
+            false,
+            Some(dst_prot),
+        )
+        .map(|_| ())
+        .map_err(|code| format!("map_shared_alias failed: {code}"))
+    }
+
+    /// Remap a page-aligned range. The caller selects the destination in accordance
+    /// with the allocation flags. Report the intersection of the pages' protections.
+    pub fn remap(
+        &mut self,
+        src: u64,
+        dst: u64,
+        size: u64,
+        copy: bool,
+    ) -> Result<(u32, u32), i32> {
+        self.remap_pages(src, dst, size, copy, None)
+    }
+
+    fn remap_pages(
+        &mut self,
+        src_base: u64,
+        dst_base: u64,
+        size: u64,
+        copy: bool,
+        dst_prot: Option<u32>,
+    ) -> Result<(u32, u32), i32> {
+        if size == 0 || (src_base | dst_base) & GUEST_PAGE_MASK != 0 {
+            return Err(4); // KERN_INVALID_ARGUMENT
         }
-        let size = mapping_size(size).ok_or("mapping exceeds guest address space")?;
+        let size = mapping_size(size).ok_or(KERN_INVALID_ADDRESS)?;
+        if [src_base, dst_base].into_iter().any(|base| {
+            base < GUEST_VA_MIN || base.checked_add(size).is_none_or(|end| end > GUEST_VA_MAX)
+        }) {
+            return Err(KERN_INVALID_ADDRESS);
+        }
+        if dst_base < COMMPAGE_WINDOW_END && dst_base + size > COMMPAGE_WINDOW_START {
+            return Err(KERN_PROTECTION_FAILURE);
+        }
+        let (mut prot, mut max_prot) = (PROT_ALL, PROT_ALL);
         let count = size >> GUEST_PAGE_SHIFT;
         let src = src_base >> GUEST_PAGE_SHIFT;
         for vpn in src..src + count {
-            let Some(entry) = self.pages.get(&vpn) else {
-                return Err(format!("map_shared_alias: source page {vpn:#x} not mapped"));
-            };
-            check_protection(dst_prot, entry.max_prot)?;
+            let entry = self.pages.get(&vpn).ok_or(KERN_INVALID_ADDRESS)?;
+            let current = dst_prot.unwrap_or(entry.prot);
+            if current & !entry.max_prot != 0 || (copy && entry.prot & PROT_READ == 0) {
+                return Err(KERN_PROTECTION_FAILURE);
+            }
+            prot &= current;
+            max_prot &= entry.max_prot;
         }
         // Materialize once before sharing. A cloned LazyZero or FileView would
         // otherwise give each view its own private page on the first write.
         // Snapshot all views before replacing potentially overlapping mappings.
         let mut aliases = Vec::with_capacity(count as usize);
         for vpn in src..src + count {
-            self.materialize_page(vpn);
+            if !copy {
+                self.materialize_page(vpn);
+            }
             let mut alias = self.pages[&vpn].clone();
-            alias.prot = dst_prot;
+            if let Some(prot) = dst_prot {
+                alias.prot = prot;
+            }
+            if copy && let Some((ptr, len)) = alias.read_ptr() {
+                let page = AlignedPage16K::new_zeroed();
+                unsafe { std::ptr::copy_nonoverlapping(ptr, page.as_mut_ptr(), len) };
+                alias.backing = PageBacking::Anon(page);
+                alias.cow = false;
+            }
             aliases.push(alias);
         }
         for (i, aliased) in aliases.into_iter().enumerate() {
@@ -737,7 +808,7 @@ impl VmSpace {
             self.update_page_table_entry(dst_vpn, fast_ptr);
         }
         self.pending_icache_invalidations.push((dst_base, size));
-        Ok(())
+        Ok((prot, max_prot))
     }
 
     /// Unmap `[base, base + size)` at 16 KiB page granularity.
@@ -811,6 +882,8 @@ impl VmSpace {
         let new_page = match &entry.backing {
             PageBacking::LazyZero => AlignedPage16K::new_zeroed(),
             PageBacking::Anon(_) if !entry.cow => return,
+            #[cfg(all(windows, target_arch = "x86_64"))]
+            PageBacking::Shared { .. } => return,
             PageBacking::Anon(p) => AlignedPage16K::from_slice(p.as_slice()),
             PageBacking::FileView {
                 file,
@@ -934,18 +1007,9 @@ impl VmSpace {
                 self.materialize_page(vpn);
             }
 
-            if let Some(PageEntry {
-                backing: PageBacking::Anon(p),
-                ..
-            }) = self.pages.get(&vpn)
-            {
-                unsafe {
-                    std::ptr::copy_nonoverlapping(
-                        src.as_ptr().add(pos),
-                        p.as_mut_ptr().add(off),
-                        step,
-                    );
-                }
+            let ptr = self.pages[&vpn].writable_ptr();
+            unsafe {
+                std::ptr::copy_nonoverlapping(src.as_ptr().add(pos), ptr.add(off), step);
             }
             cur += step as u64;
             pos += step;
@@ -998,18 +1062,9 @@ impl VmSpace {
                 return false;
             }
             self.materialize_page(vpn);
-            if let Some(PageEntry {
-                backing: PageBacking::Anon(p),
-                ..
-            }) = self.pages.get(&vpn)
-            {
-                unsafe {
-                    std::ptr::copy_nonoverlapping(
-                        src.as_ptr().add(pos),
-                        p.as_mut_ptr().add(off),
-                        step,
-                    );
-                }
+            let ptr = self.pages[&vpn].writable_ptr();
+            unsafe {
+                std::ptr::copy_nonoverlapping(src.as_ptr().add(pos), ptr.add(off), step);
             }
             cur += step as u64;
             pos += step;
@@ -1083,5 +1138,143 @@ impl VmSpace {
         // Use live pages for holes as well, including aliases and split mappings.
         let next_vpn = self.pages.keys().copied().filter(|&page| page > vpn).min()?;
         self.query_region(next_vpn << GUEST_PAGE_SHIFT)
+    }
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+impl VmSpace {
+    /// Reuse a previous export only when the entire section still matches.
+    /// In particular, do not expose pages outside a requested subrange.
+    pub fn shared_mapping(&self, addr: u64, size: usize) -> Option<Arc<SharedMapping>> {
+        if addr & GUEST_PAGE_MASK != 0 || size as u64 & GUEST_PAGE_MASK != 0 {
+            return None;
+        }
+        let start = addr >> GUEST_PAGE_SHIFT;
+        let PageBacking::Shared { mapping, .. } = &self.pages.get(&start)?.backing else {
+            return None;
+        };
+        if mapping.len() != size {
+            return None;
+        }
+        for offset in (0..size).step_by(GUEST_PAGE_SIZE as usize) {
+            let entry = self.pages.get(&(start + (offset >> GUEST_PAGE_SHIFT) as u64))?;
+            if entry.prot & (PROT_READ | PROT_WRITE) != (PROT_READ | PROT_WRITE)
+                || !matches!(&entry.backing, PageBacking::Shared { mapping: m, offset: o }
+                    if Arc::ptr_eq(m, mapping) && *o == offset)
+            {
+                return None;
+            }
+        }
+        Some(mapping.clone())
+    }
+
+    /// Copy an OOL descriptor into a new section. Only whole writable pages can
+    /// switch to shared backing. Unaligned OOL data is an exact byte snapshot.
+    pub fn export_shared(
+        &mut self,
+        addr: u64,
+        size: usize,
+        mapping: Arc<SharedMapping>,
+        share: bool,
+    ) -> Result<(), String> {
+        if size != mapping.len()
+            || addr < GUEST_VA_MIN
+            || addr.checked_add(size as u64).is_none_or(|end| end > GUEST_VA_MAX)
+        {
+            return Err("invalid OOL range".into());
+        }
+        let start = addr >> GUEST_PAGE_SHIFT;
+        let end = align_up_16k(addr + size as u64) >> GUEST_PAGE_SHIFT;
+        let mut promote = share && (addr | size as u64) & GUEST_PAGE_MASK == 0;
+        let mut aliases = HashMap::new();
+        for vpn in start..end {
+            let entry = self.pages.get(&vpn).ok_or("unmapped OOL source")?;
+            if entry.prot & PROT_READ == 0 {
+                return Err("unreadable OOL source".into());
+            }
+            // Never detach an existing remote alias or grant writes to a read-only page.
+            if entry.prot & PROT_WRITE == 0 || matches!(entry.backing, PageBacking::Shared { .. }) {
+                promote = false;
+            }
+            if promote
+                && let PageBacking::Anon(page) = &entry.backing
+                && Arc::strong_count(page) > 1
+                && !entry.cow
+                && aliases.insert(page.as_ptr(), vpn).is_some()
+            {
+                // Two different offsets in one section cannot alias each other.
+                promote = false;
+            }
+        }
+
+        let mut buffer = [0u8; GUEST_PAGE_SIZE as usize];
+        for offset in (0..size).step_by(buffer.len()) {
+            let len = (size - offset).min(buffer.len());
+            if !self.read_bytes(addr + offset as u64, &mut buffer[..len]) {
+                return Err("cannot copy OOL source".into());
+            }
+            buffer[len..].fill(0);
+            unsafe {
+                std::ptr::copy_nonoverlapping(buffer.as_ptr(), mapping.page_ptr(offset), buffer.len());
+            }
+        }
+        if promote {
+            // An existing local remap must continue to see the same storage.
+            if !aliases.is_empty() {
+                let mut views = Vec::new();
+                for (&vpn, entry) in &self.pages {
+                    if let PageBacking::Anon(page) = &entry.backing
+                        && !entry.cow
+                        && !(start..end).contains(&vpn)
+                        && let Some(&source) = aliases.get(&page.as_ptr())
+                    {
+                        views.push((vpn, source));
+                    }
+                }
+                for (vpn, source) in views {
+                    self.share_page(vpn, &mapping, source - start);
+                }
+            }
+            for vpn in start..end {
+                self.share_page(vpn, &mapping, vpn - start);
+            }
+        }
+        Ok(())
+    }
+
+    fn share_page(&mut self, vpn: u64, mapping: &Arc<SharedMapping>, index: u64) {
+        let entry = self.pages.get_mut(&vpn).unwrap();
+        entry.backing = PageBacking::Shared {
+            mapping: mapping.clone(),
+            offset: (index << GUEST_PAGE_SHIFT) as usize,
+        };
+        entry.cow = false;
+        let ptr = entry.fast_rw_ptr();
+        self.update_page_table_entry(vpn, ptr);
+    }
+
+    /// Install an OOL mapping at a fresh worker-local address, with no execute permission.
+    pub fn import_shared(&mut self, mapping: Arc<SharedMapping>) -> Result<u64, String> {
+        let size = align_up_16k(mapping.len() as u64);
+        let base = self
+            .find_free_range(size, 0, false)
+            .ok_or("no space for OOL mapping")?;
+        let start = base >> GUEST_PAGE_SHIFT;
+        for index in 0..(size >> GUEST_PAGE_SHIFT) {
+            let entry = PageEntry {
+                prot: PROT_READ | PROT_WRITE,
+                max_prot: PROT_READ | PROT_WRITE,
+                cow: false,
+                backing: PageBacking::Shared {
+                    mapping: mapping.clone(),
+                    offset: (index << GUEST_PAGE_SHIFT) as usize,
+                },
+            };
+            let ptr = entry.fast_rw_ptr();
+            self.pages.insert(start + index, entry);
+            self.update_page_table_entry(start + index, ptr);
+        }
+        self.pending_icache_invalidations.push((base, size));
+        Ok(base)
     }
 }

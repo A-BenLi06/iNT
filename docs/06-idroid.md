@@ -18,7 +18,7 @@
 
 ## 2. 可以转成验收标准的证据
 
-[ABI 测试说明](https://github.com/tiann/iDroid/blob/834398f123d02d449437b4c7cfeef511346d1b64/tests/abi/README.md)记录了在真实 Mac 上采集 XNU 行为、再与 iKernel 对照的方法。固定版本有 26 对探针与预期记录，扣去结束标记共 594 条观测。另有 [14 条已知差异](https://github.com/tiann/iDroid/blob/834398f123d02d449437b4c7cfeef511346d1b64/tests/abi/deviations.txt)。这些是上游记录，WSM 尚未复测。版本敏感项须注明来源，按目标构建重新确认。
+[ABI 测试说明](https://github.com/tiann/iDroid/blob/834398f123d02d449437b4c7cfeef511346d1b64/tests/abi/README.md)记录了在真实 Mac 上采集 XNU 行为、再与 iKernel 对照的方法。固定版本有 26 对探针与预期记录，扣去结束标记共 594 条观测。另有 [14 条已知差异](https://github.com/tiann/iDroid/blob/834398f123d02d449437b4c7cfeef511346d1b64/tests/abi/deviations.txt)。WSM 已在 [Phase 3 ABI 测试](../tests/phase3_abi.rs)中独立复现端口集和信号量共 63 条 macOS 观测，其余探针不在本轮验收范围。版本敏感项须注明来源，按目标构建重新确认。
 
 | 场景 | 可用的独立验收事实 | 工程影响 |
 |---|---|---|

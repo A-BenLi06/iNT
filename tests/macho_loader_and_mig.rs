@@ -6,145 +6,12 @@
 use std::fs;
 
 use wsm::commpage::HostClock;
-use wsm::loader::{
-    CPU_SUBTYPE_ARM64E, CPU_TYPE_ARM64, FAT_MAGIC, LC_LOAD_DYLINKER, LC_SEGMENT_64, LC_UNIXTHREAD,
-    MH_MAGIC_64, load_guest_process, parse_macho64,
-};
-use wsm::runtime::{DarwinProcess, MACH_PORT_NULL, MACH_PORT_TASK_SELF};
+mod support;
+use support::{Fixture, trap};
+use wsm::loader::{CPU_SUBTYPE_ARM64E, load_guest_process, parse_macho64};
+use wsm::runtime::{MACH_PORT_NULL, MACH_PORT_TASK_SELF};
 use wsm::vfs::GuestVfs;
-use wsm::vm::{PROT_EXEC, PROT_READ, VmSpace};
-
-fn build_synthetic_macho64(
-    vmaddr: u64,
-    code_words: &[u32],
-    dylinker: Option<&str>,
-    unixthread_pc: Option<u64>,
-) -> Vec<u8> {
-    let mut cmds = Vec::new();
-    let mut ncmds = 0u32;
-
-    // LC_SEGMENT_64 (__TEXT): 72 bytes
-    let mut seg = vec![0u8; 72];
-    seg[0..4].copy_from_slice(&LC_SEGMENT_64.to_le_bytes());
-    seg[4..8].copy_from_slice(&72u32.to_le_bytes());
-    seg[8..14].copy_from_slice(b"__TEXT");
-    seg[24..32].copy_from_slice(&vmaddr.to_le_bytes());
-    seg[32..40].copy_from_slice(&0x4000u64.to_le_bytes());
-    seg[40..48].copy_from_slice(&0u64.to_le_bytes());
-    seg[48..56].copy_from_slice(&0x2000u64.to_le_bytes());
-    seg[56..60].copy_from_slice(&(PROT_READ | PROT_EXEC).to_le_bytes());
-    seg[60..64].copy_from_slice(&(PROT_READ | PROT_EXEC).to_le_bytes());
-    cmds.extend_from_slice(&seg);
-    ncmds += 1;
-
-    if let Some(dl) = dylinker {
-        let str_bytes = dl.as_bytes();
-        let cmdsize = ((12 + str_bytes.len() + 1 + 7) & !7) as u32;
-        let mut lc = vec![0u8; cmdsize as usize];
-        lc[0..4].copy_from_slice(&LC_LOAD_DYLINKER.to_le_bytes());
-        lc[4..8].copy_from_slice(&cmdsize.to_le_bytes());
-        lc[8..12].copy_from_slice(&12u32.to_le_bytes());
-        lc[12..12 + str_bytes.len()].copy_from_slice(str_bytes);
-        cmds.extend_from_slice(&lc);
-        ncmds += 1;
-    }
-
-    if let Some(pc) = unixthread_pc {
-        // 16-byte header + 272-byte arm_thread_state64_t (pc at offset 256)
-        let cmdsize = (16 + 272) as u32;
-        let mut lc = vec![0u8; cmdsize as usize];
-        lc[0..4].copy_from_slice(&LC_UNIXTHREAD.to_le_bytes());
-        lc[4..8].copy_from_slice(&cmdsize.to_le_bytes());
-        lc[8..12].copy_from_slice(&6u32.to_le_bytes()); // ARM_THREAD_STATE64
-        lc[12..16].copy_from_slice(&68u32.to_le_bytes());
-        lc[16 + 256..16 + 264].copy_from_slice(&pc.to_le_bytes());
-        cmds.extend_from_slice(&lc);
-        ncmds += 1;
-    }
-
-    let mut img = vec![0u8; 0x2000];
-    img[0..4].copy_from_slice(&MH_MAGIC_64.to_le_bytes());
-    img[4..8].copy_from_slice(&CPU_TYPE_ARM64.to_le_bytes());
-    img[8..12].copy_from_slice(&CPU_SUBTYPE_ARM64E.to_le_bytes());
-    img[12..16].copy_from_slice(&2u32.to_le_bytes()); // MH_EXECUTE
-    img[16..20].copy_from_slice(&ncmds.to_le_bytes());
-    img[20..24].copy_from_slice(&(cmds.len() as u32).to_le_bytes());
-    img[32..32 + cmds.len()].copy_from_slice(&cmds);
-
-    for (i, &w) in code_words.iter().enumerate() {
-        img[0x1000 + i * 4..0x1004 + i * 4].copy_from_slice(&w.to_le_bytes());
-    }
-    img
-}
-
-fn wrap_in_fat(arm64e_slice: &[u8]) -> Vec<u8> {
-    let mut fat = vec![0u8; 0x1000 + arm64e_slice.len()];
-    fat[0..4].copy_from_slice(&FAT_MAGIC.to_be_bytes());
-    fat[4..8].copy_from_slice(&1u32.to_be_bytes());
-    fat[8..12].copy_from_slice(&CPU_TYPE_ARM64.to_be_bytes());
-    fat[12..16].copy_from_slice(&CPU_SUBTYPE_ARM64E.to_be_bytes());
-    fat[16..20].copy_from_slice(&0x1000u32.to_be_bytes());
-    fat[20..24].copy_from_slice(&(arm64e_slice.len() as u32).to_be_bytes());
-    fat[24..28].copy_from_slice(&14u32.to_be_bytes());
-    fat[0x1000..].copy_from_slice(arm64e_slice);
-    fat
-}
-
-struct Fixture(std::path::PathBuf);
-
-impl Drop for Fixture {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
-
-impl Fixture {
-    fn new() -> Self {
-        use std::sync::atomic::{AtomicUsize, Ordering};
-        static NEXT_ID: AtomicUsize = AtomicUsize::new(0);
-        let tmp = std::env::temp_dir().join(format!(
-            "wsm_test_loader_mig_{}_{}",
-            std::process::id(),
-            NEXT_ID.fetch_add(1, Ordering::Relaxed),
-        ));
-        fs::create_dir(&tmp).unwrap();
-        fs::create_dir_all(tmp.join("rootfs/bin")).unwrap();
-        fs::create_dir_all(tmp.join("rootfs/usr/lib")).unwrap();
-        fs::create_dir_all(tmp.join("Data/private/tmp")).unwrap();
-
-        // Enter the trap supplied in x16, then pass its return value to BSD exit.
-        let dyld_code = [
-            0xD400_1001, // svc #0x80
-            0xD280_0030, // movz x16, #1
-            0xD400_1001, // svc #0x80
-        ];
-        let dyld = build_synthetic_macho64(0, &dyld_code, None, Some(0x1000));
-        let exe =
-            build_synthetic_macho64(0x1_0000_0000, &[0xD503_201F], Some("/usr/lib/dyld"), None);
-        fs::write(tmp.join("rootfs/usr/lib/dyld"), dyld).unwrap();
-        fs::write(tmp.join("rootfs/bin/testprog"), wrap_in_fat(&exe)).unwrap();
-        Self(tmp)
-    }
-
-    fn spawn(&self, cwd: &str) -> Result<DarwinProcess, String> {
-        DarwinProcess::spawn(
-            &self.0,
-            cwd,
-            "/bin/testprog",
-            &["arg1".into()],
-            &["PATH=/bin".into()],
-            true,
-            false,
-        )
-    }
-}
-
-fn trap(proc: &mut DarwinProcess, number: i32, args: &[u64]) -> i32 {
-    proc.ctx.pc = proc.loaded.entry_pc;
-    proc.ctx.x[..args.len()].copy_from_slice(args);
-    proc.ctx.x[16] = number as u64;
-    proc.run().unwrap()
-}
+use wsm::vm::VmSpace;
 
 #[test]
 fn fat_arm64e_loader_kernel_args_and_mig_bootstrap_null() {
@@ -307,4 +174,175 @@ fn fixed_mapping_and_protection_traps_match_mig() {
     assert_eq!(proc.vm.read_u32(msg + 32), Some(0));
     assert_eq!(trap(&mut proc, -14, &[task, base, size, 0, 3]), 2);
     assert_eq!(trap(&mut proc, 74, &[base, size, 3]), 13);
+}
+
+#[test]
+fn user_port_set_receives_messages_even_with_a_kernel_rpc_id() {
+    let fixture = Fixture::new();
+    let mut p = fixture.spawn("/").unwrap();
+    let task = MACH_PORT_TASK_SELF as u64;
+    let msg = p.loaded.initial_sp - 512;
+    let count = msg + 120;
+    assert_eq!(trap(&mut p, -16, &[task, 1, msg]), 0);
+    let port = p.vm.read_u32(msg).unwrap() as u64;
+    assert_eq!(trap(&mut p, -21, &[task, port, port, 20]), 0);
+    assert_eq!(trap(&mut p, -16, &[task, 3, msg]), 0);
+    let set = p.vm.read_u32(msg).unwrap() as u64;
+    assert_eq!(trap(&mut p, -22, &[task, port, set]), 0);
+    assert_eq!(trap(&mut p, -22, &[task, port, set]), 11);
+    assert!(p.vm.write_u32(count, 10));
+    assert_eq!(trap(&mut p, -40, &[task, port, 2, msg, count]), 0);
+    assert_eq!(p.vm.read_u32(count), Some(10));
+    assert_eq!(p.vm.read_u32(msg), Some(1));
+
+    let bytes: Vec<_> = [19u32, 28, port as u32, 0, 0, 3418, 12345]
+        .into_iter()
+        .flat_map(u32::to_le_bytes)
+        .collect();
+    assert!(p.vm.guest_write_bytes(msg, &bytes));
+    assert_eq!(
+        trap(
+            &mut p,
+            -47,
+            &[msg, 1, (28 << 32) | 19, port, 3418 << 32, 0, 0, 0]
+        ),
+        0
+    );
+    let recv = msg + 128;
+    assert_eq!(trap(&mut p, -32, &[msg, 0x102, 0, 64, set, 0, 0, recv]), 0);
+    assert_eq!(p.vm.read_u32(recv + 12), Some(port as u32));
+    assert_eq!(p.vm.read_u32(recv + 20), Some(3418));
+    assert_eq!(p.vm.read_u32(recv + 24), Some(12345));
+    assert_eq!(
+        trap(&mut p, -31, &[msg, 0x102, 0, 64, set, 0, 0]),
+        0x1000_4003
+    );
+}
+
+#[test]
+fn mig_semaphore_create_and_destroy_share_the_fast_trap_namespace() {
+    let fixture = Fixture::new();
+    let mut p = fixture.spawn("/").unwrap();
+    let msg = p.loaded.initial_sp - 512;
+    let reply_port = trap(&mut p, -26, &[]) as u32;
+    let words = [
+        0x1513u32,
+        40,
+        MACH_PORT_TASK_SELF,
+        reply_port,
+        0,
+        3418,
+        0,
+        1,
+        0,
+        0,
+    ];
+    let req: Vec<_> = words.into_iter().flat_map(u32::to_le_bytes).collect();
+    let args = [msg, 3, 40, 64, reply_port as u64, 0, 0];
+    assert!(p.vm.guest_write_bytes(msg, &req));
+    assert_eq!(trap(&mut p, -31, &args), 0);
+    assert_eq!(p.vm.read_u32(msg + 20), Some(3518));
+    assert_eq!(p.vm.read_u32(msg + 24), Some(1));
+    let sem = p.vm.read_u32(msg + 28).unwrap();
+    assert_eq!(trap(&mut p, -38, &[sem as u64, 0, 0]), 49);
+    assert_eq!(trap(&mut p, -33, &[sem as u64]), 0);
+    assert_eq!(trap(&mut p, -38, &[sem as u64, 0, 0]), 0);
+
+    let words = [
+        0x8000_1513u32,
+        40,
+        MACH_PORT_TASK_SELF,
+        reply_port,
+        0,
+        3419,
+        1,
+        sem,
+        0,
+        17 << 16,
+    ];
+    let req: Vec<_> = words.into_iter().flat_map(u32::to_le_bytes).collect();
+    assert!(p.vm.guest_write_bytes(msg, &req));
+    assert_eq!(trap(&mut p, -31, &args), 0);
+    assert_eq!(p.vm.read_u32(msg + 32), Some(0));
+    assert_eq!(trap(&mut p, -33, &[sem as u64]), 15);
+    assert!(p.vm.guest_write_bytes(msg, &req));
+    assert_eq!(trap(&mut p, -31, &args), 0x1000_000a);
+}
+
+#[test]
+fn mig_remap_alias_and_private_copy() {
+    let fixture = Fixture::new();
+    let mut p = fixture.spawn("/").unwrap();
+    let msg = p.loaded.initial_sp - 512;
+    let reply = trap(&mut p, -26, &[]) as u32;
+    let size = 0x4000;
+    let src = p.vm.map_anon(0, size, 3, false).unwrap();
+    assert!(p.vm.write_u32(src, 42));
+    for copy in [1, 0] {
+        let head = [
+            0x8000_1513u32,
+            92,
+            MACH_PORT_TASK_SELF,
+            reply,
+            0,
+            4813,
+            1,
+            MACH_PORT_TASK_SELF,
+            0,
+            19 << 16,
+            0,
+            1,
+        ];
+        let mut req: Vec<_> = head.into_iter().flat_map(u32::to_le_bytes).collect();
+        req.resize(92, 0);
+        assert!(p.vm.guest_write_bytes(msg, &req));
+        assert!(p.vm.write_u64(msg + 56, size));
+        assert!(p.vm.write_u32(msg + 72, 1));
+        assert!(p.vm.write_u64(msg + 76, src));
+        assert!(p.vm.write_u32(msg + 84, copy));
+        assert_eq!(trap(&mut p, -31, &[msg, 3, 92, 64, reply as u64, 0, 0]), 0);
+        assert_eq!(p.vm.read_u32(msg + 20), Some(4913));
+        assert_eq!(p.vm.read_u32(msg + 32), Some(0));
+        let dst = p.vm.read_u64(msg + 36).unwrap();
+        assert_ne!(dst, src);
+        assert_eq!(p.vm.read_u32(msg + 44), Some(3));
+        assert_eq!(p.vm.read_u32(dst), Some(42));
+        assert!(p.vm.write_u32(dst, 17));
+        assert_eq!(p.vm.read_u32(src), Some(if copy != 0 { 42 } else { 17 }));
+    }
+}
+
+#[test]
+fn mig_host_clock_and_task_info_validate_endpoints() {
+    use wsm::runtime::{MACH_PORT_CLOCK_CALENDAR, MACH_PORT_HOST_SELF};
+    let fixture = Fixture::new();
+    let mut p = fixture.spawn("/").unwrap();
+    let msg = p.loaded.initial_sp - 512;
+    let reply = trap(&mut p, -26, &[]) as u32;
+    let task = MACH_PORT_TASK_SELF as u64;
+    let host = MACH_PORT_HOST_SELF as u64;
+    assert_eq!(trap(&mut p, -18, &[task, host]), 0);
+    assert_eq!(trap(&mut p, -29, &[]) as u64, host);
+    let call = |p: &mut wsm::runtime::DarwinProcess, port, id, size, arg, count| {
+        let words = [0x1513u32, size, port, reply, 0, id, 0, 1, arg, count];
+        let req: Vec<_> = words.into_iter().flat_map(u32::to_le_bytes).collect();
+        assert!(p.vm.guest_write_bytes(msg, &req));
+        assert_eq!(
+            trap(p, -31, &[msg, 3, size as u64, 128, reply as u64, 0, 0]),
+            0
+        );
+        assert_eq!(p.vm.read_u32(msg + 20), Some(id + 100));
+    };
+    call(&mut p, MACH_PORT_HOST_SELF, 200, 40, 5, 8);
+    assert_eq!(p.vm.read_u32(msg + 36), Some(8));
+    assert_eq!(p.vm.read_u32(msg + 52), Some(31));
+    call(&mut p, MACH_PORT_TASK_SELF, 200, 40, 5, 8);
+    assert_eq!(p.vm.read_u32(msg + 32), Some((-303i32) as u32));
+    call(&mut p, MACH_PORT_TASK_SELF, 3405, 40, 15, 8);
+    assert_eq!(p.vm.read_u32(msg + 60), Some(p.ipc.pid()));
+    call(&mut p, MACH_PORT_HOST_SELF, 206, 36, 1, 0);
+    assert_eq!(p.vm.read_u32(msg + 28), Some(MACH_PORT_CLOCK_CALENDAR));
+    call(&mut p, MACH_PORT_CLOCK_CALENDAR, 1000, 24, 0, 0);
+    assert!(p.vm.read_u32(msg + 36).unwrap() > 1_600_000_000);
+    assert!(p.vm.read_u32(msg + 40).unwrap() < 1_000_000_000);
 }

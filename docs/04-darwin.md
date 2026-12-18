@@ -47,9 +47,12 @@ Phase 2 的 [DarwinProcess](../src/runtime.rs) 使用统一的 16 KiB `VmSpace` 
 
 协议字段与错误码见 [XNU message.h](https://github.com/apple-oss-distributions/xnu/blob/f6217f891ac0bb64f3d375211650a4c1ff8ca1ea/osfmk/mach/message.h)。以上长度和队列限制描述 WSM 当前实现。
 
-## 4. Windows 上的下一步
+## 4. Phase 3 会话与端口生命周期
 
-1. **任务创建。** 会话服务通过 [CreateProcessW](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-createprocessw) 创建工作进程，分别维护宿主句柄、客体 PID、任务端口和退出状态。先验证 `posix_spawn` 与 `exec` 的文件继承，再处理 `fork` 快照。
-2. **跨任务 IPC。** 将端口对象和消息队列移入会话服务，每个任务保留独立名称表。分别验证发送权复制、权利移动、单次回复、失败回滚、端口死亡通知及等待者唤醒。两个任务可以用不同名字指向同一端口。
-3. **虚拟内存。** 用 [Windows 文件映射](https://learn.microsoft.com/en-us/windows/win32/memory/file-mapping) 共享内存对象。按 16 KiB 来宾页验证权限、别名、写时复制和代码缓存失效。大块数据通过对象引用传递。
-4. **线程与 POSIX。** 为每条线程保存寄存器、线程局部存储和等待状态，补充异常、工作队列及事件等待。用文件描述符表管理打开文件、偏移和关闭语义，再对照真实程序验证路径、信号、管道与 `kqueue`。
+[会话服务](../src/session.rs)通过本机回环连接收发有长度上限的控制消息，启动时为会话生成随机令牌。每个连接对应一个任务，服务端分配客体 PID 和独立的端口名称表。单命令模式下，`wsm run` 在父进程托管服务，通过 Windows 的 `std::process::Command` 创建工作进程。多任务模式由宿主调用 `Session::start` 启动独立的 `wsm-sessiond`，再用 `Session::configure` 向各工作进程提供连接信息。测试使用 `publish` 和 `lookup` 交换初始发送权，客体 `launchd` 的服务发现留到 Phase 4。
+
+[端口内核](../src/ipc/kernel.rs)持有任务和端口对象。发送时根据当前任务的权利解析目的地、回复端口和端口描述符。权利变更与消息入队一起生效。端口集可以重叠，接收时选择各成员队首中最早入队的消息，并返回实际成员名。接收方写入客体内存失败时，服务端回收此次交付的权利。断连检测和阻塞等待分别运行，工作进程遭到强杀时，服务端仍可清理队列、递归销毁队列里的接收权、唤醒等待者，并向登记方发送 `MACH_NOTIFY_DEAD_NAME`。
+
+[共享映射](../src/shared.rs)使用具备随机名称的 Windows 文件映射。控制消息携带映射引用，客体只看到自己地址空间里的指针。对于 `MACH_MSG_VIRTUAL_COPY`，WSM 将页对齐、整页且可读写的普通范围提升为双向共享映射。再次发送同一完整范围会沿用该映射。非整页、只读、现有映射的部分区间和物理复制使用字节快照。接收方打开映射并确认后，服务端释放中转引用。每个进程保留自己的视图，直到最后一个别名解除。
+
+[Mach 分派](../src/runtime/mach.rs)处理 `mach_msg`、`mach_msg_overwrite` 和 `mach_msg2`。用户端口按队列收发，内核端口按同步 MIG 处理。支持常用主机和任务信息、时钟、信号量、匿名 VM 分配与映射、同任务重映射。内联消息上限为 64 KiB，默认队列长度为 5。当前每个工作进程只有一条客体执行线程，尚未提供延迟内核回复、跨任务任意地址重映射或完整 voucher 支持。

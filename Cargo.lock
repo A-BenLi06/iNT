@@ -982,7 +982,10 @@ dependencies = [
 name = "wsm"
 version = "0.1.0"
 dependencies = [
+ "getrandom 0.4.4",
  "iced-x86",
+ "serde",
+ "serde_json",
  "windows-sys",
  "wsm-dynarmic-sys",
  "wsm-fwprep",

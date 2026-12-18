@@ -1,4 +1,7 @@
-//! Single-process macOS Darwin BSD / Mach / `mach_msg2` / MIG runtime (Phase 2).
+//! macOS Darwin worker. CPU and private mappings stay local, Mach objects live in the session.
+
+mod mach;
+use crate::ipc::Client;
 
 use std::collections::BTreeMap;
 use std::fs::{File, OpenOptions};
@@ -23,6 +26,7 @@ pub const MACH_PORT_TASK_SELF: u32 = 0x103;
 pub const MACH_PORT_THREAD_SELF: u32 = 0x203;
 pub const MACH_PORT_HOST_SELF: u32 = 0x303;
 pub const MACH_PORT_CLOCK_REALTIME: u32 = 0x403;
+pub const MACH_PORT_CLOCK_CALENDAR: u32 = 0x503;
 
 const MACH_MSGH_BITS_COMPLEX: u32 = 0x8000_0000;
 const MACH_MSG_TYPE_MOVE_SEND: u8 = 17;
@@ -89,7 +93,7 @@ struct FdEntry {
     cloexec: bool,
 }
 
-/// Complete single-process macOS ARM64 execution environment.
+/// One macOS ARM64 task in the current WSM session.
 pub struct DarwinProcess {
     pub vm: VmSpace,
     pub vfs: GuestVfs,
@@ -102,7 +106,7 @@ pub struct DarwinProcess {
     pub capture_stdio: bool,
     pub trace_syscalls: bool,
     fds: BTreeMap<i32, FdEntry>,
-    next_port_name: u32,
+    pub ipc: Client,
     rng_state: u64,
     exit_code: Option<i32>,
 }
@@ -176,7 +180,7 @@ impl DarwinProcess {
             capture_stdio,
             trace_syscalls,
             fds,
-            next_port_name: 0x1003,
+            ipc: Client::from_env()?,
             rng_state: 0x8812_3456_789A_BCDE,
             exit_code: None,
         })
@@ -289,12 +293,6 @@ impl DarwinProcess {
         }
         self.fds.insert(fd, entry);
         fd
-    }
-
-    fn alloc_port(&mut self) -> u32 {
-        let p = self.next_port_name;
-        self.next_port_name += 0x100;
-        p
     }
 
     fn next_rand_u64(&mut self) -> u64 {
@@ -438,6 +436,13 @@ impl DarwinProcess {
                 self.ctx.x[0], self.ctx.x[1], self.ctx.x[2], self.ctx.x[3]
             );
         }
+        if matches!(trap, -15..=-10 | -46)
+            && (self.ctx.x[0] as u32 != MACH_PORT_TASK_SELF
+                || self.ipc.refs(MACH_PORT_TASK_SELF, 0).unwrap_or(0) == 0)
+        {
+            self.ctx.x[0] = KERN_INVALID_ARGUMENT as u64;
+            return Ok(());
+        }
         match trap {
             // _kernelrpc_mach_vm_allocate_trap(target, addr_inout_ptr, size, flags)
             // _kernelrpc_mach_vm_map_trap(target, addr_inout, size, mask, flags, cur_prot)
@@ -485,57 +490,21 @@ impl DarwinProcess {
                 self.ctx.x[0] = self.vm.protect_with_maximum(addr, size, new_prot, set_maximum)
                     .err().unwrap_or(0) as u64;
             }
-            // _kernelrpc_mach_port_allocate_trap(target, right, name_out_ptr)
-            -16 => {
-                let name_ptr = self.ctx.x[2];
-                let port = self.alloc_port();
-                self.vm.write_u32(name_ptr, port);
-                self.ctx.x[0] = 0;
+            -25..=-18 | -16 | -40 | -77 | -76 | -70 => {
+                self.ctx.x[0] = self.port_trap(trap).unwrap_or_else(|kr| kr) as u64;
             }
-            // _kernelrpc_mach_port_deallocate_trap / mod_refs / move_member / insert_right / insert_member
-            -18 | -19 | -20 | -21 | -22 | -40 | -41 | -42 | -77 => {
-                self.ctx.x[0] = 0;
-            }
-            // _kernelrpc_mach_port_construct_trap(target, options, context, name_out_ptr)
-            -24 => {
-                let name_ptr = self.ctx.x[3];
-                let port = self.alloc_port();
-                self.vm.write_u32(name_ptr, port);
-                self.ctx.x[0] = 0;
-            }
-            // _kernelrpc_mach_port_destruct_trap
-            -25 => {
-                self.ctx.x[0] = 0;
-            }
-            // mach_reply_port
-            -26 => {
-                self.ctx.x[0] = self.alloc_port() as u64;
-            }
-            // thread_self_trap
-            -27 => {
-                self.ctx.x[0] = MACH_PORT_THREAD_SELF as u64;
-            }
-            // task_self_trap
-            -28 => {
-                self.ctx.x[0] = MACH_PORT_TASK_SELF as u64;
-            }
-            // host_self_trap
-            -29 => {
-                self.ctx.x[0] = MACH_PORT_HOST_SELF as u64;
-            }
-            // mach_msg_trap (-31) / mach_msg_overwrite_trap (-32)
-            -31 | -32 => {
-                let msg_addr = self.ctx.x[0];
-                let option = self.ctx.x[1] as u32;
-                let send_size = self.ctx.x[2] as u32;
-                let rcv_size = self.ctx.x[3] as u32;
-                let rcv_msg = if trap == -32 && self.ctx.x[7] != 0 {
-                    self.ctx.x[7]
-                } else {
-                    msg_addr
+            // mach_reply_port / thread_get_special_reply_port
+            -26 | -50 => self.ctx.x[0] = self.ipc.allocate(1).unwrap_or(0) as u64,
+            -29..=-27 => {
+                let name = match trap {
+                    -27 => MACH_PORT_THREAD_SELF,
+                    -28 => MACH_PORT_TASK_SELF,
+                    _ => MACH_PORT_HOST_SELF,
                 };
-                self.ctx.x[0] = self.dispatch_mig_rpc(msg_addr, send_size, rcv_msg, rcv_size, option as u64) as u64;
+                self.ctx.x[0] = self.ipc.self_port(name).unwrap_or(0) as u64;
             }
+            -31 | -32 | -47 => self.ctx.x[0] = self.message_trap(trap) as u64,
+            -39..=-33 => self.ctx.x[0] = self.ipc.semaphore(trap, &self.ctx.x[..4]) as u64,
             // mach_generate_activity_id(target, count, activity_id_out_ptr)
             -43 => {
                 let out_ptr = self.ctx.x[2];
@@ -546,42 +515,11 @@ impl DarwinProcess {
             // pid_for_task(target_tport, pid_out_ptr)
             -46 => {
                 let out_ptr = self.ctx.x[1];
-                self.vm.write_u32(out_ptr, GUEST_PID);
-                self.ctx.x[0] = 0;
-            }
-            // mach_msg2_trap(data, option64, msgh_bits_and_send_size, msgh_remote_and_local_port,
-            //                msgh_voucher_and_id, desc_count_and_rcv_name, rcv_size_and_priority, timeout)
-            -47 => {
-                let data_addr = self.ctx.x[0];
-                let option64 = self.ctx.x[1];
-                let send_size = (self.ctx.x[2] >> 32) as u32;
-                let rcv_size = (self.ctx.x[6] & 0xFFFF_FFFF) as u32;
-
-                if (option64 & MACH64_MSG_VECTOR) != 0 {
-                    // Vector mode: data_addr points to mach_msg_vector_t[count] (each 32 bytes:
-                    // msgv_data: u64, msgv_rcv_addr: u64, msgv_send_size: u32, msgv_rcv_size: u32, ...)
-                    let send_buf = self.vm.read_u64(data_addr).unwrap_or(0);
-                    let rcv_buf_raw = self.vm.read_u64(data_addr + 8).unwrap_or(0);
-                    let rcv_buf = if rcv_buf_raw != 0 { rcv_buf_raw } else { send_buf };
-                    let v_send_sz = self.vm.read_u32(data_addr + 16).unwrap_or(send_size);
-                    let v_rcv_sz = self.vm.read_u32(data_addr + 20).unwrap_or(rcv_size);
-                    self.ctx.x[0] =
-                        self.dispatch_mig_rpc(send_buf, v_send_sz, rcv_buf, v_rcv_sz, option64) as u64;
+                self.ctx.x[0] = if self.vm.write_u32(out_ptr, self.ipc.pid()) {
+                    0
                 } else {
-                    self.ctx.x[0] =
-                        self.dispatch_mig_rpc(data_addr, send_size, data_addr, rcv_size, option64) as u64;
-                }
-            }
-            // thread_get_special_reply_port
-            -50 => {
-                self.ctx.x[0] = self.alloc_port() as u64;
-            }
-            // host_create_mach_voucher_trap
-            -70 => {
-                let out_ptr = self.ctx.x[3];
-                let port = self.alloc_port();
-                self.vm.write_u32(out_ptr, port);
-                self.ctx.x[0] = 0;
+                    KERN_INVALID_ADDRESS as u64
+                };
             }
             // mach_timebase_info_trap(info_ptr)
             -89 => {
@@ -602,236 +540,6 @@ impl DarwinProcess {
             }
         }
         Ok(())
-    }
-
-    /// Synchronous kernel MIG RPC dispatcher (used by `mach_msg_trap`, `mach_msg_overwrite_trap`,
-    /// and `mach_msg2_trap`).
-    pub fn dispatch_mig_rpc(
-        &mut self,
-        send_addr: u64,
-        send_size: u32,
-        rcv_addr: u64,
-        rcv_size: u32,
-        option64: u64,
-    ) -> i32 {
-        // The trap's send_size is authoritative. MIG stubs may leave msgh_size
-        // unset. Copy only the prefix needed by this routine before any mutation.
-        let mut request = [0u8; 100];
-        if send_size < 24 || send_size & 3 != 0 {
-            return MACH_SEND_MSG_TOO_SMALL;
-        }
-        if !self.vm.guest_read_bytes(send_addr, &mut request[..24]) {
-            return MACH_SEND_INVALID_DATA;
-        }
-        let local_port = u32::from_le_bytes(request[12..16].try_into().unwrap());
-        let msgh_id = i32::from_le_bytes(request[20..24].try_into().unwrap());
-        let required = match msgh_id {
-            200 | 3405 | 3418 => 40,
-            206 | 3409 => 36,
-            4800 => 52,
-            4801 => 48,
-            4802 => 56,
-            4811 => 100,
-            _ => 24,
-        };
-        if (send_size as usize) < required {
-            return MACH_SEND_MSG_TOO_SMALL;
-        }
-        if required > 24 && !self.vm.guest_read_bytes(send_addr + 24, &mut request[24..required]) {
-            return MACH_SEND_INVALID_DATA;
-        }
-        let word = |off: usize| u32::from_le_bytes(request[off..off + 4].try_into().unwrap());
-        let dword = |off: usize| u64::from_le_bytes(request[off..off + 8].try_into().unwrap());
-
-        if self.trace_syscalls {
-            eprintln!("[wsm] MIG RPC id={msgh_id} send={send_addr:#x} rcv={rcv_addr:#x} rcv_size={rcv_size}");
-        }
-
-        let reply_id = msgh_id.wrapping_add(100);
-        let mut reply = vec![0u8; 128];
-        let mut reply_bits: u32 = 0x0000_0012; // MACH_MSGH_BITS(MACH_MSG_TYPE_MOVE_SEND_ONCE=18, 0)
-        let reply_len: usize;
-
-        match msgh_id {
-            // 200: host_info(host, flavor, info_out, count_inout)
-            200 => {
-                // NDR (8B) + RetCode (4B) + count (4B) + host_basic_info_data (48B)
-                let flavor = word(32);
-                reply[32..36].copy_from_slice(&0u32.to_le_bytes()); // KERN_SUCCESS
-                if flavor == 1 {
-                    // HOST_BASIC_INFO (12 ints = 48 bytes)
-                    reply[36..40].copy_from_slice(&12u32.to_le_bytes());
-                    reply[40..44].copy_from_slice(&1u32.to_le_bytes()); // max_cpus
-                    reply[44..48].copy_from_slice(&1u32.to_le_bytes()); // avail_cpus
-                    reply[48..52].copy_from_slice(&(0x8000_0000u32).to_le_bytes()); // memory_size (capped 32b)
-                    reply[52..56].copy_from_slice(&0x0100_000Cu32.to_le_bytes()); // CPU_TYPE_ARM64
-                    reply[56..60].copy_from_slice(&2u32.to_le_bytes()); // CPU_SUBTYPE_ARM64E
-                    reply[60..64].copy_from_slice(&1u32.to_le_bytes()); // cpu_threadtype
-                    reply[64..68].copy_from_slice(&1u32.to_le_bytes()); // physical_cpu
-                    reply[68..72].copy_from_slice(&1u32.to_le_bytes()); // physical_cpu_max
-                    reply[72..76].copy_from_slice(&1u32.to_le_bytes()); // logical_cpu
-                    reply[76..80].copy_from_slice(&1u32.to_le_bytes()); // logical_cpu_max
-                    let mem64: u64 = 8u64 * 1024 * 1024 * 1024;
-                    reply[80..88].copy_from_slice(&mem64.to_le_bytes());
-                    reply_len = 88;
-                } else {
-                    reply[36..40].copy_from_slice(&0u32.to_le_bytes());
-                    reply_len = 40;
-                }
-            }
-            // 202: host_page_size -> 16384
-            202 => {
-                reply[32..36].copy_from_slice(&0u32.to_le_bytes());
-                reply[36..40].copy_from_slice(&(GUEST_PAGE_SIZE as u32).to_le_bytes());
-                reply_len = 40;
-            }
-            // 206: host_get_clock_service
-            206 => {
-                reply_bits |= MACH_MSGH_BITS_COMPLEX;
-                // Complex reply: header (24) + body.msgh_descriptor_count=1 (4) + port_descriptor (12)
-                reply[24..28].copy_from_slice(&1u32.to_le_bytes());
-                reply[28..32].copy_from_slice(&MACH_PORT_CLOCK_REALTIME.to_le_bytes());
-                reply[38] = MACH_MSG_TYPE_MOVE_SEND;
-                reply[39] = MACH_MSG_PORT_DESCRIPTOR;
-                reply_len = 40;
-            }
-            // 1000: clock_get_time
-            1000 => {
-                let (sec, usec) = self.clock.wall_time_sec_usec();
-                reply[32..36].copy_from_slice(&0u32.to_le_bytes());
-                reply[36..40].copy_from_slice(&(sec as u32).to_le_bytes());
-                reply[40..44].copy_from_slice(&((usec as u32) * 1000).to_le_bytes());
-                reply_len = 44;
-            }
-            // 3405: task_info(task, flavor, info_out, count_inout)
-            3405 => {
-                let flavor = word(32);
-                reply[32..36].copy_from_slice(&0u32.to_le_bytes());
-                if flavor == 17 {
-                    // TASK_DYLD_INFO: all_image_info_addr (8), all_image_info_size (8), all_image_info_format (4) = 5 ints (20 bytes)
-                    reply[36..40].copy_from_slice(&5u32.to_le_bytes());
-                    reply[40..48].copy_from_slice(&self.loaded.dyld_all_image_infos.to_le_bytes());
-                    reply[48..56].copy_from_slice(&0x100u64.to_le_bytes());
-                    reply[56..60].copy_from_slice(&1u32.to_le_bytes()); // TASK_DYLD_ALL_IMAGE_INFO_64
-                    reply_len = 60;
-                } else if flavor == 15 {
-                    // TASK_AUDIT_TOKEN: audit_token_t { unsigned int val[8]; } (32 bytes = 8 ints)
-                    // val[0]=auid, [1]=euid, [2]=egid, [3]=ruid, [4]=rgid, [5]=pid, [6]=asid, [7]=pidversion
-                    reply[36..40].copy_from_slice(&8u32.to_le_bytes());
-                    let tok: [u32; 8] = [
-                        501,       // auid
-                        501,       // euid
-                        20,        // egid
-                        501,       // ruid
-                        20,        // rgid
-                        GUEST_PID, // pid (100)
-                        100001,    // asid
-                        1,         // pidversion (must be non-zero for libxpc!)
-                    ];
-                    for (i, w) in tok.iter().enumerate() {
-                        reply[40 + i * 4..44 + i * 4].copy_from_slice(&w.to_le_bytes());
-                    }
-                    reply_len = 72;
-                } else {
-                    reply[36..40].copy_from_slice(&0u32.to_le_bytes());
-                    reply_len = 40;
-                }
-            }
-            // 3409: task_get_special_port_from_user(task, which_port)
-            // CRITICAL: For TASK_BOOTSTRAP_PORT (4), return KERN_SUCCESS with a complex message
-            // carrying 1 port descriptor with name = MACH_PORT_NULL (0), disposition = MOVE_SEND (17).
-            // `_libxpc_initializer()` treats MACH_PORT_NULL as standalone mode and skips launchd!
-            3409 => {
-                let which = word(32);
-                let port_name = match which {
-                    4 => MACH_PORT_NULL, // TASK_BOOTSTRAP_PORT -> NULL
-                    _ => MACH_PORT_NULL,
-                };
-                reply_bits |= MACH_MSGH_BITS_COMPLEX;
-                // header (24B) + mach_msg_body_t (4B: count=1) + mach_msg_port_descriptor_t (12B):
-                //   +28: name (u32) = 0 (MACH_PORT_NULL)
-                //   +32: pad1 (u32) = 0
-                //   +36: pad2 (u16) = 0
-                //   +38: disposition (u8) = 17 (MACH_MSG_TYPE_MOVE_SEND)
-                //   +39: type (u8) = 0 (MACH_MSG_PORT_DESCRIPTOR)
-                reply[24..28].copy_from_slice(&1u32.to_le_bytes());
-                reply[28..32].copy_from_slice(&port_name.to_le_bytes());
-                reply[38] = MACH_MSG_TYPE_MOVE_SEND;
-                reply[39] = MACH_MSG_PORT_DESCRIPTOR;
-                reply_len = 40;
-            }
-            // 3418: semaphore_create(task, semaphore_out, policy, value) -> complex reply with 1 port descriptor
-            3418 => {
-                let sem_port = self.alloc_port();
-                reply_bits |= MACH_MSGH_BITS_COMPLEX;
-                reply[24..28].copy_from_slice(&1u32.to_le_bytes());
-                reply[28..32].copy_from_slice(&sem_port.to_le_bytes());
-                reply[38] = MACH_MSG_TYPE_MOVE_SEND;
-                reply[39] = MACH_MSG_PORT_DESCRIPTOR;
-                reply_len = 40;
-            }
-            // 3404, 3410, 3413, 3414, 3419, 3420, 3444, 8000, 8001 (task/semaphore_destroy/restartable ranges)
-            3404 | 3410 | 3413 | 3414 | 3419 | 3420 | 3444 | 8000 | 8001 => {
-                reply[32..36].copy_from_slice(&0u32.to_le_bytes());
-                reply_len = 36;
-            }
-            // 4811 has one memory-object descriptor before NDR. Only
-            // anonymous maps (MACH_PORT_NULL) are supported here.
-            4800 | 4811 => {
-                let res = if msgh_id == 4800 {
-                    self.mach_vm_map(dword(32), dword(40), 0, word(48), PROT_READ | PROT_WRITE, VM_PROT_ALL)
-                } else if word(28) != MACH_PORT_NULL {
-                    Err(KERN_INVALID_ARGUMENT)
-                } else {
-                    self.mach_vm_map(dword(48), dword(56), dword(64), word(72), word(88), word(92))
-                };
-                match res {
-                    Ok(addr) => {
-                        reply[36..44].copy_from_slice(&addr.to_le_bytes());
-                        reply_len = 44;
-                    }
-                    Err(kr) => {
-                        reply[32..36].copy_from_slice(&kr.to_le_bytes());
-                        reply_len = 36;
-                    }
-                }
-            }
-            // 4801: mach_vm_deallocate
-            4801 => {
-                self.vm.unmap(dword(32), dword(40));
-                reply_len = 36;
-            }
-            // 4802: mach_vm_protect
-            4802 => {
-                let kr = self.vm.protect_with_maximum(dword(32), dword(40), word(52), word(48) != 0)
-                    .err().unwrap_or(0);
-                reply[32..36].copy_from_slice(&kr.to_le_bytes());
-                reply_len = 36;
-            }
-            _ => {
-                reply[32..36].copy_from_slice(&MIG_BAD_ID.to_le_bytes());
-                reply_len = 36;
-            }
-        }
-
-        // Fill mach_msg_header_t
-        reply[0..4].copy_from_slice(&reply_bits.to_le_bytes());
-        reply[4..8].copy_from_slice(&(reply_len as u32).to_le_bytes());
-        reply[8..12].copy_from_slice(&0u32.to_le_bytes()); // remote
-        reply[12..16].copy_from_slice(&local_port.to_le_bytes()); // local
-        reply[16..20].copy_from_slice(&0u32.to_le_bytes()); // voucher
-        reply[20..24].copy_from_slice(&reply_id.to_le_bytes());
-
-        if option64 & 3 == 1 {
-            return 0; // MACH_SEND_MSG without MACH_RCV_MSG
-        }
-        if reply_len > rcv_size as usize {
-            return MACH_RCV_TOO_LARGE;
-        }
-        if !self.vm.guest_write_bytes(rcv_addr, &reply[..reply_len]) {
-            return MACH_RCV_INVALID_DATA;
-        }
-        0 // MACH_MSG_SUCCESS
     }
 
     fn handle_bsd_syscall(&mut self, raw_num: u32) -> Result<Option<i32>, String> {
@@ -912,7 +620,7 @@ impl DarwinProcess {
                 }
             }
             // getpid
-            20 => self.set_bsd_ok(GUEST_PID as u64),
+            20 => self.set_bsd_ok(self.ipc.pid() as u64),
             // getuid / geteuid / getgid / getegid
             24 | 25 | 43 | 47 => self.set_bsd_ok(0),
             // access(path, amode)

@@ -1,0 +1,88 @@
+//! Darwin ARM64 mach_msg_header_t and 4-byte-packed descriptor layout.
+use super::*;
+
+pub(super) fn word(bytes: &[u8], offset: usize) -> u32 {
+    u32::from_le_bytes(bytes[offset..offset + 4].try_into().unwrap())
+}
+pub(super) fn put(bytes: &mut [u8], offset: usize, n: u32) {
+    bytes[offset..offset + 4].copy_from_slice(&n.to_le_bytes())
+}
+
+pub(super) fn descriptors(bytes: &[u8]) -> Kr<Vec<usize>> {
+    const BAD_TYPE: u32 = 0x1000000f;
+    if !(24..=LIMIT).contains(&bytes.len()) || !bytes.len().is_multiple_of(4) {
+        return Err(0x10000008);
+    }
+    if word(bytes, 0) & 0x80000000 == 0 {
+        return Ok(vec![]);
+    }
+    if bytes.len() < 28 {
+        return Err(0x10000008);
+    }
+    let mut off = 28;
+    let mut result = vec![];
+    for _ in 0..word(bytes, 24) {
+        let d = bytes.get(off..).ok_or(BAD_TYPE)?;
+        if d.len() < 12 {
+            return Err(BAD_TYPE);
+        }
+        result.push(off);
+        off += match d[11] {
+            0 => 12,
+            1 | 3 if d.len() >= 16 && d[8] <= 1 && d[9] <= 1 => 16,
+            _ => return Err(BAD_TYPE),
+        };
+    }
+    Ok(result)
+}
+
+pub(super) fn open(packet: &Packet) -> Kr<Vec<SharedMapping>> {
+    let mut names = packet.mappings.iter();
+    let mut views = vec![];
+    for off in descriptors(&packet.bytes)? {
+        if packet.bytes[off + 11] == 0 {
+            continue;
+        }
+        let len = word(&packet.bytes, off + 12) as usize;
+        if len != 0 {
+            let name = names.next().ok_or(SEND_INVALID_MEMORY)?;
+            views.push(SharedMapping::open(name, len).map_err(|_| SEND_INVALID_MEMORY)?);
+        }
+    }
+    if names.next().is_some() {
+        return Err(SEND_INVALID_MEMORY);
+    }
+    Ok(views)
+}
+
+pub(super) fn copy_out(vm: &mut VmSpace, addr: u64, mut packet: Packet) -> Kr<()> {
+    let mut views = open(&packet)?.into_iter();
+    let mut mapped = vec![];
+    let result = (|| {
+        for off in descriptors(&packet.bytes)? {
+            if packet.bytes[off + 11] == 0 {
+                continue;
+            }
+            let len = word(&packet.bytes, off + 12);
+            if len != 0 {
+                let view = views.next().ok_or(RCV_INVALID_DATA)?;
+                let base = vm
+                    .import_shared(Arc::new(view))
+                    .map_err(|_| RCV_INVALID_DATA)?;
+                mapped.push((base, len));
+                packet.bytes[off..off + 8].copy_from_slice(&base.to_le_bytes());
+                packet.bytes[off + 8] = 1;
+            }
+        }
+        packet.bytes.extend([0, 0, 0, 0, 8, 0, 0, 0]);
+        vm.guest_write_bytes(addr, &packet.bytes)
+            .then_some(())
+            .ok_or(RCV_INVALID_DATA)
+    })();
+    if result.is_err() {
+        for (base, len) in mapped {
+            vm.unmap(base, len as u64)
+        }
+    }
+    result
+}
