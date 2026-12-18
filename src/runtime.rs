@@ -165,7 +165,7 @@ impl DarwinProcess {
 
     /// Execute the loaded macOS binary on `x86sim/dynarmic` until it exits or faults.
     pub fn run(&mut self) -> Result<i32, String> {
-        let mut cpu = DynarmicCpu::new(&mut self.vm, &self.clock, 4)?;
+        let mut cpu = DynarmicCpu::new(&mut self.vm, &self.clock, 0)?;
         loop {
             match cpu.run_until_event(&mut self.vm, &self.clock, &mut self.ctx) {
                 StepExit::Svc(imm) => {
@@ -176,15 +176,71 @@ impl DarwinProcess {
                     }
                 }
                 StepExit::MemFault { pc, fault } => {
+                    let word = self.vm.read_u32(pc).unwrap_or(0);
+                    let mut regs = String::new();
+                    for r in 0..31 {
+                        regs.push_str(&format!(" x{r}={:#x}", self.ctx.x[r]));
+                    }
+                    regs.push_str(&format!(
+                        " sp={:#x} tpidrro={:#x}",
+                        self.ctx.sp, self.ctx.tpidrro_el0
+                    ));
+                    let mut dump = String::new();
+                    for &(label, base) in &[("x0", self.ctx.x[0] & !7), ("x21", self.ctx.x[21] & !7), ("x19", self.ctx.x[19] & !7)] {
+                        if base >= 0x1_0000_0000 {
+                            dump.push_str(&format!("\n  mem[{label}={base:#x}]:"));
+                            for off in (0..64u64).step_by(8) {
+                                if let Some(v) = self.vm.read_u64(base + off) {
+                                    dump.push_str(&format!(" +{off:#x}={v:#x}"));
+                                }
+                            }
+                        }
+                    }
                     return Err(format!(
-                        "guest memory fault at pc={pc:#x} addr={:#x} write={} exec={}",
+                        "guest memory fault at pc={pc:#x} (insn={word:#010x}) addr={:#x} write={} exec={}\n  regs:{regs}{dump}",
                         fault.addr, fault.is_write, fault.is_exec
                     ));
                 }
                 StepExit::UndefinedInsn { pc, code } => {
                     let word = self.vm.read_u32(pc).unwrap_or(0);
+                    let mut regs = String::new();
+                    for r in 0..8 {
+                        regs.push_str(&format!(" x{r}={:#x}", self.ctx.x[r]));
+                    }
+                    regs.push_str(&format!(
+                        " fp={:#x} lr={:#x} sp={:#x} tpidrro={:#x}",
+                        self.ctx.x[29], self.ctx.x[30], self.ctx.sp, self.ctx.tpidrro_el0
+                    ));
+                    // Walk ARM64 frame pointer chain for diagnostic backtrace
+                    let mut bt = String::new();
+                    let mut fp = self.ctx.x[29];
+                    for depth in 0..16 {
+                        if fp < 0x1_0000_0000 || (fp & 7) != 0 {
+                            break;
+                        }
+                        let Some(next_fp) = self.vm.read_u64(fp) else {
+                            break;
+                        };
+                        let Some(lr) = self.vm.read_u64(fp + 8) else {
+                            break;
+                        };
+                        bt.push_str(&format!("\n    #{depth}: lr={lr:#x} (fp={fp:#x})"));
+                        if next_fp <= fp || next_fp - fp > 0x10_0000 {
+                            break;
+                        }
+                        fp = next_fp;
+                    }
+                    // Check if x7 / stack holds a crash message
+                    let x7_str = self
+                        .vm
+                        .read_cstring(self.ctx.x[7], 256)
+                        .filter(|s| s.bytes().all(|b| (0x20..=0x7e).contains(&b) || b == b'\n'));
+                    let extra = match x7_str {
+                        Some(s) if !s.is_empty() => format!("\n  x7_str: {s:?}"),
+                        _ => String::new(),
+                    };
                     return Err(format!(
-                        "guest exception code={code} at pc={pc:#x} insn={word:#010x}"
+                        "guest exception code={code} at pc={pc:#x} insn={word:#010x}\n  regs:{regs}{extra}\n  backtrace:{bt}"
                     ));
                 }
                 StepExit::Halted { reason } => {
@@ -383,6 +439,7 @@ impl DarwinProcess {
             -15 => {
                 let addr_ptr = self.ctx.x[1];
                 let size = self.ctx.x[2];
+                let mask = self.ctx.x[3];
                 let flags = self.ctx.x[4] as u32;
                 let cur_prot = self.ctx.x[5] as u32;
                 let prot = if cur_prot == 0 {
@@ -394,9 +451,11 @@ impl DarwinProcess {
                 let req = self.vm.read_u64(addr_ptr).unwrap_or(0);
                 let is_heap = ((flags >> 24) & 0xFF) != 0;
                 let res = if anywhere || req == 0 {
-                    self.vm.map_anon(req, size, prot, is_heap)
+                    self.vm
+                        .map_anon_aligned(req, size, mask, prot, PROT_READ | PROT_WRITE | PROT_EXEC, is_heap)
                 } else {
-                    self.vm.map_anon_fixed(req, size, prot, PROT_READ | PROT_WRITE | PROT_EXEC)
+                    self.vm
+                        .map_anon_fixed(req, size, prot, PROT_READ | PROT_WRITE | PROT_EXEC)
                 };
                 match res {
                     Ok(addr) => {
@@ -620,6 +679,24 @@ impl DarwinProcess {
                     reply[48..56].copy_from_slice(&0x100u64.to_le_bytes());
                     reply[56..60].copy_from_slice(&1u32.to_le_bytes()); // TASK_DYLD_ALL_IMAGE_INFO_64
                     reply_len = 60;
+                } else if flavor == 15 {
+                    // TASK_AUDIT_TOKEN: audit_token_t { unsigned int val[8]; } (32 bytes = 8 ints)
+                    // val[0]=auid, [1]=euid, [2]=egid, [3]=ruid, [4]=rgid, [5]=pid, [6]=asid, [7]=pidversion
+                    reply[36..40].copy_from_slice(&8u32.to_le_bytes());
+                    let tok: [u32; 8] = [
+                        501,       // auid
+                        501,       // euid
+                        20,        // egid
+                        501,       // ruid
+                        20,        // rgid
+                        GUEST_PID, // pid (100)
+                        100001,    // asid
+                        1,         // pidversion (must be non-zero for libxpc!)
+                    ];
+                    for (i, w) in tok.iter().enumerate() {
+                        reply[40 + i * 4..44 + i * 4].copy_from_slice(&w.to_le_bytes());
+                    }
+                    reply_len = 72;
                 } else {
                     reply[36..40].copy_from_slice(&0u32.to_le_bytes());
                     reply_len = 40;
@@ -648,8 +725,18 @@ impl DarwinProcess {
                 reply[39] = MACH_MSG_PORT_DESCRIPTOR;
                 reply_len = 40;
             }
-            // 3404, 3410, 3413, 3414, 3418, 3419, 3420, 3444, 8000, 8001 (task/restartable ranges)
-            3404 | 3410 | 3413 | 3414 | 3418 | 3419 | 3420 | 3444 | 8000 | 8001 => {
+            // 3418: semaphore_create(task, semaphore_out, policy, value) -> complex reply with 1 port descriptor
+            3418 => {
+                let sem_port = self.alloc_port();
+                reply_bits |= MACH_MSGH_BITS_COMPLEX;
+                reply[24..28].copy_from_slice(&1u32.to_le_bytes());
+                reply[28..32].copy_from_slice(&sem_port.to_le_bytes());
+                reply[38] = MACH_MSG_TYPE_MOVE_SEND;
+                reply[39] = MACH_MSG_PORT_DESCRIPTOR;
+                reply_len = 40;
+            }
+            // 3404, 3410, 3413, 3414, 3419, 3420, 3444, 8000, 8001 (task/semaphore_destroy/restartable ranges)
+            3404 | 3410 | 3413 | 3414 | 3419 | 3420 | 3444 | 8000 | 8001 => {
                 reply[32..36].copy_from_slice(&0u32.to_le_bytes());
                 reply_len = 36;
             }
@@ -694,8 +781,56 @@ impl DarwinProcess {
                 reply[32..36].copy_from_slice(&0u32.to_le_bytes());
                 reply_len = 36;
             }
-            // 4800..=4825 catch-all (mach_vm_*)
-            4803..=4825 => {
+            // 4811: mach_vm_map(target, inout address, size, mask, flags, object, offset, copy, cur_prot, max_prot, inheritance)
+            // Request layout (100 bytes, complex with 1 port descriptor):
+            //   0..24: header, 24..28: body(count=1), 28..40: object port desc, 40..48: NDR,
+            //   48..56: address, 56..64: size, 64..72: mask, 72..76: flags,
+            //   76..84: offset, 84..88: copy, 88..92: cur_prot, 92..96: max_prot, 96..100: inheritance
+            // Reply layout (44 bytes): header (24) + NDR (8) + RetCode (4) + address (8)
+            4811 => {
+                let req_addr = self.vm.read_u64(send_addr + 48).unwrap_or(0);
+                let size = self.vm.read_u64(send_addr + 56).unwrap_or(GUEST_PAGE_SIZE);
+                let mask = self.vm.read_u64(send_addr + 64).unwrap_or(0);
+                let flags = self.vm.read_u32(send_addr + 72).unwrap_or(1);
+                let cur_prot = self.vm.read_u32(send_addr + 88).unwrap_or(PROT_READ | PROT_WRITE);
+                let max_prot = self
+                    .vm
+                    .read_u32(send_addr + 92)
+                    .unwrap_or(PROT_READ | PROT_WRITE | PROT_EXEC);
+                let anywhere = (flags & 1) != 0;
+                let overwrite = (flags & 0x4000) != 0;
+                let is_heap = ((flags >> 24) & 0xFF) != 0;
+                if self.trace_syscalls {
+                    eprintln!(
+                        "[wsm] mach_vm_map(addr={req_addr:#x}, size={size:#x}, mask={mask:#x}, flags={flags:#x}, cur={cur_prot:#x}, max={max_prot:#x})"
+                    );
+                }
+                let res = if anywhere || req_addr == 0 {
+                    self.vm
+                        .map_anon_aligned(req_addr, size, mask, cur_prot, max_prot | cur_prot, is_heap)
+                } else if overwrite || self.vm.is_range_free(req_addr, size) {
+                    self.vm
+                        .map_anon_fixed(req_addr, size, cur_prot, max_prot | cur_prot)
+                } else {
+                    Err("range not free".into())
+                };
+                match res {
+                    Ok(addr) => {
+                        reply[32..36].copy_from_slice(&0u32.to_le_bytes()); // KERN_SUCCESS
+                        reply[36..44].copy_from_slice(&addr.to_le_bytes());
+                        reply_len = 44;
+                    }
+                    Err(e) => {
+                        if self.trace_syscalls {
+                            eprintln!("[wsm] mach_vm_map failed: {e}");
+                        }
+                        reply[32..36].copy_from_slice(&3u32.to_le_bytes()); // KERN_NO_SPACE
+                        reply_len = 36;
+                    }
+                }
+            }
+            // 4803..=4825 catch-all (mach_vm_*)
+            4803..=4810 | 4812..=4825 => {
                 reply[32..36].copy_from_slice(&0u32.to_le_bytes());
                 reply_len = 36;
             }
@@ -895,8 +1030,10 @@ impl DarwinProcess {
             274 => self.sys_sysctlbyname(a0, a1 as usize, a2, a3, a4, a5 as usize),
             // fsgetpath / fsgetpath_ext
             217 | 427 => self.sys_fsgetpath(a0, a1 as usize, a2, a3),
-            // getattrlist / fgetattrlist / getattrlistbulk
-            220 | 228 | 461 => self.set_bsd_err(ENOTSUP),
+            // getattrlist / fgetattrlist
+            220 | 228 => self.set_bsd_err(ENOTSUP),
+            // getattrlistbulk(dirfd, attrlist, attrbuf, bufsize, options)
+            461 => self.sys_getattrlistbulk(a0 as i32, a1, a2, a3 as usize, a4),
             // getxattr / listxattr
             234 | 240 => self.set_bsd_err(ENOATTR),
             // shared_region_check_np(start_address_ptr)
@@ -968,8 +1105,8 @@ impl DarwinProcess {
             }
             // change_fdguard_np
             444 => self.set_bsd_ok(0),
-            // openat(fd, path, flags, mode)
-            463 => self.sys_openat(a0 as i32, a1, a2 as u32, a3 as u32),
+            // openat(fd, path, flags, mode) / openat_nocancel (464)
+            463 | 464 => self.sys_openat(a0 as i32, a1, a2 as u32, a3 as u32),
             // faccessat(fd, path, amode, flag)
             466 => {
                 let base_dir = self.dir_for_atfd(a0 as i32);
@@ -982,10 +1119,34 @@ impl DarwinProcess {
                     self.set_bsd_err(EFAULT);
                 }
             }
-            // fstatat64(fd, path, stat_buf, flag)
-            469 => {
+            // fstatat (469) / fstatat64 (470)
+            469 | 470 => {
                 let follow = (a3 & 0x20) == 0; // AT_SYMLINK_NOFOLLOW = 0x20
                 self.sys_stat_path(a0 as i32, a1, a2, follow);
+            }
+            // readlinkat(fd, path, buf, bufsize)
+            473 => {
+                let base_dir = self.dir_for_atfd(a0 as i32);
+                if let Some(p) = self.vm.read_cstring(a1, 4096) {
+                    match self.vfs.stat(&base_dir, &p, false) {
+                        Ok(st) => {
+                            if let Some(target) = st.symlink_target {
+                                let bytes = target.as_bytes();
+                                let n = bytes.len().min(a3 as usize);
+                                if self.vm.guest_write_bytes(a2, &bytes[..n]) {
+                                    self.set_bsd_ok(n as u64);
+                                } else {
+                                    self.set_bsd_err(EFAULT);
+                                }
+                            } else {
+                                self.set_bsd_err(EINVAL);
+                            }
+                        }
+                        Err(e) => self.set_bsd_err(e),
+                    }
+                } else {
+                    self.set_bsd_err(EFAULT);
+                }
             }
             // csrctl
             483 => self.set_bsd_err(EPERM),
@@ -1578,6 +1739,321 @@ impl DarwinProcess {
         }
     }
 
+    fn sys_getattrlistbulk(
+        &mut self,
+        fd: i32,
+        attrlist_va: u64,
+        buf_va: u64,
+        bufsize: usize,
+        options: u64,
+    ) {
+        // struct attrlist (24 bytes):
+        //   0: bitmapcount (u16) = 5
+        //   2: reserved (u16)
+        //   4: commonattr (u32)
+        //   8: volattr (u32)
+        //   12: dirattr (u32)
+        //   16: fileattr (u32)
+        //   20: forkattr (u32)
+        let commonattr = self.vm.read_u32(attrlist_va + 4).unwrap_or(0);
+        let dirattr = self.vm.read_u32(attrlist_va + 12).unwrap_or(0);
+        let fileattr = self.vm.read_u32(attrlist_va + 16).unwrap_or(0);
+        if self.trace_syscalls {
+            eprintln!(
+                "[wsm] getattrlistbulk(fd={fd}, common={commonattr:#x}, dir={dirattr:#x}, file={fileattr:#x}, opts={options:#x})"
+            );
+        }
+        // Only ATTR_CMN_RETURNED_ATTRS (0x80000000) is required when FSOPT_PACK_INVAL_ATTRS is not
+        // needed, OR we can encode all standard fts_build attributes directly!
+        let Some(FdEntry {
+            kind: FdKind::Dir { guest_path, entries, offset, .. },
+            ..
+        }) = self.fds.get_mut(&fd)
+        else {
+            self.set_bsd_err(EBADF);
+            return;
+        };
+        let dir_path = guest_path.clone();
+        // Skip "." and ".." as Darwin getattrlistbulk never returns "." or "..".
+        while *offset < entries.len()
+            && (entries[*offset].name == "." || entries[*offset].name == "..")
+        {
+            *offset += 1;
+        }
+        if *offset >= entries.len() {
+            self.set_bsd_ok(0);
+            return;
+        }
+
+        // Snapshot remaining entries so we can call self.vfs.stat() cleanly.
+        let start_idx = *offset;
+        let snapshot: Vec<(String, u64, u8)> = entries[start_idx..]
+            .iter()
+            .filter(|e| e.name != "." && e.name != "..")
+            .map(|e| (e.name.clone(), e.ino, e.d_type))
+            .collect();
+
+        // Standard Darwin attribute bits (sys/attr.h):
+        const ATTR_CMN_NAME: u32 = 0x0000_0001;
+        const ATTR_CMN_DEVID: u32 = 0x0000_0002;
+        const ATTR_CMN_OBJTYPE: u32 = 0x0000_0008;
+        const ATTR_CMN_OBJTAG: u32 = 0x0000_0010;
+        const ATTR_CMN_OBJID: u32 = 0x0000_0020;
+        const ATTR_CMN_CRTIME: u32 = 0x0000_0200;
+        const ATTR_CMN_MODTIME: u32 = 0x0000_0400;
+        const ATTR_CMN_CHGTIME: u32 = 0x0000_0800;
+        const ATTR_CMN_ACCTIME: u32 = 0x0000_1000;
+        const ATTR_CMN_OWNERID: u32 = 0x0000_4000;
+        const ATTR_CMN_GRPID: u32 = 0x0000_8000;
+        const ATTR_CMN_ACCESSMASK: u32 = 0x0001_0000;
+        const ATTR_CMN_FLAGS: u32 = 0x0004_0000;
+        const ATTR_CMN_USERACCESS: u32 = 0x0020_0000;
+        const ATTR_CMN_FILEID: u32 = 0x0200_0000;
+        const ATTR_CMN_PARENTID: u32 = 0x0400_0000;
+        const ATTR_CMN_RETURNED_ATTRS: u32 = 0x8000_0000;
+
+        const ATTR_DIR_LINKCOUNT: u32 = 0x0000_0001;
+        const ATTR_DIR_ENTRYCOUNT: u32 = 0x0000_0002;
+        const ATTR_DIR_IOBLOCKSIZE: u32 = 0x0000_0008;
+        const ATTR_DIR_DATALENGTH: u32 = 0x0000_0010;
+        const ATTR_DIR_ALLOCSIZE: u32 = 0x0000_0020;
+
+        const ATTR_FILE_LINKCOUNT: u32 = 0x0000_0001;
+        const ATTR_FILE_TOTALSIZE: u32 = 0x0000_0002;
+        const ATTR_FILE_ALLOCSIZE: u32 = 0x0000_0004;
+        const ATTR_FILE_IOBLOCKSIZE: u32 = 0x0000_0008;
+        const ATTR_FILE_DEVTYPE: u32 = 0x0000_0020;
+        const ATTR_FILE_DATALENGTH: u32 = 0x0000_0200;
+        const ATTR_FILE_DATAALLOCSIZE: u32 = 0x0000_0400;
+
+        let mut out = Vec::new();
+        let mut count = 0u64;
+        let mut consumed = 0usize;
+
+        for (name, ino, d_type) in &snapshot {
+            let child_path = if dir_path == "/" {
+                format!("/{name}")
+            } else {
+                format!("{dir_path}/{name}")
+            };
+            let st = self.vfs.stat(&dir_path, name, false).ok();
+            let is_dir = st
+                .as_ref()
+                .map(|s| (s.mode & S_IFMT) == S_IFDIR)
+                .unwrap_or(*d_type == 4);
+            let is_lnk = st
+                .as_ref()
+                .map(|s| (s.mode & S_IFMT) == 0o120000)
+                .unwrap_or(*d_type == 10);
+            let fsobj_type: u32 = if is_dir {
+                2 // VDIR
+            } else if is_lnk {
+                5 // VLNK
+            } else {
+                1 // VREG
+            };
+            let mode = st.as_ref().map(|s| s.mode as u32).unwrap_or(if is_dir { 0o040755 } else { 0o100755 });
+            let size = st.as_ref().map(|s| s.size).unwrap_or(0);
+            let dev = st.as_ref().map(|s| s.dev).unwrap_or(1);
+            let uid = st.as_ref().map(|s| s.uid).unwrap_or(0);
+            let gid = st.as_ref().map(|s| s.gid).unwrap_or(0);
+            let mtime: i64 = 1_700_000_000;
+            let _ = &child_path;
+
+            let mut rec = Vec::with_capacity(128);
+            rec.extend_from_slice(&0u32.to_le_bytes()); // length placeholder
+
+            // Compute returned attribute bitmask (only emit what we support)
+            let supported_cmn = commonattr
+                & (ATTR_CMN_RETURNED_ATTRS
+                    | ATTR_CMN_NAME
+                    | ATTR_CMN_DEVID
+                    | ATTR_CMN_OBJTYPE
+                    | ATTR_CMN_OBJTAG
+                    | ATTR_CMN_OBJID
+                    | ATTR_CMN_CRTIME
+                    | ATTR_CMN_MODTIME
+                    | ATTR_CMN_CHGTIME
+                    | ATTR_CMN_ACCTIME
+                    | ATTR_CMN_OWNERID
+                    | ATTR_CMN_GRPID
+                    | ATTR_CMN_ACCESSMASK
+                    | ATTR_CMN_FLAGS
+                    | ATTR_CMN_USERACCESS
+                    | ATTR_CMN_FILEID
+                    | ATTR_CMN_PARENTID);
+            let supported_dir = if is_dir {
+                dirattr
+                    & (ATTR_DIR_LINKCOUNT
+                        | ATTR_DIR_ENTRYCOUNT
+                        | ATTR_DIR_IOBLOCKSIZE
+                        | ATTR_DIR_DATALENGTH
+                        | ATTR_DIR_ALLOCSIZE)
+            } else {
+                0
+            };
+            let supported_file = if !is_dir {
+                fileattr
+                    & (ATTR_FILE_LINKCOUNT
+                        | ATTR_FILE_TOTALSIZE
+                        | ATTR_FILE_ALLOCSIZE
+                        | ATTR_FILE_IOBLOCKSIZE
+                        | ATTR_FILE_DEVTYPE
+                        | ATTR_FILE_DATALENGTH
+                        | ATTR_FILE_DATAALLOCSIZE)
+            } else {
+                0
+            };
+
+            // 1. ATTR_CMN_RETURNED_ATTRS (20 bytes: 5 x u32) is ALWAYS first if requested!
+            if (supported_cmn & ATTR_CMN_RETURNED_ATTRS) != 0 {
+                rec.extend_from_slice(&supported_cmn.to_le_bytes());
+                rec.extend_from_slice(&0u32.to_le_bytes()); // volattr
+                rec.extend_from_slice(&supported_dir.to_le_bytes());
+                rec.extend_from_slice(&supported_file.to_le_bytes());
+                rec.extend_from_slice(&0u32.to_le_bytes()); // forkattr
+            }
+
+            // Placeholder offset for ATTR_CMN_NAME attrreference_t (8 bytes: i32 offset, u32 len)
+            let mut name_ref_pos = None;
+            if (supported_cmn & ATTR_CMN_NAME) != 0 {
+                name_ref_pos = Some(rec.len());
+                rec.extend_from_slice(&0u64.to_le_bytes());
+            }
+            if (supported_cmn & ATTR_CMN_DEVID) != 0 {
+                rec.extend_from_slice(&dev.to_le_bytes());
+            }
+            if (supported_cmn & ATTR_CMN_OBJTYPE) != 0 {
+                rec.extend_from_slice(&fsobj_type.to_le_bytes());
+            }
+            if (supported_cmn & ATTR_CMN_OBJTAG) != 0 {
+                rec.extend_from_slice(&26u32.to_le_bytes()); // VT_APFS
+            }
+            if (supported_cmn & ATTR_CMN_OBJID) != 0 {
+                rec.extend_from_slice(&(*ino as u32).to_le_bytes());
+                rec.extend_from_slice(&((*ino >> 32) as u32).to_le_bytes());
+            }
+            for flag in [ATTR_CMN_CRTIME, ATTR_CMN_MODTIME, ATTR_CMN_CHGTIME, ATTR_CMN_ACCTIME] {
+                if (supported_cmn & flag) != 0 {
+                    // struct timespec (16 bytes on 64-bit)
+                    rec.extend_from_slice(&mtime.to_le_bytes());
+                    rec.extend_from_slice(&0i64.to_le_bytes());
+                }
+            }
+            if (supported_cmn & ATTR_CMN_OWNERID) != 0 {
+                rec.extend_from_slice(&uid.to_le_bytes());
+            }
+            if (supported_cmn & ATTR_CMN_GRPID) != 0 {
+                rec.extend_from_slice(&gid.to_le_bytes());
+            }
+            if (supported_cmn & ATTR_CMN_ACCESSMASK) != 0 {
+                rec.extend_from_slice(&mode.to_le_bytes());
+            }
+            if (supported_cmn & ATTR_CMN_FLAGS) != 0 {
+                rec.extend_from_slice(&0u32.to_le_bytes());
+            }
+            if (supported_cmn & ATTR_CMN_USERACCESS) != 0 {
+                rec.extend_from_slice(&5u32.to_le_bytes()); // R_OK | X_OK
+            }
+            if (supported_cmn & ATTR_CMN_FILEID) != 0 {
+                rec.extend_from_slice(&ino.to_le_bytes());
+            }
+            if (supported_cmn & ATTR_CMN_PARENTID) != 0 {
+                rec.extend_from_slice(&2u64.to_le_bytes());
+            }
+
+            // Dir attributes
+            if (supported_dir & ATTR_DIR_LINKCOUNT) != 0 {
+                rec.extend_from_slice(&2u32.to_le_bytes());
+            }
+            if (supported_dir & ATTR_DIR_ENTRYCOUNT) != 0 {
+                rec.extend_from_slice(&0u32.to_le_bytes());
+            }
+            if (supported_dir & ATTR_DIR_IOBLOCKSIZE) != 0 {
+                rec.extend_from_slice(&(GUEST_PAGE_SIZE as u32).to_le_bytes());
+            }
+            if (supported_dir & ATTR_DIR_DATALENGTH) != 0 {
+                rec.extend_from_slice(&size.to_le_bytes());
+            }
+            if (supported_dir & ATTR_DIR_ALLOCSIZE) != 0 {
+                rec.extend_from_slice(&((size + 4095) & !4095).to_le_bytes());
+            }
+
+            // File attributes
+            if (supported_file & ATTR_FILE_LINKCOUNT) != 0 {
+                rec.extend_from_slice(&1u32.to_le_bytes());
+            }
+            if (supported_file & ATTR_FILE_TOTALSIZE) != 0 {
+                rec.extend_from_slice(&size.to_le_bytes());
+            }
+            if (supported_file & ATTR_FILE_ALLOCSIZE) != 0 {
+                rec.extend_from_slice(&((size + 4095) & !4095).to_le_bytes());
+            }
+            if (supported_file & ATTR_FILE_IOBLOCKSIZE) != 0 {
+                rec.extend_from_slice(&(GUEST_PAGE_SIZE as u32).to_le_bytes());
+            }
+            if (supported_file & ATTR_FILE_DEVTYPE) != 0 {
+                rec.extend_from_slice(&0u32.to_le_bytes());
+            }
+            if (supported_file & ATTR_FILE_DATALENGTH) != 0 {
+                rec.extend_from_slice(&size.to_le_bytes());
+            }
+            if (supported_file & ATTR_FILE_DATAALLOCSIZE) != 0 {
+                rec.extend_from_slice(&((size + 4095) & !4095).to_le_bytes());
+            }
+
+            // Variable-length name data
+            if let Some(pos) = name_ref_pos {
+                let name_off = (rec.len() - pos) as i32;
+                let nb = name.as_bytes();
+                let name_len = (nb.len() + 1) as u32;
+                rec[pos..pos + 4].copy_from_slice(&name_off.to_le_bytes());
+                rec[pos + 4..pos + 8].copy_from_slice(&name_len.to_le_bytes());
+                rec.extend_from_slice(nb);
+                rec.push(0);
+            }
+
+            // Pad record length to 4-byte (or 8-byte) alignment
+            while (rec.len() & 7) != 0 {
+                rec.push(0);
+            }
+            let rec_len = rec.len() as u32;
+            rec[0..4].copy_from_slice(&rec_len.to_le_bytes());
+
+            if out.len() + rec.len() > bufsize {
+                if count == 0 {
+                    self.set_bsd_err(ERANGE);
+                    return;
+                }
+                break;
+            }
+            out.extend_from_slice(&rec);
+            count += 1;
+            consumed += 1;
+        }
+
+        // Advance directory offset past consumed entries (and any skipped "." / "..")
+        if let Some(FdEntry {
+            kind: FdKind::Dir { entries, offset, .. },
+            ..
+        }) = self.fds.get_mut(&fd)
+        {
+            let mut rem = consumed;
+            while *offset < entries.len() && rem > 0 {
+                if entries[*offset].name != "." && entries[*offset].name != ".." {
+                    rem -= 1;
+                }
+                *offset += 1;
+            }
+        }
+
+        if !out.is_empty() && !self.vm.guest_write_bytes(buf_va, &out) {
+            self.set_bsd_err(EFAULT);
+            return;
+        }
+        self.set_bsd_ok(count);
+    }
+
     fn sys_getdirentries64(&mut self, fd: i32, buf_va: u64, bufsize: usize, basep_va: u64) {
         let Some(FdEntry {
             kind: FdKind::Dir { entries, offset, .. },
@@ -1741,6 +2217,9 @@ impl DarwinProcess {
         // sysctl.name2oid = [0, 3]
         if mib.len() >= 2 && mib[0] == 0 && mib[1] == 3 {
             let key = self.vm.read_cstring(newp, newlen.min(256)).unwrap_or_default();
+            if self.trace_syscalls {
+                eprintln!("[wsm] sysctl name2oid key='{key}'");
+            }
             if let Some(oid) = sysctl_name_to_oid(&key) {
                 let bytes: Vec<u8> = oid.iter().flat_map(|x| x.to_le_bytes()).collect();
                 self.write_sysctl_out(oldp, oldlenp, &bytes);
@@ -1748,6 +2227,9 @@ impl DarwinProcess {
                 self.set_bsd_err(ENOENT);
             }
             return;
+        }
+        if self.trace_syscalls {
+            eprintln!("[wsm] sysctl mib={mib:?}");
         }
 
         let bytes = match mib.as_slice() {
@@ -1865,11 +2347,15 @@ impl DarwinProcess {
             let n = bytes.len().min(bufsize);
             self.vm.guest_write_bytes(buf_va, &bytes[..n]);
             self.set_bsd_ok(n as u64);
-        } else {
+        } else if callnum == 2 {
             if buf_va != 0 && bufsize > 0 {
                 let zeros = vec![0u8; bufsize.min(4096)];
                 self.vm.guest_write_bytes(buf_va, &zeros);
             }
+            self.set_bsd_ok(0);
+        } else {
+            // Do NOT clobber input buffers (e.g. callnum=15 PROC_INFO_CALL_SET_DYLD_INFO passes
+            // a pointer to `dyld_all_image_infos`).
             self.set_bsd_ok(0);
         }
     }

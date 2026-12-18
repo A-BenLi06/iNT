@@ -406,19 +406,30 @@ pub fn map_shared_cache(
         }
     }
 
-    // Synthesize read-only Dynamic Region v3 (`dyld_data    v3\0`) page at `cache_base + dynamic_data_offset`.
-    let guest_cache_path = "/System/Volumes/Preboot/Cryptexes/OS/System/Library/dyld/dyld_shared_cache_arm64e";
+    // Synthesize read-only Dynamic Region v4 (`dyld_data    v4\0`) page at `cache_base + dynamic_data_offset`.
+    let guest_cache_path = "/System/Cryptexes/OS/System/Library/dyld/dyld_shared_cache_arm64e";
     let (cache_dev, cache_ino) = vfs
-        .stat_canonical("/System/Cryptexes/OS/System/Library/dyld/dyld_shared_cache_arm64e")
+        .stat_canonical(guest_cache_path)
         .map(|st| (st.dev, st.ino))
         .unwrap_or_else(|_| vfs.intern_ino(GUEST_DEV_ROOTFS, guest_cache_path));
 
     if main_hdr.dynamic_data_offset != 0 {
         let dyn_va = cache_base.wrapping_add(main_hdr.dynamic_data_offset);
         let mut dyn_page = [0u8; GUEST_PAGE_SIZE as usize];
-        dyn_page[0..16].copy_from_slice(b"dyld_data    v3\0");
+        dyn_page[0..16].copy_from_slice(b"dyld_data    v4\0");
         dyn_page[16..24].copy_from_slice(&(cache_dev as u64).to_le_bytes());
         dyn_page[24..32].copy_from_slice(&cache_ino.to_le_bytes());
+        let path_bytes = guest_cache_path.as_bytes();
+        let path_len_nul = path_bytes.len() + 1;
+        let off1: usize = 0x70;
+        let off2: usize = off1 + path_len_nul;
+        // Offset 0x20 / size 0x58: runtime path; offset 0x24 / size 0x5c: cache file path
+        dyn_page[0x20..0x24].copy_from_slice(&(off1 as u32).to_le_bytes());
+        dyn_page[0x24..0x28].copy_from_slice(&(off2 as u32).to_le_bytes());
+        dyn_page[0x58..0x5c].copy_from_slice(&(path_len_nul as u32).to_le_bytes());
+        dyn_page[0x5c..0x60].copy_from_slice(&(path_len_nul as u32).to_le_bytes());
+        dyn_page[off1..off1 + path_bytes.len()].copy_from_slice(path_bytes);
+        dyn_page[off2..off2 + path_bytes.len()].copy_from_slice(path_bytes);
         vm.map_bytes_fixed(
             dyn_va,
             GUEST_PAGE_SIZE,
@@ -543,7 +554,7 @@ pub fn load_guest_process(
         "executable_cdhash=0000000000000000000000000000000000000000".to_string(),
         "executable_boothash=0000000000000000000000000000000000000000".to_string(),
         "arm64e_abi=os".to_string(),
-        "th_port=0x103".to_string(),
+        "th_port=0x203".to_string(),
         "stack_guard=0x0123456789abcdef".to_string(),
         "malloc_entropy=0x1111111111111111,0x2222222222222222".to_string(),
     ];

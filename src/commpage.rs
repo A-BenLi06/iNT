@@ -118,11 +118,12 @@ pub fn build_commpage_image(clock: &HostClock) -> [u8; COMMPAGE_PAGE_SIZE] {
     // +0x020: _COMM_PAGE_CPU_CAPABILITIES (low 32 bits)
     page[0x020..0x024].copy_from_slice(&(caps64 as u32).to_le_bytes());
 
-    // +0x022 / +0x034..+0x036: CPU counts & page shifts
+    // +0x022 / +0x02F / +0x034..+0x036: CPU counts & page shifts
     page[0x022] = 1; // NCPUS
     page[0x024] = 14; // USER_PAGE_SHIFT_32 (16 KiB)
     page[0x025] = 14; // USER_PAGE_SHIFT_64 (16 KiB)
     page[0x026..0x028].copy_from_slice(&64u16.to_le_bytes()); // CACHE_LINESIZE = 64
+    page[0x02F] = 1; // CPU_CLUSTERS (macOS 14+ / xzone malloc requires >= 1 cluster!)
 
     page[0x034] = 1; // ACTIVE_CPUS
     page[0x035] = 1; // PHYSICAL_CPUS

@@ -155,6 +155,8 @@ impl Drop for MappedFile {
 /// and logical COW splitting).
 #[derive(Clone)]
 pub enum PageBacking {
+    /// Demand-zero anonymous page (allocates no host memory until written).
+    LazyZero,
     /// Owned private/shared mutable 16 KiB heap-aligned page (may be shared across aliases via `Arc`).
     Anon(Arc<AlignedPage16K>),
     /// Read-only view into a memory-mapped host file (offset is 16 KiB aligned or sub-file slice).
@@ -232,6 +234,7 @@ impl PageEntry {
     #[inline]
     pub fn read_ptr(&self) -> Option<(*const u8, usize)> {
         match &self.backing {
+            PageBacking::LazyZero => None,
             PageBacking::Anon(p) => Some((p.as_ptr(), GUEST_PAGE_SIZE as usize)),
             PageBacking::FileView {
                 file,
@@ -443,11 +446,42 @@ impl VmSpace {
 
     /// Find a free 16 KiB-aligned range of `size` bytes, optionally preferring the heap arena.
     pub fn find_free_range(&mut self, size: u64, hint: u64, is_heap: bool) -> Option<u64> {
+        self.find_free_range_aligned(size, hint, 0, is_heap)
+    }
+
+    /// Find a free range of `size` bytes whose base satisfies `(base & mask) == 0` (at least 16 KiB aligned).
+    pub fn find_free_range_aligned(
+        &mut self,
+        size: u64,
+        hint: u64,
+        mask: u64,
+        is_heap: bool,
+    ) -> Option<u64> {
         let size = align_up_16k(size.max(GUEST_PAGE_SIZE));
+        let align_mask = mask | GUEST_PAGE_MASK;
+        let align_up = |v: u64| -> Option<u64> {
+            let align = align_mask.checked_add(1)?;
+            if align.is_power_of_two() {
+                v.checked_add(align_mask).map(|x| x & !align_mask)
+            } else {
+                // Non-power-of-two mask fallback: find next address with (addr & align_mask) == 0
+                let step = GUEST_PAGE_SIZE;
+                let mut cur = align_up_16k(v);
+                while (cur & align_mask) != 0 {
+                    cur = cur.checked_add(step)?;
+                    if cur >= GUEST_VA_MAX {
+                        return None;
+                    }
+                }
+                Some(cur)
+            }
+        };
+
         if hint >= GUEST_VA_MIN {
-            let aligned = align_up_16k(hint);
-            if self.is_range_free(aligned, size) {
-                return Some(aligned);
+            if let Some(aligned) = align_up(hint) {
+                if self.is_range_free(aligned, size) {
+                    return Some(aligned);
+                }
             }
         }
 
@@ -456,7 +490,7 @@ impl VmSpace {
         } else {
             (self.next_default_hint, DEFAULT_ALLOC_END)
         };
-        if let Some(addr) = self.scan_free_window(start, end, size) {
+        if let Some(addr) = self.scan_free_window_aligned(start, end, size, align_mask) {
             if is_heap {
                 self.next_heap_hint = addr + size;
             } else {
@@ -466,17 +500,38 @@ impl VmSpace {
         }
 
         // Fallback to high overflow arena [64 GiB, 192 GiB)
-        if let Some(addr) = self.scan_free_window(self.next_high_hint, GUEST_VA_MAX, size) {
+        if let Some(addr) =
+            self.scan_free_window_aligned(self.next_high_hint, GUEST_VA_MAX, size, align_mask)
+        {
             self.next_high_hint = addr + size;
             return Some(addr);
         }
         // Full wraparound scan in high arena
-        self.scan_free_window(HIGH_ALLOC_START, GUEST_VA_MAX, size)
+        self.scan_free_window_aligned(HIGH_ALLOC_START, GUEST_VA_MAX, size, align_mask)
     }
 
-    fn scan_free_window(&self, start: u64, end: u64, size: u64) -> Option<u64> {
-        let mut cur = align_up_16k(start);
+    fn scan_free_window_aligned(
+        &self,
+        start: u64,
+        end: u64,
+        size: u64,
+        align_mask: u64,
+    ) -> Option<u64> {
+        let align = align_mask.checked_add(1)?;
+        let align_up = |v: u64| -> Option<u64> {
+            if align.is_power_of_two() {
+                v.checked_add(align_mask).map(|x| x & !align_mask)
+            } else {
+                Some(align_up_16k(v))
+            }
+        };
+        let mut cur = align_up(start)?;
         while cur.checked_add(size).is_some_and(|e| e <= end) {
+            // Skip Commpage reserved window if overlapping
+            if cur < COMMPAGE_WINDOW_END && cur + size > COMMPAGE_WINDOW_START {
+                cur = align_up(COMMPAGE_WINDOW_END)?;
+                continue;
+            }
             let start_vpn = cur >> GUEST_PAGE_SHIFT;
             let num_pages = size >> GUEST_PAGE_SHIFT;
             let mut conflict_vpn = None;
@@ -488,7 +543,7 @@ impl VmSpace {
             }
             match conflict_vpn {
                 None => return Some(cur),
-                Some(v) => cur = (v + 1) << GUEST_PAGE_SHIFT,
+                Some(v) => cur = align_up((v + 1) << GUEST_PAGE_SHIFT)?,
             }
         }
         None
@@ -503,14 +558,19 @@ impl VmSpace {
         }
         let start_vpn = base >> GUEST_PAGE_SHIFT;
         let count = size >> GUEST_PAGE_SHIFT;
+        let lazy = prot == PROT_NONE || count > 64;
         for i in 0..count {
             let vpn = start_vpn + i;
-            let page = AlignedPage16K::new_zeroed();
+            let backing = if lazy {
+                PageBacking::LazyZero
+            } else {
+                PageBacking::Anon(AlignedPage16K::new_zeroed())
+            };
             let entry = PageEntry {
                 prot,
                 max_prot: max_prot | prot,
                 cow: false,
-                backing: PageBacking::Anon(page),
+                backing,
             };
             let fast_ptr = entry.fast_rw_ptr();
             self.pages.insert(vpn, entry);
@@ -523,11 +583,24 @@ impl VmSpace {
 
     /// Map anonymous zeroed memory at any free address (or near `hint`).
     pub fn map_anon(&mut self, hint: u64, size: u64, prot: u32, is_heap: bool) -> Result<u64, String> {
+        self.map_anon_aligned(hint, size, 0, prot, PROT_READ | PROT_WRITE | PROT_EXEC, is_heap)
+    }
+
+    /// Map anonymous zeroed memory with an explicit alignment `mask` and `max_prot`.
+    pub fn map_anon_aligned(
+        &mut self,
+        hint: u64,
+        size: u64,
+        mask: u64,
+        prot: u32,
+        max_prot: u32,
+        is_heap: bool,
+    ) -> Result<u64, String> {
         let size = align_up_16k(size.max(GUEST_PAGE_SIZE));
         let base = self
-            .find_free_range(size, hint, is_heap)
+            .find_free_range_aligned(size, hint, mask, is_heap)
             .ok_or_else(|| format!("out of guest virtual address space for {size:#x} bytes"))?;
-        self.map_anon_fixed(base, size, prot, PROT_READ | PROT_WRITE | PROT_EXEC)
+        self.map_anon_fixed(base, size, prot, max_prot)
     }
 
     /// Map a read-only or COW slice of a `MappedFile` at exact 16 KiB-aligned `base`.
@@ -700,6 +773,7 @@ impl VmSpace {
             return None;
         }
         let new_page = match &entry.backing {
+            PageBacking::LazyZero => AlignedPage16K::new_zeroed(),
             PageBacking::Anon(p) => AlignedPage16K::from_slice(p.as_slice()),
             PageBacking::FileView {
                 file,
@@ -813,7 +887,9 @@ impl VmSpace {
                     });
                     return false;
                 }
-                Some(e) => e.cow || matches!(e.backing, PageBacking::FileView { .. }),
+                Some(e) => {
+                    e.cow || matches!(e.backing, PageBacking::FileView { .. } | PageBacking::LazyZero)
+                }
             };
 
             if needs_cow {
@@ -887,13 +963,14 @@ impl VmSpace {
             let vpn = cur >> GUEST_PAGE_SHIFT;
             let off = (cur & GUEST_PAGE_MASK) as usize;
             let step = (GUEST_PAGE_SIZE as usize - off).min(src.len() - pos);
-            let is_file = match self.pages.get(&vpn) {
+            let needs_alloc = match self.pages.get(&vpn) {
                 None => return false,
-                Some(e) => matches!(e.backing, PageBacking::FileView { .. }),
+                Some(e) => matches!(e.backing, PageBacking::FileView { .. } | PageBacking::LazyZero),
             };
-            if is_file {
+            if needs_alloc {
                 let entry = self.pages.get_mut(&vpn).unwrap();
                 let new_page = match &entry.backing {
+                    PageBacking::LazyZero => AlignedPage16K::new_zeroed(),
                     PageBacking::FileView {
                         file,
                         file_offset,
