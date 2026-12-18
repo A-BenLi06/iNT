@@ -323,7 +323,10 @@ static void tick(CFRunLoopTimerRef timer, void *context) {
         // A non-animated wheel offset is already in the model. Submit it
         // at full scale, then inspect any resulting animations on refresh.
         // Always paint after one deferral, even if the next delta cancels.
-        int result = iuwp_compose_windows(sample && !wheel ? &motion : 0, 0, wheel && !yieldedWheel && !refilled);
+        // An idle refresh can also become stale while UIKit lays out the list.
+        // The queue only matches a wheel at the last consumed wheel position.
+        _Bool yieldToWheel = !yieldedWheel && !refilled && (wheel || iuwp_capture_edges);
+        int result = iuwp_compose_windows(sample && !wheel ? &motion : 0, 0, yieldToWheel);
         if (result == IUWP_DEFER_WHEEL) yieldedWheel = 1;
         else if (!result) yieldedWheel = 0;
         iuwp_capture_edges = 0;

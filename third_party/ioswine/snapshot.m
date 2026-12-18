@@ -205,12 +205,6 @@ static int render(Entry *entries, unsigned count, UIScreen *screen, double scale
     [objc_getClass("CATransaction") flush];
     for (unsigned i = 0; i < count; ++i) [entries[i].view layoutIfNeeded];
     MARK("sample");
-    // Layout can take longer than a wheel burst. Leave the new offset in
-    // UIKit and let the next run-loop turn paint both detents together.
-    if (yieldToWheel && iuwp_wheel_waiting() == 1) {
-        MARK("skip-wheel");
-        return IUWP_DEFER_WHEEL;
-    }
     CGRect bounds = screen ? [screen bounds] : [entries[0].view bounds];
     double w = bounds.size.width * scale + 0.5, h = bounds.size.height * scale + 0.5;
     if (!(w >= 1 && w < maxDimension + 1 && h >= 1 && h < maxDimension + 1)) return -1;
@@ -225,6 +219,12 @@ static int render(Entry *entries, unsigned count, UIScreen *screen, double scale
         }
         if (*motion && deferFirst) return 1; // Let the run loop advance before rasterizing.
         preview |= *motion;
+    }
+    // Layout and presentation sampling can outlast a wheel burst. Keep
+    // UIKit's offset and let the next turn draw the newest position.
+    if (yieldToWheel && iuwp_wheel_waiting() == 1) {
+        MARK("skip-wheel");
+        return IUWP_DEFER_WHEEL;
     }
     // Live drag previews and transitions can share the same reduced surface.
     if (preview && width >= 320 && height >= 320 && !((width | height) & 1)) {

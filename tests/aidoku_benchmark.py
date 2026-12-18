@@ -181,6 +181,8 @@ class Benchmark(InstalledAidoku):
                     received = next(t for p, t in events if p == b"input")
                     if args.wheel_overlap and delta < 0:
                         app.wait(lambda: reached(b"compose", 2, applied), "wheel refresh started", 10)
+                        refresh = max(t for p, t in events if p == b"compose")
+                        app.wait(lambda: reached(b"paint", since=refresh), "wheel refresh painting", 10, poll_ms=5)
                         current = app.client_image().resize(image.size)
                         self.check_tab(current, 3, "before reverse wheel")
                         self.assertFalse(reached(b"settled", 1, applied), "refresh already finished")
@@ -216,11 +218,16 @@ class Benchmark(InstalledAidoku):
                           f"frames={len(frames)} input-to-settled={(settled-received)/1e6:.3f}s "
                           f"changed={changed}", flush=True)
                 if args.wheel_inflight:
-                    for phase in (b"input", b"layout", b"paint"):
+                    for phase in (b"input", b"layout", b"paint", b"refresh"):
                         events.clear()
                         app.wheel(-120)
-                        app.wait(lambda: reached(phase), f"initial {phase.decode()}", 10, poll_ms=5)
-                        self.assertFalse(reached(b"submitted"), "missed first paint")
+                        if phase == b"refresh":
+                            app.wait(lambda: reached(b"submitted"), "first wheel frame", 10, poll_ms=5)
+                            # Only a few milliseconds separate compose and paint.
+                            app.wait(lambda: reached(b"compose", 2), "idle refresh", 1, poll_ms=0)
+                        else:
+                            app.wait(lambda: reached(phase), f"initial {phase.decode()}", 10, poll_ms=5)
+                            self.assertFalse(reached(b"submitted"), "missed first paint")
                         app.wheel(120)
                         app.wait(lambda: reached(b"input", 2), "reverse input", 10)
                         pickup = [t for p, t in events if p == b"input"][1]
@@ -230,13 +237,17 @@ class Benchmark(InstalledAidoku):
                             self.assertIn(b"wheel", prior)
                             self.assertNotIn(b"layout", prior)
                         else:
-                            sample = next(t for p, t in events if p == b"sample")
+                            sample = max(t for p, t in events if p == b"sample" and t < pickup)
                             print(f"{host.name} reverse during {phase.decode()} "
                                   f"sample-to-pickup={(pickup-sample)/1e6:.3f}s", flush=True)
                         if phase == b"layout":
                             self.assertIn(b"skip-wheel", prior)
                             self.assertNotIn(b"paint", prior)
                             self.assertNotIn(b"submitted", prior)
+                        elif phase == b"refresh":
+                            self.assertIn(b"skip-wheel", prior)
+                            self.assertNotIn(b"paint", prior[prior.index(b"submitted") + 1:])
+                            self.assertEqual(prior.count(b"submitted"), 1)
                         elif phase == b"paint":
                             self.assertEqual(prior.count(b"submitted"), 1)
                             preview = app.client_image().resize(image.size)
@@ -416,7 +427,7 @@ if __name__ == "__main__":
     parser.add_argument("--shortcut", type=Path, help="Also reopen through the published iUWP.Library.exe")
     parser.add_argument("--reactivate", action="store_true", help="Measure reopening minimized Settings")
     parser.add_argument("--wheel-inflight", action="store_true",
-                        help="Reverse during offset, layout and painting of the first wheel frame")
+                        help="Reverse during offset, layout, painting and the subsequent idle refresh")
     parser.add_argument("--wheel-overlap", action="store_true",
                         help="Reverse during the first wheel refresh and check preview continuity")
     parser.add_argument("--wheel-preview", action="store_true", help="Also check host motion before UIKit redraws")
