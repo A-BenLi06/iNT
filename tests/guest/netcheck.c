@@ -26,6 +26,7 @@ int main(int argc, char **argv) {
     long fd = call(socket, 2, 1, 6, 0, 0, 0);
     if (mode == 'o') {
         CHECK(fd == -ENOSYS);
+        CHECK(call(socket, 2, 2, 17, 0, 0, 0) == -ENOSYS);
         return 0;
     }
     CHECK(fd >= 3);
@@ -48,6 +49,10 @@ int main(int argc, char **argv) {
         CHECK(call(connect, fd, (word)mapped, 28, 0, 0, 0) == -EACCES);
         unsigned char scoped[28] = {28, 30, 0, 80, [23] = 1, 1};
         CHECK(call(connect, fd, (word)scoped, 28, 0, 0, 0) == -EACCES);
+        int udp = call(socket, 2, 2, 0, 0, 0, 0);
+        CHECK(udp >= 3 && call(connect, udp, (word)documentation, 16, 0, 0, 0) == -EACCES);
+        udp = call(socket, 30, 2, 17, 0, 0, 0);
+        CHECK(udp >= 3 && call(connect, udp, (word)mapped, 28, 0, 0, 0) == -EACCES);
         CHECK(!call(poll, 0, 0, 10, 0, 0, 0));
         return 0;
     }

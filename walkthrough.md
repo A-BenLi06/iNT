@@ -1200,3 +1200,9 @@ Windows x64 临时导入 Aidoku 0.9-4，通过清单摘要、ICO 尺寸、实际
 P3 文件隔离。在临时安装的 /App/title.txt 放入指向安装目录以外测试文本的硬链接，旧版 storage 客体正常读到 private1。只读挂载现在复用 /Data 的 mutations::Path 和 mutations::open，逐级固定目录句柄并拒绝重解析点与多重硬链接。保留只读描述符的共享限制，并检查挂载根目录最终句柄。trustd 系统路径映射字符串延长到文件打开结束。
 
 独立 .cache/p3 构建 Windows x64 与 ARM64 宿主，ARM64 未实机运行。x64 的新增用例在拒绝链接后恢复普通文件，输出 public 1。另通过 Foundation、Foundation 目录枚举、数据操作、共享文件视图、文件映射、包目录枚举及文件身份，共 8 项。该检查用于客体文件描述符打开路径，不覆盖宿主启动时直接加载的文件，也不构成完整的不可信包沙箱。
+
+## 2026-12-18 14:36:59 UTC+08:00
+
+P1 连接式 UDP 客户端。参考 ioswine libsystem_kernel/src/bsd_sock.c 的 default_socket_proto，复用已有 iDroid Darwin Socket 翻译、Winsock 非阻塞句柄、调度器和 NECP 地址策略。只允许向已通过 connect 或 connectx 检查的对端收发。区分零字节数据报和 TCP EOF，按整包接收再处理短缓冲区、MSG_PEEK 与 MSG_TRUNC，超长发送直接报错。保留默认离线和回环地址限制。
+
+在 .cache/p1 独立编译双架构宿主及现有 ARM64 internet、netcheck 和 socketpair 样例。Windows x64 定向运行 tests/network.py 五项测试通过，涵盖 IPv4/IPv6 UDP、禁网与回环限制、TCP 非阻塞收发、半关闭与进程内唤醒。未向外部地址收发数据，未在 ARM64 实机验证。暂未支持未连接逐包寻址、接收来源地址和监听。真实应用仍只有 Aidoku 本地样本，未将样例计入五款真实应用验收。

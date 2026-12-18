@@ -52,8 +52,35 @@ static int equal(const char *a, const char *b, unsigned count) {
     return 1;
 }
 
+static int datagrams(const unsigned char *server) {
+    enum { connect = 98, sendto = 133, recvfrom = 29, MSG_TRUNC = 16 };
+    int fd = call(socket, server[1], 2, server[1] == AF_INET ? 0 : 17, 0, 0, 0);
+    CHECK(fd >= 3 && option(fd, 0x1008, 2));
+    CHECK(call(socket, server[1], 2, 6, 0, 0, 0) == -43);
+    CHECK(call(sendto, fd, 0, 0, 0, 0, 0) == -57);
+    CHECK(!call(connect, fd, (word)server, server[0], 0, 0, 0));
+    CHECK(call(sendto, fd, 0, 70000, 0, 0, 0) == -40);
+    CHECK(call(sendto, fd, 0, 0, 0, (word)server, server[0]) == -102);
+    char data[8] = "packet";
+    CHECK(call(recvfrom, fd, (word)data, sizeof data, 0x80, 0, 0) == -EAGAIN);
+    struct iovec parts[] = {{data, 2}, {data + 2, 4}};
+    struct msghdr msg = {.iov = parts, .count = 2};
+    CHECK(call(sendmsg, fd, (word)&msg, 0, 0, 0, 0) == 6);
+    CHECK(!call(sendto, fd, 0, 0, 0, 0, 0));
+    CHECK(ready(fd, POLLIN));
+    msg.count = 1;
+    CHECK(call(recvmsg, fd, (word)&msg, 2, 0, 0, 0) == 2);
+    CHECK(msg.flags == MSG_TRUNC && equal(data, "ab", 2));
+    msg.count = 2;
+    CHECK(call(recvmsg, fd, (word)&msg, 0, 0, 0, 0) == 6);
+    CHECK(msg.flags == MSG_TRUNC && equal(data, "abcdef", 6));
+    CHECK(!call(recvfrom, fd, (word)data, sizeof data, 0, 0, 0));
+    CHECK(call(recvfrom, fd, (word)data, sizeof data, 0, 0, 0) == 3 && equal(data, "end", 3));
+    return 0;
+}
+
 int main(int argc, char **argv) {
-    CHECK(argc == 2 || (argc == 3 && argv[2][0] == '6' && !argv[2][1]));
+    CHECK(argc == 2 || argc == 3);
     unsigned port = 0;
     for (const char *p = argv[1]; *p; ++p) {
         CHECK(*p >= '0' && *p <= '9');
@@ -63,7 +90,8 @@ int main(int argc, char **argv) {
     CHECK(port);
     unsigned char v4[16] = {16, AF_INET, port >> 8, port, 127, 0, 0, 1};
     unsigned char v6[28] = {28, AF_INET6, port >> 8, port, [23] = 1};
-    const unsigned char *server = argc == 3 ? v6 : v4;
+    const unsigned char *server = argc == 3 && argv[2][0] == '6' ? v6 : v4;
+    if (argc == 3 && argv[2][1] == 'u') return datagrams(server);
     struct endpoints ep = {.dst = server, .dst_len = server[0]};
     int original = call(socket, server[1], SOCK_STREAM, 0, 0, 0, 0);
     CHECK(original >= 3);

@@ -12,7 +12,7 @@
 #include <utility>
 
 namespace iuwp {
-// Windows port of the Internet-address and stream subset of iDroid's
+// Windows port of the Internet client subset of iDroid's
 // kernel/bsd_net.cpp. Only GuestSocket owns a Winsock handle. Darwin fds and
 // LP64 user structures never alias host descriptors or guest pointers.
 class GuestSocket {
@@ -27,6 +27,7 @@ public:
     SOCKET handle = INVALID_SOCKET;
     uint32_t family;
     uint32_t error = 0, connectError = 0;
+    bool udp = false;
     bool connecting = false, connected = false, noSigpipe = false;
     bool readClosed = false, writeClosed = false;
     bool noFallback = false;
@@ -113,7 +114,8 @@ public:
     }
     Result open() {
         if (int e = startWinsock()) return {translate(e), true};
-        handle = WSASocketW(family == 2 ? AF_INET : AF_INET6, SOCK_STREAM, IPPROTO_TCP,
+        handle = WSASocketW(family == 2 ? AF_INET : AF_INET6,
+                            udp ? SOCK_DGRAM : SOCK_STREAM, udp ? IPPROTO_UDP : IPPROTO_TCP,
                             nullptr, 0, WSA_FLAG_NO_HANDLE_INHERIT);
         u_long on = 1;
         if (handle == INVALID_SOCKET || ioctlsocket(handle, FIONBIO, &on))
@@ -210,7 +212,10 @@ public:
         }
         if (watch.revents & POLLHUP) result |= hangup;
         if (watch.revents & POLLRDBAND) result |= events & 2;
-        if (watch.revents & POLLRDNORM) {
+        // A datagram can be empty, and a one-byte peek can fail with
+        // WSAEMSGSIZE. Neither is a stream EOF or a transport error.
+        if (udp && (watch.revents & POLLRDNORM)) result |= events & input;
+        else if (watch.revents & POLLRDNORM) {
             char byte;
             int n = ::recv(handle, &byte, 1, MSG_PEEK);
             if (!n) readClosed = true;
@@ -264,6 +269,10 @@ class Network {
         if (bytes[1] != s->family) return {EAFNOSUPPORT_, true};
         storage.ss_family = s->family == 2 ? AF_INET : AF_INET6;
         if (mode == NetworkMode::loopback && !Necp::loopback(s->family, bytes)) return {EACCES_, true};
+        // Winsock treats a wildcard UDP address as a disconnect.
+        if (s->udp && (!(bytes[2] | bytes[3]) ||
+            std::all_of(bytes + (len == 16 ? 4 : 8), bytes + (len == 16 ? 8 : 24),
+                        [](uint8_t b) { return b == 0; }))) return {EINVAL_, true};
         s->finishConnect();
         if (s->connecting) return {EALREADY_, true};
         if (s->connected) return {56, true}; // EISCONN
@@ -344,7 +353,7 @@ class Network {
         } else if (level == 0xffff && key == 0x1022) {
             if (set) s.noSigpipe = value != 0;
             value = s.noSigpipe;
-        } else if (!set && level == 0xffff && key == 0x1008) value = s.family == 1 && !s.localStream ? 2 : 1;
+        } else if (!set && level == 0xffff && key == 0x1008) value = s.udp || (s.family == 1 && !s.localStream) ? 2 : 1;
         else if (!set && level == 0xffff && key == 0x1007) {
             s.checkError();
             value = s.error;
@@ -355,7 +364,7 @@ class Network {
         } else {
             if (s.family == 1) return {ENOPROTOOPT_, true};
             int native = 0;
-            if (level == 6 && key == 1) native = TCP_NODELAY;
+            if (!s.udp && level == 6 && key == 1) native = TCP_NODELAY;
             if (level == 0xffff) {
                 if (key == 8) native = SO_KEEPALIVE;
                 if (key == 0x1001) native = SO_SNDBUF;
@@ -546,7 +555,10 @@ public:
             if (v.length > INT64_MAX - total) return {EINVAL_, true};
             total += v.length;
         }
-        if (p.files.socket(fd)->family == 1) {
+        if (auto s = p.files.socket(fd); s->udp) {
+            if (!s->connected) return {57, true}; // ENOTCONN
+            if (writing && total > (s->family == 2 ? 65507u : 65527u)) return {40, true};
+        } else if (s->family == 1) {
             if (total > 65536 && writing) return {40, true}; // EMSGSIZE
         } else if (!total) return {0};
         int count = int(std::min<uint64_t>(total, 65536));
@@ -556,14 +568,18 @@ public:
                                  bytes = std::vector<char>{}]() mutable -> std::optional<Result> {
             auto socket = p.files.socket(fd);
             if (!socket || p.files.generation(fd) != generation) return Result{EBADF_, true};
-            if (!bytes.empty() && !socket->ready(writing ? 4 : 1)) return {};
+            if (!(immediate && socket->udp) && (!bytes.empty() || socket->udp) &&
+                !socket->ready(writing ? 4 : 1)) return {};
             if (socket->error) return Result{std::exchange(socket->error, 0), true};
             if (writing && socket->writeClosed) return Result{EPIPE_, true};
             if (!writing && socket->readClosed) return Result{0};
             if (header && !p.accessible(header, sizeof(Message), 2)) return Result{EFAULT_, true};
             // A different guest thread can unmap buffers during a wait.
             // Validate the entire scatter list before consuming any bytes.
-            bytes.resize(count);
+            // Read the entire datagram so a short scatter list returns
+            // Darwin MSG_TRUNC instead of Winsock WSAEMSGSIZE. Keep a
+            // valid buffer even for a zero-byte send.
+            bytes.resize(socket->udp ? (writing ? std::max(1, count) : 65536) : count);
             int cursor = 0;
             for (auto& v : vectors) {
                 int n = int(std::min<uint64_t>(v.length, count - cursor));
@@ -580,13 +596,17 @@ public:
                 if (result.error) return result;
                 n = int(result.value);
             } else n = writing ? ::send(socket->handle, bytes.data(), count, 0)
-                               : ::recv(socket->handle, bytes.data(), count, flags & peek ? MSG_PEEK : 0);
+                               : ::recv(socket->handle, bytes.data(), int(bytes.size()), flags & peek ? MSG_PEEK : 0);
             if (n == SOCKET_ERROR) {
                 int error = WSAGetLastError();
                 if (error == WSAEWOULDBLOCK && !immediate) return {};
                 return Result{GuestSocket::translate(error), true};
             }
             if (!writing) {
+                if (socket->udp && n > count) {
+                    n = count;
+                    truncated = true;
+                }
                 cursor = 0;
                 for (auto& v : vectors) {
                     int part = int(std::min<uint64_t>(v.length, n - cursor));
@@ -594,7 +614,7 @@ public:
                     cursor += part;
                     if (cursor == n) break;
                 }
-                if (!n && socket->family != 1) socket->readClosed = true;
+                if (!n && socket->family != 1 && !socket->udp) socket->readClosed = true;
                 if (header) {
                     uint32_t zero = 0;
                     p.memory.write(header + offsetof(Message, nameLength), &zero, sizeof zero);
@@ -638,8 +658,13 @@ public:
                 return p.files.addSocket(std::move(socket));
             }
             if (a[0] != 2 && a[0] != 30) return {EAFNOSUPPORT_, true};
-            if (a[1] != 1 || (a[2] && a[2] != 6)) return {EPROTONOSUPPORT_, true};
+            // ioswine bsd_sock.c default_socket_proto: SOCK_DGRAM
+            // defaults to IPPROTO_UDP for both Internet families.
+            bool udp = a[1] == 2;
+            if ((!udp && a[1] != 1) || (a[2] && a[2] != (udp ? 17u : 6u)))
+                return {EPROTONOSUPPORT_, true};
             auto socket = std::make_shared<GuestSocket>(uint32_t(a[0]));
+            socket->udp = udp;
             auto result = socket->open();
             return result.error ? result : p.files.addSocket(std::move(socket));
         }

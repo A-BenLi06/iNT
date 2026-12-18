@@ -121,6 +121,31 @@ class Network(unittest.TestCase):
                 with self.subTest(ipv6=ipv6, mode=mode):
                     self.http("internet", ipv6, mode, b"internet ok\n")
 
+    def test_connected_udp(self):
+        for family, address, argument in ((socket.AF_INET, "127.0.0.1", "4u"), (socket.AF_INET6, "::1", "6u")):
+            with self.subTest(address=address), socket.socket(family, socket.SOCK_DGRAM) as server:
+                server.bind((address, 0))
+                server.settimeout(4)
+                packets = []
+
+                def respond():
+                    try:
+                        for _ in range(2):
+                            packet, peer = server.recvfrom(64)
+                            packets.append(packet)
+                        for reply in (b"abcdefgh", b"", b"end"):
+                            server.sendto(reply, peer)
+                    except TimeoutError:
+                        return
+
+                thread = threading.Thread(target=respond)
+                thread.start()
+                try:
+                    self.guest("internet", str(server.getsockname()[1]), argument, timeout=6000)
+                finally:
+                    thread.join()
+                self.assertEqual(packets, [b"packet", b""])
+
     def test_local_wakeup_pair(self):
         p = self.guest("socketpair")
         self.assertEqual(p.stdout, b"socketpair ok\n")
