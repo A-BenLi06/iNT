@@ -102,7 +102,7 @@ ARM64 机器使用 `build/Library-arm64/iUWP.Library.exe`。只构建 x64 时可
 
 使用 `IUWPLocalApplication` 的桌面应用随窗口运行。最小化时，宿主通过已连接的 FrontBoard 会话移除当前场景的前台标记，UIKit 负责通知应用退到后台。还原窗口会恢复前台标记，普通切换焦点不会触发退后台。最小化期间停止抓帧，客体主循环仍可处理状态变化。
 
-窗口把鼠标按下事件立即交给 UIKit。若鼠标保持静止且 300 毫秒后仍未松开，窗口开始绘制按压状态。这样正常点击可以在两次整屏绘制之间完成，拖动仍会进入手势识别。松开或输入文字后，窗口会在首帧之后再采样两次，捕捉延迟生效的变化。滑动减速期间每次最多额外等 500 毫秒。无窗口的 `--frame` 与 `--wait-frames` 保持原有节奏。
+窗口把鼠标按下事件立即交给 UIKit。若鼠标保持静止且 300 毫秒后仍未松开，窗口开始绘制按压状态。这样正常点击可以在两次整屏绘制之间完成，拖动仍会进入手势识别。松开或输入文字后，窗口会在首帧之后再采样两次，捕捉延迟生效的变化。大面积转场可以在这期间插入动画帧。滑动减速期间每次最多额外等 500 毫秒。无窗口的 `--frame` 与 `--wait-frames` 保持原有节奏。
 
 已有画面时点击 Windows 关闭按钮，窗口先关闭。UIKit 进入后台后，桥继续运行主循环约一秒，给应用处理保存任务的时间，再请求 UIKit 正常终止。如果应用无响应，宿主在约 12 秒后请求停止执行。启动时还没有画面可直接取消。无窗口的 `--frame` 仍在完成指定抓帧后结束。强制终止、超时或应用本身不保存时，进度可能丢失。
 
@@ -113,6 +113,8 @@ ARM64 机器使用 `build/Library-arm64/iUWP.Library.exe`。只构建 x64 时可
 ```powershell
 .venv/Scripts/python.exe -B tests/lifecycle.py .cache/sysroot -v
 ```
+
+测试还会通过 `PrintWindow` 读取独立桌面上的测试窗口。它把 TapLamp 客户区调宽，验证点击两侧黑边不会触发按钮，再检查[弹窗和模态转场](#弹窗和模态转场)。
 
 在 Windows 10 x64 上已用 [ioswine 的 TapLamp](third_party/ioswine/TapLamp/README.md) 验证。运行原始应用入口、场景委托与按钮回调。打开蓝底白字的 OFF 画面后，点击窗口中央，按钮切换到黄底黑字的 ON 状态，再次点击恢复。
 
@@ -177,6 +179,19 @@ Start-Process ./build/ControlProbe.lnk
 ```powershell
 .venv/Scripts/python.exe tests/firmware.py .cache/sysroot Firmware.test_unmodified_taplamp Firmware.test_scene_delegate_window Firmware.test_text_field Firmware.test_secure_field_shortcuts Firmware.test_readonly_field_shortcuts
 ```
+
+### 弹窗和模态转场
+
+在 Windows x64 和 iOS 27.3 用户态上，已用 ioswine 的两个原版应用检查可见画面与 UIKit 回调。构建后可单独运行。
+
+```powershell
+.venv/Scripts/python.exe -B tests/lifecycle.py .cache/sysroot -v Lifecycle.test_dialog_actions Lifecycle.test_modal_motion
+```
+
+- [DialogProbe](third_party/ioswine/DialogProbe/README.md) 分别打开居中提醒和底部操作菜单，检查标题、按钮和选择结果，截图保存在 `build/DialogProbe-{alert,sheet}.png`。CPU 绘制无法还原背景模糊。运行库在系统弹窗已有的圆角区域内临时填充纯色，绘制后恢复原值。文字、按钮和回调仍由 UIKit 提供。
+- [ModalProbe](third_party/ioswine/ModalProbe/README.md) 展示并关闭橙色面板和紫色全屏页。四次操作各自要求至少一个中间帧位于总行程的 10% 至 90% 之间，并核对完成回调。截图保存在 `build/ModalProbe-{sheet,full}-{present,dismiss}.png`。
+
+桌面窗口只在输入后的短时间内采样 QuartzCore 的 `presentationLayer`。图层有自定义复制初始化方法或层级过深时，保留原有的静态绘制路径。大面积动画期间，宽高均为偶数且不小于 320 像素时，临时按一半宽高绘制，停稳后恢复原分辨率。帧率取决于宿主负载。
 
 ### 从 Windows 选择文档
 
@@ -564,7 +579,7 @@ Unicorn 后端直接映射 Windows 文件视图，用于 SQLite WAL 的共享索
 | 双架构执行 | 两个桌面架构运行相同的 ARM64 程序，核对输出和退出码 | [离线验证](#双架构离线验证)已在 x64 运行。ARM64 待真机复测。 |
 | Darwin 兼容 | 启动原版 dyld，测试系统调用、线程、虚拟内存和 Mach IPC | x64 上已运行 iOS 27.3 的 libSystem 和 Foundation 样例。跨进程 Mach IPC 尚未完成。 |
 | 网络 | 由应用发起请求并验证响应与证书错误 | 已验证本机 HTTP、重定向、名称解析、[指定信任根的 HTTPS](#https-与应用指定的信任根)及 [NetProbe 公网请求](#公网-https-与系统信任根)。默认关闭网络。 |
-| 图形和交互 | 应用在独立窗口启动，输入后能看到画面变化和应用回调 | 已用 ioswine 的 TapLamp、ControlProbe、EditProbe 验证点击、控件和文本编辑。已验证 Win32 鼠标连续翻页。[Aidoku](#用真实-ipa-验证书库设置和阅读) 可保留设置、打开本地 CBZ、滑动翻页、重启续读和点按完成章节。已通过[本机 HTTP 书源](#通过本机-http-读取章节)读取章节。通用远程合成待实现。 |
+| 图形和交互 | 应用在独立窗口启动，输入后能看到画面变化和应用回调 | 已用 ioswine 样例验证点击、控件、文本编辑、[弹窗和模态转场](#弹窗和模态转场)。已验证 Win32 鼠标连续翻页。[Aidoku](#用真实-ipa-验证书库设置和阅读) 可保留设置、打开本地 CBZ、滑动翻页、重启续读和点按完成章节。已通过[本机 HTTP 书源](#通过本机-http-读取章节)读取章节。通用远程合成待实现。 |
 | Windows 集成 | 导入一次即可从桌面打开，更新后保留各应用的数据 | 已有应用库、快捷方式和独立数据目录。已验证[文档副本导入](#从-windows-选择文档)及[单张照片选择](#从-windows-选择照片)的客体回调。文本剪贴板已接入，系统剪贴板读写仍待隔离环境验证。 |
 
 ## 值得验证的原创方向

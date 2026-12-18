@@ -794,3 +794,11 @@ PowerShell 7 下 ./build.ps1 -Test -Arm64 -Library 成功。常规 Python 测试
 
 - Win32 的 WM_PAINT 与 WM_PRINTCLIENT 共享客户区绘制路径，输出完整窗口时保护调用方的 DC 状态。独立桌面测试按 PID 和窗口类定位测试窗口，使用 PrintWindow 读取本进程启动的客户区，避免依赖前台屏幕。
 - Windows x64 实测三项窗口回归通过。把 TapLamp 客户区从 320×480 改到 480×480，确认左右各 80 像素黑边，点黑边无效，点中间只触发一次切换。系统缩放为 100%，高 DPI 尚待实机验证。
+
+## 2026-12-18 08:05:57 UTC+08:00
+
+沿用 ioswine 的 ca_layer_capture.c 对模型图层进行有界检查。只有大面积动画且图层都沿用 CALayer 复制方法时才向 QuartzCore 请求 presentationLayer。把首次绘制让给下一次主循环，避免一次 CPU 绘制耗尽短转场。仅在桌面输入后的短采样期内插入动画帧。尺寸适合时暂时按一半宽高绘制，保持视口比例和鼠标捕获，停稳或超时后恢复原分辨率。命令行抓帧沿用原路径。
+
+复用 snapshot.c 的纯色背景思路，在 UIAlertController 已有的空白圆角背景上临时补色，绘制后恢复，通过 UIKit 的按钮执行选择。该路径依赖 iOS 27.3 的背景视图类，尚未还原模糊效果。用原版 DialogProbe 逐项检查两种弹窗的标题、背景、Apply 和 Cancel，核对屏幕颜色与四次应用回调。用 ModalProbe 和上游 sheet_motion.py 的三列取样规则测量边缘，要求每个方向有一帧落在总行程的 10% 至 90% 之间。并发负载下早期版本全屏关闭曾从第 12 行跳到 708 行。调整首帧后两轮通过，第二轮面板开合捕获第 253、255 行，全屏开合捕获第 426、137 行。未测试通用远程合成或稳定帧率。
+
+Windows x64 实测五项窗口、四项固件和带 sysroot 的 19 项网络检查通过。原版 Aidoku 首帧 RGB 摘要仍为 2aa48373ea2ce1b3。WSM 实验后端和 Unicorn 的 12 个普通程序加 1 个 COW 样本对照一致，默认执行器不变。PowerShell 7 复跑 ./build.ps1 -Test -Arm64 -Library 并生成离线验证包，重新链接的桥与实测版本 SHA-256 相同。私有窗口站不可用，跳过系统剪贴板实机项。Windows ARM64 完成交叉编译与 PE 检查，尚无真机结果。

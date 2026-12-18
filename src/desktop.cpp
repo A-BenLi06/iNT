@@ -398,7 +398,11 @@ struct Desktop {
                 }
                 if (!next.bgra.empty()) {
                     if (image.bgra.empty()) KillTimer(window, 1);
-                    if (next.width != image.width || next.height != image.height) cancelContact();
+                    // UIKit can send smaller animation frames. Pointer positions
+                    // are normalized to the viewport, which only changes shape
+                    // when the aspect ratio changes.
+                    if (uint64_t(next.width) * image.height != uint64_t(next.height) * image.width)
+                        cancelContact();
                     image = std::move(next);
                     InvalidateRect(window, nullptr, FALSE);
                     UpdateWindow(window);

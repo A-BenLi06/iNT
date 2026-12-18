@@ -168,7 +168,12 @@ static unsigned collect(NSArray *windows, UIScreen *screen, Entry *entries, unsi
     return count;
 }
 
-static int render(Entry *entries, unsigned count, UIScreen *screen, double scale) {
+// The injected UIKit bridge can choose which layer tree to draw after
+// layout. Direct snapshot callers keep the original model-layer path.
+typedef void *(*SampleWindow)(void *window);
+typedef void (*PaintWindow)(void *window, void *context);
+static int render(Entry *entries, unsigned count, UIScreen *screen, double scale,
+                  SampleWindow sample, PaintWindow paint, _Bool *motion, _Bool deferFirst) {
     if (!count || !(scale > 0)) return -1;
     [objc_getClass("CATransaction") flush];
     for (unsigned i = 0; i < count; ++i) [entries[i].view layoutIfNeeded];
@@ -177,6 +182,23 @@ static int render(Entry *entries, unsigned count, UIScreen *screen, double scale
     if (!(w >= 1 && w < maxDimension + 1 && h >= 1 && h < maxDimension + 1)) return -1;
     unsigned width = (unsigned)w, height = (unsigned)h, stride = width * 4;
     if (height > maxFrameBytes / stride) return -1;
+    CALayer *poses[maxWindows] = {0};
+    if (sample && motion) {
+        *motion = 0;
+        for (unsigned i = 0; i < count; ++i) {
+            poses[i] = sample(entries[i].view);
+            if (poses[i]) *motion = 1;
+        }
+        if (*motion && deferFirst) return 1; // Let the run loop advance before rasterizing.
+        // Spend fewer pixels on large transitions. Preserve the exact
+        // aspect ratio and always draw settled frames at display scale.
+        if (*motion && width >= 320 && height >= 320 && !((width | height) & 1)) {
+            width /= 2;
+            height /= 2;
+            stride = width * 4;
+            scale *= .5;
+        }
+    }
     void *pixels = calloc(height, stride);
     if (!pixels) return -1;
     void *space = CGColorSpaceCreateDeviceRGB();
@@ -199,7 +221,9 @@ static int render(Entry *entries, unsigned count, UIScreen *screen, double scale
             CGRect frame = [view frame], local = [view bounds];
             CGContextTranslateCTM(ctx, frame.origin.x - local.origin.x, frame.origin.y - local.origin.y);
         }
-        [[view layer] renderInContext:ctx];
+        if (poses[i]) [poses[i] renderInContext:ctx];
+        else if (paint) paint(view, ctx);
+        else [[view layer] renderInContext:ctx];
         CGContextRestoreGState(ctx);
     }
     CGContextRelease(ctx);
@@ -212,11 +236,11 @@ int iuwp_present_view(void *view, double scale) {
     if (!view || !pthread_main_np()) return -1;
     @autoreleasepool {
         Entry entry = {(UIView *)view, 0};
-        return render(&entry, 1, 0, scale);
+        return render(&entry, 1, 0, scale, 0, 0, 0, 0);
     }
 }
 
-int iuwp_present_windows(void) {
+int iuwp_paint_windows(SampleWindow sample, PaintWindow paint, _Bool *motion, _Bool deferFirst) {
     if (!pthread_main_np()) return -1;
     @autoreleasepool {
         UIApplication *app = [UIApplication sharedApplication];
@@ -233,6 +257,10 @@ int iuwp_present_windows(void) {
             count = collect(sceneWindows(scene), screen, entries, count);
         }
         count = collect([app windows], screen, entries, count);
-        return render(entries, count, screen, [screen scale]);
+        return render(entries, count, screen, [screen scale], sample, paint, motion, deferFirst);
     }
+}
+
+int iuwp_present_windows(void) {
+    return iuwp_paint_windows(0, 0, 0, 0);
 }

@@ -111,12 +111,14 @@ class Window:
             if time.monotonic() >= end:
                 raise TimeoutError(stage)
 
-    def marker(self, name):
+    def marker(self, name, observe=None):
         # Guest stdout can be buffered until exit. Consume each bridge trace
         # once, including a marker that spans two reads.
         token = b"iUWPUIKit " + name
 
         def seen():
+            if observe:
+                observe()
             chunk = self.buffer + self.trace.read()
             _, found, rest = chunk.partition(token)
             self.buffer = rest if found else chunk[-len(token):]
@@ -273,6 +275,54 @@ class Lifecycle(unittest.TestCase):
         self.assertEqual(output.count("touchUpInside"), 1)
         self.assertIn("TapLamp: touchUpInside -> ON", output)
 
+    def test_dialog_actions(self):
+        root, _, cmd = self.installed("DialogProbe", "360x780")
+        expected = []
+        with desktop_window(cmd, root) as app:
+            app.marker(b"frame submitted")
+
+            def screenshot():
+                # Normalize actual printed client pixels across monitor DPIs.
+                return app.client_image().resize((360, 780))
+
+            def visible(image, title, actions):
+                def label(y):
+                    return image.crop((130, y - 11, 230, y + 11))
+
+                # A white sheet title is legible even against the original
+                # black button. Check that the material itself is visible.
+                shade = image.getpixel((70, title))
+                if max(shade) - min(shade) > 8 or not 15 < min(shade) < 250:
+                    return False
+                low, high = label(title).convert("L").getextrema()
+                return high - low > 100 and all(
+                    sum(n for n, (r, g, b) in label(y).getcolors(2200)
+                        if b > r + 90 and b > g + 50 and g > 60) > 40 for y in actions)
+
+            # Probe both halves outside the labels but inside each overlay.
+            colors = [(0, 0, 255), (0, 0, 0)]
+
+            def restored():
+                image = screenshot()
+                return [image.getpixel((70, y)) for y in (345, 679)] == colors
+
+            app.wait(restored, "initial dialog buttons", 15)
+            for index, (kind, trigger, title, actions) in enumerate((
+                    ("alert", .25, 345, (398, 443)), ("sheet", .75, 628, (679, 745)))):
+                for y, choice, color in zip(actions, ("Apply", "Cancel"), ((0, 255, 0), (255, 255, 0))):
+                    app.click(.5, trigger)
+                    app.marker(b"pointer up")
+                    app.wait(lambda: visible(screenshot(), title, actions), f"{kind} title and actions", 30)
+                    if choice == "Apply":
+                        screenshot().save(BUILD / f"DialogProbe-{kind}.png")
+                    app.click(.5, y / 780)
+                    app.marker(b"pointer up")
+                    colors[index] = color
+                    app.wait(restored, f"{kind} dismissed after {choice}", 30)
+                    expected.extend([f"DialogProbe: {kind} presented", f"DialogProbe: {kind} -> {choice}"])
+            output = app.close()
+        self.assertEqual([line for line in output.splitlines() if line.startswith("DialogProbe:")], expected)
+
     def test_window_typing(self):
         root, _, cmd = self.installed("EditProbe", "360x780")
         with desktop_window(cmd, root) as app:
@@ -297,6 +347,63 @@ class Lifecycle(unittest.TestCase):
                  if line.startswith("EditProbe: edit field=destination ")]
         self.assertEqual(edits[-3:], ["5 matchesFixture=1", "7 matchesFixture=0",
                                      "5 matchesFixture=1"], output)
+
+    def test_modal_motion(self):
+        root, _, cmd = self.installed("ModalProbe", "360x780")
+        expected = []
+        with desktop_window(cmd, root) as app:
+            app.marker(b"frame submitted")
+            width, height = app.client_size()
+
+            def buttons():
+                image = app.client_image()
+                return (image.getpixel((width // 8, height // 4)) == (0, 0, 255) and
+                        image.getpixel((width // 8, height * 3 // 4)) == (0, 0, 0))
+
+            app.wait(buttons, "initial modal buttons", 15)
+            for style, trigger in (("sheet", .25), ("full", .75)):
+                # Adapt ioswine tools/sheet_motion.py (MIT, Copyright (c) 2026
+                # ioswine contributors, see third_party/ioswine/LICENSE).
+                # Require two columns to agree to exclude rounded corners and labels.
+                def matches(r, g, b):
+                    if style == "sheet":
+                        return r > 230 and 98 < g < 155 and b < 26
+                    return 102 < r < 155 and g < 26 and 102 < b < 155
+
+                for direction, target in (("present", trigger), ("dismiss", .6)):
+                    edges, frames = [], {}
+
+                    def observe():
+                        image = app.client_image()
+                        self.assertEqual(image.size, (width, height))
+                        pixels = image.load()
+                        columns = (width // 4, width // 2, width * 3 // 4)
+                        edge = next((y for y in range(height)
+                                     if sum(matches(*pixels[x, y]) for x in columns) >= 2), height)
+                        if not edges or edges[-1] != edge:
+                            edges.append(edge)
+                            frames[edge] = image
+
+                    observe()
+                    app.click(.5, target)
+                    app.marker(b"pointer up")
+                    app.marker(b"idle frame submitted after input", observe)
+                    app.marker(b"idle frame submitted after input")
+                    observe()
+                    print(f"ModalProbe {style} {direction} y={edges}")
+                    closed, opened = (edges[0], edges[-1]) if direction == "present" else (edges[-1], edges[0])
+                    self.assertEqual(closed, height, edges)
+                    self.assertTrue(.035 <= opened / height <= .18 if style == "sheet" else opened <= 1, edges)
+                    middle = min(edges, key=lambda y: abs(y - (closed + opened) / 2))
+                    self.assertTrue(.1 <= (middle - opened) / (closed - opened) <= .9,
+                                    (style, direction, edges))
+                    frames[middle].save(BUILD / f"ModalProbe-{style}-{direction}.png")
+                    expected.extend(f"ModalProbe: {direction} {style} {event}" for event in ("call", "done"))
+                self.assertTrue(buttons())
+            output = app.close()
+        events = [line for line in output.splitlines() if line.startswith("ModalProbe: ") and " t_ms=" in line]
+        self.assertEqual([line.partition(" t_ms=")[0] for line in events], expected, output)
+        self.assertTrue(all(line.endswith(" anims=1") for line in events), output)
 
     def test_minimize_restore_close(self):
         root, data, cmd = self.installed("SceneLifecycleProbe", "320x480")

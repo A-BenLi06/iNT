@@ -6,7 +6,7 @@
 #include "picker.h"
 #include "runloop.h"
 
-extern int iuwp_present_windows(void);
+extern int iuwp_compose_windows(_Bool *animating);
 extern double CACurrentMediaTime(void);
 extern void iuwp_install_scroll_clock(void);
 extern void iuwp_install_webkit(_Bool trace);
@@ -81,7 +81,7 @@ static void tick(CFRunLoopTimerRef timer, void *context) {
     static _Bool moved;
     static IuwpInput event;
     static _Bool pending;
-    static double nextRefresh, holdUntil;
+    static double nextRefresh, holdUntil, motionUntil;
     @autoreleasepool {
         if (background) {
             // Allow asynchronous writes scheduled by the scene delegates and
@@ -179,8 +179,15 @@ static void tick(CFRunLoopTimerRef timer, void *context) {
             if (start < scrollQuietAt && start < nextRefresh + .5) return;
         }
         scrollQuietAt = 0;
-        if (iuwp_present_windows()) return; // The scene may still be attaching.
+        // Host input starts a short sampling interval. A blinking caret or a
+        // repeating animation must not keep the software renderer busy forever.
+        if (needsFrame && followups && !contact) motionUntil = start + 1.25;
+        _Bool motion = 0;
+        _Bool sample = interactive && followups && !contact && start < motionUntil;
+        // Retry next turn while the scene attaches or a transition starts.
+        if (iuwp_compose_windows(sample ? &motion : 0)) return;
         if (needsFrame) TRACE("frame submitted");
+        else if (motion) TRACE("animation frame submitted");
         else if (followups) {
             TRACE("idle frame submitted after input");
             --followups;
@@ -191,7 +198,9 @@ static void tick(CFRunLoopTimerRef timer, void *context) {
         // --wait-frames retains the original idle cadence.
         double finish = interactive ? CACurrentMediaTime() : CFAbsoluteTimeGetCurrent();
         double delay = followups == 2 ? .1 : followups ? .35 : .5 + 4 * (finish - start);
-        nextRefresh = finish + delay;
+        // A sampled frame never consumes a final refresh. Always allow a
+        // model frame after the animation settles or sampling times out.
+        nextRefresh = motion ? finish : finish + delay;
     }
 }
 
