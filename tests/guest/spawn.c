@@ -68,6 +68,9 @@ static int suspended_child(char *const *args) {
         if (spawn(&pid, path, desc, args, env) != -45 || pid) return 25 + i;
         attrs[index] = 0;
     }
+    attrs[37] = 2; // A plain PID 1 has no signed panic-on-exit entitlement.
+    if (spawn(&pid, path, desc, args, env) != -45 || pid) return 31;
+    attrs[37] = 0;
     // LibSystem does not initialize the alignment bytes after one-byte fields.
     ((unsigned char *)attrs)[0xa9] = 0x5a;
     ((unsigned char *)attrs)[0xb2] = 0x5a;

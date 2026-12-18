@@ -551,7 +551,7 @@ class Process {
     }
 
     Result spawnAttributes(spawn_abi::Block block, system_process::Startup& state,
-                           bool& closeUnlisted, bool& suspended) {
+                           bool& closeUnlisted, bool& suspended, bool& panicOnNonzero) {
         using namespace idroid::darwin;
         namespace abi = spawn_abi;
         if (!block.size) return {0};
@@ -575,7 +575,8 @@ class Process {
         if (!policy.launchType && !policy.taskSecurity && policy.crashBehavior &&
             (!processSigning || !processSigning->panicCrashEntitled)) unsupported = "crash-entitlement";
         if (!unsupported && (attr.flags & ~supported)) unsupported = "flags";
-        if (!unsupported && !abi::defaultExtensions(input)) unsupported = "additional-attributes";
+        const bool panic = policy.crashBehavior == abi::panicOnNonzeroExit;
+        if (!unsupported && !abi::defaultExtensions(input, panic)) unsupported = "additional-attributes";
         if (unsupported) {
             if (ports.trace) std::fprintf(stderr, " unsupported-spawn-policy=%s", unsupported);
             return {ENOTSUP_, true};
@@ -597,6 +598,7 @@ class Process {
         // real and effective identities are both root.
         suspended = (attr.flags & abi::startSuspended) != 0;
         closeUnlisted = (attr.flags & abi::closeUnlisted) != 0;
+        panicOnNonzero = panic;
         return {0};
     }
 
@@ -685,13 +687,14 @@ class Process {
         state.instructions = childInstructions;
         state.signalMask = threads[current].signalMask;
         spawn_abi::Descriptor desc{};
-        bool closeUnlisted = false, suspended = false;
+        bool closeUnlisted = false, suspended = false, panicOnNonzero = false;
         if (a[2]) {
             if (!copyIn(a[2], &desc, sizeof desc)) return {EFAULT_, true};
             if (ports.trace) std::fprintf(stderr, " spawn-attr=%llu spawn-files=%llu",
                                           (unsigned long long)desc.attributes.size, (unsigned long long)desc.actions.size);
             if (!desc.attributes.valid() || !desc.actions.valid()) return {EINVAL_, true};
-            if (auto result = spawnAttributes(desc.attributes, state, closeUnlisted, suspended); result.error) return result;
+            if (auto result = spawnAttributes(desc.attributes, state, closeUnlisted, suspended, panicOnNonzero);
+                result.error) return result;
             for (size_t i = 0; i < desc.extensions.size(); ++i) {
                 auto extension = desc.extensions[i];
                 if (!extension.valid()) return {EINVAL_, true};
@@ -710,7 +713,7 @@ class Process {
         if (auto result = spawnStrings(a[4], env, remaining); result.error) return result;
         auto child = children->create(processRoot, path, state, args, env, descriptors,
                                       [this] { return ports.copyChildBootstrap(); }, processTrust,
-                                      suspended, ports.kernel.bootstrapPort != 0, ports.trace);
+                                      suspended, ports.kernel.bootstrapPort != 0, panicOnNonzero, ports.trace);
         if (child.error) return child;
         const auto pid = uint32_t(child.value);
         if (a[0]) memory.write(a[0], &pid, sizeof pid);
@@ -1564,25 +1567,33 @@ public:
     }
     bool wakePending() const { return !locks.completed.empty() || ports.receiverReady(); }
     bool awaitingService() const { return ports.awaitingService(); }
+    std::optional<system_process::CriticalExit> criticalChildExit() const noexcept {
+        return children ? children->criticalExit() : std::nullopt;
+    }
     // Only idle CPUs sleep here. A service reply may arrive sooner than
     // either the next guest timer or the process execution deadline.
     void waitForEvent(std::chrono::steady_clock::time_point next,
                       std::chrono::steady_clock::time_point deadline, bool cancellable) {
         using namespace std::chrono;
         auto now = steady_clock::now();
-        if (next == steady_clock::time_point::max()) throw std::runtime_error("no runnable guest threads");
-        if (now >= deadline || (!awaitingService() && next >= deadline))
+        const bool awaitingCritical = children && children->awaitingCriticalExit();
+        if (auto fatal = criticalChildExit()) throw fatal->failure();
+        if (!awaitingCritical && next == steady_clock::time_point::max())
+            throw std::runtime_error("no runnable guest threads");
+        if (now >= deadline || (!awaitingCritical && !awaitingService() && next >= deadline))
             throw std::runtime_error("guest wait exceeds execution budget");
         auto wake = std::min(next, deadline);
         if (cancellable) wake = std::min(wake, now + milliseconds(25));
         if (wake <= now) return;
         if (awaitingService()) ports.waitForService(wake);
-        else if (children && std::ranges::any_of(threads, [](const auto& t) { return t.childWait.has_value(); }))
+        else if (children && (awaitingCritical ||
+            std::ranges::any_of(threads, [](const auto& t) { return t.childWait.has_value(); })))
             children->idleUntil(wake);
         else std::this_thread::sleep_until(wake);
     }
     template<class Notify>
     auto pollWaits(Notify notify) {
+        if (auto fatal = criticalChildExit()) throw fatal->failure();
         ports.blocking = locks.blocking = false;
         ports.fireTimers();
         auto next = ports.pollReceivers(*this, [&](size_t thread, uint32_t value) {
@@ -1891,6 +1902,7 @@ public:
         using namespace idroid::darwin;
         using namespace idroid::gen;
         using namespace idroid::commpage;
+        if (auto fatal = criticalChildExit()) throw fatal->failure();
         ports.fireTimers();
         if (number == -3 || number == -4) return {absolute_time()};
         if (number == -M__kernelrpc_mach_vm_allocate_trap) return {machAllocate(a, false)};

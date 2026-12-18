@@ -1830,3 +1830,11 @@ Windows x64 Unicorn 下复用原版 KeychainProbe 验证。仅加入证书时身
 
 - 将实际 Aidoku 图层验证接入既有基准的 --direct-composition。使用原版 Aidoku v0.9-4、iOS 27.3 24C69、Windows 10 x64 和 Intel HD Graphics P530，在 Win32 窗口打开并滚动设置，RGB 摘要 e8644945aac7fcf9 与基线一致。当前整合宿主记录 3 次 DirectComposition 绘制及 5,567,640 字节上传，1.610 秒拖动期间观察到两次客体提交。两轮跟踪用于功能和图层数据验证，未用于关闭跟踪的性能结论。
 - 整合宿主通过 27 项 Cache/SystemRoot、匿名管道和向量 I/O、两项原版 Security/Keychain 用例及 x64 平台回归。普通构建链接的几个客体探针带有 libSystem 依赖，用已有 tests/ld64.py 链接缓存测试所需的独立探针后通过。x64 和两种 ARM64 宿主编译及 PE 架构核对通过，ARM64 真机未运行。实施状态更新页偏移读缓存、应用内易失证书私钥、真实 Aidoku 图层路径和便携提取器证据。
+
+## 2026-12-19 01:03:20 UTC+08:00
+
+按 XNU 实现 POSIX_SPAWN_PANIC_ON_NON_ZERO_EXIT。仅接受拥有本地静态信任缓存和签名 DER 证明的崩溃策略权限的调用方，其他崩溃位、截止时间和未实现的启动策略继续拒绝。Windows 子进程用宿主内部退出标签表明正常客体退出。父进程复用进程句柄和现有 Job，关键子进程正常返回非零时终止这次客体启动及其余子进程。等待、系统调用和执行检查点均可观察到退出。宿主或翻译失败归入异常结束，Windows 本机仍正常运行。[XNU 标志](https://github.com/apple-oss-distributions/xnu/blob/ac9718fb/bsd/sys/spawn.h#L81) · [权限检查](https://github.com/apple-oss-distributions/xnu/blob/ac9718fb/bsd/kern/kern_exec.c#L4322) · [退出语义](https://github.com/apple-oss-distributions/xnu/blob/ac9718fb/bsd/kern/kern_exit.c#L1680)
+
+Windows x64 重建、13 项 SystemRoot 回归和签名专用夹具通过。受控签名父进程的子进程返回 0 时继续运行，ARM64 BRK 导致的宿主异常结束不会触发非零退出策略。其他崩溃位、截止时间和显式 false 权限均在建进程前拒绝。返回 37 时分别验证休眠等待中的父进程和正在执行循环的父进程都会退出。在休眠场景中，Windows Job 同时回收了仍挂起的兄弟进程，两个 Windows PID 均已退出。日志在隔离工作树 build/critical-exit-*.log。
+
+原版 24C69 launchd 在 fsck 和 mount 缺席的只读根中再次通过签名父约束并进入系统域。首个请求仍因 launch-type=1 返回 ENOTSUP，未创建宿主子进程。crash=3 还需建模崩溃信号与退出原因。XNU 的 DAEMON_INTERACTIVE 包含 Mach 静态优先级捐赠，目前仍拒绝该类型。未执行维护程序或验收真实系统服务，Windows ARM64 真机尚待验证。[XNU 守护进程策略](https://github.com/apple-oss-distributions/xnu/blob/ac9718fb/osfmk/kern/task_policy.c#L1947)
