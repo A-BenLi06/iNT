@@ -182,9 +182,12 @@ static void tick(CFRunLoopTimerRef timer, void *context) {
             if (event.pointer.phase == IUWP_POINTER_MOVE) {
                 // Like ioswine touch.c, dispatch the queued history together.
                 // A slow bitmap capture between the first two moves can turn
-                // a pan into a long press. Keep the first non-move for later.
+                // a pan into a long press.
                 uint32_t finger = event.pointer.id;
-                for (unsigned i = 0; i < IUWP_MOVE_HISTORY; ++i) {
+                // The host can refill its four samples while UIKit handles
+                // the first batch. Drain at most one refill per timer turn.
+                unsigned limit = interactive ? 2 * IUWP_MOVE_HISTORY : IUWP_MOVE_HISTORY;
+                for (unsigned i = 0; i < limit; ++i) {
                     if (iuwp_deliver_pointer(window, &event.pointer)) {
                         contact = 0;
                         TRACE("move delivery failed");
@@ -193,20 +196,27 @@ static void tick(CFRunLoopTimerRef timer, void *context) {
                     needsFrame = 1;
                     if (moves < 2) ++moves;
                     if (iuwp_poll_input(&event) <= 0) break;
-                    if (i + 1 == IUWP_MOVE_HISTORY || event.key ||
+                    if (i + 1 == limit || event.key ||
                         event.pointer.phase != IUWP_POINTER_MOVE || event.pointer.id != finger) {
                         pending = 1;
                         break;
                     }
                 }
-                // Preview a live pan once UIKit has seen the initial pair.
-                // Never hold up an already queued release or scripted swipe.
-                if (!interactive || moves < 2 || pending || !contact) return;
-                if (iuwp_frame_marker) frameMarker("preview");
-                // Keep needsFrame set for a full-size redraw if held.
-                int result = iuwp_compose_windows(0, 1);
-                if (iuwp_frame_marker) frameMarker(result ? "deferred" : "submitted");
-                return;
+                if (!interactive || !contact || moves < 2) return;
+                if (!pending) {
+                    // Preview a live pan once UIKit has seen the initial pair.
+                    if (iuwp_frame_marker) frameMarker("preview");
+                    // Keep needsFrame set for a full-size redraw if held.
+                    int result = iuwp_compose_windows(0, 1);
+                    if (iuwp_frame_marker) frameMarker(result ? "deferred" : "submitted");
+                    return;
+                }
+                // Finish the same drag before the run loop spends a turn
+                // laying out its intermediate position. Keep all other input
+                // queued, including cancellation and the next batch of moves.
+                if (event.key || event.pointer.phase != IUWP_POINTER_UP ||
+                    event.pointer.id != finger) return;
+                pending = 0;
             }
             void *candidate = !moves && event.pointer.phase == IUWP_POINTER_UP
                 ? iuwp_selection_candidate(iuwp_touched_view()) : 0;
@@ -223,7 +233,9 @@ static void tick(CFRunLoopTimerRef timer, void *context) {
                 }
                 contact = 0;
                 needsFrame = 1;
-                return;
+                // A pan already updated the view. Start the first redraw
+                // now, leaving the normal follow-ups for deceleration.
+                if (!interactive || moves < 2 || event.pointer.phase != IUWP_POINTER_UP) return;
             } else {
                 contact = window;
                 // Let a queued UP reach UIKit before an expensive screenshot

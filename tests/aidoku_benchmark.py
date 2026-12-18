@@ -55,16 +55,20 @@ class Benchmark(InstalledAidoku):
                 app.drag((.5, .75), (.5, .30), duration=args.drag_ms / 1000, before_up=before_up)
                 app.wait(lambda: reached(b"released"), "scroll release")
                 drag_release = next(t for p, t in events if p == b"released")
+                drag_input = next(t for p, t in events if p == b"input")
                 during = sum(p == b"submitted" and t < drag_release for p, t in events)
                 app.wait(lambda: reached(b"submitted", 3, drag_release), "scroll and follow-up frames")
                 frames = [t for p, t in events if p == b"submitted" and t >= drag_release]
                 elapsed = time.perf_counter() - drag_start
+                drag_submit = next(t for p, t in events if p == b"submitted" and t >= drag_input)
                 after = app.client_image().resize(image.size)
                 self.check_tab(after, 3, "after scroll")
                 diff = ImageChops.difference(image, after).crop((20, 160, 370, 735)).convert("L")
                 changed = sum(diff.histogram()[24:])
                 self.assertGreater(changed, 1000, "Settings content did not visibly change")
                 print(f"{host.name} before-scroll-release={during} submissions "
+                      f"input-to-release={(drag_release-drag_input)/1e6:.3f}s "
+                      f"input-to-first-submit={(drag_submit-drag_input)/1e6:.3f}s "
                       f"scroll-release-to-submit={(frames[0]-drag_release)/1e6:.3f}s "
                       f"drag-to-third-submit={elapsed:.3f}s changed={changed}", flush=True)
             app.close()
