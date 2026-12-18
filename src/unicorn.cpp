@@ -239,7 +239,7 @@ class Engine final : public Memory {
         // Reuse the mandatory block hook across all guest thread switches.
         if (!engine.blocksUntilClockCheck) {
             auto now = std::chrono::steady_clock::now();
-            if (engine.closing() || now >= engine.deadline) {
+            if (engine.closing() || now >= engine.deadline || engine.process.criticalChildExit()) {
                 uc_emu_stop(uc);
                 return;
             }
@@ -548,6 +548,7 @@ public:
                 if (closing()) return 0;
                 if (trace && (failure || result != UC_ERR_OK)) traceStop();
                 if (failure) std::rethrow_exception(failure);
+                if (auto fatal = process.criticalChildExit()) throw fatal->failure();
                 check(result);
                 if (steady_clock::now() >= deadline) throw std::runtime_error("guest exceeded execution budget");
                 if (process.exited || action == Switch::none) break;

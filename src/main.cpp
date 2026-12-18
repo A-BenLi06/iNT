@@ -127,7 +127,8 @@ static int runSystemChild(int argc, wchar_t** argv) {
         if (!input.empty()) return 125;
         view.reset();
         data.reset();
-        return runSystemProcess(paths, std::wstring_view(argv[5]) == L"1", arguments, &program);
+        int status = runSystemProcess(paths, std::wstring_view(argv[5]) == L"1", arguments, &program);
+        return status >= 0 && status <= 255 ? int(guestExitTag) | status : 0x100;
     } catch (const std::exception& error) {
         std::fprintf(stderr, "system child: %s\n", error.what());
         return 0x100;

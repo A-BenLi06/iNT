@@ -46,16 +46,40 @@ inline Handle duplicate(HANDLE original) {
     return Handle(copy);
 }
 
+// The system child wrapper distinguishes a completed guest from Windows or
+// wrapper failures. The tag is private to this inherited process relationship.
+inline constexpr DWORD guestExitTag = 0x200;
+inline constexpr bool isGuestExit(DWORD code) { return (code & ~DWORD(255)) == guestExitTag; }
+
+struct CriticalExit {
+    uint32_t pid, code;
+    std::runtime_error failure() const {
+        return std::runtime_error("guest boot stopped: required child " + std::to_string(pid) +
+                                  " exited with status " + std::to_string(code));
+    }
+};
+
 struct Child {
     uint32_t pid, group, session;
     Handle process, suspendedThread;
-    bool needsBootstrap;
+    bool needsBootstrap, panicOnNonzero;
     Mounts::Signing signing;
-    std::optional<int> status() const {
+    std::optional<DWORD> exitCode() const noexcept {
         DWORD code;
         if (WaitForSingleObject(process.get(), 0) != WAIT_OBJECT_0 || !GetExitCodeProcess(process.get(), &code))
             return {};
-        return code <= 255 ? int(code << 8) : 9;
+        return code;
+    }
+    std::optional<CriticalExit> criticalExit(DWORD code) const noexcept {
+        if (panicOnNonzero && isGuestExit(code) && (code & 255))
+            return CriticalExit{pid, uint32_t(code & 255)};
+        return {};
+    }
+    std::optional<int> status() const {
+        auto code = exitCode();
+        if (!code) return {};
+        if (auto fatal = criticalExit(*code)) throw fatal->failure();
+        return isGuestExit(*code) ? int((*code & 255) << 8) : 9;
     }
 };
 
@@ -105,6 +129,19 @@ public:
         }
         return {0};
     }
+    std::optional<CriticalExit> criticalExit() const noexcept {
+        for (const auto& child : children) {
+            if (!child.panicOnNonzero) continue;
+            if (auto code = child.exitCode())
+                if (auto fatal = child.criticalExit(*code)) return fatal;
+        }
+        return {};
+    }
+    bool awaitingCriticalExit() const noexcept {
+        return std::ranges::any_of(children, [](const Child& child) {
+            return child.panicOnNonzero && WaitForSingleObject(child.process.get(), 0) == WAIT_TIMEOUT;
+        });
+    }
     bool liveGroup(uint32_t group, uint32_t session) const {
         return std::ranges::any_of(children, [&](const Child& child) {
             return child.group == group && child.session == session &&
@@ -149,7 +186,7 @@ public:
                   const std::vector<std::string>& argv, const std::vector<std::string>& env,
                   std::span<const BootDescriptor> descriptors, BootstrapGrant grantBootstrap,
                   const std::shared_ptr<const codesign::BootTrust>& trust,
-                  bool suspended, bool wantsBootstrap, bool trace) {
+                  bool suspended, bool wantsBootstrap, bool panicOnNonzero, bool trace) {
         using namespace idroid::darwin;
         if (full()) return {EAGAIN_, true};
         std::filesystem::path target;
@@ -266,7 +303,7 @@ public:
                             environment.data(), system, &startup.StartupInfo, &process)) return {EAGAIN_, true};
         Handle thread(process.hThread);
         children.push_back({state.pid, state.group, state.session, Handle(process.hProcess),
-                            suspended ? std::move(thread) : Handle{}, needsBootstrap, std::move(signing)});
+                            suspended ? std::move(thread) : Handle{}, needsBootstrap, panicOnNonzero, std::move(signing)});
         ++nextPid;
         if (trace) std::fprintf(stderr, " pid=%u host-pid=%lu suspended=%d%s", state.pid, process.dwProcessId,
                                 suspended, needsBootstrap ? " bootstrap-pending" : "");
