@@ -425,6 +425,7 @@ class Firmware(unittest.TestCase):
             launcher.stage_uikit(exe.parent, runtime)
             p = subprocess.run([HOST, "--sysroot", SYSROOT, "--home", launcher.prepare_data(folder),
                                 "--uikit-runtime", runtime, "--bundle-id", identifier,
+                                "--guest-env", "IUWP_WEBKIT_LOCAL_JS=1",
                                 "--display", "360x480", "--frame", folder / "page.bmp", "--wait-frames", "3",
                                 "--instruction-limit", "5000000000", "--timeout-ms", "150000", exe],
                                capture_output=True, timeout=170)

@@ -273,6 +273,18 @@ class Engine final : public Memory {
         if (code != 2) {
             auto pc = reg(UC_ARM64_REG_PC);
             read(pc, &instruction, sizeof instruction);
+            // JavaScriptCore reads the virtual counter directly even when
+            // Darwin uses commpage traps. Share their 24 MHz epoch and rate.
+            auto mrs = instruction & ~31u;
+            if (code == 1 && (mrs == 0xd53be040 || mrs == 0xd53be000)) {
+                unsigned rt = instruction & 31;
+                if (rt != 31) {
+                    int dest = rt == 30 ? UC_ARM64_REG_LR : rt == 29 ? UC_ARM64_REG_FP : UC_ARM64_REG_X0 + rt;
+                    set(dest, mrs == 0xd53be040 ? idroid::commpage::absolute_time() : idroid::commpage::kFrequency);
+                }
+                set(UC_ARM64_REG_PC, pc + 4);
+                return;
+            }
             char message[160];
             std::snprintf(message, sizeof message,
                 "unexpected ARM64 exception %u at 0x%llx (instruction 0x%08x, LR 0x%llx)",

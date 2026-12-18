@@ -1,4 +1,5 @@
 // Exercise WebKit's public API from a guest with a real UIKit main queue.
+#include "calls.h"
 #import "../../third_party/ioswine/TapLamp/UIKitAPI.h"
 
 extern void exit(int);
@@ -8,7 +9,10 @@ extern void *pthread_self(void);
 - (BOOL)isEqualToString:(NSString *)string;
 - (unsigned long)length;
 @end
-@class NSError;
+@interface NSError : NSObject
+- (long)code;
+- (NSString *)domain;
+@end
 @interface WKWebView : UIView
 @property(nonatomic, copy) NSString *customUserAgent;
 - (void)evaluateJavaScript:(NSString *)source completionHandler:(void (^)(id, NSError *))callback;
@@ -27,6 +31,13 @@ static void *mainThread;
 @implementation ProbeSceneDelegate
 - (void)scene:(UIScene *)scene willConnectToSession:(UISceneSession *)session
       options:(UISceneConnectionOptions *)options {
+    // JSC reads CNTVCT_EL0 rather than using the Darwin time traps.
+    word t0 = call(-3, 0, 0, 0, 0, 0, 0), counter, frequency;
+    __asm__ volatile("mrs %0, cntvct_el0\n mrs %1, cntfrq_el0\n mrs xzr, cntvct_el0"
+                     : "=r"(counter), "=r"(frequency));
+    word t1 = call(-4, 0, 0, 0, 0, 0, 0);
+    if (frequency != 24000000) exit(9);
+    if (counter < t0 || counter > t1) exit(10);
     mainThread = pthread_self();
     view = [WKWebView new];
     [view evaluateJavaScript:@"navigator.userAgent" completionHandler:^(id value, NSError *error) {
@@ -37,7 +48,24 @@ static void *mainThread;
         [view evaluateJavaScript:@"navigator.userAgent" completionHandler:^(id custom, NSError *failure) {
             if (phase != 3 || pthread_self() != mainThread) exit(3);
             if (failure || ![custom isEqualToString:@"TestBrowser/1"]) exit(4);
-            exit(42);
+            phase = 4;
+            [view evaluateJavaScript:@"var subtotal = [2,3,5].reduce((a,b)=>a+b)" completionHandler:nil];
+            [view evaluateJavaScript:@"String(subtotal * 4 + 2)" completionHandler:^(id number, NSError *err) {
+                if (phase != 5 || pthread_self() != mainThread) exit(5);
+                if (err || ![number isEqualToString:@"42"]) exit(6);
+                [view evaluateJavaScript:@"throw new Error('oops')" completionHandler:^(id result, NSError *exception) {
+                    if (result || [exception code] != 4 || ![[exception domain] isEqualToString:@"WKErrorDomain"]) exit(7);
+                    [view evaluateJavaScript:@"typeof subtotal" completionHandler:^(id type, NSError *err) {
+                        if (err || ![type isEqualToString:@"number"]) exit(8);
+                        WKWebView *other = [WKWebView new];
+                        [other evaluateJavaScript:@"typeof subtotal" completionHandler:^(id type, NSError *err) {
+                            if (err || ![type isEqualToString:@"undefined"]) exit(11);
+                            exit(42);
+                        }];
+                    }];
+                }];
+            }];
+            phase = 5;
         }];
         phase = 3;
     }];

@@ -1210,3 +1210,9 @@ P1 连接式 UDP 客户端。参考 ioswine libsystem_kernel/src/bsd_sock.c 的 
 ## 2026-12-18 14:37:09 UTC+08:00
 
 补齐 README 中连接式 UDP 的功能范围、回环验证和仍未实现的功能，修正旧版仅 TCP 的表述。与 38f2636 的实测范围核对，未改运行时。
+
+## 2026-12-18 14:40:11 UTC+08:00
+
+P4 复用 ioswine 在客体内安装 WebKit 桥的方式和系统已加载的 JavaScriptCore。仅对显式设置 IUWP_WEBKIT_LOCAL_JS=1 的可信应用，在 URL 为空且未加载的 WKWebView 中使用每个视图独立的 JSContext。主队列异步执行，保留用户代理查询，支持标量结果、无回调脚本、异常及后续恢复。没有 DOM、网页加载、WebContent 隔离或独立脚本超时，耗时脚本会阻塞客体主线程。
+
+实测 iOS 27.3 的 JavaScriptCore 读取 CNTVCT_EL0 时，Unicorn 的 EL0 模式抛出异常 1。仅对该异常下的两个指定 MRS 编码返回 iDroid commpage 同源的 24 MHz 计数及频率。不会改变无陷阱的直接模式计数器。独立 x64 宿主、客体桥构建在 .cache/p4，Firmware.test_webkit_agent 通过了时钟与 Darwin trap 一致性、异步标识查询、脚本求值 42、异常后恢复、双视图隔离。Runtime 的故障、预算和 commpage 回归均通过，临时非法 MRS 仍返回 125。ARM64 未实机运行。
