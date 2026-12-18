@@ -297,6 +297,8 @@ class SystemRoot(unittest.TestCase):
                                capture_output=True, timeout=15)
             self.assertEqual(p.returncode, 0, p.stderr)
             self.assertIn(b"invalid-system-image-signature -> errno 8", p.stderr)
+            self.assertIn(b"unsupported-spawn-policy=launch-type-caller", p.stderr)
+            self.assertNotIn(b"system-init=verified kernel-parent", p.stderr)
 
     def test_boot_inherits_bootstrap_send_right(self):
         if not HOST.resolve().with_name("iuwp_phase3.dll").is_file():

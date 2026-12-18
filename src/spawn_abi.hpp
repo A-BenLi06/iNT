@@ -37,6 +37,9 @@ inline bool supportedAttributeLayout(uint64_t bytes) {
     return bytes == xnuAttributeBytes || bytes == ios27AttributeBytes;
 }
 
+// XNU osfmk/kern/cs_blobs.h.
+constexpr uint8_t systemServiceLaunch = 1;
+
 struct Policy {
     uint32_t processType, crashBehavior, taskSecurity;
     uint8_t launchType;

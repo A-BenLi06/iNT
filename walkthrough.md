@@ -1732,3 +1732,9 @@ Windows x64 主线重建与 SystemBoot 两组通过。原版 24C69 在普通文�
 Windows x64 重建通过，13 项 SystemRoot 全部通过，现有 spawn 夹具增加损坏签名分支。受控缓存类别 0 的签名子进程实际取得 Windows PID，父进程读取客体退出码 37。缓存类别 2 和损坏签名均在创建子进程前拒绝。损坏 DER 权限、损坏父进程约束以及重复约束槽分别通过离线拒绝检查。原版 iPhone14,7 24C69 launchd 的槽 7 和槽 9 核对通过，确认拥有签名保护的 com.apple.private.spawn-panic-crash-behavior，三次签名状态为 0x24000003 并进入系统域。
 
 同版固件在缺少 fsck 和 mount 的隔离根下复测。原版首个 spawn 请求为 spawn-crash=3、spawn-launch=1，仍返回 ENOTSUP。启动约束求值和崩溃策略执行尚待实现，Windows ARM64 真机尚待验证。
+
+## 2026-12-19 00:35:33 UTC+08:00
+
+对照完整用户态分支 87d310d。其进程内路径读取 spawn 属性的 flags、信号缺省值和屏蔽值，未应用后续启动及崩溃策略。主线从原版 iPhone14,7 24C69 已验证的父签名槽解析 LWCR v1。该约束类别为 0，仅要求 is-kernel-proc=true。宿主启动初始系统进程时核对该约束、签名页及本地静态信任条目，再记录内核父身份。拒绝缺失信任条目、无效签名、损坏或超出已实现范围的显式约束。子进程的隐式类别和其他约束继续使用拒绝路径。启动类型诊断区分已核验的 init 与普通客体 PID 1，暂不放行 launch-type=1。[XNU 启动类型](https://github.com/apple-oss-distributions/xnu/blob/ac9718fb/osfmk/kern/cs_blobs.h) · [XNU 启动约束入口](https://github.com/apple-oss-distributions/xnu/blob/ac9718fb/security/mac_process.c#L867)
+
+Windows x64 通过 13 项 SystemRoot 和现有签名校验。无信任缓存、损坏父约束和损坏签名这三种离线副本在客体执行前分别被拒绝。原版 launchd 在维护程序缺席的只读实验根内打印 system-init=verified kernel-parent，三次签名状态为 0x24000003，并进入系统域。首个请求仍为 launch-type=1、psa_apptype=0x400 交互式守护进程、crash=3，返回 ENOTSUP，未创建 Windows 子进程。本轮未执行 fsck 或 mount。Windows ARM64 真机及目标约束类别、进程调度和崩溃动作仍待验证。[XNU 进程类型](https://github.com/apple-oss-distributions/xnu/blob/ac9718fb/bsd/sys/spawn_internal.h#L322)

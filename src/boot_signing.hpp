@@ -51,7 +51,15 @@ public:
 inline constexpr uint32_t bootStatusValid = 0x1, bootStatusAdHoc = 0x2,
     bootStatusPlatform = 0x04000000, bootStatusSigned = 0x20000000;
 
-inline Mounts::Signing bootSigning(const Image& image, Bytes file, const BootTrust* cache = nullptr) {
+enum class EmbeddedLaunchPolicy { none, kernelParent, unsupported };
+
+struct BootSigning {
+    Mounts::Signing identity;
+    EmbeddedLaunchPolicy embedded = EmbeddedLaunchPolicy::none;
+    bool hasImplicitConstraint = false;
+};
+
+inline BootSigning bootSigning(const Image& image, Bytes file, const BootTrust* cache = nullptr) {
     auto code = verifiedCodeDirectory(file);
     if (!code) return {};
     for (const auto& segment : image.segments)
@@ -60,15 +68,17 @@ inline Mounts::Signing bootSigning(const Image& image, Bytes file, const BootTru
     auto flags = bootStatusSigned | (code->flags & bootStatusAdHoc);
     auto entry = cache ? cache->member(code->hash) : std::nullopt;
     if (entry) flags |= bootStatusPlatform | bootStatusValid;
-    bool hasConstraint = entry && entry->constraintCategory;
-    for (auto slot : {SpecialSlot::launchSelf, SpecialSlot::launchParent,
-                      SpecialSlot::launchResponsible, SpecialSlot::libraryConstraint}) {
+    Mounts::Signing identity{flags, std::move(code->identifier),
+        bool(entry) && verifiedBooleanEntitlement(*code, panicCrashEntitlement)};
+    const bool implicit = entry && entry->constraintCategory;
+    for (auto slot : {SpecialSlot::launchSelf, SpecialSlot::launchResponsible, SpecialSlot::libraryConstraint}) {
         auto policy = verifiedSpecialSlot(*code, slot);
-        // Missing, corrupt or unrecognized payloads must never authorize a
-        // constrained image. An empty verified slot means no policy data.
-        if (!policy || !policy->empty()) hasConstraint = true;
+        if (!policy || !policy->empty()) return {std::move(identity), EmbeddedLaunchPolicy::unsupported, implicit};
     }
-    return {flags, std::move(code->identifier),
-            bool(entry) && verifiedBooleanEntitlement(*code, panicCrashEntitlement), hasConstraint};
+    auto parent = verifiedSpecialSlot(*code, SpecialSlot::launchParent);
+    if (!parent || (!parent->empty() && !requiresKernelParent(*parent)))
+        return {std::move(identity), EmbeddedLaunchPolicy::unsupported, implicit};
+    return {std::move(identity), parent->empty() ? EmbeddedLaunchPolicy::none : EmbeddedLaunchPolicy::kernelParent,
+            implicit};
 }
 }

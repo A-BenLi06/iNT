@@ -40,6 +40,8 @@ static int verifyTrustCache(const std::filesystem::path& cachePath, const std::f
             return 6;
         }
         if (!policy->empty()) std::cout << "Verified signature special slot " << uint32_t(slot) << '\n';
+        if (slot == iuwp::codesign::SpecialSlot::launchParent && iuwp::codesign::requiresKernelParent(*policy))
+            std::cout << "Verified signed kernel-parent requirement\n";
     }
     if (iuwp::codesign::verifiedBooleanEntitlement(*code, iuwp::codesign::panicCrashEntitlement))
         std::cout << "Verified signed panic-on-crash entitlement\n";

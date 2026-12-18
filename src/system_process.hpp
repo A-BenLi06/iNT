@@ -160,12 +160,13 @@ public:
         try {
             auto file = readMountedImage(program);
             auto image = parse(file, LoadMode::dynamic);
-            signing = codesign::bootSigning(image, file, trust.get());
+            auto checked = codesign::bootSigning(image, file, trust.get());
+            signing = std::move(checked.identity);
             if (image.hasCodeSignature && !(signing.flags & codesign::bootStatusSigned)) {
                 if (trace) std::fprintf(stderr, " invalid-system-image-signature");
                 return {8, true}; // Darwin ENOEXEC.
             }
-            if (signing.hasLaunchConstraint) {
+            if (checked.hasImplicitConstraint || checked.embedded != codesign::EmbeddedLaunchPolicy::none) {
                 if (trace) std::fprintf(stderr, " unsupported-spawn-policy=image-launch-constraint");
                 return {ENOTSUP_, true};
             }
