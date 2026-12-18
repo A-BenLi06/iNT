@@ -1938,3 +1938,9 @@ Windows 10 x64、原版 iOS 27.3 24C69 和现有便携宿主通过短程验证�
 ## 2026-12-19 01:41:15 UTC+08:00
 
 对 7816d72 已打包 x64 宿主复用既有 Aidoku 客体 PC 采样，使用与三轮复测相同的 IPA、24C69、UIKit 桥和隔离窗口。画面摘要一致。依据原版共享缓存的指令窗口，释放至合成的 6,364 个样本中有 1,416 个含至少一种指针认证相关指令，启动首帧前为 1,264/6,398。Swift 核心库在释放至合成中占 26.9%，263 个去除 PAC 样本中 162 个来自该库。结果用于缩小宿主归因范围，保留原有认证及错误语义。客体 PC 全部保存在本地 build/aidoku-packaged-guest-pc.log，统计见 docs/PERFORMANCE.md。
+
+## 2026-12-19 01:48:00 UTC+08:00 · Calculator 的 Win32 鼠标输入与重启回归
+
+在 Applications 增加可选的 calculator-window 用例。复用 parallel_apps 的发布摘要验证和安装流程、lifecycle 的隔离桌面、PrintWindow、鼠标消息与关闭等待。使用 Windows 10 x64、禁网、原版 iOS 27.3 24C69 和 390×844 窗口。以 WM_LBUTTONDOWN/UP 输入 2 + 3 =，客户区显示 5。WM_CLOSE 退出码为 0，核对容器中的原版 UserDefaults 只有一条记录，包含表达式、显示值和精确值。用同一容器打开新的宿主进程，点击 History 后显示 2 + 3 = 5，再由 WM_CLOSE 正常退出。
+
+使用 `./test.ps1 -Suite Applications -Sysroot <系统目录> -CalculatorIpa <官方 IPA>` 单独运行新增用例，实测 46.776 秒通过，两个宿主 PID 分别为 34972、35504。缺 IPA 的独立运行在 JSON 中记为 unavailable。最初的诊断还尝试点击历史条目回填并逐像素对比，超时后未将这一额外行为纳入已验证范围。本次未运行全量套件，未验收 Windows ARM64。主工作区 .cache/roadmap-calculator 中的 calculator-window-result.png、calculator-window-history.png 和 calculator-window-suite.log 保留了证据。

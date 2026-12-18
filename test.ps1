@@ -6,6 +6,7 @@ param(
     [string]$Sysroot,
     [string]$AidokuIpa,
     [string]$UtmIpa,
+    [string]$CalculatorIpa,
     [string]$TrustSysroot,
     [string]$TrustChain,
     [string]$PortableZip,
@@ -13,7 +14,7 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $false
-foreach ($parameter in 'Sysroot', 'AidokuIpa', 'UtmIpa', 'TrustSysroot', 'TrustChain', 'PortableZip') {
+foreach ($parameter in 'Sysroot', 'AidokuIpa', 'UtmIpa', 'CalculatorIpa', 'TrustSysroot', 'TrustChain', 'PortableZip') {
     $value = Get-Variable -Name $parameter -ValueOnly
     if ($value) { Set-Variable -Name $parameter -Value ([IO.Path]::GetFullPath($value, $PWD.Path)) }
 }
@@ -59,6 +60,7 @@ try {
     $systemMissing = if (!$Sysroot) { 'Specify -Sysroot with a local iOS system directory.' }
     $appMissing = if (!$AidokuIpa) { 'Specify -AidokuIpa with the verified Aidoku fixture.' } else { $systemMissing }
     $parallelMissing = if (!$UtmIpa) { 'Specify -UtmIpa with the verified UTM Remote fixture.' } else { $appMissing }
+    $calculatorMissing = if (!$CalculatorIpa) { 'Specify -CalculatorIpa with the verified Calculator fixture.' } else { $systemMissing }
     $serviceMissing = if ($architecture -ne 'X64') { 'The WSM service bridge currently targets x64.' } else { $systemMissing }
     $trustMissing = if (!$TrustSysroot -or !$TrustChain) { 'Specify -TrustSysroot and -TrustChain for offline replay.' }
     $bootMissing = if (!(Select-String -Path tests/cache.py -Pattern 'def test_boot_identity' -Quiet)) {
@@ -72,6 +74,7 @@ try {
     Invoke-RegressionCase Framework persistence @('tests/persistence.py', $Sysroot) @($hostFile, "$Sysroot/usr/lib/dyld") $systemMissing
     Invoke-RegressionCase Applications aidoku @('tests/aidoku.py', $Sysroot, $AidokuIpa) @($hostFile, "$Sysroot/usr/lib/dyld", $AidokuIpa, 'build/Runtime/iUWPUIKit.dylib') $appMissing
     Invoke-RegressionCase Applications parallel-aidoku-utm @('tests/parallel_apps.py', $Sysroot, $AidokuIpa, $UtmIpa) @($hostFile, "$Sysroot/usr/lib/dyld", $AidokuIpa, $UtmIpa, 'build/Runtime/iUWPUIKit.dylib') $parallelMissing
+    Invoke-RegressionCase Applications calculator-window @('tests/calculator.py', $Sysroot, $CalculatorIpa) @($hostFile, "$Sysroot/usr/lib/dyld", $CalculatorIpa, 'build/Runtime/iUWPUIKit.dylib') $calculatorMissing
     Invoke-RegressionCase Services named-session @('tests/named_session.py', $Sysroot, '--on-demand') @($hostFile, 'build/phase3-sessiond.exe', 'build/iuwp_phase3.dll', '.cache/ioswine/.git/HEAD', "$Sysroot/usr/lib/dyld") $serviceMissing
     Invoke-RegressionCase Services named-catalog @('tests/named_session.py', $Sysroot, '--catalog') @($hostFile, 'build/phase3-sessiond.exe', 'build/iuwp_phase3.dll', '.cache/ioswine/.git/HEAD', "$Sysroot/usr/lib/dyld") $serviceMissing
     Invoke-RegressionCase Services pasteboard-parallel @('tests/pasted.py', $Sysroot, '--parallel') @($hostFile, 'build/phase3-sessiond.exe', 'build/iuwp_phase3.dll', 'build/Runtime/iUWPPasted', '.cache/ioswine/.git/HEAD', "$Sysroot/usr/lib/dyld") $serviceMissing
