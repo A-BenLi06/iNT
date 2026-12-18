@@ -17,7 +17,7 @@ static BOOL replaceText(UIPasteboard *board, NSString *text) {
     return NO;
 }
 
-int main(void) {
+int main(int argc, char **argv) {
     @autoreleasepool {
         UIPasteboard *board = [UIPasteboard generalPasteboard];
         if (!board || board.string.length) return 1;
@@ -27,6 +27,25 @@ int main(void) {
         NSString *bulk = @"汉";
         for (unsigned i = 0; i < 16; ++i) bulk = [bulk stringByAppendingString:bulk];
         if (!replaceText(board, bulk)) return 4;
+        if (argc == 2 && !strcmp(argv[1], "hold")) {
+            extern int open(const char *, int, ...);
+            extern int close(int);
+            long generation = board.changeCount;
+            NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:45];
+            for (;;) {
+                int fd = open("/Data/continue", 0);
+                if (fd >= 0) {
+                    close(fd);
+                    break;
+                }
+                if (deadline.timeIntervalSinceNow <= 0) return 7;
+                @autoreleasepool {
+                    [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.05]];
+                }
+            }
+            UIPasteboard *survivor = [UIPasteboard generalPasteboard];
+            if (survivor.changeCount != generation || ![bulk isEqualToString:survivor.string]) return 8;
+        }
         // The provider serves at most 256 KiB. Metadata for an oversized
         // item can advance the generation, but no bytes should be returned.
         NSString *limit = @"abcd";

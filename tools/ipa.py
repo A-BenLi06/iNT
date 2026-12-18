@@ -589,7 +589,7 @@ def run(library, identifier, args, dyld, cache=None, sysroot=None, *, host=None,
         if not isolated_pasteboard:
             return launch_host(arguments, identifier, window)
         with pasteboard_session(sysroot, trace) as env:
-            return launch_host(arguments, identifier, window, private_env=env)
+            return launch_host(arguments, identifier, window, private_env=env, trace=trace)
 
     if uikit or local_pasteboard:
         with tempfile.TemporaryDirectory(prefix="iuwp-ui-") as tmp:
@@ -637,6 +637,8 @@ def pasteboard_session(sysroot, trace):
         with subprocess.Popen([*command, program], env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                               creationflags=subprocess.CREATE_NO_WINDOW) as session:
             try:
+                if trace:
+                    print(f"pasteboard-session pid={session.pid}", file=sys.stderr, flush=True)
                 ready = queue.Queue(maxsize=1)
                 threading.Thread(target=lambda: ready.put(session.stdout.readline(64)), daemon=True).start()
                 try:
@@ -656,7 +658,7 @@ def pasteboard_session(sysroot, trace):
                     session.wait()
 
 
-def launch_host(command, identifier, window, *, private_env=None):
+def launch_host(command, identifier, window, *, private_env=None, trace=False):
     # A library launch has no grant to join a session inherited from a
     # development shell. Dedicated IPC launchers start the host directly.
     options = {}
@@ -677,6 +679,10 @@ def launch_host(command, identifier, window, *, private_env=None):
                 details = errors.read(4096).decode("utf-8", "replace").strip()
                 show_error(f"{identifier} exited with code {code}\n{details}")
             return code
+    if trace and private_env is not None:
+        with subprocess.Popen(command, **options) as host:
+            print(f"pasteboard-client pid={host.pid}", file=sys.stderr, flush=True)
+            return host.wait()
     return subprocess.run(command, **options).returncode
 
 
