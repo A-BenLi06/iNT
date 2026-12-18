@@ -1574,3 +1574,9 @@ On Windows x64 with the original iOS 27.3 24C69 dyld, shared cache and launchd, 
 Integrated origin/master f64512e. Preserved guest descriptors and upstream WSM memory reply ownership. Allowed the main pthread to retire through the translated scheduler, mapped relative BSD semaphore waits onto Mach permits and deadlines, and added empty exception-port queries. Signal masks are thread-local. A suspended signal waiter parks without spinning. Asynchronous delivery remains unavailable.
 
 On Windows x64 all 38 runtime, 33 cache and 40 IPA tests passed. The new ARM64 probe verifies thread-port death, semaphore handoff and ETIMEDOUT. iOS 27.3 24C69 launchd now reaches posix_spawn for /sbin/fsck and reports ENOSYS. The worker logs its own failure after the initial thread exits.
+
+## 2026-12-18 23:10:23 UTC+08:00
+
+Track A 实现系统启动模式下的基础 posix_spawn 和 wait4。参考本地 XNU f6217f8 的 ARM64 参数描述符和 iDroid a64df1c 的客体进程及退出状态语义。仅允许经宿主检查的系统目录内 ARM64 Mach-O。复用原有挂载加载器和 Windows Job Object 的创建时加入语义。应用继承客体父 PID、进程组和会话，Windows 子进程仅继承只读启动映射及诊断输出所需句柄。wait4 可让出调度器，退出后按 Darwin 布局返回状态并释放进程句柄。
+
+Windows x64 Unicorn 重建通过，tests/cache.py SystemRoot 10 项全部通过。受控 ARM64 子进程验证参数和环境、父 PID、只读系统根和退出码 37。父进程验证拒绝越界路径和非 Mach-O、无效或重复退出请求、尚未支持的 spawn 描述符。实际原版 launchd 的启动记录来自基线 3e1d7c4，本轮只执行受控程序。后续需要实现文件和端口动作、通用继承及信号，并验证原版系统守护进程。Dynarmic 和 ARM64 未运行。

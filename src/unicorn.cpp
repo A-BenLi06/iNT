@@ -370,6 +370,7 @@ public:
 
     bool hasThreadPointer() const override { return true; }
     bool supportsPthreads() const override { return true; }
+    bool supportsChildWait() const override { return true; }
     bool canMapGuestCode() const override { return true; }
     bool supportsSharedFiles() const override { return true; }
     void mapShared(uint64_t base, uint64_t length, unsigned prot, void* view) override {

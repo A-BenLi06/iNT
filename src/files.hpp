@@ -34,6 +34,7 @@ struct Result {
 
 struct Mounts {
     bool init = false;
+    uint32_t systemParent = 0, systemGroup = 0, systemSession = 0;
     trust::Client systemTrust;
     trust::Channel* trustServer = nullptr;
     std::filesystem::path home;
@@ -190,6 +191,15 @@ public:
             known[appDirectory] = "/App";
             executableInode = remember(mounts.executable, mounts.executableName).second;
         }
+    }
+    bool defaultSpawnFiles() const {
+        using namespace idroid::darwin;
+        return cwd == "/" && files.contains(0) && files.contains(1) && files.contains(2) &&
+            files.at(0).name == "/dev/null" && files.at(1).console == 1 && files.at(2).console == 2 &&
+            std::ranges::all_of(files, [](const auto& entry) {
+                return entry.first <= 2 ? !(entry.second.flags & (O_CLOFORK_ | O_CLOEXEC_)) :
+                    (entry.second.flags & (O_CLOFORK_ | O_CLOEXEC_));
+            });
     }
     bool hasHome() const { return !mounts.home.empty(); }
     bool standaloneApp() const {

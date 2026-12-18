@@ -446,7 +446,9 @@ Use the same trusted IPSW for the OS files and the Cryptex cache set above. To s
 ./build/iuwp.exe --boot --sysroot .cache/sysroot --trace --timeout-ms 30000
 ```
 
-The host loads `/sbin/launchd` through the firmware's dyld with guest PID 1, parent PID 0, root credentials and no inherited bootstrap port. The system tree stays read-only. Guest credentials do not change Windows permissions. The usual app launcher keeps its own bootstrap services. This entry point exercises early startup. It does not yet launch a service tree or display SpringBoard.
+The host loads `/sbin/launchd` through the firmware's dyld with guest PID 1, parent PID 0, root credentials and no inherited bootstrap port. The system tree stays read-only. Guest credentials do not change Windows permissions. The usual app launcher keeps its own bootstrap services. This entry point exercises early startup. The system boot remains at the early jobs and does not reach SpringBoard.
+
+The x64 Unicorn host can create a translated system child with a default `posix_spawn` request and collect its exit via `wait4`. The child runs in its own Windows process, reads executables under the configured system directory, and inherits the guest parent, process group and session. The initial path supports the default console descriptors. Spawn attributes, additional inherited handles, bootstrap rights and system service registration still need implementation. The controlled ARM64 fixture is exercised by `tests/cache.py SystemRoot`.
 
 #### 系统信任根
 
