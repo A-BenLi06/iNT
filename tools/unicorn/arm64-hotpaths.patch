@@ -387,7 +387,7 @@ diff --git a/qemu/accel/tcg/translator.c b/qemu/accel/tcg/translator.c
 +    TCGLabel *budget_ok = NULL;
 
      /* Initialize DisasContext */
-@@ -76,13 +89,50 @@
+@@ -76,13 +89,51 @@
      if (HOOK_EXISTS_BOUNDED(uc, UC_HOOK_BLOCK, tb->pc)) {
          ops->pc_sync(db, cpu);
 +        if (uc->iuwp_budget && uc->hooks_count[UC_HOOK_BLOCK_IDX] == 1) {
@@ -406,10 +406,11 @@ diff --git a/qemu/accel/tcg/translator.c b/qemu/accel/tcg/translator.c
 +            /* Fold Unicorn's exit sign bit into the overflow test.
 +             * The helper rechecks exit after the budget callback. */
 +            TCGv_i32 exit_flag = tcg_temp_new_i32(tcg_ctx);
-+            tcg_gen_ld_i32(tcg_ctx, exit_flag, tcg_ctx->cpu_env,
-+                           (intptr_t)offsetof(ArchCPU, neg.icount_decr.u32) -
-+                           (intptr_t)offsetof(ArchCPU, env));
-+            tcg_gen_andi_i32(tcg_ctx, exit_flag, exit_flag, 0x80000000u);
++            /* Loading just the upper half puts the exit sign at bit 15.
++             * The final mask already tests it for instruction overflow. */
++            tcg_gen_ld16u_i32(tcg_ctx, exit_flag, tcg_ctx->cpu_env,
++                              (intptr_t)offsetof(ArchCPU, neg.icount_decr.u16.high) -
++                              (intptr_t)offsetof(ArchCPU, env));
 +            tcg_gen_or_i32(tcg_ctx, value, value, exit_flag);
 +            tcg_temp_free_i32(tcg_ctx, exit_flag);
 +            tcg_gen_andi_i32(tcg_ctx, value, value, 0x80008000u);
