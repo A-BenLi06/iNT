@@ -1552,3 +1552,9 @@ Windows x64 重新构建宿主、WSM DLL、守护进程和应用库。4 项 Rust
 为独立剪贴板的 --trace 增加客户端和会话 PID，配合 WSM 的 service-start 记录检查进程归属。复用 ioswine 头文件、现有通用板客体和真实 IPA 启动流程，新增 tests/pasted.py --parallel。先核对进程句柄和父子关系，再强退本轮第一个客户端。等其整组进程全部退出，才在第二个应用的数据目录写入放行文件。避免虚拟环境转发进程导致父 PID 判断不准，测试直接使用基础 Python。最初客体标准输出会被宿主缓冲，改用客体访问放行文件的系统调用跟踪作为同步依据。
 
 Windows x64、iOS 27.3 实测 --parallel 通过。第一组客户端、会话、服务 PID 分别为 27180、20148、30308，第二组为 24388、22480、32352。强退后第二组仍保有 192 KiB 文本和原修改计数，256 KiB 往返、超限和替换通过，服务未重启，最终六个进程句柄均有退出信号。另有 25 项启动器测试通过。两个应用标识使用相同的受控程序，尚未验收两个不同的真实应用或 ARM64，不构成不可信应用沙箱。
+
+## 2026-12-18 22:25:36 UTC+08:00
+
+把原版 trustd 从应用内翻译线程移到按需启动的同宿主独立 Windows 进程。沿用 ioswine 的内联 op 8 解码、回复校验和原有 Channel 的 16 个请求上限、顺序、超时及本地 Mach 回复权。匿名管道只传带长度的消息体，并在应用端复核回复。启动时限定继承句柄和环境，以 Windows 作业对象回收子进程，超时也会停止服务。服务损坏或中断后拒绝未完成请求，不退回宿主验证。复用完整用户态分支 9c3b4fa 的 runSystemProcess，按系统根和客体路径打开受检文件，避免将扩展路径前缀传入挂载目录遍历器。
+
+Windows x64 重建默认宿主，tests/public_trust.py .cache/trust-launch-24C69 --chain .cache/public-netprobe/public-chain.plist 五项离线回放通过（应用和服务 PID 分离，示例 30892 / 29472）。tests/tls.py 的损坏服务拒绝测试及 trust_ports.exe 通过。精简 .cache/sysroot 不含守护程序，已让测试提前说明。独立服务按应用分配，尚未接入通用 WSM 会话，未验证 Dynarmic、ARM64 或不可信应用沙箱。远端用户态分支已推进到 80cd34b，合并时 configureTrust 保留独立 Worker 和共用 runSystemProcess，ports.hpp 的 localDescriptor 与主线 holdsDestinationSend、memoryReply 需一并保留。本轮未合并分支。

@@ -92,6 +92,8 @@ class PublicTrust(unittest.TestCase):
         folder = tempfile.TemporaryDirectory(prefix="iuwp-public-trust-")
         cls.addClassCleanup(folder.cleanup)
         cls.folder = Path(folder.name)
+        if not (options.sysroot / "usr/libexec/trustd").is_file():
+            raise RuntimeError("offline replay needs a sysroot containing usr/libexec/trustd")
         cls.exe = build_guest(cls.folder)
         cls.blob, cls.count = fixture(options.chain, options.fetch)
 
@@ -101,9 +103,21 @@ class PublicTrust(unittest.TestCase):
         home = Path(tempfile.mkdtemp(prefix=mode + "-", dir=self.folder))
         (home / "Documents").mkdir()
         (home / "Documents/public-chain.plist").write_bytes(self.blob)
-        return subprocess.run([options.host, "--sysroot", options.sysroot, "--home", home,
-                               "--network", "off", "--timeout-ms", "45000", "--trace", self.exe, mode],
-                              capture_output=True, timeout=55)
+        command = [options.host, "--sysroot", options.sysroot, "--home", home, "--network", "off",
+                   "--timeout-ms", "45000", "--trace", self.exe, mode]
+        with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as app:
+            try:
+                out, err = app.communicate(timeout=55)
+            except subprocess.TimeoutExpired:
+                app.kill()
+                raise
+            starts = re.findall(rb" trustd client=(\d+) worker=(\d+)", err)
+            self.assertEqual(len(starts), 1, err[-1200:])
+            client, worker = map(int, starts[0])
+            self.assertEqual(client, app.pid)
+            self.assertNotEqual(client, worker)
+            self.assertNotIn(b" trust=", err)
+            return subprocess.CompletedProcess(command, app.returncode, out, err)
 
     def expected(self, mode, code):
         count = 1 if mode == "incomplete" else self.count
