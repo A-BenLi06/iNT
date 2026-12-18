@@ -296,47 +296,142 @@ diff --git a/qemu/accel/tcg/translator.c b/qemu/accel/tcg/translator.c
 +        }
      }
  }
+diff --git a/qemu/include/tcg/tcg-opc.h b/qemu/include/tcg/tcg-opc.h
+--- a/qemu/include/tcg/tcg-opc.h
++++ b/qemu/include/tcg/tcg-opc.h
+@@ -48,4 +48,5 @@
+
+ DEF(mb, 0, 0, 1, 0)
++DEF(iuwp_check_exit, 0, 0, 0, TCG_OPF_SIDE_EFFECTS)
+
+ DEF(mov_i32, 1, 1, 0, TCG_OPF_NOT_PRESENT)
+diff --git a/qemu/tcg/tcg-op.c b/qemu/tcg/tcg-op.c
+--- a/qemu/tcg/tcg-op.c
++++ b/qemu/tcg/tcg-op.c
+@@ -2853,4 +2853,9 @@
+ void check_exit_request(TCGContext *tcg_ctx)
+ {
++    if (tcg_ctx->uc->iuwp_budget && !tcg_ctx->uc->no_exit_request &&
++        !tcg_ctx->delay_slot_flag) {
++        tcg_emit_op(tcg_ctx, INDEX_op_iuwp_check_exit);
++        return;
++    }
+     // Unicorn:
+     //   For ARM IT block, we couldn't exit in the middle of the
+diff --git a/qemu/accel/tcg/tcg-runtime.h b/qemu/accel/tcg/tcg-runtime.h
+--- a/qemu/accel/tcg/tcg-runtime.h
++++ b/qemu/accel/tcg/tcg-runtime.h
+@@ -261,3 +261,4 @@
+ DEF_HELPER_FLAGS_5(gvec_bitsel, TCG_CALL_NO_RWG, void, ptr, ptr, ptr, ptr, i32)
+
++DEF_HELPER_1(iuwp_exit, void, env)
+ DEF_HELPER_2(check_exit_request, void, ptr, i32)
+\ No newline at end of file
+diff --git a/qemu/accel/tcg/tcg-runtime.c b/qemu/accel/tcg/tcg-runtime.c
+--- a/qemu/accel/tcg/tcg-runtime.c
++++ b/qemu/accel/tcg/tcg-runtime.c
+@@ -166,23 +166,27 @@
+ }
+
++static void QEMU_NORETURN finish_exit_request(uc_engine *uc, uintptr_t pc)
++{
++    if (uc->nested_level == 1) {
++        tb_exec_unlock(uc);
++    }
++    uc->cpu->tcg_exit_req = 0;
++    if (uc->skip_sync_pc_on_exit) {
++        uc->skip_sync_pc_on_exit = false;
++        cpu_loop_exit(uc->cpu);
++    }
++    cpu_loop_exit_restore(uc->cpu, pc);
++}
++
++void HELPER(iuwp_exit)(CPUArchState *env)
++{
++    finish_exit_request(env->uc, GETPC());
++}
++
+ void HELPER(check_exit_request)(void *p, uint32_t in_delay_slot) {
+     uc_engine *uc = p;
+
+     if (cpu_loop_exit_requested(uc->cpu) && !in_delay_slot) {
+-        // There are stil something we have to before exiting to be compatible with previous behaviors
+-
+-        // from cpu_tb_exec
+-        if (uc->nested_level == 1) {
+-            // Only unlock (allow writing to JIT area) if we are the outmost uc_emu_start
+-            tb_exec_unlock(uc);
+-        }
+-        uc->cpu->tcg_exit_req = 0;
+-
+-        if (uc->skip_sync_pc_on_exit) {
+-            uc->skip_sync_pc_on_exit = false;
+-            cpu_loop_exit(uc->cpu);
+-        } else {
+-            cpu_loop_exit_restore(uc->cpu, GETPC());
+-        }
++        finish_exit_request(uc, GETPC());
+     }
+-}
+\ No newline at end of file
++}
 diff --git a/qemu/tcg/tcg.c b/qemu/tcg/tcg.c
 --- a/qemu/tcg/tcg.c
 +++ b/qemu/tcg/tcg.c
-@@ -3672,7 +3672,39 @@
-         save_globals(s, allocated_regs);
-     }
+@@ -1162,4 +1162,5 @@
+     case INDEX_op_br:
+     case INDEX_op_mb:
++    case INDEX_op_iuwp_check_exit:
+     case INDEX_op_insn_start:
+     case INDEX_op_exit_tb:
+@@ -3557,4 +3558,42 @@
+ #endif
 
--    tcg_out_call(s, func_addr);
-+    /* A load/store can have live temporaries, so do not split its TCG
-+     * basic block. After register allocation skip only the void call
-+     * when cpu_loop_exit_requested is false. Keep the original helper
-+     * and its return address for fault recovery on the slow path. */
-+    if (func_addr == (tcg_insn_unit *)HELPER(check_exit_request) &&
-+        s->uc->iuwp_budget) {
-+        intptr_t offset = (intptr_t)offsetof(ArchCPU, neg.icount_decr.u32) -
-+                          (intptr_t)offsetof(ArchCPU, env);
-+        tcg_insn_unit *skip;
++/* A64 memory operations may still have live temporaries. The common
++ * path neither ends the basic block nor clobbers call registers. Only
++ * the non-returning exit path uses the host calling convention. */
++static void iuwp_check_exit(TCGContext *s)
++{
++    intptr_t offset = (intptr_t)offsetof(ArchCPU, neg.icount_decr.u32) -
++                      (intptr_t)offsetof(ArchCPU, env);
++    tcg_insn_unit *skip;
++
++    sync_globals(s, s->reserved_regs);
 +#if defined(HOST_I386)
-+        tcg_out_modrm_offset(s, OPC_ARITH_EvIb, ARITH_CMP, TCG_AREG0, offset);
-+        tcg_out8(s, 0);
-+        tcg_out8(s, OPC_JCC_short + JCC_JNS);
-+        skip = s->code_ptr;
-+        tcg_out8(s, 0);
-+        tcg_out_call(s, func_addr);
-+        tcg_debug_assert(s->code_ptr - skip - 1 <= 127);
-+        *skip = s->code_ptr - skip - 1;
++    tcg_out_modrm_offset(s, OPC_ARITH_EvIb, ARITH_CMP, TCG_AREG0, offset);
++    tcg_out8(s, 0);
++    tcg_out8(s, OPC_JCC_short + JCC_JNS);
++    skip = s->code_ptr;
++    tcg_out8(s, 0);
 +#elif defined(HOST_AARCH64)
-+        tcg_out_ld(s, TCG_TYPE_I32, TCG_REG_TMP, TCG_AREG0, offset);
-+        tcg_out_cmp(s, TCG_TYPE_I32, TCG_REG_TMP, 0, true);
-+        skip = s->code_ptr;
-+        tcg_out_insn(s, 3202, B_C, TCG_COND_GE, 0);
-+        tcg_out_call(s, func_addr);
-+        if (!reloc_pc19(skip, s->code_ptr)) {
-+            tcg_abort();
-+        }
++    tcg_out_ld(s, TCG_TYPE_I32, TCG_REG_TMP, TCG_AREG0, offset);
++    tcg_out_cmp(s, TCG_TYPE_I32, TCG_REG_TMP, 0, true);
++    skip = s->code_ptr;
++    tcg_out_insn(s, 3202, B_C, TCG_COND_GE, 0);
 +#else
-+        tcg_out_call(s, func_addr);
++#error Unsupported iUWP host
 +#endif
-+    } else {
-+        tcg_out_call(s, func_addr);
++    tcg_out_mov(s, TCG_TYPE_PTR, tcg_target_call_iarg_regs[0], TCG_AREG0);
++    tcg_out_call(s, (tcg_insn_unit *)HELPER(iuwp_exit));
++#if defined(HOST_I386)
++    if (s->code_ptr - skip - 1 > 127) {
++        tcg_abort();
 +    }
-
-     /* assign output registers and emit moves if needed */
-     for(i = 0; i < nb_oargs; i++) {
++    *skip = s->code_ptr - skip - 1;
++#elif defined(HOST_AARCH64)
++    if (!reloc_pc19(skip, s->code_ptr)) {
++        tcg_abort();
++    }
++#endif
++}
++
+ static void tcg_reg_alloc_call(TCGContext *s, TCGOp *op)
+ {
+@@ -3808,4 +3847,7 @@
+             tcg_reg_alloc_bb_end(s, s->reserved_regs);
+             tcg_out_label(s, arg_label(op->args[0]), s->code_ptr);
++            break;
++        case INDEX_op_iuwp_check_exit:
++            iuwp_check_exit(s);
+             break;
+         case INDEX_op_call:
