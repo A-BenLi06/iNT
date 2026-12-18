@@ -11,7 +11,9 @@
 #include "kernel/commpage.h"
 #include <bcrypt.h>
 #include <array>
+#include <atomic>
 #include <cstdio>
+#include <future>
 #include <map>
 #include <set>
 #include <string>
@@ -505,7 +507,7 @@ class Process {
         return copyOut(args[2], path.c_str(), path.size() + 1) ? Result{0} : Result{EFAULT_, true};
     }
 
-    Result copyPath(uint64_t addr, std::string& path) {
+    Result copyPath(uint64_t addr, std::string& path, bool log = true) {
         using namespace idroid::darwin;
         // Stop at each page boundary so a terminator in the final readable
         // byte never requires access to the following page.
@@ -516,7 +518,7 @@ class Process {
             auto end = std::find(chunk, chunk + count, '\0');
             path.append(chunk, end);
             if (end != chunk + count) {
-                if (ports.trace) {
+                if (log && ports.trace) {
                     auto label = path;
                     for (auto& c : label) if (static_cast<unsigned char>(c) < 32 || c == 127) c = '?';
                     std::fprintf(stderr, " path=%s", label.c_str());
@@ -527,6 +529,8 @@ class Process {
         }
         return {ENAMETOOLONG_, true};
     }
+
+#include "process_children.inc"
 
     Result openFile(uint64_t addr, uint32_t flags, bool metadata = false,
                     int32_t dir = idroid::darwin::AT_FDCWD_) {
@@ -1342,7 +1346,8 @@ public:
     // One Windows app process hosts one guest. PID 1 is reserved for launchd.
     explicit Process(Memory& mem) : ports(GetCurrentProcessId()), memory(mem) {}
     bool waiting() const {
-        return locks.blocking || ports.blocking || network.blocking || threads[current].signalWait;
+        return locks.blocking || ports.blocking || network.blocking || threads[current].signalWait ||
+               childWaits.contains(current);
     }
     static Result semaphoreResult(uint32_t kr) {
         using namespace idroid::darwin;
@@ -1377,6 +1382,15 @@ public:
                 ? semaphoreResult(value) : Result{value});
         });
         next = std::min({next, locks.expire(), ports.nextTimer(), network.pollWaits(notify)});
+        for (auto it = childWaits.begin(); it != childWaits.end();) {
+            if (auto result = reap(it->second)) {
+                notify(it->first, *result);
+                it = childWaits.erase(it);
+            } else {
+                next = std::min(next, std::chrono::steady_clock::now() + std::chrono::milliseconds(1));
+                ++it;
+            }
+        }
         while (!locks.completed.empty()) {
             auto [index, result] = locks.completed.front();
             locks.completed.pop_front();
@@ -1507,18 +1521,25 @@ public:
         cache = image.cache;
         loadDynamicRegion(paths);
         if (paths.init) ports.selfPid = 1;
+        if (paths.init) bootMounts = paths;
+        if (paths.childPid) ports.selfPid = paths.childPid;
         sessionId = groupId = paths.init ? 0 : 1;
+        if (paths.childPid) {
+            sessionId = paths.sessionId;
+            groupId = paths.groupId;
+            threads[0].signalMask = paths.signalMask;
+        }
         ports.kernel = {image.allImages, bool(image.auth), ports.selfPid};
-        if (paths.init) {
+        if (paths.init || paths.childPid) {
             ports.kernel.uid = ports.kernel.gid = 0;
-            ports.kernel.parentPid = 0;
+            ports.kernel.parentPid = paths.init ? 0 : 1;
             ports.kernel.bootstrapPort = 0;
         }
         // A system application holds framework resources while allocating
         // its own arenas. Keep the per-image and per-request limits separate.
         if (image.viaDyld && cache) {
             ports.kernel.memorySize = 1ull << 30;
-            if (!paths.init) ports.enableTrust(paths.systemTrust, paths.trustServer);
+            if (!paths.init && !paths.childPid) ports.enableTrust(paths.systemTrust, paths.trustServer);
         }
         ports.setDisplay(paths.display, paths.bundleIdentifier, paths.present, paths.pollPointer, paths.pollInput,
                          paths.pickDocument, paths.visibility, paths.inputWaiting);
@@ -1527,7 +1548,8 @@ public:
                 throw std::runtime_error("shared cache overlaps commpage");
             auto data = idroid::commpage::page(address == kCommpage, ports.kernel.memorySize,
                                                 bool(image.auth), memory.hasThreadPointer());
-            if (address == kCommpage) sysctls.configure(data, bool(image.auth));
+            if (address == kCommpage) sysctls.configure(data, bool(image.auth),
+                paths.prepareChild || paths.childPid ? Mounts::bootProcessLimit : 1);
             reserve(address, kPage, 1, data, false);
         }
         for (auto s : image.segments) {
@@ -1586,7 +1608,8 @@ public:
         pointers.push_back(0);
         auto appleIndex = pointers.size();
         if (image.viaDyld && !args.empty()) {
-            auto path = "executable_path=" + args.front();
+            const auto& executable = paths.childPid ? paths.executableName : args.front();
+            auto path = "executable_path=" + executable;
             pointers.push_back(push(path.c_str(), path.size() + 1));
             if (image.auth && !image.arm64e) {
                 constexpr char policy[] = "ptrauth_disabled=1";
@@ -1615,7 +1638,7 @@ public:
             add("stack_guard", {entropy[1] & ~uint64_t(255)});
             add("malloc_entropy", {entropy[2], entropy[3]});
             add("th_port", {ports.threadSelf()});
-            addFile("executable_file", paths.executable, args.front());
+            addFile("executable_file", paths.executable, executable);
             addFile("dyld_file", paths.interpreter, image.interpreter);
             if (auto hash = executableBootHash(file); !hash.empty())
                 pointers.push_back(push(hash.c_str(), hash.size() + 1));
@@ -1682,6 +1705,13 @@ public:
             a.back() = 0;
         }
         switch (number) {
+        case B_posix_spawn: return spawnChild(a);
+        case B_kill: case B_pid_resume: return signalChild(uint32_t(a[0]), number == B_kill ? int32_t(a[1]) : 19);
+        case B_wait4: case B_wait4_nocancel: {
+            if (auto result = reap(a)) return *result;
+            childWaits[current] = a;
+            return {0};
+        }
         case B_abort_with_payload: {
             std::string reason;
             for (uint64_t i = 0; a[4] && i < 1024; ++i) {

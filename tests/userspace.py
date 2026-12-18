@@ -1,0 +1,94 @@
+"""Check early iOS userspace startup through launchd's first fsck spawn request."""
+import argparse
+from pathlib import Path
+import re
+import struct
+import subprocess
+import sys
+from uuid import UUID
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from tools.ipa import default_host, upstream
+
+
+def executable_uuids(path):
+    """Read LC_UUID from each validated ARM64 slice of the supplied executable."""
+    identifiers = []
+    with path.open("rb") as image:
+        for offset, size in upstream.check_executable(image, path.stat().st_size):
+            end = offset + size
+            count, = struct.unpack("<I", upstream.read_at(image, offset + 16, 4, end))
+            offset += 32
+            for _ in range(count):
+                kind, length = struct.unpack("<II", upstream.read_at(image, offset, 8, end))
+                if kind == 0x1B and length == 24:
+                    identifiers.append(str(UUID(bytes=upstream.read_at(image, offset + 8, 16, end))))
+                    break
+                offset += length
+    if not identifiers:
+        raise ValueError(f"Missing LC_UUID in {path}")
+    return identifiers
+
+
+def check_startup(trace, identifiers):
+    milestones = [
+        ("guest PID 1", r"getpid\[20\] -> 1\b"),
+        ("firmware executable", r"stat64\[338\].* path=/sbin/launchd -> 0\b"),
+        ("launchd identity", r"com\.apple\.xpc\.launchd\|.*hello, launchd UUID: (?i:" +
+         "|".join(map(re.escape, identifiers)) + r")\b"),
+        ("task bootstrap port", r"mig=3410 .* kr=0 -> 0\b"),
+        ("system domain", r"com\.apple\.xpc\.launchd\|.*\(system\) <Notice>: created\b"),
+        ("host special port", r"mig=413 .* kr=0 -> 0\b"),
+        ("fsck spawn request", r"posix_spawn\[244\].* path=/sbin/fsck(?=\s|$)"),
+    ]
+    lines = iter(trace.splitlines())
+    for label, pattern in milestones:
+        match = re.compile(pattern)
+        line = next((line for line in lines if match.search(line)), None)
+        if line is None:
+            raise ValueError(f"Missing startup evidence for {label}")
+        print(f"Observed {label}")
+    if " -> " in line:
+        print(f"posix_spawn(/sbin/fsck) returned {line.rsplit(' -> ', 1)[1]}")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("sysroot", type=Path)
+    parser.add_argument("--host", type=Path, default=default_host())
+    parser.add_argument("--timeout-ms", type=int, default=30000)
+    parser.add_argument("--require-clean-exit", action="store_true",
+                        help="Also fail if the runtime exits with nonzero status after the milestone")
+    args = parser.parse_args()
+    if args.timeout_ms <= 0:
+        parser.error("--timeout-ms must be positive")
+    try:
+        identifiers = executable_uuids(args.sysroot / "sbin/launchd")
+        run = subprocess.run([args.host, "--boot", "--sysroot", args.sysroot, "--trace",
+                              "--timeout-ms", str(args.timeout_ms)], capture_output=True,
+                             timeout=args.timeout_ms / 1000 + 10)
+    except (OSError, ValueError, subprocess.TimeoutExpired) as error:
+        parser.error(str(error))
+    trace = run.stderr.decode("utf-8", errors="replace")
+    print(f"Runtime exit code {run.returncode}")
+    try:
+        check_startup(trace, identifiers)
+    except ValueError as error:
+        print(trace[-1500:], file=sys.stderr)
+        print(error, file=sys.stderr)
+        return 1
+    print("Early startup checkpoint reached.")
+    for line in trace.splitlines():
+        if "<Emergency>" in line:
+            print(line[line.index("<Emergency>"):])
+        elif line.startswith("iuwp:"):
+            print(line)
+    if run.returncode:
+        print("Runtime stopped with an error. Full userspace boot is unverified.")
+        if args.require_clean_exit:
+            return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

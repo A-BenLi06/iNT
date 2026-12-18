@@ -32,13 +32,18 @@ class Channel {
     std::atomic_bool stopped{false};
 
     void stop() {
-        stopped = true;
+        if (!stopped.exchange(true) && onStop) onStop();
         changed.notify_all();
     }
 
 public:
     static constexpr size_t limit = 16;
     static constexpr size_t maxBytes = 65536 - 24; // Mach message minus header
+    // Installed before submission. A timeout must also release a relay blocked in ReadFile.
+    std::function<void()> onStop;
+    // In the dedicated worker only, exchange one bounded body at a time
+    // with the owning application's mailbox. No guest port names cross.
+    std::function<bool(const Bytes&, Bytes&)> exchange;
     // Only the daemon reads these after its first successful receive.
     Bytes request;
     uint32_t client = 0;
@@ -90,6 +95,11 @@ public:
     bool receive(Bytes reply = {}) {
         std::unique_lock lock(mutex);
         if (closed()) return false;
+        if (exchange) {
+            if (exchange(reply, request)) return true;
+            stop();
+            return false;
+        }
         if (processing != !reply.empty() || reply.size() > maxBytes) {
             stop();
             return false;

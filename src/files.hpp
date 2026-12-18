@@ -14,6 +14,7 @@
 #include "volume.hpp"
 #include "flock.hpp"
 #include <filesystem>
+#include <functional>
 #include <map>
 #include <memory>
 #include <optional>
@@ -34,6 +35,13 @@ struct Result {
 
 struct Mounts {
     bool init = false;
+    static constexpr int32_t bootProcessLimit = 9;
+    uint32_t childPid = 0, signalMask = 0, sessionId = 0, groupId = 0;
+    struct Device { std::string name; uint32_t flags; };
+    std::map<unsigned, Device> devices;
+    bool closeDefault = false;
+    using Start = std::function<int()>;
+    std::function<Start(Mounts, std::vector<std::string>)> prepareChild;
     trust::Client systemTrust;
     trust::Channel* trustServer = nullptr;
     std::filesystem::path home;
@@ -182,6 +190,15 @@ public:
         readOnlyRoots.clear();
         mounts = paths;
         cwd = hasHome() ? "/Data" : "/";
+        if (paths.childPid) {
+            if (paths.closeDefault) files.clear();
+            for (const auto& [target, device] : paths.devices) {
+                auto fd = open(device.name, device.flags);
+                if (fd.error || duplicate(int(fd.value), target).error)
+                    throw std::runtime_error("cannot open guest child device");
+                if (fd.value != target) close(fd.value);
+            }
+        }
         if (hasHome() && !mounts.sysroot.empty()) known[passwdId] = "/etc/passwd";
         if (paths.network != NetworkMode::off) known[hostsId] = "/etc/hosts";
         for (auto name : mounts.runtimeLibraries)

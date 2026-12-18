@@ -236,7 +236,9 @@ class SystemRoot(unittest.TestCase):
     def install_init(self):
         image = self.root / "sbin/launchd"
         image.parent.mkdir()
-        image.write_bytes((BUILD / "boot").read_bytes())
+        guest = (BUILD / "boot").read_bytes()
+        image.write_bytes(guest)
+        image.with_name("probe").write_bytes(guest)
         return image
 
     def test_boot_identity(self):

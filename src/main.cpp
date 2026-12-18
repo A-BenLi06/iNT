@@ -20,14 +20,18 @@
 #ifdef _WIN32
 #include <fcntl.h>
 #include <io.h>
+#ifndef IUWP_NATIVE_BACKEND
+#include "trust_process.hpp"
+#endif
 #endif
 
 namespace iuwp {
 int run(const Image&, Bytes, std::span<const std::string>, const Mounts&);
 
-static int runSystemProcess(Mounts& paths, bool trace) {
+static Mounts::Start prepareSystemProcess(Mounts paths, bool trace, std::vector<std::string> args) {
     // Resolve the guest path relative to the same root that dyld will see.
-    paths.executable = paths.sysroot / fs::path(paths.executableName).relative_path();
+    std::u8string name(paths.executableName.begin(), paths.executableName.end());
+    paths.executable = paths.sysroot / fs::path(name).relative_path();
     inbox::Entry program;
     if (!openMountedImage(paths.executable, program))
         throw std::runtime_error("cannot load system executable " + paths.executableName);
@@ -35,10 +39,42 @@ static int runSystemProcess(Mounts& paths, bool trace) {
     auto image = parse(file, LoadMode::dynamic);
     image.trace = trace;
     prepareSystem(image, file, paths);
-    return run(image, file, {&paths.executableName, 1}, paths);
+    return [image=std::move(image), file=std::move(file), args=std::move(args), paths=std::move(paths)] {
+        return run(image, file, args, paths);
+    };
+}
+
+static int runSystemProcess(Mounts& paths, bool trace) {
+    return prepareSystemProcess(paths, trace, {paths.executableName})();
 }
 
 #ifndef IUWP_NATIVE_BACKEND
+static int runTrust(int argc, wchar_t** argv) {
+    try {
+        if (argc != 7) return 125;
+        trust::Channel txn;
+        txn.client = std::stoul(argv[2]);
+        auto input = reinterpret_cast<HANDLE>(std::stoull(argv[3]));
+        auto output = reinterpret_cast<HANDLE>(std::stoull(argv[4]));
+        if (!txn.client || GetFileType(input) != FILE_TYPE_PIPE || GetFileType(output) != FILE_TYPE_PIPE)
+            return 125;
+        txn.exchange = [=](const auto& reply, auto& request) {
+            return (reply.empty() || trust::sendBody(output, reply)) && trust::readBody(input, request);
+        };
+        if (!txn.receive()) return 125;
+        Mounts daemon;
+        daemon.trustServer = &txn;
+        daemon.sysroot = std::filesystem::canonical(argv[5]);
+        daemon.executableName = "/usr/libexec/trustd";
+        daemon.interactive = true;
+        daemon.cancelled = [&] { return txn.closed(); };
+        return runSystemProcess(daemon, std::wstring_view(argv[6]) == L"1");
+    } catch (const std::exception& e) {
+        std::fprintf(stderr, "trustd stopped: %s\n", e.what());
+        return 125;
+    }
+}
+
 static void configureTrust(Mounts& paths, bool trace) {
     std::wstring program;
     if (paths.sysroot.empty()) return;
@@ -47,33 +83,8 @@ static void configureTrust(Mounts& paths, bool trace) {
     if (!std::filesystem::exists(program)) return;
     if (!std::filesystem::is_regular_file(program))
         throw std::runtime_error("expected a regular trustd executable");
-    struct Helper {
-        trust::Channel channel;
-        std::thread worker;
-        ~Helper() {
-            channel.close();
-            if (worker.joinable()) worker.join();
-        }
-    };
-    paths.systemTrust = [root=paths.sysroot, trace, helper=std::make_shared<Helper>()]() -> trust::Channel& {
-        // A separate guest instance runs only the sysroot's daemon. Do not
-        // share the application's files, environment, ports, keys or network.
-        if (!helper->worker.joinable()) helper->worker = std::thread([root, trace, &txn=helper->channel] {
-            if (!txn.receive()) return;
-            try {
-                Mounts daemon;
-                daemon.trustServer = &txn;
-                daemon.sysroot = root;
-                daemon.executableName = "/usr/libexec/trustd";
-                daemon.interactive = true;
-                daemon.cancelled = [&] {return txn.closed();};
-                runSystemProcess(daemon, trace);
-            } catch (const std::exception& error) {
-                if (trace) std::fprintf(stderr, "trustd stopped: %s\n", error.what());
-            }
-            txn.close();
-        });
-        return helper->channel;
+    paths.systemTrust = [root=paths.sysroot, trace, helper=std::make_shared<trust::Worker>()]() -> trust::Channel& {
+        return helper->start(root, trace);
     };
 }
 #endif
@@ -133,6 +144,9 @@ static uint32_t editingKey(std::wstring_view name) {
 }
 
 int wmain(int argc, wchar_t** argv) {
+#ifndef IUWP_NATIVE_BACKEND
+    if (argc > 1 && std::wstring_view(argv[1]) == L"--trust-worker") return iuwp::runTrust(argc, argv);
+#endif
     if (argc == 3 && std::wstring_view(argv[1]) == L"--activate-window") {
         try { return iuwp::activateDesktop(argv[2]) ? 0 : 1; }
         catch (const std::exception& e) { std::fprintf(stderr, "%s\n", e.what()); return 125; }
@@ -399,6 +413,11 @@ int wmain(int argc, wchar_t** argv) {
         if (sysroot) paths.sysroot = std::filesystem::canonical(sysroot);
         if (boot) {
             paths.init = true;
+#ifndef IUWP_NATIVE_BACKEND
+            paths.prepareChild = [trace](iuwp::Mounts child, std::vector<std::string> args) {
+                return iuwp::prepareSystemProcess(std::move(child), trace, std::move(args));
+            };
+#endif
             paths.executableName = "/sbin/launchd";
             paths.instructionLimit = instructions;
             paths.timeoutMs = timeout;

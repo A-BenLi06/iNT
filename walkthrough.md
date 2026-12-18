@@ -1574,3 +1574,15 @@ On Windows x64 with the original iOS 27.3 24C69 dyld, shared cache and launchd, 
 Integrated origin/master f64512e. Preserved guest descriptors and upstream WSM memory reply ownership. Allowed the main pthread to retire through the translated scheduler, mapped relative BSD semaphore waits onto Mach permits and deadlines, and added empty exception-port queries. Signal masks are thread-local. A suspended signal waiter parks without spinning. Asynchronous delivery remains unavailable.
 
 On Windows x64 all 38 runtime, 33 cache and 40 IPA tests passed. The new ARM64 probe verifies thread-port death, semaphore handoff and ETIMEDOUT. iOS 27.3 24C69 launchd now reaches posix_spawn for /sbin/fsck and reports ENOSYS. The worker logs its own failure after the initial thread exits.
+
+## 2026-12-18 22:25:36 UTC+08:00
+
+把原版 trustd 从应用内翻译线程移到按需启动的同宿主独立 Windows 进程。沿用 ioswine 的内联 op 8 解码、回复校验和原有 Channel 的 16 个请求上限、顺序、超时及本地 Mach 回复权。匿名管道只传带长度的消息体，并在应用端复核回复。启动时限定继承句柄和环境，以 Windows 作业对象回收子进程，超时也会停止服务。服务损坏或中断后拒绝未完成请求，不退回宿主验证。复用完整用户态分支 9c3b4fa 的 runSystemProcess，按系统根和客体路径打开受检文件，避免将扩展路径前缀传入挂载目录遍历器。
+
+Windows x64 重建默认宿主，tests/public_trust.py .cache/trust-launch-24C69 --chain .cache/public-netprobe/public-chain.plist 五项离线回放通过（应用和服务 PID 分离，示例 30892 / 29472）。tests/tls.py 的损坏服务拒绝测试及 trust_ports.exe 通过。精简 .cache/sysroot 不含守护程序，已让测试提前说明。独立服务按应用分配，尚未接入通用 WSM 会话，未验证 Dynarmic、ARM64 或不可信应用沙箱。远端用户态分支已推进到 80cd34b，合并时 configureTrust 保留独立 Worker 和共用 runSystemProcess，ports.hpp 的 localDescriptor 与主线 holdsDestinationSend、memoryReply 需一并保留。本轮未合并分支。
+
+## 2026-12-18 23:15:25 UTC+08:00
+
+Merged c6a899b with its independent trust worker. PID 1 can prepare up to eight direct child images under the read-only sysroot. Each runs in its own translated address space with guest arguments, environment, device open actions, suspension and resume. wait4 and workqueue process watches share the actual child status. General descriptor inheritance and cross-task bootstrap remain incomplete.
+
+Windows x64 passed 33 cache and 40 IPA tests, and 38 runtime tests on rerun after a vnode timing failure. The expanded ARM64 probe verifies child identity, status, a disabled exit watcher re-enabled after reaping, and invalid inputs. The iOS 27.3 24C69 firmware probe confirms creation of suspended PID 2 for /sbin/fsck. The host exits 125 at the platform binary check. This checkpoint does not establish a successful boot.
