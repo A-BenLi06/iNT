@@ -1,5 +1,6 @@
 """Test explicit pasteboard transfer with the frame runner's private clipboard."""
 import argparse
+from contextlib import nullcontext
 from pathlib import Path
 import shutil
 import subprocess
@@ -20,7 +21,8 @@ class Board(unittest.TestCase):
         runtime = folder / "Runtime"
         runtime.mkdir()
         launcher.stage_uikit(self.program.parent, runtime)
-        shutil.copy(BUILD / "Runtime/iUWPPasteboard.dylib", runtime)
+        if not options.isolated:
+            shutil.copy(BUILD / "Runtime/iUWPPasteboard.dylib", runtime)
         self.frame = folder / "board.bmp"
         self.runner = [options.host.resolve(), "--network", "off", "--sysroot", options.sysroot.resolve(),
                        "--home", launcher.prepare_data(folder), "--uikit-runtime", runtime,
@@ -43,8 +45,11 @@ class Board(unittest.TestCase):
                 # Without import, its last tap must still see the replacement.
                 read = ["--key", "import-pasteboard"] if restore else []
                 self.frame.unlink(missing_ok=True)
-                run = subprocess.run([*self.runner, "--local-pasteboard", *tap, "--key", "export-pasteboard",
-                                      *tap, *read, *tap, self.program], capture_output=True, timeout=170)
+                flag = "--isolated-pasteboard" if options.isolated else "--local-pasteboard"
+                session = launcher.pasteboard_session(options.sysroot.resolve(), False) if options.isolated else nullcontext()
+                with session as env:
+                    run = subprocess.run([*self.runner, flag, *tap, "--key", "export-pasteboard",
+                                          *tap, *read, *tap, self.program], env=env, capture_output=True, timeout=170)
                 self.assertEqual(run.returncode, 0, (run.stdout, run.stderr[-1000:]))
                 self.assertEqual(run.stdout.splitlines(), [
                     b"BoardProbe: step=0 exact=1 advanced=1",
@@ -58,6 +63,7 @@ class Board(unittest.TestCase):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("sysroot", type=Path)
+    parser.add_argument("--isolated", action="store_true", help="exercise a private WSM pasteboard service")
     parser.add_argument("--host", type=Path, default=HOST)
     options, rest = parser.parse_known_args()
     unittest.main(argv=[sys.argv[0], *rest])

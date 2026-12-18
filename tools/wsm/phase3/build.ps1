@@ -48,6 +48,7 @@ git -C $root apply --whitespace=error --directory=.cache/wsm-phase3/client "$sou
 git -C $root apply --whitespace=error --directory=.cache/wsm-phase3/client "$source/restart.patch"
 git -C $root apply --whitespace=error --directory=.cache/wsm-phase3/client "$source/managed.patch"
 git -C $root apply --whitespace=error --directory=.cache/wsm-phase3/client "$source/vectors.patch"
+git -C $root apply --whitespace=error --directory=.cache/wsm-phase3/client "$source/generation.patch"
 $env:CARGO_TARGET_DIR = "$dir/bin"
 cargo test --locked --lib --release -- maximum_protection restart_tests managed_endpoints invalid_token
 cargo build --locked --release

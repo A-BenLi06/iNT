@@ -61,6 +61,7 @@ pub unsafe extern "C" fn phase3_v2_control(task: &mut Task, op: u32, port: u32, 
         10 => client.status(port).map(|s| s[6]).unwrap_or(0),
         11 => client.last_sender(),
         13 => u32::from(client.disconnected()),
+        14 => client.service_generation(arg != 0),
         12 => std::env::var("IUWP_IPC_SERVICE")
             .ok()
             .and_then(|key| client.check_in(&key).ok())

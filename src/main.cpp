@@ -149,13 +149,14 @@ int wmain(int argc, wchar_t** argv) {
     };
     std::vector<FrameStep> steps;
     size_t pickerSteps = 0;
-    bool editing = false, transferBoard = false;
+    bool editing = false, transferBoard = false, isolatedPasteboard = false;
     uint64_t instructions = 0;
     uint32_t timeout = 0;
     const wchar_t *dyld = nullptr, *home = nullptr, *cache = nullptr, *sysroot = nullptr;
     while (first < argc) {
         auto arg = std::wstring_view(argv[first]);
         if (arg == L"--trace") { trace = true; ++first; continue; }
+        if (arg == L"--isolated-pasteboard") { isolatedPasteboard = true; ++first; continue; }
         if (arg == L"--local-pasteboard") { localPasteboard = true; ++first; continue; }
         if (arg == L"--network") {
             auto mode = ++first < argc ? std::wstring_view(argv[first++]) : std::wstring_view{};
@@ -347,8 +348,12 @@ int wmain(int argc, wchar_t** argv) {
         std::fprintf(stderr, "--type-text and --key require --uikit-runtime and --frame\n");
         return 125;
     }
-    if (transferBoard && !localPasteboard) {
-        std::fprintf(stderr, "pasteboard keys require --local-pasteboard\n");
+    if (localPasteboard && isolatedPasteboard) {
+        std::fprintf(stderr, "choose only one pasteboard mode\n");
+        return 125;
+    }
+    if (transferBoard && !localPasteboard && !isolatedPasteboard) {
+        std::fprintf(stderr, "pasteboard keys require --local-pasteboard or --isolated-pasteboard\n");
         return 125;
     }
     const bool requirePicker = !pickedFiles.empty() || cancelPicker;
@@ -361,7 +366,7 @@ int wmain(int argc, wchar_t** argv) {
         return 2;
     }
     if (argc <= first || (framePath && !display.available()) || (!steps.empty() && !framePath)) {
-        std::fprintf(stderr, "usage: iuwp [--trace] [--local-pasteboard] [--network off|loopback|client] [--timeout-ms N] [--instruction-limit N] [--window [--reuse-window]] [--display WIDTHxHEIGHT[@SCALE] [--frame FILE.bmp [--close-after-frame] [--tap X,Y | --swipe X1,Y1,X2,Y2 | --wait-frames N | --wait-picker]... [--type-text TEXT] [--key ACTION]... [--pick-file FILE ... | --cancel-picker]]] [--guest-env NAME=VALUE]... [--bundle-id ID] [--sysroot <dir>] [--uikit-runtime <dir>] [--dyld <MH_DYLINKER>] [--cache <dyld_shared_cache>] [--home <dir>] <ARM64 Mach-O> [args...]\n");
+        std::fprintf(stderr, "usage: iuwp [--trace] [--local-pasteboard | --isolated-pasteboard] [--network off|loopback|client] [--timeout-ms N] [--instruction-limit N] [--window [--reuse-window]] [--display WIDTHxHEIGHT[@SCALE] [--frame FILE.bmp [--close-after-frame] [--tap X,Y | --swipe X1,Y1,X2,Y2 | --wait-frames N | --wait-picker]... [--type-text TEXT] [--key ACTION]... [--pick-file FILE ... | --cancel-picker]]] [--guest-env NAME=VALUE]... [--bundle-id ID] [--sysroot <dir>] [--uikit-runtime <dir>] [--dyld <MH_DYLINKER>] [--cache <dyld_shared_cache>] [--home <dir>] <ARM64 Mach-O> [args...]\n");
         return 125;
     }
     try {
@@ -388,6 +393,7 @@ int wmain(int argc, wchar_t** argv) {
         image.trace = trace;
         iuwp::Mounts paths;
         paths.localPasteboard = localPasteboard;
+        paths.isolatedPasteboard = isolatedPasteboard;
         paths.network = network;
         paths.display = display;
         paths.environment = std::move(environment);

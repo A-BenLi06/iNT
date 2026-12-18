@@ -1444,7 +1444,7 @@ public:
             throw std::runtime_error("cannot initialize process identifier");
         executablePath = paths.executableName;
         ports.trace = image.trace;
-        ports.localPasteboard = paths.localPasteboard;
+        ports.configurePasteboard(paths.localPasteboard, paths.isolatedPasteboard);
         cache = image.cache;
         loadDynamicRegion(paths);
         ports.kernel = {image.allImages, bool(image.auth), ports.selfPid};

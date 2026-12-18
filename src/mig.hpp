@@ -109,7 +109,7 @@ public:
     // pointer to the UI thread, or copy the unused end of a padded row.
     template<class Read, class Write>
     std::vector<uint8_t> submit(const idroid::ipc::MsgArgs& m, Bytes request, Read read, Write write,
-                                uint32_t pasteboard = 0) {
+                                const std::function<uint32_t(bool)>& boardInstance = {}) {
         // The action is single use and expires on the next display request,
         // including a failed transfer, a new poll or a frame submission.
         auto action = std::exchange(clipboard, {});
@@ -154,7 +154,7 @@ public:
             return response(m, 0, count);
         }
         if (m.id == IUWP_COPY_TEXT || m.id == IUWP_PASTE_TEXT) {
-            if (listener && listener != pasteboard) return response(m, invalidArgument);
+            if (listener && (!boardInstance || listener != boardInstance(true))) return response(m, invalidArgument);
             if (request.size() != 44 || field<uint32_t>(request.data() + 24) != 0 ||
                 field<uint32_t>(request.data() + 28) != 1) return response(m, badArguments);
             auto address = field<uint64_t>(request.data() + 32);
@@ -198,9 +198,10 @@ public:
             IuwpInput input{};
             if (event) {
                 input = *event;
-                // Bind explicit transfers to this instance of the local
-                // listener. Editing shortcuts do not require a pasteboard.
+                // Bind only explicit board transfers. A lazy service may
+                // start after this poll, but must be live at transfer time.
                 bool boardKey = input.key == IUWP_KEY_EXPORT_BOARD || input.key == IUWP_KEY_IMPORT_BOARD;
+                auto pasteboard = boardKey && boardInstance ? boardInstance(false) : 0u;
                 if (!boardKey || pasteboard) {
                     clipboard = std::move(event->clipboard);
                     if (boardKey) clipboardListener = pasteboard;

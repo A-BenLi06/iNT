@@ -28,6 +28,7 @@ pwsh -NoProfile -File tools/wsm/phase3/build.ps1
 - 每次运行由 Session 启动服务，Session::configure 为子宿主传入临时 WSM_SESSION。宿主按 IUWP_IPC_SERVICE 精确匹配服务。独立剪贴板模式额外将 com.apple.pasteboard.pasted 的查询映射到 org.iuwp.private-pasted，监听进程只能登记后者。不要将会话参数写入命令行或日志。服务名限 127 字节以内的 ASCII 字母、数字、点、连字符和下划线，排除 com.apple 系统服务和宿主显示服务。仅限可信程序。共享会话不提供不可信包的隔离边界。
 - 复用 iUWP 的 launchd check-in、lookup、mach_msg、mach_msg2、端口集、kqueue、接收超时和 MIG 连接归属检查。各进程独立分配客体端口名，WSM 处理跨任务权利与传输。服务端通过消息获得连接的接收权，客户端保留发送权。常规本地消息沿用原本的队列。支持普通内联消息、一次性回复和 XPC 握手的端口描述符。共享端口每 3 毫秒非阻塞轮询，非零发送超时由 WSM 处理。暂未覆盖完整通知语义或 Windows ARM64。
 - 自带 echo.c 不使用私有 SVC。它通过任务特殊端口获取 bootstrap，发送 ioswine 格式的注册和查找字典，跨进程交换不同长度的消息，校验私有回环、端口类型、发送者和一次性权利消费。Unicorn 和 Dynarmic 各自承担服务端及客户端角色。verify.exe 还会等待未读的跨进程消息同时持有 OOL 映射与接收权，再强制结束服务端。客体经端口集接收一次 MACH_NOTIFY_DEAD_NAME，查询未订阅的转移端口并复用取消订阅时取回的一次性回复权。验证器检查任务、端口、消息、映射和等待者计数回到基线，并核对 sessiond 句柄数没有增加。
+- `generation.patch` 在托管服务断开或销毁时更新实例编号。剪贴板快捷键首次授权时允许服务尚未启动，执行传输时要求同一实例持有接收权。请同时重建宿主、DLL 和守护进程。
 - vectors.patch 用 WSM Packet 携带 mach_msg2 的辅助向量，校验 8 到 1024 字节的长度和保留字段。宿主与桥通过 phase3_v3_message 传递向量，需配套更新。VM_COPY 内存项通过 WSM OOL 快照传输，接收端重建本地内存项和原始保护位，不向客体暴露内部标志。每个内存项在传输时额外占用 4 字节描述符空间，仍受 64 KiB 消息上限约束。
 - 跨任务 OOL 每条消息最多 16 MiB，最多 64 个非空区段。先校验客体地址和权限，再将内容快照到 WSM 的 SharedMapping，提交成功后才按 deallocate 标志释放源页。接收方直接映射完整页区段，非整页长度则复制到独立的零填充页。映射按客体内存预算分配，只允许读写，支持部分解除映射。普通 OOL 不暴露发送方原始内存，也不保留其页内偏移。echo.c 检查 16 MiB 逐页内容、失败回滚、源端隔离、17 字节尾页和回收。
 - DLL 暂存区初始 R、最大 RW。原 probe_map 将上限设为当前权限，直接切换新版 VM 会阻止合法的 R→RW。迁移 CPU 桥时需要从 Page.maximum 单独传递上限。原 CPU 桥与 sources.lock 保持原版本。

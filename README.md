@@ -254,8 +254,8 @@ Start-Process ./build/ControlProbe.lnk
 | Ctrl+C | 把当前选区复制为 Windows 纯文本。 |
 | Ctrl+X | Windows 接受选区内容后，才在可编辑控件中删除该选区。 |
 | Ctrl+V | 把 Windows 纯文本作为一次编辑插入光标位置或替换选区。 |
-| Ctrl+Shift+C | 启用应用内剪贴板后，把应用内通用剪贴板的文字复制到 Windows，替换 Windows 剪贴板的内容。 |
-| Ctrl+Shift+V | 启用应用内剪贴板后，把 Windows 剪贴板的文字复制到应用内通用剪贴板，不在当前控件中插入文字。 |
+| Ctrl+Shift+C | 选择「应用内」或「独立进程」后，把应用通用剪贴板的文字复制到 Windows，替换 Windows 剪贴板的内容。 |
+| Ctrl+Shift+V | 选择「应用内」或「独立进程」后，把 Windows 剪贴板的文字复制到应用内通用剪贴板，不在当前控件中插入文字。 |
 
 复制和剪切遵循控件的操作权限，密码框禁止导出。每次快捷键只允许一次对应的传输，窗口失焦、剪贴板被其他应用更新或占用时将取消操作。单次最多传输 16,384 个 UTF-16 代码单元。宿主转换 Windows 与 UIKit 的换行格式。应用通过 `UIPasteboard` 自行读写的内容可使用下方的[应用内剪贴板](#应用内剪贴板)。
 
@@ -613,15 +613,15 @@ pwsh -NoProfile -File tools/wsm/phase3/build.ps1 -RuntimeOnly -OutputDirectory b
 .venv/Scripts/python.exe -B tests/pasted.py .cache/sysroot --isolated -v
 ```
 
-此模式为单次启动建立专用 WSM 会话。应用首次使用剪贴板时，守护进程启动独立的 iUWPPasted 客体，使用临时数据目录并关闭联网。应用退出时回收服务。剪贴板不跨应用共享，暂不支持 Ctrl+Shift+C/V 与 Windows 互传。此选项不提供不可信代码沙箱。
+此模式为单次启动建立专用 WSM 会话。应用首次使用剪贴板时，守护进程启动独立的 iUWPPasted 客体，使用临时数据目录并关闭联网。应用退出时回收服务。剪贴板不跨应用共享。即使服务重启后沿用原端口，旧实例的传输授权也会失效。此选项不提供不可信代码沙箱。
 
 每次启动都从空剪贴板开始。进程退出后内容即消失。当前支持一个通用板、最多 16 个命名板和单项纯文本。服务按需读取文本，每份数据最多 256 KiB。超限后修改计数可能增加，但读取时拿不到文本。文件、URL 类型、富文本和图片暂不支持。
 
-在 iOS 27.3 上，`tests/pasted.py --client` 检查中文、换行和表情，连续写入并读回 65,536 个汉字（UTF-8 为 192 KiB）和 256 KiB 的 ASCII 文本。再加一个字节后，测试检查服务是否拒绝返回内容，以及下一次普通写入能否正常读回。大文本通过 Mach 内存快照在同一应用的 XPC 连接中传递。Windows 快捷键仍限 16,384 个 UTF-16 代码单元。
+在 iOS 27.3 上，`tests/pasted.py --client` 检查中文、换行和表情，连续写入并读回 65,536 个汉字（UTF-8 为 192 KiB）和 256 KiB 的 ASCII 文本。再加一个字节后，测试检查服务是否拒绝返回内容，以及下一次普通写入能否正常读回。大文本通过 Mach 内存快照在应用与服务之间经 XPC 传递。Windows 快捷键仍限 16,384 个 UTF-16 代码单元。
 
-应用内和 Windows 剪贴板不会自动同步。选择「应用内」并打开应用窗口后，按 **Ctrl+Shift+C** 从应用内通用板导出文字到 Windows，按 **Ctrl+Shift+V** 从 Windows 导入文字到应用内通用板。这两个操作无需选中文本，不改变当前控件或命名板。导入后，应用就可以读取这段文字。导出后的文字会保留在 Windows 剪贴板中。普通 Ctrl+C、Ctrl+X 和 Ctrl+V 仍操作当前控件。每个快捷键只允许一次指定方向的传输，窗口失焦、服务实例更换或其他应用改写 Windows 剪贴板时会取消传输。
+应用内和 Windows 剪贴板不会自动同步。选择「应用内」或「独立进程」并打开应用窗口后，按 **Ctrl+Shift+C** 从应用内通用板导出文字到 Windows，按 **Ctrl+Shift+V** 从 Windows 导入文字到应用内通用板。这两个操作无需选中文本，不改变当前控件或命名板。导入后，应用就可以读取这段文字。导出后的文字会保留在 Windows 剪贴板中。普通 Ctrl+C、Ctrl+X 和 Ctrl+V 仍操作当前控件。每个快捷键只允许一次指定方向的传输，窗口失焦、服务实例更换或其他应用改写 Windows 剪贴板时会取消传输。
 
-`--frame` 脚本可用 `--key export-pasteboard` 和 `--key import-pasteboard` 复测，数据只在来宾通用板与脚本的临时剪贴板间传输。两者均需 `--local-pasteboard`。`tests/board.py` 通过真实按钮写入、覆盖并读回文字，逐个核对 UTF-16 码元和修改计数。没有导入操作的对照组应只读到覆盖后的值。Windows 系统剪贴板往返仍待在独立窗口站实测。
+`--frame` 脚本可用 `--key export-pasteboard` 和 `--key import-pasteboard` 复测，数据只在来宾通用板与脚本的临时剪贴板间传输。启动时需指定 `--local-pasteboard` 或 `--isolated-pasteboard`。用 `.venv/Scripts/python.exe tests/board.py .cache/sysroot --isolated -v` 可验证独立进程模式。`tests/board.py` 通过真实按钮写入、覆盖并读回文字，逐个核对 UTF-16 码元和修改计数。没有导入操作的对照组应只读到覆盖后的值。Windows 系统剪贴板往返仍待在独立窗口站实测。
 
 两种模式复用 [ioswine 的数据提供程序](third_party/ioswine/pasted/README.md)。在「应用内」模式下，宿主校验并挂载独立的 `iUWPPasteboard.dylib`，来宾的 dyld 加载它。只有启用时才允许在进程内登记 `com.apple.pasteboard.pasted`。原版 Pasteboard.framework 负责调用，服务通过匿名 XPC 连接按需读取文本。
 

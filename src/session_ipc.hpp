@@ -51,7 +51,7 @@ public:
         if (open && close && control && message && section && releaseSection) task = open();
         return task != nullptr;
     }
-    enum Action : uint32_t { allocate = 1, publish, lookup, destroy, insert, release, type, limit, pid, senders, sender, checkIn, disconnected };
+    enum Action : uint32_t { allocate = 1, publish, lookup, destroy, insert, release, type, limit, pid, senders, sender, checkIn, disconnected, generation };
     bool lost() { return task && call(disconnected) == 1; }
     uint32_t call(Action op, uint32_t port = 0, uint32_t arg = 0) {
         return control(task, op, port, arg);

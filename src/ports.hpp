@@ -83,7 +83,14 @@ class Ports {
     std::map<uint32_t, Port> ports;
     std::map<std::string, uint32_t, std::less<>> services;
     static constexpr std::string_view pasteboardName = "com.apple.pasteboard.pasted";
-    uint32_t pasteboardListener() const {
+    bool isolatedPasteboard = false;
+    uint32_t pasteboardListener(bool requireLive) {
+        if (isolatedPasteboard) {
+            if (!session.connect()) return 0;
+            auto generation = session.call(SessionIpc::generation, 0, requireLive);
+            // Legacy bridges return KERN_INVALID_ARGUMENT for unknown operations.
+            return (generation & 0x80000000u) ? generation : 0;
+        }
         if (!localPasteboard) return 0;
         auto entry = services.find(pasteboardName);
         return entry != services.end() && ports.at(entry->second).published ? entry->second : 0;
@@ -894,8 +901,7 @@ class Ports {
         }
         // An explicitly provisioned private session can answer the system
         // lookup. Only its non-system alias may be registered by the worker.
-        if (!checkIn && !localPasteboard && *key == pasteboardName &&
-            session.service == "org.iuwp.private-pasted")
+        if (!checkIn && isolatedPasteboard && *key == pasteboardName)
             return sharedService(m, false);
         if (!session.service.empty() && *key == session.service && *key != IUWP_DISPLAY_SERVICE)
             return sharedService(m, checkIn);
@@ -1050,7 +1056,8 @@ class Ports {
             uint32_t memoryReply = 0;
             auto read = [&](auto... args) { return guest.copyIn(args...); };
             auto write = [&](auto... args) { return guest.copyOut(args...); };
-            auto bytes = m.remote == kernel.presentPort ? kernel.submit(m, request, read, write, pasteboardListener()) :
+            auto bytes = m.remote == kernel.presentPort ? kernel.submit(m, request, read, write,
+                [this](bool live) { return pasteboardListener(live); }) :
                 kernel.reply(m, request, outOfLine, [&](uint32_t count, uint32_t policy) {
                 auto name = semaphores.size() < 4096 ? newName() : 0;
                 if (name) semaphores.emplace(name, Semaphore{count, (policy & 2u) != 0});
@@ -1489,6 +1496,12 @@ public:
     uint32_t selfPid;
     bool trace = false;
     bool localPasteboard = false;
+    void configurePasteboard(bool local, bool isolated) {
+        if (isolated && (local || session.service != "org.iuwp.private-pasted"))
+            throw std::runtime_error("isolated pasteboard requires a private pasteboard session");
+        localPasteboard = local;
+        isolatedPasteboard = isolated;
+    }
     explicit Ports(uint32_t pid) : selfPid(pid) {}
     KernelMessages kernel;
     void enableTrust(const trust::Client& client, trust::Channel* server) {

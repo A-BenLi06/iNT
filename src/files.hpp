@@ -40,7 +40,7 @@ struct Mounts {
     std::filesystem::path runtime;
     std::vector<std::string_view> runtimeLibraries;
     bool localInfo = false;
-    bool localPasteboard = false;
+    bool localPasteboard = false, isolatedPasteboard = false;
     std::filesystem::path executable, interpreter;
     std::filesystem::path cache;
     std::string cacheName, executableName, bundleIdentifier;

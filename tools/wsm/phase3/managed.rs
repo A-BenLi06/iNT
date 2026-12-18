@@ -124,11 +124,29 @@ fn managed_endpoints_enforce_roles() {
     assert_ne!(client.publish(name, port), 0);
     assert!(client.lookup("org.test.managed.other").is_err());
     assert!(server.check_in("org.test.managed.other").is_err());
+    let first = client.service_generation(false);
+    assert_ne!(first, 0);
+    assert_eq!(client.service_generation(true), 0);
     client.lookup(name).unwrap();
     assert_eq!(client.stats().unwrap().messages, 0);
-    let rx = server.check_in(name).unwrap();
+    server.check_in(name).unwrap();
+    assert_eq!(client.service_generation(true), first);
     assert!(server.check_in(name).is_err());
-    assert_eq!(server.destroy(rx), 0);
+    drop(server);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while client.service_generation(false) == first {
+        assert!(Instant::now() < deadline);
+        thread::sleep(Duration::from_millis(5));
+    }
+    let next = client.service_generation(false);
+    assert_ne!(next, 0);
+    assert_eq!(client.service_generation(true), 0);
+    let mut replacement = connect(true);
+    let rx = replacement.check_in(name).unwrap();
+    assert_eq!(client.service_generation(true), next);
+    assert_eq!(replacement.destroy(rx), 0);
+    assert_ne!(client.service_generation(false), next);
+    assert_eq!(client.service_generation(true), 0);
     assert!(client.check_in(name).is_err());
     kernel.stop();
     assert_eq!(kernel.wait_for_demand(), None);
