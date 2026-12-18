@@ -1807,3 +1807,9 @@ Windows x64 下 trust_wire 回归通过，含禁用 NoNetworkAccess 的反向测
 新增独立的 Windows x64 固件提取器便携包。构建开关 -PrepareDistribution 生成 iuwp-firmware.exe、对应源码归档和独立 SHA-256 清单。-IncludeFirmware 只接收摘要匹配的构建产物，安装位置与现有 Manager 一致。Go 1.26.12 的实际链接记录共 19 项，逐项核对固定版本、许可证和所需 notices。保留 GPL-3.0 的 iDroid 适配器、MIT 的 AEA、Apple LZFSE BSD、Corellium libzbitmap MIT、HashiCorp LRU MPL、Go、Zig 和 MinGW 来源及重建说明。常规包仍默认不带提取器。固件、IPA 和开发工具未进入 ZIP。[Go 许可](https://go.dev/LICENSE) · [iDroid 源码](https://github.com/tiann/iDroid/tree/a64df1cec9600a74c423cf9f0f61a056b09be953/tools/fwprep/aea) · [LZFSE 许可](https://github.com/lzfse/lzfse/blob/e634ca58b4821d9f3d560cdc6df5dec02ffc93fd/LICENSE) · [libzbitmap 许可](https://github.com/eafer/libzbitmap/blob/2fcb0809f5879697c6f97df8058e9f7b1df96e0d/LICENSE)
 
 Windows 10 x64 复用本地 Go、Zig、模块及便携依赖缓存。提取器与 AEA 两组 Go 测试通过，完整便携包生成并通过 574 个文件的 SHA-256 核对。源码归档禁用 Go 模块代理之后，可解析含 19 个外部模块的依赖图。破坏二进制摘要后，打包在 WPF 构建前拒绝产物。解压版提取器在仅含 Windows System32 的 PATH、无可用 Go 或 Zig 下，读取已有 24C69 原版稀疏 IPSW，提取的原版 SystemVersion.plist 与原版准备结果逐字节相同。提取器 SHA-256 为 c1391937a778ee9006ec25570f90f4433f3d42970e5014986127d5f69cc481af，对应源码归档 SHA-256 为 b3ecef67e9c87a1bf75576fd7cd5120e4bbd5b85c1248b1f0438a7e966c6ff6b。包只在隔离工作树 build/iNT-portable-win-x64-firmware.zip 生成。本轮未重跑图形向导或完整缓存提取，Windows 11、Windows ARM64 及独立无开发工具系统尚待实测。
+
+## 2026-12-19 00:52:20 UTC+08:00
+
+根据原版 Aidoku 首帧前的 I/O 诊断，整页读取累计 1.730 秒，slide-start 项仅 37.893 毫秒。共享缓存文件改用同步 Win32 ReadFile 的显式 64 位偏移，省去独立定位。保留文件范围、短读错误、按需分页、页权限和认证链。沿用现有稀疏缓存用例，将数据放到 4 GiB 以上验证偏移高位。
+
+Windows x64 候选链接和全部 14 项 Cache 回归通过。用相同固件、Unicorn 静态库与 UIKit 桥对照，首轮两版各读 10,606 页，主机整页读取总耗时为 1,159.162 和 344.303 毫秒。首个提交后立即截图的摘要不同，原测量在反向顺序前退出。此阶段仅记录实际 I/O 和首次提交观测，稳定画面、反向比较和 ARM64 实机仍待验证。

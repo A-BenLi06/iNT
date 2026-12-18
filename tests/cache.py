@@ -110,20 +110,26 @@ class Cache(unittest.TestCase):
         size = (1 + pages) * PAGE
         main = header(1, [(BASE, 1, 0, 0, 1), (BASE + PAGE, pages, 1, 0, 1)], bytes(16))
         struct.pack_into("<Q", main, 0xe8, size)
+        # Host file offsets are independent of guest addresses. Put the data
+        # above 4 GiB to exercise both halves of the positional read.
+        file_offset = 1 << 32
+        for offset in (0x200 + 32 + 16, 0x400 + 56 + 16):
+            struct.pack_into("<Q", main, offset, file_offset)
+        last_page = file_offset + (pages - 1) * PAGE
         for offset in (0x200 + 32 + 24, 0x400 + 56 + 48):
             struct.pack_into("<I", main, offset, 3)  # data maxProt = READ | WRITE
         marker = b"lastpage"
         with self.path.open("wb") as stream:
             make_sparse(stream)
             stream.write(main)
-            stream.seek(size - PAGE)
+            stream.seek(last_page)
             stream.write(marker)
-            stream.truncate(size)
+            stream.truncate(last_page + PAGE)
         p = subprocess.run([HOST, "--cache", self.path, BUILD / "cacheprotect"],
                            capture_output=True, timeout=10)
         self.assertEqual((p.returncode, p.stdout, p.stderr), (0, b"", b""))
         with self.path.open("rb") as stream:
-            stream.seek(size - PAGE)
+            stream.seek(last_page)
             self.assertEqual(stream.read(len(marker)), marker)
 
     def test_permanent_overwrite(self):
