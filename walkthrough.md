@@ -2020,3 +2020,9 @@ Windows 10 x64、原版 24C69、官方原版 BlindRSS 0.1.16，在全新容器�
 便携包的运行验证将原版样例 IPA 的路径直接交给解包版 Manager 的打开入口。测试等待该进程在独立 Win32 桌面显示并发布临时库中的安装记录，正常关闭 Manager，再由包内 Python 和宿主运行同一安装。继续检查首帧像素、包内 SHA-256、原生 PE 架构和 System32-only PATH。
 
 Windows 10 x64 上，本地 7816d72 固件便携包通过新流程，实际创建安装记录并正确绘制 TapLamp 首帧。这项检查覆盖 Manager 打开 IPA 的导入路径，系统文件关联、手动对话框和 Windows ARM64 真机待单独验证。
+
+## 2026-12-19 06:46:56 UTC+08:00 · 重建并验证双架构固件便携包
+
+用含 PAC 布局改进、独立常驻缓存额度及诊断的 0d198d8 源码重建 x64/ARM64 原生宿主，使用干净源码 ddfd1dc 打包。运行时源码与打包源码之间仅有测试和文档变化。保留先前包，新增 build/iNT-portable-win-x64-firmware-ddfd1dc.zip 和对应 ARM64 ZIP。沿用已核对源码与二进制绑定的跨架构固件提取器。
+
+两个包通过全内容摘要、原生 PE 和固件源码配对核对。Windows 10 x64 上在带空格和 Unicode 的解包路径使用 System32-only PATH，Manager 实际导入 TapLamp、正常关闭，包内运行时启动同一安装并读回正确蓝色首帧。ARM64 执行及 Windows 11 待真机验证。ZIP 摘要见 docs/PORTABLE.md，本地 QA 与包同名并以 .qa.json 结尾。
