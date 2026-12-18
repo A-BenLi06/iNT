@@ -2260,3 +2260,9 @@ Windows 10 x64 重建宿主和两个 ARM64 夹具。25 项 SystemRoot 通过，�
 合入 9ef64a2。私有 WSM 使用宿主分配的客体 PID 和当前客体 UID/GID 绑定任务，并在消息入队时快照。在相同 24C69 固件、独立 guest /var 和禁网下，Windows 10 x64 候选的原版 xpcproxy 请求分别报告审计 PID 8 和 9，原版 launchd 回复报告 PID 1。接收方同时保留可诊断的 WSM task 100。代理在本轮 20 亿指令预算内没有出现对照构建的旧 libxpc 断点，完成常驻服务登记仍未见证据。启动到达相同 SpringBoard 请求，仍拒绝未实现的凭据与资源属性。宿主返回 125。日志为 build/boot-audit-9ef64a2/startup.stderr.log，SHA-256 为 2d8ad10569bddc156fd587e198ce4307f023470528aebc9e9021a7e9502d86bb。
 
 在主线合并树重新构建匹配的 WSM DLL 与两个翻译宿主。七项 Rust 定向测试、15 项 SystemBoot ABI 和两项 WSM 启动测试通过。由普通 TCP 会话承载的两个原版 Foundation 命名服务通过客户共享和限权校验，受限查询返回 113。测试报告为 build/test-results/cfd1b2a8-c654-4012-be31-223246f1bbcc/results.json，服务日志为 build/boot-audit-9ef64a2/merged/catalog.log。ARM64 PE 为 0xaa64，未运行真机。当前审计会话和 exec 后的 PID 版本仍是临时语义，普通应用授权不依赖这条私有启动通道。
+
+## 2026-12-19 07:51:12 UTC+08:00 用主线宿主复测原版守护程序启动边界
+
+从同版 iPhone14,7 24C69 的 LaunchDaemons 配置确认路径，使用原有官方范围提取器补齐 UserEventAgent、backboardd、cfprefsd 和 notifyd。新接收 3.48 MiB，资产仍只放在独立固件根。以主线 14ea777、隔离 guest /var 和客体禁网运行，预算为 40 亿指令和 90 秒。重复观察到原版 launchd 的审计 PID 1 回复和原版 SpringBoard 请求，启动检查逐项通过到现有检查点。backboardd 调度到代理启动后收到 ENOTSUP，SpringBoard 在附加凭据和资源属性校验处停止。本轮未出现前述 libxpc 断点，也未观察到这四个守护程序实际进入或登记服务。宿主预算耗尽后退出 125。
+
+日志为 build/official-24c69-14ea777-services/startup.stderr.log，SHA-256 为 423ea462537948804f230a67fb97abd6f8e4c402ed0d16b12ae2268e2f741b95。补齐固件资产可消除这些文件的本地缺失，现阶段需要继续实现请求的 ABI。
