@@ -70,6 +70,17 @@ class Cache(unittest.TestCase):
         p = self.launch("x", image="cache-remap")
         self.assertEqual((p.returncode, p.stdout, p.stderr), (0, b"", b""))
 
+    def test_revoke_branch_target(self):
+        self.main = header(1, [(BASE, 1, 0, 0, 5)], bytes(16))
+        subcache(self.main, PAGE, b".01.data")
+        self.sub = header(1, [(BASE + PAGE, 1, 0, 0, 5)], SUB_ID)
+        struct.pack_into("<I", self.main, 0x1000, 0x14000000 | (PAGE // 4))  # b .+PAGE
+        struct.pack_into("<II", self.sub, 0x1000, 0x52800540, 0xd65f03c0)  # mov w0,42 / ret
+        p = self.launch("x")
+        self.assertEqual(p.returncode, 125, p.stderr)
+        self.assertEqual(p.stdout, b"dyld_v1revoked")
+        self.assertIn(b"UC_ERR_FETCH_PROT", p.stderr)
+
     def test_read_and_slide(self):
         for _ in range(2):
             p = self.launch()

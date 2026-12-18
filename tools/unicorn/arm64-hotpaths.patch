@@ -252,24 +252,28 @@ diff --git a/qemu/accel/tcg/translate-all.c b/qemu/accel/tcg/translate-all.c
 diff --git a/include/uc_priv.h b/include/uc_priv.h
 --- a/include/uc_priv.h
 +++ b/include/uc_priv.h
-@@ -363,4 +363,5 @@
+@@ -363,4 +363,6 @@
      struct list hooks_to_del;
      int hooks_count[UC_HOOK_MAX];
 +    uint32_t *iuwp_budget;
++    uint64_t iuwp_cache_base, iuwp_cache_end;
 
      // hook to count number of instructions for uc_emu_start()
 diff --git a/uc.c b/uc.c
 --- a/uc.c
 +++ b/uc.c
-@@ -31,4 +31,11 @@
+@@ -31,4 +31,14 @@
  #include "qemu/include/qemu/queue.h"
  #include "qemu-common.h"
 +
 +/* Private opt-in for the sole iUWP block hook. The engine owns the
 + * counter and installs it before translating any application code. */
-+void iuwp_set_budget_counter(uc_engine *uc, uint32_t *counter)
++void iuwp_set_budget_counter(uc_engine *uc, uint32_t *counter,
++                             uint64_t cache_base, uint64_t cache_end)
 +{
 +    uc->iuwp_budget = counter;
++    uc->iuwp_cache_base = cache_base;
++    uc->iuwp_cache_end = cache_end;
 +}
 
  static void clear_deleted_hooks(uc_engine *uc);
@@ -505,3 +509,19 @@ diff --git a/qemu/include/exec/tb-lookup.h b/qemu/include/exec/tb-lookup.h
 +    }
      hash = tb_jmp_cache_hash_func(env->uc, *pc);
      tb = cpu->tb_jmp_cache[hash];
+diff --git a/qemu/target/arm/translate-a64.c b/qemu/target/arm/translate-a64.c
+--- a/qemu/target/arm/translate-a64.c
++++ b/qemu/target/arm/translate-a64.c
+@@ -329,4 +329,11 @@
+-    /* Only link tbs from inside the same guest page */
++    /* The iUWP dyld cache has fixed virtual-to-physical slots for the
++     * lifetime of the engine. The host unlinks translated blocks before
++     * revoking execute permission. Keep the page rule everywhere else. */
+     if ((s->base.tb->pc & TARGET_PAGE_MASK) != (dest & TARGET_PAGE_MASK)) {
++        if (s->base.tb->pc >= uc->iuwp_cache_base &&
++            s->base.tb->pc < uc->iuwp_cache_end &&
++            dest >= uc->iuwp_cache_base && dest < uc->iuwp_cache_end) {
++            return true;
++        }
+         return false;
+     }

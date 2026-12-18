@@ -4,7 +4,7 @@
 #include <cstdlib>
 #include <thread>
 
-extern "C" void iuwp_set_budget_counter(uc_engine*, uint32_t*);
+extern "C" void iuwp_set_budget_counter(uc_engine*, uint32_t*, uint64_t, uint64_t);
 
 namespace iuwp {
 namespace {
@@ -402,7 +402,13 @@ public:
     void protect(uint64_t base, uint64_t length, unsigned prot) override {
         if (cache && cache->overlaps(base, length)) {
             for (auto p = base; p < base + length; p += kPage) {
-                if (!cache->overlaps(p, kPage)) check(uc_mem_protect(uc, p, kPage, prot));
+                if (!cache->overlaps(p, kPage)) {
+                    check(uc_mem_protect(uc, p, kPage, prot));
+                } else if (!(prot & UC_PROT_EXEC) && (process.pageProtection(p).value_or(0) & UC_PROT_EXEC)) {
+                    // Invalidate while the old mapping is still executable.
+                    // Consecutive guest pages may occupy unrelated RAM slots.
+                    check(uc_ctl_remove_cache(uc, p, p + kPage));
+                }
             }
         } else check(uc_mem_protect(uc, base, length, prot));
         if (cache) check(uc_ctl_flush_tlb(uc));
@@ -438,7 +444,7 @@ public:
         check(uc_hook_add(uc, &hook, UC_HOOK_INTR, reinterpret_cast<void*>(onInterrupt), this, 1, 0));
         using namespace std::chrono;
         bool system = image.viaDyld && cache;
-        iuwp_set_budget_counter(uc, &counter);
+        iuwp_set_budget_counter(uc, &counter, cache ? cache->base() : 0, cache ? cache->end() : 0);
         uc_hook budget;
         auto setting = std::getenv("IUWP_PROFILE_GUEST");
         bool profile = setting && std::string_view(setting) == "1";

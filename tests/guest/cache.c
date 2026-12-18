@@ -7,6 +7,17 @@ int main(int argc, char **argv) {
     if (call(294, -1, 0, 0, 0, 0, 0)) return 3;
     if (output(1, (const void *)base, 7) != 7) return 4;
     const word page = 16384;
+    if (argc > 1 && argv[1][0] == 'x') {
+        // A direct branch into a second executable cache page. Warm both
+        // translation blocks, revoke the destination, then take it again.
+        int (*volatile branch)(void) = (int (*)(void))(base + 0x1000);
+        for (int i = 0; i < 8; ++i)
+            if (branch() != 42) return 33;
+        word task = call(-28, 0, 0, 0, 0, 0, 0);
+        if (call(-14, task, base + page, page, 0, 1, 0)) return 34;
+        if (output(1, "revoked", 7) != 7) return 35;
+        return branch();
+    }
     volatile word *data = (volatile word *)(base + 2 * page);
     if (data[0] != base + 128 || data[1] != base + 64) return 5;
     word tag = 0x8000000000000000ul;
