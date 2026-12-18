@@ -35,6 +35,8 @@ class Ports {
         bool holdsDestinationSend = false;
         uint32_t memoryReply = 0;
         uint32_t senderTask = 0;
+        std::vector<std::shared_ptr<void>> sections{};
+        size_t sectionBytes = 0;
     };
     struct Vector { uint64_t data, receive; uint32_t sendSize, receiveSize; };
     static_assert(sizeof(Vector) == 24);
@@ -252,6 +254,7 @@ class Ports {
             if (!kernelSends.contains(name)) semaphores.erase(name);
         }
         queued -= bytes.size() + envelope.aux.size() + envelope.outOfLine.size();
+        pendingSessionBytes -= envelope.sectionBytes;
     }
 
     // Mach notifications are sent by the kernel using one send-once right.
@@ -640,10 +643,28 @@ class Ports {
         if (!count) return success;
         auto rest = std::span(envelope.bytes).subspan(28);
         Bytes data = envelope.outOfLine;
+        size_t section = 0;
         for (size_t i = 0; i < count; ++i) {
             auto desc = takeDescriptor(rest);
             if (desc[11]) {
                 auto size = field<uint32_t>(desc + 12);
+                if (envelope.sender == Sender::session) {
+                    if (!drop && size) {
+                        uint64_t address = 0;
+                        if constexpr (requires { guest.mapSessionView(address, size, envelope.sections.at(section)); }) {
+                            if (guest.mapSessionView(address, size, envelope.sections.at(section))) {
+                                result |= receiveVmError;
+                                std::memset(desc + 12, 0, 4);
+                            }
+                        } else {
+                            result |= receiveVmError;
+                            std::memset(desc + 12, 0, 4);
+                        }
+                        std::memcpy(desc, &address, 8);
+                        ++section;
+                    }
+                    continue;
+                }
                 if (!drop) result |= mapPayload(guest, desc, data.first(size));
                 data = data.subspan(size);
                 continue;

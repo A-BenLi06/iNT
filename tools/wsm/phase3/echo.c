@@ -60,5 +60,45 @@ int main(int argc, char **argv) {
                   (word)reply << 32, sizeof msg, 1500)) return 10;
         if (msg[3] != reply || msg[5] != 78 || msg[6] != 1235 || msg[7] != 5678 || msg[9] != 8) return 12;
     }
+    enum { page = 16384, size = 16 << 20 };
+    if (server) {
+        if (call(-31, (word)msg, 0x102, 0, sizeof msg, service, 1500)) return 13;
+        if (msg[0] != 0x80001112 || msg[5] != 79 || msg[6] != 1 || msg[10] != size) return 14;
+        word base = msg[7] | ((word)msg[8] << 32);
+        if (!base || (base % page) || call(-14, task, base, page, 0, 5, 0) != 2) return 15;
+        volatile unsigned char *data = (void *)base;
+        for (unsigned i = 0; i < size; i += page)
+            if (data[i] != (unsigned char)(1 + i / page)) return 16;
+        data[0] = 42;
+        data[16] = 43;
+        // Move a partial page. The receiver must not see any bytes past it.
+        data[17] = 44;
+        unsigned answer[] = {0x80000012, 44, msg[2], 0, 0, 80, 1,
+                             (unsigned)base, base >> 32, 0x01000101, 17};
+        if (call(-31, (word)answer, 1, sizeof answer, 0, 0, 0)) return 17;
+        if (!call(-14, task, base, page, 0, 1, 0) || data[page] != 2 ||
+            call(73, base + page, size - page, 0, 0, 0, 0)) return 18;
+    } else {
+        long base = call(197, 0, size, 3, 0x1002, -1, 0);
+        if (base <= 0) return 19;
+        volatile unsigned char *data = (void *)base;
+        for (unsigned i = 0; i < size; i += page) data[i] = 1 + i / page;
+        unsigned packet[32] = {0x80001513, 60, service, reply, 0, 79, 2,
+                               (unsigned)base, base >> 32, 0x01000101, 17,
+                               0, 0, 0x01010000, 8};
+        // The invalid second descriptor must not deallocate the first one.
+        if (call(-31, (word)packet, 1, 60, 0, 0, 0) != 0x1000000c || data[0] != 1) return 20;
+        packet[1] = 44;
+        packet[6] = 1;
+        packet[9] = 0x01010000;
+        packet[10] = size;
+        if (call(-31, (word)packet, 0x103, 44, sizeof packet, reply, 1500)) return 21;
+        if (packet[5] != 80 || packet[6] != 1 || packet[10] != 17 || data[0] != 1) return 22;
+        word answer = packet[7] | ((word)packet[8] << 32);
+        if (!answer || (answer % page)) return 23;
+        volatile unsigned char *view = (void *)answer;
+        if (view[0] != 42 || view[16] != 43 || view[17]) return 24;
+        if (call(73, base, size, 0, 0, 0, 0) || call(73, answer, page, 0, 0, 0, 0)) return 25;
+    }
     return server ? 77 : 78;
 }

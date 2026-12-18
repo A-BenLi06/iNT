@@ -2,6 +2,9 @@
 // Private Ports operations. WSM names belong to one session task. Only the
 // corresponding local Port name is ever put in a guest header or descriptor.
 SessionIpc session;
+static constexpr size_t maxSessionPayload = 16u << 20;
+static constexpr size_t maxSessionSections = 64;
+size_t pendingSessionBytes = 0;
 std::map<uint32_t, uint32_t> sessionOnce;
 Clock::time_point sessionPoll = Clock::time_point::max();
 
@@ -98,6 +101,9 @@ uint32_t sendShared(Guest& guest, idroid::ipc::MsgArgs m, std::optional<uint32_t
     std::memcpy(bytes.data(), &h, sizeof h);
     std::vector<uint32_t> moved;
     std::map<uint32_t, uint32_t> used;
+    std::vector<std::shared_ptr<void>> snapshots;
+    std::vector<std::pair<uint64_t, uint32_t>> deallocate;
+    size_t total = 0;
     if (dest == moveSend) ++used[m.remote];
     if (m.bits & complexMessage) {
         if (bytes.size() < 28) return sendTooSmall;
@@ -106,7 +112,30 @@ uint32_t sendShared(Guest& guest, idroid::ipc::MsgArgs m, std::optional<uint32_t
         auto rest = std::span(bytes).subspan(28);
         for (uint32_t i = 0; i < n; ++i) {
             auto d = takeDescriptor(rest);
-            if (!d || d[11]) return sendInvalidType;
+            if (!d) return sendTooSmall;
+            if (d[11]) {
+                if ((d[11] != 1 && d[11] != 3) || d[8] > 1 || d[9] > 1) return sendInvalidType;
+                auto length = field<uint32_t>(d + 12);
+                if (length > maxSessionPayload - total || snapshots.size() >= maxSessionSections)
+                    return sendTooLarge;
+                auto source = field<uint64_t>(d);
+                uint64_t temporary = 0;
+                if (length) {
+                    if (!guest.accessible(source, length, 1, d[8] != 0)) return sendInvalidMemory;
+                    auto view = session.mapping(temporary, length);
+                    if (!view || !guest.copyIn(source, view.get(), length)) return sendInvalidMemory;
+                    snapshots.push_back(std::move(view));
+                    total += length;
+                    if (d[8]) deallocate.emplace_back(source, length);
+                }
+                // Never publish a guest pointer. The private snapshot is
+                // already safe to share, even for a physical copy request.
+                std::memcpy(d, &temporary, 8);
+                d[8] = 0;
+                d[9] = 1;
+                d[10] = 0;
+                continue;
+            }
             auto name = field<uint32_t>(d);
             if (!name || name == UINT32_MAX) continue;
             if (!ports.contains(name)) return MACH_SEND_INVALID_RIGHT;
@@ -130,6 +159,8 @@ uint32_t sendShared(Guest& guest, idroid::ipc::MsgArgs m, std::optional<uint32_t
     }
     auto kr = session.send(bytes, uint32_t(m.timeout_ms));
     if (kr) return kr;
+    for (auto [source, length] : deallocate)
+        guest.machChange({kTaskName, source, length}, true);
     for (auto [name, raw] : pending.ports) ports.at(name).shared = raw;
     pending.ports.clear();
     for (auto name : moved) {
@@ -170,7 +201,8 @@ void pollShared() {
                 dead.push_back(name);
             continue;
         }
-        if (port.transit || !port.queue.empty() || queued + 65536 > maxQueuedBytes) continue;
+        if (port.transit || !port.queue.empty() || queued + 65536 > maxQueuedBytes ||
+            pendingSessionBytes > maxSessionPayload) continue;
         bytes.resize(65536);
         auto kr = session.poll(port.shared, bytes);
         if (kr == idroid::ipc::MACH_RCV_TIMED_OUT) {
@@ -201,6 +233,21 @@ void pollShared() {
             auto rest = std::span(e.bytes).subspan(28);
             for (uint32_t i = 0; i < n; ++i) {
                 auto d = takeDescriptor(rest);
+                if (d && (d[11] == 1 || d[11] == 3)) {
+                    auto addr = field<uint64_t>(d);
+                    auto length = field<uint32_t>(d + 12);
+                    if (length) {
+                        if (!addr || length > maxSessionPayload - e.sectionBytes ||
+                            e.sections.size() >= maxSessionSections)
+                            throw std::runtime_error("invalid shared Mach payload");
+                        auto view = session.mapping(addr, length);
+                        if (!view) throw std::runtime_error("failed to import shared Mach payload");
+                        e.sections.push_back(std::move(view));
+                        e.sectionBytes += length;
+                    }
+                    std::memset(d, 0, 8);
+                    continue;
+                }
                 if (!d || d[11] || (d[10] != moveReceive && d[10] != moveSend))
                     throw std::runtime_error("unsupported shared Mach descriptor");
                 auto raw = field<uint32_t>(d);
@@ -223,6 +270,8 @@ void pollShared() {
                 std::memcpy(d, &alias, 4);
             }
         }
+        if (trace && e.sectionBytes) std::fprintf(stderr, " ipc=ool size=%zu ", e.sectionBytes);
+        pendingSessionBytes += e.sectionBytes;
         port.queue.push_back(std::move(e));
         queued += size;
     }

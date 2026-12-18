@@ -38,6 +38,6 @@ fn main() {
             assert!(start.elapsed().as_secs() < 17, "session resources not released");
             std::thread::sleep(Duration::from_millis(10));
         }
-        println!("{client} -> {server}: reply, send-once exhaustion and cleanup passed");
+        println!("{client} -> {server}: reply, send-once exhaustion, 16 MiB OOL and cleanup passed");
     }
 }

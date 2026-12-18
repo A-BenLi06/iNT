@@ -830,6 +830,18 @@ class Process {
         for (auto p = address; p < address + size; p += kPage) pages.at(p).purgeState = state;
     }
 
+    // Incoming session sections own page-aligned, zero-padded storage. Keep
+    // the lease with each mapped page, including after a partial unmap.
+    uint32_t mapSessionView(uint64_t& address, uint32_t length, std::shared_ptr<void> view) {
+        if (!length || !view || !memory.supportsSharedFiles()) return krUnsupported;
+        auto size = round_up(length);
+        uint64_t base = 0;
+        if (auto error = prepareMapping(base, size, 0, 1)) return error;
+        reserve(base, size, 3, {}, true, 3, {}, std::move(view));
+        address = base;
+        return krSuccess;
+    }
+
     uint32_t mapAnonymous(uint64_t& address, uint64_t length, uint64_t mask,
                           uint32_t flags, uint32_t prot, uint32_t maximum, Bytes initial = {}) {
         if (ports.trace) std::fprintf(stderr, " addr=%llx size=%llx mask=%llx flags=%x prot=%u/%u",

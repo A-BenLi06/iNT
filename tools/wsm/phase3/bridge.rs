@@ -5,6 +5,8 @@ pub mod shared;
 pub mod vm;
 
 use ipc::Client;
+use shared::SharedMapping;
+use std::sync::Arc;
 use vm::{GUEST_PAGE_SIZE, PROT_READ, PROT_WRITE, VmSpace};
 
 const BUF: u64 = 0x2_0010_0000;
@@ -84,6 +86,60 @@ pub unsafe extern "C" fn phase3_v2_message(
         return INVALID;
     }
     0
+}
+
+// The transport VM has no running CPU. Flush its pending translation cache
+// invalidations whenever a temporary OOL address is retired.
+fn retire(vm: &mut VmSpace, addr: u64, len: u32) {
+    vm.unmap(addr, len as u64);
+    let _ = vm.take_icache_invalidations();
+}
+
+/// # Safety
+/// Only the session owner may call this function. Sending creates a private
+/// snapshot section. On receive, addr must come from WSM's copy_out.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn phase3_section(
+    task: &mut Task, addr: &mut u64, len: u32, lease: &mut *const SharedMapping,
+) -> *mut u8 {
+    if len == 0 || len > 16 << 20 { return std::ptr::null_mut(); }
+    let vm = &mut task.1;
+    let size = len as usize;
+    if *addr == 0 {
+        let Ok(mapping) = SharedMapping::create(size).map(Arc::new) else {
+            return std::ptr::null_mut();
+        };
+        let Ok(base) = vm.import_shared(mapping.clone()) else { return std::ptr::null_mut() };
+        *addr = base;
+        // Sender keeps the view alive in the transport VM until send finishes.
+        return mapping.page_ptr(0);
+    }
+    let mapping = vm.shared_mapping(*addr, size).or_else(|| {
+        // WSM promotes only full pages. For an unaligned length, copy into
+        // a private, zero-padded section to avoid exposing trailing bytes.
+        let private = SharedMapping::create(size).ok()?;
+        let bytes = unsafe { std::slice::from_raw_parts_mut(private.page_ptr(0), size) };
+        vm.guest_read_bytes(*addr, bytes).then(|| Arc::new(private))
+    });
+    retire(vm, *addr, len);
+    let Some(mapping) = mapping else { return std::ptr::null_mut() };
+    let view = mapping.page_ptr(0);
+    *lease = Arc::into_raw(mapping);
+    view
+}
+
+/// # Safety
+/// A non-null lease is returned by phase3_section and consumed exactly once.
+/// For an outgoing section the task remains alive through this call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn phase3_release_section(
+    task: *mut Task, addr: u64, len: u32, lease: *const SharedMapping,
+) {
+    if lease.is_null() {
+        retire(&mut unsafe { &mut *task }.1, addr, len);
+    } else {
+        drop(unsafe { Arc::from_raw(lease) });
+    }
 }
 
 #[test]
