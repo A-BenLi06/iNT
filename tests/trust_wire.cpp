@@ -110,6 +110,16 @@ static int checkChannel() {
     CHECK(expired.submit(Bytes{7}, 12, steady_clock::now()) == 1);
     auto failure = expired.take(1);
     CHECK(failure && failure->empty() && expired.closed() && !expired.receive());
+    // A slow queue can expire a later request while the application has
+    // not drained an earlier on-time reply. Only the former must fail.
+    Channel backlog;
+    CHECK(backlog.submit(Bytes{1}, 12, until) == 1);
+    CHECK(backlog.submit(Bytes{2}, 12, steady_clock::now()) == 2);
+    CHECK(backlog.receive() && !backlog.receive(Bytes{9}) && backlog.closed());
+    auto ready = backlog.take(1);
+    CHECK(ready && *ready == Bytes{9});
+    failure = backlog.take(2);
+    CHECK(failure && failure->empty() && !backlog.submit(Bytes{3}, 12, until));
     Channel cancelled;
     CHECK(cancelled.submit(Bytes{1}, 12, until) == 1 && cancelled.receive());
     cancelled.close();
@@ -117,9 +127,12 @@ static int checkChannel() {
     failure = cancelled.take(1);
     CHECK(failure && failure->empty());
     Channel mismatch;
-    CHECK(mismatch.submit(Bytes{1}, 12, until) == 1);
+    CHECK(mismatch.submit(Bytes{1}, 12, until) == 1 && mismatch.submit(Bytes{2}, 12, until) == 2);
+    CHECK(mismatch.receive() && mismatch.receive(Bytes{9}));
     failure = mismatch.take(2);
     CHECK(failure && failure->empty() && mismatch.closed());
+    failure = mismatch.take(1);
+    CHECK(failure && failure->empty());
     return 0;
 }
 

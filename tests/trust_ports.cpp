@@ -224,9 +224,11 @@ int main() {
     CHECK(app.awaitingService() && !app.messageSize(second) && pending(second, 1));
     std::thread daemon([&] { channel.receive(kept); });
     app.waitForService(std::chrono::steady_clock::now() + std::chrono::seconds(5));
-    app.fireTimers();
+    // The daemon can exit between notifying the application scheduler and
+    // the scheduler collecting this already validated send-once reply.
     channel.close();
     daemon.join();
+    app.fireTimers();
     CHECK(!app.awaitingService() && pending(second, 0));
     unsigned woke = 0;
     app.pollReceivers(guest, [&](size_t thread, uint32_t code) {

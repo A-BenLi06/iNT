@@ -62,9 +62,13 @@ public:
     // Discard late replies instead of associating them with a later request.
     std::optional<Bytes> take(uint64_t ticket) {
         std::lock_guard lock(mutex);
-        if (closed()) return Bytes{};
+        // receive() accepted the completed prefix before its deadlines.
+        // A later shutdown must not revoke those replies while the client
+        // scheduler is still waiting to run. Never expose unfinished jobs.
+        if (closed() && !completed) return Bytes{};
         if (jobs.empty() || ticket != jobs.front().ticket ||
             (!completed && Clock::now() >= jobs.front().deadline)) {
+            completed = 0; // A ticket mismatch invalidates the whole stream.
             stop();
             return Bytes{};
         }
