@@ -13,6 +13,12 @@ pwsh -NoProfile -File tools/wsm/phase3/build.ps1
 # 需要复核上游三个测试集时增加 -UpstreamTests
 ```
 
+## 按需启动单个应用服务
+
+可信启动器通过私有管道运行 `phase3-sessiond.exe --service <服务名> <监听宿主参数…>`。参数原样交给守护进程同目录下的 `iuwp.exe`。服务名使用与宿主相同的 ASCII 范围，不接受 com.apple 命名空间。标准输出第一行是仅供客户端使用的 WSM_SESSION，启动器只向授权客户端传入该值和 IUWP_IPC_SERVICE。请勿记录管道内容。标准错误包含监听进程的诊断和启停 PID，关闭标准输入会结束会话及仍在运行的监听进程。
+
+`managed.patch` 复用 WSM 的认证、任务空间和条件变量。服务端单独使用另一个认证入口，两者共享一个内核。普通客户端的 Publish、CheckIn 和无关名称查询由内核拒绝。仅当保留的服务队列有消息且当前没有监听进程时，`managed.rs` 才启动一个工作进程。对同一未消费消息最多启动三次，连续三次短时异常退出也会终止监督。当前按入口分配角色，不验证程序签名，不提供完整沙箱。不要把监听端的参数交给客体控制。
+
 ## 接入与边界
 
 - [WSM 875f781](https://github.com/teamCreating/wsm/tree/875f7815d13b744dede55eb4701d214bb811a7cf) 归档以 SHA-256 校验。脚本在 `.cache/wsm-phase3` 内编译上游 session、ipc（含 kernel、queue、message）、shared、vm 和 wsm-sessiond 入口。sender.patch 让内核在入队时附加会话任务号，接收时传给 audit trailer。DLL 与守护进程需要一起更新。

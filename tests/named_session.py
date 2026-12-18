@@ -116,7 +116,31 @@ int main(int argc, char **argv) {
     return text.replace("20.0 * NSEC_PER_SEC", "60.0 * NSEC_PER_SEC")
 
 
-def run(host, daemon, sysroot, program, work, private, kill_client, other_service, restart, persistent):
+def terminate_listener(session, log):
+    import _winapi
+    import ctypes
+
+    starts = re.findall(rb"service-start pid=(\d+)", log.read_bytes())
+    if len(starts) != 1:
+        raise RuntimeError("expected one initial service process")
+    pid = int(starts[0])
+    # Validate the parent on the same live process handle we terminate.
+    handle = _winapi.OpenProcess(0x100401, False, pid)  # synchronize, query, terminate
+    try:
+        info = (ctypes.c_size_t * 6)()  # PROCESS_BASIC_INFORMATION
+        query = ctypes.windll.ntdll.NtQueryInformationProcess
+        if (query(ctypes.c_void_p(handle), 0, info, ctypes.sizeof(info), None)
+                or info[4] != pid or info[5] != session.pid or session.poll() is not None):
+            raise RuntimeError("listener does not belong to this test daemon")
+        _winapi.TerminateProcess(handle, 23)
+        if _winapi.WaitForSingleObject(handle, 5000):
+            raise TimeoutError("listener did not stop")
+    finally:
+        _winapi.CloseHandle(handle)
+    return pid
+
+
+def run(host, daemon, sysroot, program, work, private, kill_client, other_service, restart, persistent, managed):
     # Mirror WSM Session::start and Drop. Keep the endpoint in the private
     # pipe and child environments only, never in argv or diagnostics.
     with ExitStack() as cleanup:
@@ -141,11 +165,23 @@ def run(host, daemon, sysroot, program, work, private, kill_client, other_servic
         env.pop("WSM_SESSION", None)
         env.pop("IUWP_IPC_SERVICE", None)
         env.pop("IUWP_KEEP_SERVICE", None)
+        def host_args(home, mode):
+            return ("--trace", "--sysroot", sysroot, "--network", "off", "--home", home,
+                    "--timeout-ms", "90000", "--instruction-limit", "3000000000", program, mode)
+
         if not private:
             daemon_env = env.copy()
-            if persistent:
+            if persistent and not managed:
                 daemon_env["IUWP_KEEP_SERVICE"] = SERVICE
-            session = start(daemon, stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=daemon_env)
+            options = []
+            diagnostics = None
+            if managed:
+                home = work / "server"
+                home.mkdir()
+                diagnostics = cleanup.enter_context((work / "server.log").open("wb"))
+                options = ["--service", SERVICE, *host_args(home, "server")]
+            session = start(daemon, *options, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                            stderr=diagnostics, env=daemon_env)
             ready = queue.Queue(maxsize=1)
             threading.Thread(target=lambda: ready.put(session.stdout.readline(64)), daemon=True).start()
             try:
@@ -170,9 +206,7 @@ def run(host, daemon, sysroot, program, work, private, kill_client, other_servic
                 # only been authorized for another name with a common prefix.
                 env["IUWP_IPC_SERVICE"] = SERVICE + ".other"
             with output.open("wb") as out, trace.open("wb") as err:
-                child = start(host, "--trace", "--sysroot", sysroot, "--network", "off", "--home", home,
-                              "--timeout-ms", "90000", "--instruction-limit", "3000000000",
-                              program, client_mode if role == "client" else "server",
+                child = start(host, *host_args(home, client_mode if role == "client" else "server"),
                               env=env, stdout=out, stderr=err)
             (work / (role + ".pid")).write_text(str(child.pid), encoding="ascii")
             print(f"{role} PID={child.pid}", flush=True)
@@ -190,7 +224,13 @@ def run(host, daemon, sysroot, program, work, private, kill_client, other_servic
                     time.sleep(.05)
 
         first = "original" if restart else "server"
-        launch(first)
+        if managed:
+            trace = work / "server.log"
+            if trace.stat().st_size:
+                raise RuntimeError("service started before demand")
+            actors[first] = session, trace, trace
+        else:
+            launch(first)
         launch("client")
         if actors[first][0].pid == actors["client"][0].pid:
             raise RuntimeError("expected separate processes")
@@ -203,11 +243,15 @@ def run(host, daemon, sysroot, program, work, private, kill_client, other_servic
                 time.sleep(.05)
             if actors[first][0].poll() is not None:
                 raise RuntimeError("server exited before forced termination")
-            victim = actors[first][0] if restart else child
-            victim.kill()
-            victim.wait(timeout=5)
-            print(f"terminated PID={victim.pid} after Foundation verified nonce={verified[1].decode()}", flush=True)
-            if restart:
+            if managed:
+                victim_pid = terminate_listener(session, actors[first][2])
+            else:
+                victim = actors[first][0] if restart else child
+                victim.kill()
+                victim.wait(timeout=5)
+                victim_pid = victim.pid
+            print(f"terminated PID={victim_pid} after Foundation verified nonce={verified[1].decode()}", flush=True)
+            if restart and not managed:
                 if persistent:
                     # Prove the existing send right works while no listener
                     # is running. The guest gets no readiness signal.
@@ -222,9 +266,40 @@ def run(host, daemon, sysroot, program, work, private, kill_client, other_servic
                     (work / "client" / "restart-ready").touch()
         tasks = {}
         routes = {}
+        if managed:
+            trace = actors[first][2]
+            deadline = time.monotonic() + 75
+            while trace.read_bytes().count(b"service-exit ") < 2:
+                if session.poll() is not None or time.monotonic() >= deadline or child.poll() not in (None, 0):
+                    raise RuntimeError("managed listener did not restart and exit")
+                time.sleep(.05)
+            session.stdin.close()
+            if session.wait(timeout=5):
+                raise RuntimeError("daemon failed during shutdown")
+            log = trace.read_bytes()
+            starts = re.findall(rb"service-start pid=(\d+)", log)
+            exits = re.findall(rb"service-exit pid=(\d+) code=(\d+)", log)
+            if (len(starts) != 2 or int(starts[0]) != victim_pid or
+                    exits != [(starts[0], b"23"), (starts[1], b"0")] or
+                    int(starts[1]) in (session.pid, child.pid, victim_pid)):
+                raise RuntimeError(f"unexpected managed service lifecycle: {starts}, {exits}")
+            print(f"daemon PID={session.pid}, replacement PID={starts[1].decode()}")
+            original, _, replacement = log.partition(b"service-exit ")
+            for role, pid, part in (("original", starts[0], original), ("server", starts[1], replacement)):
+                (work / (role + ".pid")).write_bytes(pid)
+                output = work / (role + ".out")
+                output.write_bytes(b"".join(line for line in part.splitlines(keepends=True)
+                                            if b"NamedListenerProbe:" in line))
+                route = work / (role + ".route")
+                route.write_bytes(part)
+                actors[role] = session, output, route
+
         for role in (("original", "client", "server") if restart else ("client", "server")):
             child, output, trace = actors[role]
-            status = child.wait(timeout=95)
+            if managed and role != "client":
+                status = int(exits[0 if role == "original" else 1][1])
+            else:
+                status = child.wait(timeout=95)
             lines = output.read_bytes()
             if private or other_service:
                 # The listener is still running, but this client must not
@@ -310,8 +385,9 @@ if __name__ == "__main__":
     parser.add_argument("sysroot", type=Path)
     parser.add_argument("--ioswine", type=Path, default=ROOT / ".cache/ioswine")
     parser.add_argument("--host", type=Path, default=default_host())
-    parser.add_argument("--daemon", type=Path, default=ROOT / ".cache/wsm-phase3/bin/release/phase3-sessiond.exe")
+    parser.add_argument("--daemon", type=Path)
     mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--on-demand", action="store_true", help="verify automatic service startup and restart on the same proxy")
     mode.add_argument("--keep-service", action="store_true", help="reuse the proxy while the listener restarts")
     mode.add_argument("--restart-server", action="store_true", help="restart the listener after one reply")
     mode.add_argument("--kill-client", action="store_true", help="terminate the client before it can invalidate")
@@ -319,10 +395,14 @@ if __name__ == "__main__":
     mode.add_argument("--private", action="store_true", help="check that unshared listeners stay private")
     parser.add_argument("--logs", type=Path, help="retain output in a new directory")
     args = parser.parse_args()
+    if args.daemon is None:
+        directory = args.host.parent if args.on_demand else ROOT / ".cache/wsm-phase3/bin/release"
+        args.daemon = directory / "phase3-sessiond.exe"
     with tempfile.TemporaryDirectory() as tmp:
         folder = Path(tmp)
         if args.logs:
             args.logs.mkdir()
         program = build(args.ioswine.resolve(), folder, NAME, adapt_source=split_roles)
         run(args.host.resolve(), args.daemon.resolve(), args.sysroot.resolve(), program, args.logs or folder,
-            args.private, args.kill_client, args.other_service, args.restart_server or args.keep_service, args.keep_service)
+            args.private, args.kill_client, args.other_service, args.restart_server or args.keep_service or args.on_demand,
+            args.keep_service or args.on_demand, args.on_demand)

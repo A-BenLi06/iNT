@@ -1,0 +1,109 @@
+--- a/ipc/kernel.rs
++++ b/ipc/kernel.rs
+@@ -21,2 +21,4 @@
+     parked: Option<Id>,
++    managed: Option<String>,
++    stopped: bool,
+ }
+@@ -24,2 +26,3 @@
+ struct Task {
++    listener: bool,
+     space: Space,
+@@ -406,2 +409,17 @@
+     fn simple(&mut self, t: Id, req: Request) -> Kr<u32> {
++        if let Some(key) = &self.managed {
++            match &req {
++                Request::CheckIn(name) if name != key || !self.tasks[&t].listener => return Err(INVALID_RIGHT),
++                Request::Publish(..) => return Err(INVALID_RIGHT),
++                Request::Lookup(name) if name != key => return Err(INVALID_NAME),
++                Request::Lookup(name) if !self.services.contains_key(name) => {
++                    // A lookup creates a stable send destination. Only an
++                    // actual queued message wakes the service supervisor.
++                    let id = self.port(Port::default());
++                    self.services.insert(name.clone(), id);
++                    self.parked = Some(id);
++                }
++                _ => {}
++            }
++        }
+         let s = self.space(t);
+@@ -575,3 +593,26 @@
+ impl Kernel {
++    pub(crate) fn manage(&self, name: String) {
++        self.state.lock().unwrap().managed = Some(name);
++    }
++    pub(crate) fn stop(&self) {
++        self.state.lock().unwrap().stopped = true;
++        self.changed.notify_all();
++    }
++    pub(crate) fn wait_for_demand(&self) -> Option<Id> {
++        let mut state = self.state.lock().unwrap();
++        while !state.stopped {
++            if let Some(msg) = state.parked.and_then(|id| state.ports[&id].queue.front()) {
++                return Some(msg.sequence);
++            }
++            state = self.changed.wait(state).unwrap();
++        }
++        None
++    }
++    pub(crate) fn stopped(&self) -> bool {
++        self.state.lock().unwrap().stopped
++    }
+     pub(crate) fn attach(&self) -> Id {
++        self.attach_worker(false)
++    }
++    pub(crate) fn attach_worker(&self, listener: bool) -> Id {
+         let mut state = self.state.lock().unwrap();
+@@ -579,3 +620,3 @@
+         state.next_task += 1;
+-        let mut task = Task::default();
++        let mut task = Task { listener, ..Default::default() };
+         for name in [0x103, 0x203, 0x303, 0x403, 0x503] {
+@@ -618,3 +659,3 @@
+                 dead.extend(state.parked.take());
+-            } else if let Some(key) = keep
++            } else if let Some(key) = state.managed.as_deref().or(keep)
+                 && let Some(&id) = state.services.get(key)
+--- a/session.rs
++++ b/session.rs
+@@ -86,3 +86,3 @@
+
+-fn serve_worker(mut reader: TcpStream, token: [u8; 16], kernel: Arc<Kernel>) -> io::Result<()> {
++fn serve_worker(mut reader: TcpStream, token: [u8; 16], kernel: Arc<Kernel>, listener: bool) -> io::Result<()> {
+     reader.set_read_timeout(Some(HANDSHAKE_TIMEOUT))?;
+@@ -97,3 +97,3 @@
+     let (tx, rx) = mpsc::sync_channel::<Request>(1);
+-    let task = kernel.attach();
++    let task = kernel.attach_worker(listener);
+     // Always keep a read in progress, even during an unbounded semaphore wait
+@@ -127,2 +127,5 @@
+ fn listen() -> io::Result<String> {
++    listen_for(Arc::new(Kernel::default()), false)
++}
++fn listen_for(kernel: Arc<Kernel>, service: bool) -> io::Result<String> {
+     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+@@ -131,3 +134,2 @@
+     getrandom::fill(&mut token).map_err(|err| io::Error::other(err.to_string()))?;
+-    let kernel = Arc::new(Kernel::default());
+     thread::Builder::new().spawn(move || {
+@@ -135,3 +137,3 @@
+             let kernel = Arc::clone(&kernel);
+-            let _ = thread::Builder::new().spawn(move || serve_worker(stream, token, kernel));
++            let _ = thread::Builder::new().spawn(move || serve_worker(stream, token, kernel, service));
+         }
+@@ -144,2 +146,5 @@
+ pub fn serve() -> io::Result<()> {
++    if env::args_os().nth(1).as_deref() == Some(OsStr::new("--service")) {
++        return managed::serve();
++    }
+     writeln!(io::stdout(), "{}", listen()?)?;
+@@ -150,2 +155,4 @@
+
++#[path = "managed.rs"]
++mod managed;
+ /// Keep `cargo run -- run ...` self-contained when only wsm.exe was built.
+@@ -222,3 +229,3 @@
+                 let (stream, _) = stream.accept().unwrap();
+-                serve_worker(stream, 1u128.to_be_bytes(), worker_kernel).unwrap();
++                serve_worker(stream, 1u128.to_be_bytes(), worker_kernel, false).unwrap();
+             });

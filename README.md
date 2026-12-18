@@ -646,12 +646,15 @@ pwsh -NoProfile -File tools/wsm/phase3/build.ps1 -RuntimeOnly -OutputDirectory b
 .venv/Scripts/python.exe -B tests/named_session.py .cache/sysroot --daemon build/phase3-sessiond.exe --kill-client
 .venv/Scripts/python.exe -B tests/named_session.py .cache/sysroot --daemon build/phase3-sessiond.exe --restart-server
 .venv/Scripts/python.exe -B tests/named_session.py .cache/sysroot --daemon build/phase3-sessiond.exe --keep-service
+.venv/Scripts/python.exe -B tests/named_session.py .cache/sysroot --on-demand
 .venv/Scripts/python.exe -B tests/named_session.py .cache/sysroot --private
 ```
 
 脚本只改写临时目录中的 ioswine NamedListenerProbe。两个宿主各有独立数据目录，分别运行原版 Foundation 监听端和客户端，仅为这对进程启用 `org.ioswine.test.named-listener`。脚本核对 Windows PID、会话任务编号、服务登记和查询、MIG 3240 连接校验、握手与双向消息的编号、长度、发送者、随机数和断连。用 `--logs build/my-xpc-run` 可在新目录保留双方 PID、输出和路由日志。会话编号仅在当前会话内有效。
 
 `--restart-server` 在第一轮回复后强退监听进程，在同一会话中启动新的同名服务。原客户端必须收到一次 Foundation 中断回调，等新服务登记后显式创建新的 NSXPCConnection，完成第二轮独立请求。测试通过客户端私有目录中的空文件同步就绪状态，消息和回复都经过 Mach IPC。
+
+`--on-demand` 由桌面宿主旁的 phase3-sessiond 按需启动监听进程。首次查询只分配服务端口，首条握手消息入队后才运行 iuwp.exe。测试强退第一个监听进程，原代理再次发起请求时，守护进程自动启动第二个监听进程。客户端和监听端分别使用不同的会话入口，客户端不能登记服务。此模式仍需由可信启动器明确配置一个服务，普通桌面应用默认不加入。
 
 `--keep-service` 只在会话守护进程指定一个需保留的服务名。服务进程强退后，原 NSXPCConnection 和原代理收到一次中断，libxpc 通过同一服务端口重新握手。测试在确认第二次请求已入队后才启动新监听进程，期间客户端不访问就绪文件。新监听端接管队列并答复。已验证进程退出后的新请求，尚未实现中途丢失请求的重放或应用库自动拉起服务。此模式仅用于同一信任范围内的私有会话。
 
