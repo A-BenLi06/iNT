@@ -34,6 +34,17 @@ int main() {
         }
         uint64_t x = i * UINT64_C(0x9e3779b97f4a7c15);
         uint64_t m = rol64(~x, 27);
+        // The optimized helper keeps the five forward modifiers. Verify
+        // each value independently against the upstream reverse sequence.
+        uint64_t mods[5], current = m;
+        for (int j = 0; j < 5; ++j) {
+            mods[j] = current;
+            current = patched::tweak_shuffle(current);
+        }
+        for (int j = 4; j >= 0; --j) {
+            current = original::tweak_inv_shuffle(current);
+            if (current != mods[j]) return 6;
+        }
         ARMPACKey k = {rol64(x, 9), x ^ (m >> 1)};
         uint64_t expected = original::pauth_computepac(x, m, k);
         if (expected != patched::pauth_computepac(x, m, k)) return 2;
@@ -78,7 +89,7 @@ def main():
         (tmp / "check.cpp").write_text(src, encoding="utf-8")
         subprocess.run([ZIG, "c++", "-O2", "check.cpp", "-o", "check.exe"], cwd=tmp, check=True)
         subprocess.run([tmp / "check.exe"], cwd=tmp, check=True)
-        print("Unicorn PAC matched for 262144 single-row inputs and 65536 full computations")
+        print("Unicorn PAC matched for 262144 single-row inputs and 65536 modifier sequences and full computations")
 
 
 if __name__ == "__main__":

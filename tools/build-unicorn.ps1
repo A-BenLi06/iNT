@@ -109,6 +109,10 @@ $config
         foreach ($match in $matches) { $match.Groups[1].Value }
     }
     $arch = @(Get-UnicornSources 'set(UNICORN_ARCH_COMMON') + @(Get-UnicornSources 'add_library(aarch64-softmmu STATIC')
+    # Compile the two ARM helpers together so the optimizer can inline the
+    # original address-regime and control-register checks in PAC operations.
+    $arch = $arch -ne 'qemu/target/arm/pauth_helper.c'
+    Add-Content -LiteralPath "$stage/qemu/target/arm/helper.c" -Value '#include "pauth_helper.c"' -Encoding ascii
     $units = $arch + @(Get-UnicornSources 'set(UNICORN_SRCS') + @(Get-UnicornSources 'set(UNICORN_COMMON_SRCS')
     # MinGW uses pthreads for QemuThread and VirtualAlloc for memory.
     $units += 'qemu/util/oslib-win32.c', 'qemu/util/qemu-thread-posix.c'

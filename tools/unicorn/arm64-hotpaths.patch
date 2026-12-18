@@ -81,6 +81,64 @@ diff --git a/qemu/target/arm/pauth_helper.c b/qemu/target/arm/pauth_helper.c
 +                 | ((i & 0xccccccccccccccccULL) >> 2);
 +    return rol64(one, 16) ^ rol64(one, 48) ^ rol64(two, 32);
  }
+@@ -176,36 +176,4 @@
+ }
+
+-static uint64_t tweak_cell_inv_rot(uint64_t cell)
+-{
+-    return ((cell << 1) & 0xf) | ((cell & 1) ^ (cell >> 3));
+-}
+-
+-static uint64_t tweak_inv_shuffle(uint64_t i)
+-{
+-    uint64_t o = 0;
+-
+-    o |= tweak_cell_inv_rot(extract64(i, 48, 4));
+-    o |= extract64(i, 52, 4) << 4;
+-    o |= extract64(i, 20, 4) << 8;
+-    o |= extract64(i, 24, 4) << 12;
+-
+-    o |= extract64(i,  0, 4) << 16;
+-    o |= extract64(i,  4, 4) << 20;
+-    o |= tweak_cell_inv_rot(extract64(i,  8, 4)) << 24;
+-    o |= extract64(i, 12, 4) << 28;
+-
+-    o |= tweak_cell_inv_rot(extract64(i, 28, 4)) << 32;
+-    o |= tweak_cell_inv_rot(extract64(i, 60, 4)) << 36;
+-    o |= tweak_cell_inv_rot(extract64(i, 56, 4)) << 40;
+-    o |= tweak_cell_inv_rot(extract64(i, 16, 4)) << 44;
+-
+-    o |= extract64(i, 32, 4) << 48;
+-    o |= extract64(i, 36, 4) << 52;
+-    o |= extract64(i, 40, 4) << 56;
+-    o |= tweak_cell_inv_rot(extract64(i, 44, 4)) << 60;
+-
+-    return o;
+-}
+-
+ static uint64_t pauth_computepac(uint64_t data, uint64_t modifier,
+                                  ARMPACKey key)
+@@ -225,4 +193,7 @@
+     uint64_t key0 = key.hi, key1 = key.lo;
+     uint64_t workingval, runningmod, roundkey, modk0;
++    /* The reverse rounds consume the forward modifiers in reverse order.
++     * Keep these five values local to the computation. */
++    uint64_t modifiers[5];
+     int i;
+
+@@ -240,4 +211,5 @@
+         }
+         workingval = pac_sub(workingval);
++        modifiers[i] = runningmod;
+         runningmod = tweak_shuffle(runningmod);
+     }
+@@ -262,5 +234,5 @@
+             workingval = pac_cell_inv_shuffle(workingval);
+         }
+-        runningmod = tweak_inv_shuffle(runningmod);
++        runningmod = modifiers[4 - i];
+         roundkey = key1 ^ runningmod;
+         workingval ^= RC[4 - i];
 @@ -274,2 +274,20 @@
 
 +/* Cache only the pure computation. Extension checks, comparison and
