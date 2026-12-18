@@ -570,6 +570,8 @@ class Process {
         constexpr uint16_t supported = abi::resetIds | abi::setGroup | abi::setSignalDefault |
             abi::setSignalMask | abi::startSuspended | abi::setSession | abi::closeUnlisted;
         auto unsupported = policy.unsupported();
+        if (!policy.launchType && !policy.taskSecurity && policy.crashBehavior &&
+            (!processSigning || !processSigning->panicCrashEntitled)) unsupported = "crash-entitlement";
         if (!unsupported && (attr.flags & ~supported)) unsupported = "flags";
         if (!unsupported && !abi::defaultExtensions(input)) unsupported = "additional-attributes";
         if (unsupported) {
@@ -704,13 +706,9 @@ class Process {
         size_t remaining = system_process::maxText - path.size() - 1;
         if (auto result = spawnStrings(a[3], args, remaining); result.error) return result;
         if (auto result = spawnStrings(a[4], env, remaining); result.error) return result;
-        auto bootstrap = ports.kernel.bootstrapPort ? ports.copyChildBootstrap() : BootstrapEndpoint{};
-        // A stopped child can exist without a viable bootstrap route. A
-        // running child must receive the actual send right before dyld starts.
-        const bool needsBootstrap = ports.kernel.bootstrapPort && !bootstrap.name;
-        if (needsBootstrap && !suspended) return {ENOTSUP_, true};
         auto child = children->create(processRoot, path, state, args, env, descriptors,
-                                      std::move(bootstrap), processTrust, suspended, needsBootstrap, ports.trace);
+                                      [this] { return ports.copyChildBootstrap(); }, processTrust,
+                                      suspended, ports.kernel.bootstrapPort != 0, ports.trace);
         if (child.error) return child;
         const auto pid = uint32_t(child.value);
         if (a[0]) memory.write(a[0], &pid, sizeof pid);

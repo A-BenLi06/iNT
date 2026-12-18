@@ -34,6 +34,7 @@ struct Image {
     std::shared_ptr<SharedCache> cache;
     std::shared_ptr<PointerAuth> auth;
     bool arm64e = false;
+    bool hasCodeSignature = false;
     bool interpreterArm64e = false;
     struct Code { uint64_t base, size; };
     Code allImages{};
@@ -184,6 +185,8 @@ inline Image parse(Bytes file, LoadMode mode = LoadMode::direct, uint64_t slide 
                 if (stack > 64ull << 20) throw std::runtime_error("stack exceeds memory budget");
                 result.stack = round_up(stack);
             }
+        } else if (type == 0x1d) { // LC_CODE_SIGNATURE
+            result.hasCodeSignature = true;
         } else if (type == encryption64 || type == 0x21) {
             if (size < (type == encryption64 ? 24u : 20u) || field<uint32_t>(p + 16))
                 throw std::runtime_error("invalid or encrypted image");

@@ -144,11 +144,12 @@ public:
         return std::nullopt;
     }
 
+    template<class BootstrapGrant>
     Result create(const std::filesystem::path& root, std::string_view guest, Startup state,
                   const std::vector<std::string>& argv, const std::vector<std::string>& env,
-                  std::span<const BootDescriptor> descriptors, BootstrapEndpoint endpoint,
+                  std::span<const BootDescriptor> descriptors, BootstrapGrant grantBootstrap,
                   const std::shared_ptr<const codesign::BootTrust>& trust,
-                  bool suspended, bool needsBootstrap, bool trace) {
+                  bool suspended, bool wantsBootstrap, bool trace) {
         using namespace idroid::darwin;
         if (full()) return {EAGAIN_, true};
         std::filesystem::path target;
@@ -160,6 +161,14 @@ public:
             auto file = readMountedImage(program);
             auto image = parse(file, LoadMode::dynamic);
             signing = codesign::bootSigning(image, file, trust.get());
+            if (image.hasCodeSignature && !(signing.flags & codesign::bootStatusSigned)) {
+                if (trace) std::fprintf(stderr, " invalid-system-image-signature");
+                return {8, true}; // Darwin ENOEXEC.
+            }
+            if (signing.hasLaunchConstraint) {
+                if (trace) std::fprintf(stderr, " unsupported-spawn-policy=image-launch-constraint");
+                return {ENOTSUP_, true};
+            }
         } catch (const std::runtime_error&) {
             return {8, true}; // Darwin ENOEXEC.
         }
@@ -179,6 +188,9 @@ public:
         state.environment = uint32_t(env.size());
         state.textBytes = uint32_t(strings.size());
         if (!Files::validBootFiles(descriptors)) return {EINVAL_, true};
+        auto endpoint = wantsBootstrap ? grantBootstrap() : BootstrapEndpoint{};
+        const bool needsBootstrap = wantsBootstrap && !endpoint.name;
+        if (needsBootstrap && !suspended) return {ENOTSUP_, true};
         auto executableHandle = duplicate(program.handle);
         auto trustHandle = trust ? duplicate(trust->handle()) : Handle{};
         if (!executableHandle || (trust && !trustHandle)) return {EAGAIN_, true};

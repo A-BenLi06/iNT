@@ -3,7 +3,7 @@
 #pragma once
 
 #include "link.hpp"
-#include "static_trust.hpp"
+#include "boot_policy.hpp"
 
 namespace iuwp::codesign {
 class BootTrust {
@@ -42,9 +42,9 @@ public:
     HANDLE handle() const { return mapping.get(); }
     size_t size() const { return length; }
 
-    bool matches(const CdHash& cdhash) const {
+    std::optional<StaticTrustEntry> member(const CdHash& cdhash) const {
         auto entry = index.find(cdhash);
-        return entry && entry->hashType == 2;
+        return entry && entry->hashType == 2 ? entry : std::nullopt;
     }
 };
 
@@ -58,7 +58,17 @@ inline Mounts::Signing bootSigning(const Image& image, Bytes file, const BootTru
         if ((segment.protection & 4) && (segment.offset > code->bytes ||
             segment.bytes > code->bytes - segment.offset)) return {};
     auto flags = bootStatusSigned | (code->flags & bootStatusAdHoc);
-    if (cache && cache->matches(code->hash)) flags |= bootStatusPlatform | bootStatusValid;
-    return {flags, std::move(code->identifier)};
+    auto entry = cache ? cache->member(code->hash) : std::nullopt;
+    if (entry) flags |= bootStatusPlatform | bootStatusValid;
+    bool hasConstraint = entry && entry->constraintCategory;
+    for (auto slot : {SpecialSlot::launchSelf, SpecialSlot::launchParent,
+                      SpecialSlot::launchResponsible, SpecialSlot::libraryConstraint}) {
+        auto policy = verifiedSpecialSlot(*code, slot);
+        // Missing, corrupt or unrecognized payloads must never authorize a
+        // constrained image. An empty verified slot means no policy data.
+        if (!policy || !policy->empty()) hasConstraint = true;
+    }
+    return {flags, std::move(code->identifier),
+            bool(entry) && verifiedBooleanEntitlement(*code, panicCrashEntitlement), hasConstraint};
 }
 }

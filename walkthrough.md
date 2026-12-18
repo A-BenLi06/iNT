@@ -1734,3 +1734,11 @@ Windows x64 主线重建与 SystemBoot 两组通过。原版 24C69 在普通文�
 
 - 增加 iNT Manager 和 ipa.py 的卸载入口。确认后按 Windows 目录句柄原子移走整个安装，保存到同一应用库的独立 .removed 归档。正常启动、安装和私有组设置持有共享目录句柄，正在运行的 Windows 宿主持有自己的句柄。卸载请求独占删除权，运行或更新中的安装会拒绝卸载。归档保留数据、旧版本与重新导入前的目录恢复方式。
 - Windows 10 x64 验证实际 UIKit 窗口在运行时禁止归档，关闭后可以卸载并取回原文件。工具链通过卸载恢复、其他应用继续启动、拒绝目录联接、更新和失败更新回归，Quick 套件通过。iNT Manager 的 win-x64 和 win-arm64 发布均通过 PE 架构检查。GUI 点击确认与 Windows ARM64 真机仍待验证。归档仍占用原有空间，快捷方式由用户管理。
+
+## 2026-12-19 00:27:40 UTC+08:00
+
+按 XNU 12377.121.6 的签名槽及 spawn 权限检查，复用现有 iDroid SuperBlob 和 SHA-256 页校验，从同一份已校验 CodeDirectory 核对 DER 权限以及签名约束槽。只有可信本地静态缓存中的 SHA-256 项和有效 DER 布尔项才能识别崩溃策略权限。带有未实现约束、非零缓存约束类别或无效约束数据的系统子映像在派发 WSM bootstrap 权利及创建 Windows 进程前明确拒绝。声明签名但签名校验失败的子执行文件返回 ENOEXEC。按 87d310d 对照原版固件，保留在独立 Windows 子进程中使用同一只读固定映像的主线路径。[XNU 签名槽](https://github.com/apple-oss-distributions/xnu/blob/ac9718fb/osfmk/kern/cs_blobs.h) · [XNU spawn 权限](https://github.com/apple-oss-distributions/xnu/blob/ac9718fb/bsd/kern/kern_exec.c)
+
+Windows x64 重建通过，13 项 SystemRoot 全部通过，现有 spawn 夹具增加损坏签名分支。受控缓存类别 0 的签名子进程实际取得 Windows PID，父进程读取客体退出码 37。缓存类别 2 和损坏签名均在创建子进程前拒绝。损坏 DER 权限、损坏父进程约束以及重复约束槽分别通过离线拒绝检查。原版 iPhone14,7 24C69 launchd 的槽 7 和槽 9 核对通过，确认拥有签名保护的 com.apple.private.spawn-panic-crash-behavior，三次签名状态为 0x24000003 并进入系统域。
+
+同版固件在缺少 fsck 和 mount 的隔离根下复测。原版首个 spawn 请求为 spawn-crash=3、spawn-launch=1，仍返回 ENOTSUP。启动约束求值和崩溃策略执行尚待实现，Windows ARM64 真机尚待验证。
