@@ -55,6 +55,17 @@ int main(int argc, char **argv) {
     if (base <= (1ul << 32) || base % page) return 2;
     volatile char *p = (volatile char *)base;
     if (p[0] || p[3 * page - 1]) return 3;
+    // The same unaligned 64-bit transfer uses the inline TLB hit path
+    // inside a page and the helper across a boundary. Check the bytes
+    // independently so identical load/store address errors cannot cancel.
+    struct __attribute__((packed)) Cell { word value; };
+    for (word offset = page - 19; offset <= page - 3; offset += 16) {
+        volatile struct Cell *cell = (volatile struct Cell *)(base + offset);
+        cell->value = 0x8877665544332211ul;
+        if (p[offset] != 0x11 || (unsigned char)p[offset + 7] != 0x88) return 36;
+        p[offset + 3] = 0x42;
+        if (cell->value != 0x8877665542332211ul) return 37;
+    }
     p[0] = 'M';
     p[page] = 'V';
     p[2 * page] = 'M';

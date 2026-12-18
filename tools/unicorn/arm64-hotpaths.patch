@@ -657,3 +657,55 @@ diff --git a/qemu/target/arm/translate-a64.c b/qemu/target/arm/translate-a64.c
 +}
 
  /* CLREX, DSB, DMB, ISB */
+diff --git a/qemu/tcg/i386/tcg-target.inc.c b/qemu/tcg/i386/tcg-target.inc.c
+--- a/qemu/tcg/i386/tcg-target.inc.c
++++ b/qemu/tcg/i386/tcg-target.inc.c
+@@ -1759,8 +1759,4 @@
+     tcg_out_modrm_offset(s, OPC_CMP_GvEv + trexw, r1, r0, which);
+
+-    /* Prepare for both the fast path add of the tlb addend, and the slow
+-       path function argument setup.  */
+-    tcg_out_mov(s, ttype, r1, addrlo);
+-
+     // Unicorn: fast path if hookmem is not enable
+     if (!tcg_uc_has_hookmem(s))
+@@ -1785,6 +1781,9 @@
+     /* TLB Hit.  */
+
+-    /* add addend(r0), r1 */
+-    tcg_out_modrm_offset(s, OPC_ADD_GvEv + hrexw, r1, r0,
++    /* The iUWP x64 build always translates 64-bit addresses. Keep the
++     * addend in L1 and use the original address as the SIB index. The L
++     * constraint excludes both scratch registers from address inputs. */
++    QEMU_BUILD_BUG_ON(TCG_TARGET_REG_BITS != 64 || TARGET_LONG_BITS != 64);
++    tcg_out_modrm_offset(s, OPC_MOVL_GvEv + hrexw, r1, r0,
+                          offsetof(CPUTLBEntry, addend));
+ }
+@@ -1854,5 +1853,5 @@
+     } else {
+         tcg_out_mov(s, TCG_TYPE_PTR, tcg_target_call_iarg_regs[0], TCG_AREG0);
+-        /* The second argument is already loaded with addrlo.  */
++        tcg_out_mov(s, TCG_TYPE_I64, TCG_REG_L1, l->addrlo_reg);
+         tcg_out_movi(s, TCG_TYPE_I32, tcg_target_call_iarg_regs[2], oi);
+         tcg_out_movi(s, TCG_TYPE_PTR, tcg_target_call_iarg_regs[3],
+@@ -1949,5 +1948,5 @@
+     } else {
+         tcg_out_mov(s, TCG_TYPE_PTR, tcg_target_call_iarg_regs[0], TCG_AREG0);
+-        /* The second argument is already loaded with addrlo.  */
++        tcg_out_mov(s, TCG_TYPE_I64, TCG_REG_L1, l->addrlo_reg);
+         tcg_out_mov(s, (s_bits == MO_64 ? TCG_TYPE_I64 : TCG_TYPE_I32),
+                     tcg_target_call_iarg_regs[2], l->datalo_reg);
+@@ -2098,5 +2097,5 @@
+
+     /* TLB Hit.  */
+-    tcg_out_qemu_ld_direct(s, datalo, datahi, TCG_REG_L1, -1, 0, 0, is64, opc);
++    tcg_out_qemu_ld_direct(s, datalo, datahi, TCG_REG_L1, addrlo, 0, 0, is64, opc);
+
+     /* Record the current context of a load into ldst label */
+@@ -2208,5 +2207,5 @@
+
+     /* TLB Hit.  */
+-    tcg_out_qemu_st_direct(s, datalo, datahi, TCG_REG_L1, -1, 0, 0, opc);
++    tcg_out_qemu_st_direct(s, datalo, datahi, TCG_REG_L1, addrlo, 0, 0, opc);
+
+     /* Record the current context of a store into ldst label */
