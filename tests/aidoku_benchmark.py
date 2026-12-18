@@ -196,10 +196,16 @@ class Benchmark(InstalledAidoku):
             if args.reactivate:
                 original_size = app.client_size()
                 app.relaunch([command[0], "--activate-window", self.work], expected=1)
-                for launch in (command, [command[0], "--activate-window", command[command.index("--home") + 1]]):
+                data = command[command.index("--home") + 1]
+                launches = [command, [command[0], "--activate-window", data]]
+                if args.shortcut:
+                    launches.append([args.shortcut.resolve(), "--open", command[command.index("--bundle-id") + 1],
+                                     "--library", data.parent.parent, "--sysroot", args.sysroot.resolve(),
+                                     "--display", "390x844"])
+                for launch in launches:
                     app.minimize(True)
                     begin = time.perf_counter()
-                    app.relaunch(launch)
+                    app.relaunch(launch, library=launch[1] == "--open")
                     app.wait(lambda: app.client_size() == original_size, "restore client area", 5)
                     elapsed = time.perf_counter() - begin
 
@@ -292,6 +298,7 @@ if __name__ == "__main__":
     mode.add_argument("--window-settings", action="store_true",
                       help="Time a Win32 settings tap from UIKit release to the next frame submission")
     parser.add_argument("--profile-guest", action="store_true", help="Sample Unicorn guest PCs by dyld image")
+    parser.add_argument("--shortcut", type=Path, help="Also reopen through the published iUWP.Library.exe")
     parser.add_argument("--reactivate", action="store_true", help="Measure reopening minimized Settings")
     parser.add_argument("--wheel-overlap", action="store_true",
                         help="Reverse during the first wheel refresh and check preview continuity")
@@ -305,6 +312,10 @@ if __name__ == "__main__":
         if not args.window_settings:
             parser.error("--profile-guest requires --window-settings")
         os.environ["IUWP_PROFILE_GUEST"] = "1"
+    if args.shortcut:
+        if args.compare or args.host.resolve() != HOST.resolve() or not args.shortcut.is_file():
+            parser.error("--shortcut requires a published library executable and the default host only")
+        args.reactivate = True
     if args.reactivate and not args.window_settings:
         parser.error("--reactivate requires --window-settings")
     if args.wheel_overlap:

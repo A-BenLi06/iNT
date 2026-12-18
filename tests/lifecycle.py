@@ -195,7 +195,7 @@ class Window:
             pt = self.point(*(a + (b - a) * i / 10 for a, b in zip(start, end)))
             self.post(0x200 if i < 10 else 0x202, int(i < 10), pt)
 
-    def relaunch(self, command, expected=0):
+    def relaunch(self, command, expected=0, *, library=False):
         errors = self.output.with_name("again.err")
         child = spawn(command, self.desktop_name, self.output.with_name("again.out"), errors)
         try:
@@ -209,7 +209,8 @@ class Window:
             _winapi.CloseHandle(child.handle)
         if not expected:
             self.wait(lambda: not user.IsIconic(self.hwnd), "restore", 5)
-            if not self.owns(self.hwnd) or b"iUWP window reused" not in errors.read_bytes():
+            # The WPF launcher consumes the native diagnostic on its own pipe.
+            if not self.owns(self.hwnd) or (not library and b"iUWP window reused" not in errors.read_bytes()):
                 raise AssertionError("second launch did not reuse the original window")
 
     def minimize(self, value):

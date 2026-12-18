@@ -70,6 +70,8 @@ Aidoku 默认关闭点按翻页。要在窗口里用鼠标点按翻页，可将�
 .venv/Scripts/python.exe -B tests/aidoku_benchmark.py .cache/sysroot $ipa --window-settings
 ```
 
+给 `--window-settings` 加上 `--shortcut build/Library/iUWP.Library.exe` 可检查快捷方式的热启动路径。ARM64 使用 `build/Library-arm64/iUWP.Library.exe`。脚本依次通过完整宿主命令、宿主激活命令和应用库 `--open` 恢复最小化的设置页，检查原进程、窗口尺寸和选中标签。计时从创建各自的启动进程开始，到读回设置页为止，不包含 Windows 查找快捷方式的耗时。应用库遇到已运行的桌面窗口时先按数据目录尝试激活，命中后跳过 Python 和 UIKit 准备工作，运行中的应用继续沿用原有权限和尺寸。
+
 给 `--window-settings` 加上 `--profile-guest` 可在 Unicorn 宿主中按阶段统计 ARM64 执行热点。脚本设置宿主环境变量 `IUWP_PROFILE_GUEST=1`，复用指令预算的时钟检查，约每 2 毫秒向标准错误写入一次翻译块入口地址和库名。默认关闭。输出依次覆盖启动至首次提交、首次输入至抬手事件处理完毕、到成功合成开始之前、合成至提交四段。中间推迟的合成计入第三段。
 
 每段按样本数列出前六项。库名按共享缓存内前一个镜像起始地址估算，跳板和镜像间隙可能归属不准。`outside-cache` 包含应用和其他独立映像。采样会扰动执行，比例仅反映所观察到的客体代码分布，不含阻塞期间的连续采样。比较实际延迟时请关闭采样。

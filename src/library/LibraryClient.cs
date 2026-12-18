@@ -164,9 +164,35 @@ public sealed class LibraryClient(Folders paths)
         return child.ExitCode == 0;
     }
 
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    static extern IntPtr FindWindowW(string className, string? title);
+
+    // Match tools/ipa.py location(). This hint can only activate an existing
+    // window. The host verifies both the directory ID and the owning executable.
+    async Task<bool> TryActivateInstalled(string identifier)
+    {
+        if (FindWindowW("iUWP.Desktop", null) == IntPtr.Zero ||
+            identifier.Length == 0 || identifier.Any(c => !char.IsAsciiLetterOrDigit(c) && c != '.' && c != '-'))
+            return false;
+        var hash = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(identifier)));
+        var data = new DirectoryInfo(Path.Combine(Paths.Library, hash, "data"));
+        static bool OrdinaryDirectory(DirectoryInfo dir) =>
+            (dir.Parent == null || OrdinaryDirectory(dir.Parent)) && dir.Exists &&
+            !dir.Attributes.HasFlag(FileAttributes.ReparsePoint);
+        try
+        {
+            return OrdinaryDirectory(data) && await Activate(data.FullName);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception)
+        {
+            return false; // Let the normal launcher diagnose missing or inaccessible files.
+        }
+    }
+
     public async Task<bool> Run(string identifier, string? display, bool allowNetwork = false, bool localPasteboard = false)
     {
         if (!Directory.Exists(Paths.Sysroot)) throw new DirectoryNotFoundException(App.Text("MissingSystem"));
+        if (await TryActivateInstalled(identifier)) return true;
         List<string> arguments = ["run", "--window", "--reuse-window", "--sysroot", Paths.Sysroot, "--auto-uikit"];
         if (!string.IsNullOrEmpty(display)) arguments.AddRange(["--display", display]);
         if (allowNetwork) arguments.AddRange(["--network", "client"]);
