@@ -14,6 +14,7 @@ namespace iuwp {
 // submit a name to Windows. All UDS traffic stays inside the guest.
 class DnsSd {
     using Bytes = std::span<const uint8_t>;
+    using Clock = std::chrono::steady_clock;
     static constexpr size_t header = 28;
     static constexpr int32_t unsupported = -65544, noRecord = -65554, badParam = -65540;
     using Context = std::array<uint8_t, 8>;
@@ -39,6 +40,17 @@ class DnsSd {
         bool reportedMissing = false;
     };
     std::map<Context, TxtSubscription> metadata;
+    struct Resolution {
+        std::string instance, owner, fullName;
+        std::unique_ptr<LoopbackQuery> ptr;
+        Clock::time_point deadline;
+        std::unique_ptr<LoopbackQuery> srv{}, txt{};
+        Clock::time_point admittedUntil{};
+        std::optional<LoopbackQuery::Service> target{};
+        std::optional<LoopbackQuery::Txt> details{};
+        bool txtReady = false;
+    };
+    std::map<Context, Resolution> resolutions;
     const bool client, trace;
     const uint16_t browsePort;
     std::vector<uint8_t> frame;
@@ -88,6 +100,7 @@ class DnsSd {
 
     // Apple mDNSResponder d4658af3, dnssd_ipc.h and dnssd_clientstub.c.
     static constexpr uint32_t browseRequest = 6, browseReply = 66, cancelRequest = 63;
+    static constexpr uint32_t resolveRequest = 7, resolveReply = 67;
     static constexpr std::string_view localDomain = "local.";
     static constexpr uint32_t localBrowseFlags = 0x4000 | 0x100000 | 0x40000000;
     static void browseRecord(std::deque<char>& out, const Context& id, std::string_view service,
@@ -107,14 +120,7 @@ class DnsSd {
         }
     }
 
-    int32_t browse(Bytes request) {
-        auto body = request.subspan(header);
-        if (body.size() < 11 || body.front() || get(request, 8)) return badParam;
-        auto values = std::string_view(reinterpret_cast<const char*>(body.data() + 9), body.size() - 9);
-        auto end = values.find('\0');
-        if (end == values.npos || end + 1 == values.size() || values.back()) return badParam;
-        auto domain = values.substr(end + 1, values.size() - end - 2);
-        auto service = values.substr(0, end);
+    static int32_t localServiceType(std::string_view& service, std::string_view domain) {
         if (service.ends_with('.')) service.remove_suffix(1);
         auto separator = service.find('.');
         if (!service.starts_with('_') || separator < 2 || separator > 16) return badParam;
@@ -127,6 +133,18 @@ class DnsSd {
                 const auto lower = c | 32;
                 return !((lower >= 'a' && lower <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '_');
             })) return badParam;
+        return 0;
+    }
+
+    int32_t browse(Bytes request) {
+        auto body = request.subspan(header);
+        if (body.size() < 11 || body.front() || get(request, 8)) return badParam;
+        auto values = std::string_view(reinterpret_cast<const char*>(body.data() + 9), body.size() - 9);
+        auto end = values.find('\0');
+        if (end == values.npos || end + 1 == values.size() || values.back()) return badParam;
+        auto domain = values.substr(end + 1, values.size() - end - 2);
+        auto service = values.substr(0, end);
+        if (auto error = localServiceType(service, domain)) return error;
         // Forward only ordinary shared-link requests and the flags used by
         // Network.framework. No guest flag can expand the authorized link.
         auto index = get(body, 5);
@@ -169,7 +187,116 @@ class DnsSd {
     }
 
     bool occupied(const Context& id) const {
-        return jobs.contains(id) || subscriptions.contains(id) || metadata.contains(id);
+        return jobs.contains(id) || subscriptions.contains(id) || metadata.contains(id) || resolutions.contains(id);
+    }
+
+    static void resolveRecord(std::deque<char>& out, const Context& id, const Resolution& job, int32_t error) {
+        std::string_view target = error ? std::string_view{} : job.target->host;
+        const auto appendDot = !target.empty() && !target.ends_with('.');
+        auto txt = !error && job.details ? Bytes(job.details->bytes) : Bytes{};
+        put(out, 1);
+        put(out, uint32_t(18 + job.fullName.size() + target.size() + appendDot + txt.size()));
+        put(out, 0);
+        put(out, resolveReply);
+        out.insert(out.end(), id.begin(), id.end());
+        put(out, 0);
+        put(out, 0); // DNSServiceResolve callback flags
+        put(out, 1); // lo0
+        put(out, error);
+        out.insert(out.end(), job.fullName.begin(), job.fullName.end());
+        out.push_back(0);
+        out.insert(out.end(), target.begin(), target.end());
+        if (appendDot) out.push_back('.');
+        out.push_back(0);
+        put(out, error ? 0 : job.target->port, 2);
+        put(out, uint32_t(txt.size()), 2);
+        out.insert(out.end(), txt.begin(), txt.end());
+    }
+
+    int32_t resolve(Bytes request) {
+        auto body = request.subspan(header);
+        if (body.size() < 12 || body.front() || get(request, 8)) return badParam;
+        auto flags = get(body, 1), index = get(body, 5);
+        if (trace) std::fprintf(stderr, " dns=resolve iface=%u flags=%x", index, flags);
+        if ((flags & ~localBrowseFlags) || index > 1 || !browsePort) return unsupported;
+        auto values = std::string_view(reinterpret_cast<const char*>(body.data() + 9), body.size() - 9);
+        std::string_view names[3];
+        for (auto& name : names) {
+            auto end = values.find('\0');
+            if (end == values.npos) return badParam;
+            name = values.substr(0, end);
+            values.remove_prefix(end + 1);
+        }
+        auto instance = names[0], service = names[1], domain = names[2];
+        // The Windows question writer cannot escape a separator in a label.
+        if (!values.empty() || instance.empty() || instance.size() > 63 ||
+            instance.find_first_of(".\\") != instance.npos ||
+            std::ranges::any_of(instance, [](unsigned char c) { return c < 32 || c == 127; }))
+            return badParam;
+        if (auto error = localServiceType(service, domain)) return error;
+        auto id = context(request);
+        if (occupied(id)) return -65547;
+        if (LoopbackQuery::full()) return -65539;
+        const auto scope = std::string(service) + "." + std::string(localDomain);
+        auto link = std::make_unique<LoopbackQuery>(scope, browsePort, DNS_TYPE_PTR);
+        if (!link->good()) return -65562;
+        std::string escaped;
+        for (char c : instance) {
+            if (c == ' ') escaped += "\\032";
+            else escaped.push_back(c);
+        }
+        resolutions.emplace(id, Resolution{std::string(instance), std::string(instance) + "." + scope,
+                                          escaped + "." + scope, std::move(link),
+                                          Clock::now() + std::chrono::seconds(5)});
+        return 0;
+    }
+
+    // Resolve only services the authorized provider advertises. A
+    // DNSServiceResolve client may open a different UDS from its browser.
+    std::optional<int32_t> advanceResolve(Resolution& job) {
+        auto now = Clock::now();
+        if (now >= job.deadline) return -65568; // Timeout
+        if (job.ptr) {
+            auto records = job.ptr->ptr({});
+            if (!records) return {};
+            auto instance = LoopbackQuery::dnsKey(job.instance);
+            auto seen = std::ranges::find_if(*records, [&](const auto& entry) {
+                return LoopbackQuery::dnsKey(entry.first) == instance;
+            });
+            if (seen == records->end()) return noRecord;
+            job.admittedUntil = seen->second;
+            job.ptr.reset();
+            if (LoopbackQuery::full(2)) return -65539;
+            job.srv = std::make_unique<LoopbackQuery>(job.owner, browsePort, DNS_TYPE_SRV);
+            job.txt = std::make_unique<LoopbackQuery>(job.owner, browsePort, DNS_TYPE_TEXT);
+            if (!job.srv->good() || !job.txt->good()) return -65562;
+        }
+        if (now >= job.admittedUntil) return noRecord;
+        if (auto answer = job.srv->srv()) {
+            if (!*answer) return noRecord;
+            auto host = LoopbackQuery::dnsKey((*answer)->host);
+            // A provider cannot use SRV to expand the loopback connection policy.
+            if (!validName(host) || !localhost(host)) return unsupported;
+            job.target = std::move(*answer);
+        }
+        if (auto answer = job.txt->txt()) {
+            job.txtReady = true;
+            job.details = std::move(*answer);
+        }
+        if (job.details && job.details->expiry <= now) job.txtReady = false;
+        if (job.target && job.target->expiry > now && job.txtReady) return 0;
+        return {};
+    }
+
+    void pollResolutions(std::deque<char>& out) {
+        for (auto it = resolutions.begin(); it != resolutions.end() && out.size() <= 65536 - 4096;) {
+            auto result = advanceResolve(it->second);
+            if (!result) { ++it; continue; }
+            resolveRecord(out, it->first, it->second, *result);
+            if (trace) std::fprintf(stderr, " dns=resolve done status=%d port=%u\n", *result,
+                                    *result ? 0 : it->second.target->port);
+            it = resolutions.erase(it);
+        }
     }
 
     // Apple's DNSServiceQueryRecord uses presentation names with escaped
@@ -353,6 +480,7 @@ public:
     void poll(std::deque<char>& out) {
         pollBrowses(out);
         pollMetadata(out);
+        pollResolutions(out);
         // Keep groups atomic. 32 records of the longest legal owner fit
         // within 32 * 321 bytes. The guest may be partway through a read.
         for (auto it = jobs.begin(); it != jobs.end() && out.size() <= 65536 - 32 * 321;) {
@@ -387,10 +515,13 @@ public:
                     put(*status, query(out, frame));
                 } else if (started && status && op == browseRequest) {
                     put(*status, browse(frame));
+                } else if (started && status && op == resolveRequest) {
+                    put(*status, resolve(frame));
                 } else if (started && !status && op == cancelRequest && length == header) {
                     jobs.erase(context(frame));
                     subscriptions.erase(context(frame));
                     metadata.erase(context(frame));
+                    resolutions.erase(context(frame));
                 } else {
                     if (trace) std::fprintf(stderr, " dns=unsupported op=%u", op);
                     frame.clear();

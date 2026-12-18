@@ -1754,3 +1754,11 @@ Windows x64 下 trust_wire 回归通过，含禁用 NoNetworkAccess 的反向测
 Windows x64 Unicorn 下复用原版 KeychainProbe 验证。仅加入证书时身份查询返回未找到。加入完整身份后可以用查得的私钥签名，并以证书公钥验签，导出的证书 DER 与临时夹具相同。另验证重复登记、拒绝未实现的策略、同一数据目录重启后身份为空，以及原有口令条目隔离。该范围未实现持久化、证书策略过滤或删除。
 
 官方 UTM Remote 5.0.9-2、原版 iOS 27.3 24C69 和显式回环 DNS-SD 夹具，实测证书与私钥两次登记均成功。连接编辑器越过先前的 -4，进入连接等待并发出 mDNSResponder DNSServiceResolve 操作 7。目前操作 7 仍未实现，未到达 TLS 握手，也未验收远程连接。主工作区记录为 .cache/roadmap-app002/utm-native-identity.log 和 utm-native-identity.png。
+
+## 2026-12-19 01:03:42 +08:00 · 回环 Bonjour SRV/TXT 解析
+
+沿用 ioswine 派生的共享 DNS-SD 连接、Windows DNS 编解码和显式回环提供者。DNSServiceResolve 独立连接先向同一已授权提供者确认 PTR，再并行请求 SRV 和 TXT。仅接受 localhost 及其保留子域的 SRV 目标，回送实际端口和原始 TXT，缺少 SRV 返回 NoSuchRecord。支持请求完成前取消，目前每次请求在首次完整结果后释放查询。未扩大 DNS 或连接授权。Apple mDNSResponder d4658af3 参考：https://github.com/apple-oss-distributions/mDNSResponder/blob/d4658af3/mDNSShared/dnssd_clientstub.c
+
+Windows x64 Unicorn 下本地 DNS、browse、TXT 与新增 Resolve 回归通过。覆盖了正确端口和二进制 TXT、取消、缺少 PTR、缺少 SRV、非回环目标、未设置提供者及 client 模式隔离。
+
+官方 UTM Remote 5.0.9-2 在禁用外部网络的独立回环夹具收到原版 op 67 Resolve 回复，对应本地 TLS 监听端口 61531。PTR、SRV、TXT 的 UDP 请求和客服端读回均见跟踪。此后应用提示连接超时，本地监听端未收到 TCP 或 TLS 流量，采集脚本最终达到执行预算。主工作区证据为 .cache/roadmap-app002/utm-native-resolve.log 和 utm-native-resolve.png。远程连接未验收。
