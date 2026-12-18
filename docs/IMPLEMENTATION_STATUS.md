@@ -1,17 +1,17 @@
 # iNT 0.5 实施状态
 
-初始核对基线为主线 `704fb25`、System Mode `3e1d7c4`。下表记录各项验收需要的证据和现有覆盖范围。测试详情和实际提交见 [walkthrough.md](../walkthrough.md)。阶段状态仍在开发中。
+初始核对基线为主线 `704fb25`、System Mode `3e1d7c4`（远端已推进至 `368c6cf`）。下表记录各项验收需要的证据和现有覆盖范围。测试详情和实际提交见 [walkthrough.md](../walkthrough.md)。阶段状态仍在开发中。
 
 | 验收项 | 现有证据 | 仍需验证或实现 |
 | --- | --- | --- |
-| launchd 启动真实客体子进程 | iOS 27.3 原版 launchd 进入系统域和 boot tasks。受控 ARM64 客体通过 `posix_spawn` 在独立 Windows 进程运行，验证 PID、argv/env 和 `wait4`。 | 原版 launchd 的 spawn 属性、描述符、bootstrap 继承及真实系统守护程序。 |
+| launchd 启动真实客体子进程 | iOS 27.3 原版 launchd 进入系统域和 boot tasks。受控 ARM64 客体通过 `posix_spawn` 在独立 Windows 进程运行，验证 PID、argv/env 和 `wait4`。完整用户态分支 `368c6cf` 记录原版 launchd 创建挂起的 `/sbin/fsck` PID 2，随后停止于平台二进制检查。 | 原版 launchd 的 spawn 属性、描述符、bootstrap 继承及真实系统守护程序。 |
 | 系统启动链中的真实系统服务 | 应用模式的原版 trustd 已有独立进程和证书请求回复。 | 由原版 launchd 启动、登记和调用的系统守护程序。 |
 | 多进程 Mach IPC | Windows x64 上标准 Mach、Foundation XPC、一次性回复权和任务身份。 | 共享命名空间与多服务真实应用验证。 |
 | 服务自动启动、重连与回收 | 单服务 WSM 会话可按需启动、强退替代和原代理重连。剪贴板双客户端测试覆盖强退和六个句柄退出。 | 多服务依赖及应用授权、多个真实应用一起验证。 |
 | 多应用权限与数据隔离 | 私有数据目录、服务会话入口、文件身份与重解析点回归。 | 越权、撤销、崩溃、更新和 OS 沙箱完整验收。 |
 | 通用共享内存和跨任务传输 | 16 MiB OOL、VM_COPY 内存项、Mach 消息辅助向量及强退回收。 | 常见多应用混合负载、架构矩阵。 |
 | 两种模式共用底层 | 共用 CPU 和 Darwin 实现。System Mode 分支已整合先前 WSM 服务。 | 主线 `a0c66c2` 已整合 System Mode，启动 ABI 和 trustd 并发回归通过。需补真实固件与应用联测。 |
-| 五款 IPA 完成主要操作 | Aidoku 0.9-4 上已验证书源、阅读、续读和设置。iSH 494 样本完成离线检查。官方 UTM Remote 已进入 UIKit 场景创建。 | 第二至第五款真实应用。 |
+| 五款 IPA 完成主要操作 | Aidoku 0.9-4 上已验证书源、阅读、续读和设置。iSH 494 样本完成离线检查。官方 UTM Remote 已显示原版 SwiftUI 服务器选择页。 | 第二至第五款真实应用。 |
 | 两个不同应用并行 | 两个应用标识运行相同受控测试程序，确认故障独立。 | 两款不同真实 IPA 及其核心操作。 |
 | 原版 Objective-C、Swift、UIKit 和 SwiftUI | iOS 27.3 原版运行时和控件通过部分探针及 Aidoku。 | 两种宿主架构和更多实际框架工作流。 |
 | 网络 / 文件 / 偏好 / 数据库 | URLSession、SQLite、持久化和 Aidoku 本机 HTTP 有回归。 | 多应用和发行物复测。 |
@@ -34,7 +34,9 @@
 | 应用 | Bundle ID | 版本 | 参考环境 | 当前等级 |
 | --- | --- | --- | --- | --- |
 | Aidoku | `app.aidoku.Aidoku` | 0.9-4 | Windows 10 x64，Unicorn，CPU 渲染，iOS 27.3 24C69 | B。书源、阅读、设置及续读已覆盖。性能、在线同步和其余宿主待验证。 |
-| UTM Remote | `com.utmapp.UTM-Remote` | 5.0.9 (132) | Windows 10 x64，Unicorn，iOS 27.3 24C69 | D。已导入并创建 TipKit 数据库。远程渲染上下文阻止首帧。 |
+| UTM Remote | `com.utmapp.UTM-Remote` | 5.0.9 (132) | Windows 10 x64，Unicorn，iOS 27.3 24C69 | C。已验证服务器选择界面。DNS-SD 浏览、连接和持久化待验收。 |
 | iSH | 见[离线核对脚本](../tests/ish.py) | 494 | 本地 IPA 仅做离线核对 | U。运行需要有效来源与可用样本。 |
+
+UTM Remote 维护者发布的原始 IPA SHA-256 为 `1b0911ebb7675312518c6e592a9d8d478688f893b5d500125ed2d5d434f69c0b`。三次全新安装到首帧为 13.303、17.631 和 15.436 秒，RGB 一致。点按服务器新增控件后出现真实应用的 DNS-SD 错误，连接、配置编辑和并行运行还需要验证。[官方发布](https://github.com/utmapp/UTM/releases/tag/v5.0.9-2)
 
 Aidoku 测试分别使用本地书库和受控本机 HTTP，IPA 摘要由[测试](../tests/aidoku.py)核对。受控客体与 ioswine 探针不计入真实应用数量。新增证据时在此表记录版本、环境、任务覆盖和提交，保留原始日志及指标。

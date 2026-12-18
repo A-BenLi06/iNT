@@ -1622,3 +1622,9 @@ Windows 10 x64 重建后，SystemRoot 十项、SystemBoot 入口及 trustd 并�
 将当前 Windows 桌面产品显示为 iNT，WPF 管理器名称为 iNT Manager，新建开始菜单入口使用 iNT 文件夹。原来的程序集文件名、数据存储路径、窗口类和 AppUserModelID 承载已安装环境与固定任务栏身份，继续沿用以保持旧快捷方式与容器兼容。UWP 研究分支保留历史名称。
 
 Windows x64 WPF 发布构建成功。tests/library-network.cs 通过，核对新开始菜单目录、同应用快捷方式身份、不同应用分组、既有文件保护和网络/剪贴板交互。实际 Windows Shell 固定项升级和 ARM64 真机未复测。提交前看到完整用户态分支更新至 368c6cf，新的启动任务与退出通知实现将与主线合并后的进程模型对照。
+
+## 2026-12-18 23:18:45 UTC+08:00
+
+集成 codex/int-utm 的 4ba0e61。复用 ioswine 6abc931e 在 UIApplication 基类选择本地渲染上下文的行为，使 SwiftUI 保持原有应用入口仍可通过原版 UIKit 创建本地 CAContext。现有 Mach 服务和远程绘制协议无需改动。
+
+原始 UTM Remote 5.0.9 (132) 三次新装首帧 13.303、17.631、15.436 秒，RGB SHA-256 761470da9d0a06b628d89517e6417d0ccaf468fe42479d5678e61c44f918bb54。Windows x64 合入重建 UIKit 桥后，Firmware.test_webkit_agent 通过，独立分支另通过 TapLamp。已验证服务器选择页，DNS-SD 浏览和远程连接还未完成。状态表补录完整用户态远端 368c6cf 的挂起客体 PID 2 检查点和后续平台二进制失败。

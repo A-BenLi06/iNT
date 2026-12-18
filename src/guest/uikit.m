@@ -25,6 +25,8 @@ extern _Bool iuwp_deliver_key(void *, const IuwpInput *);
 extern char *getenv(const char *);
 extern int strcmp(const char *, const char *);
 extern Class objc_getClass(const char *);
+extern void *class_getClassMethod(Class, SEL);
+extern void *method_setImplementation(void *, void *);
 extern id const UIApplicationDidBecomeActiveNotification;
 extern id const UIApplicationDidEnterBackgroundNotification;
 extern const unsigned long UIBackgroundTaskInvalid;
@@ -384,6 +386,20 @@ static void tick(CFRunLoopTimerRef timer, void *context) {
 }
 @end
 
+// Based on ioswine 6abc931e snapshot.c's renders_locally_install. UIKit
+// creates real local CAContexts even if SwiftUI supplies its own principal.
+static _Bool applicationRendersLocally(id application, SEL selector) {
+    (void)application;
+    (void)selector;
+    return 1;
+}
+
+static void installLocalRendering(void) {
+    Class application = objc_getClass("UIApplication");
+    void *method = application ? class_getClassMethod(application, @selector(rendersLocally)) : 0;
+    if (method) method_setImplementation(method, applicationRendersLocally);
+}
+
 __attribute__((constructor))
 static void observeApplication(void) {
     const char *value = getenv("IUWP_TRACE");
@@ -398,6 +414,7 @@ static void observeApplication(void) {
     if (interactive) iuwp_list_hint = iuwp_list_bounds;
     TRACE("loaded");
     @autoreleasepool {
+        installLocalRendering();
         iuwp_install_scroll_clock();
         iuwp_install_photos(trace);
         iuwp_install_webkit(trace);
