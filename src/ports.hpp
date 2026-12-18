@@ -6,6 +6,7 @@
 #include "trust.hpp"
 #include "trust_bootstrap.hpp"
 #include "trust_service.hpp"
+#include "secitem.hpp"
 #include "deadline.hpp"
 #include "session_ipc.hpp"
 #include <array>
@@ -99,9 +100,11 @@ class Ports {
     struct Connection {
         uint32_t callback;
         std::optional<FrontBoard> board;
+        bool keychain = false;
     };
     std::map<uint32_t, Connection> connections;
     trust::Client systemTrust;
+    secitem::Store keychain;
     trust::Channel* trustClient = nullptr; // lifetime owned by systemTrust
     struct PendingReply {
         uint64_t ticket;
@@ -763,7 +766,7 @@ class Ports {
         // iOS 27.3 libxpc wINt. Two descriptors precede the connection
         // properties. Their type and order are part of the wire protocol.
         // Classic libxpc w00t (ioswine ipc.c) carries just the two rights.
-        bool plain = m.remote == kernel.trustPort && m.id == 0x77303074;
+        bool plain = (m.remote == kernel.trustPort || m.remote == kernel.keychainPort) && m.id == 0x77303074;
         if ((!plain && m.id != 0x77494e74) || m.bits != (complexMessage | copySend) || m.local)
             return MACH_SEND_INVALID_HEADER;
         if (request.size() < 52 || field<uint32_t>(request.data() + 24) != 2 ||
@@ -779,10 +782,11 @@ class Ports {
                                   [](auto&) { return MACH_SEND_INVALID_DATA; })) return error;
         bool hid = m.remote == kernel.hidPort;
         bool trustd = m.remote == kernel.trustPort;
-        Connection service{callback, {}};
-        if (!trustd) service.board.emplace(FrontBoard{callback, hid});
+        bool keychain = m.remote == kernel.keychainPort;
+        Connection service{callback, {}, keychain};
+        if (!trustd && !keychain) service.board.emplace(FrontBoard{callback, hid});
         connections.emplace(name, std::move(service));
-        if (trace) std::fprintf(stderr, " %s=%x callback=%x", trustd ? "trustd" : hid ? "hid" : "frontboard",
+        if (trace) std::fprintf(stderr, " %s=%x callback=%x", trustd ? "trustd" : keychain ? "securityd" : hid ? "hid" : "frontboard",
                                 name, callback);
         return success;
     }
@@ -840,6 +844,8 @@ class Ports {
         if (!ports.at(m.remote).sends || (m.local && !canReceive(m.local))) return MACH_SEND_INVALID_RIGHT;
         if (!service.board) {
             if (!m.local) return MACH_SEND_INVALID_HEADER;
+            if (service.keychain)
+                return dispatchKeychain(m, request);
             auto payload = request.subspan(sizeof(Header));
             std::vector<uint8_t> body;
             if (systemTrust) {
@@ -870,6 +876,18 @@ class Ports {
         }
         connection = nextState;
         return success;
+    }
+
+    uint32_t dispatchKeychain(const idroid::ipc::MsgArgs& m, Bytes request) {
+        using namespace idroid::ipc;
+        if ((m.id != 0x10000000 && m.id != 0x40000000) || m.bits != 0x1513u || !m.local)
+            return MACH_SEND_INVALID_HEADER;
+        if (!canReceive(m.local)) return MACH_SEND_INVALID_RIGHT;
+        // The operation must leave the store unchanged if the reply cannot be queued.
+        if (ports.at(m.local).full(true) || queued + sizeof(Header) + secitem::replyLimit > (4u << 20))
+            return MACH_SEND_TIMED_OUT;
+        const auto body = keychain.dispatch(request.subspan(sizeof(Header)), trace);
+        return deliverService(m.local, body, true);
     }
 
     uint32_t deliverService(uint32_t target, Bytes body, bool reply, Sender sender = Sender::normal,
@@ -1051,6 +1069,7 @@ class Ports {
         if (kernel.serviceEndpoint(m.remote) && kernelSends.contains(m.remote)) {
             std::vector<uint8_t> request(m.send_size);
             if (!guest.copyIn(m.buf, request.data(), request.size())) return MACH_SEND_INVALID_DATA;
+            if (m.remote == kernel.keychainPort && m.local) return dispatchKeychain(m, request);
             return openConnection(m, request, count);
         }
         if (auto it = connections.find(m.remote); it != connections.end()) {
@@ -1600,6 +1619,7 @@ public:
     }
     explicit Ports(uint32_t pid) : selfPid(pid) {}
     KernelMessages kernel;
+    void enableKeychain() { kernel.keychainPort = newName(); }
     void enableTrust(const trust::Client& client, trust::Channel* server) {
         trustServer = server;
         if (server) {

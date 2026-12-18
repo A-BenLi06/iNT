@@ -611,6 +611,12 @@ git -C .cache/ioswine fetch --depth=1 https://github.com/dipa-studio/ioswine.git
 .venv/Scripts/python.exe -B tests/public_trust.py .cache/sysroot --chain .cache/public-chain.plist -v PublicTrust.test_parallel
 ```
 
+### 应用内临时 Keychain
+
+原版 Security.framework 可经 Mach/XPC 查询当前应用进程的临时 Keychain。通用密码以 account 和 service 两项匹配，支持写入、重复检查、读回、更新和删除。密码数据只保存在应用宿主的内存里，退出后清空。服务拒绝显式访问组、硬件密钥和身份导入。应用查询空身份时可收到原版 API 的项目未找到状态。此路径尚未提供跨进程共享、跨启动持久化或 UTM TLS 客户端身份。
+
+使用含 iOS 27.3 系统库的本机系统目录和已准备的 ioswine 源码缓存运行 `.venv/Scripts/python.exe -B tests/secitem.py .cache/sysroot -v`。测试复用 ioswine KeychainProbe，核对二进制密码的增查改删，以及同一数据目录新进程无法读回上一次的记录。
+
 ### HTTPS 与应用指定的信任根
 
 准备好本地系统目录和 OpenSSL 3 或更高版本后，可以运行 `.venv/Scripts/python.exe tests/tls.py .cache/sysroot -v`。脚本优先使用 Git for Windows 附带的 OpenSSL，临时签发仅用于本机的测试证书。Windows 端的对照客户端单独加载测试根证书后可取得 HTTP 200，未加载测试根或主机名不匹配时会拒绝连接。脚本不会修改系统信任库。

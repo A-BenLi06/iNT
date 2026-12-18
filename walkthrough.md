@@ -1702,3 +1702,9 @@ Windows x64 重建通过，Network.test_local_dns_service 与 Network.test_local
 集成 codex/int-boot-signing 的 346d1c9，并复用完整用户态 87d310d 的签名状态查询和只读虚拟挂载实现。Windows 父进程用只读句柄固定已解析的 Mach-O，子进程继承同一文件和缓存映射。核对签名页和可信本地 IM4P 的真实 SHA-256 CodeDirectory 条目后才提供相应签名状态。BootTrust 按数据边界校验 DER 和条目，无独立 Apple 证书链证明，也未实现完整 spawn 启动约束。
 
 Windows x64 主线重建通过，13 项 SystemRoot 验证只读系统，受控父子进程、异常缓存与退出。对 Apple 原版 iPhone14,7 24C69 文件，独立诊断验证 611,616 个已签名字节和 3,854 条缓存中的实际 launchd CDHash。首次实测源文件有另一工作树的硬链接，宿主正确拒绝，改用独立只读普通文件副本复测。真实 launchd 三次 CS_OPS_STATUS 均返回 0x24000003 并建立系统域，256 字节 fsck 启动策略仍返回 ENOTSUP，未放入或执行实际维护程序。远端 87d310d 的进程内翻译路径另有 fsck、mount 证据。
+
+## 2026-12-18 23:58:57 UTC+08:00
+
+集成 codex/int-utm 的 16aec78，复用 ioswine 6abc931e 的 SecItem DER、错误回复格式和 KeychainProbe。当前应用进程用有界内存保存精确账号与服务键的通用密码，支持增查改删、重复项目拒绝和空身份查询。限制在有应用数据目录的动态应用，排除 System Mode 及 trustd。明确拒绝访问组，退出时所有记录消失，未接入 Windows 凭据库或长期身份储存。
+
+Windows x64 主线重建，原版 SecItem probe 和独立 trustd 并发 WSM 证书回放均通过。原版 UTM Remote 从身份查询 -25291 推进到真实空结果 -25300 后开始生成密钥，组合随机设备后确认打开 /dev/urandom。多次复跑仍遇到指令预算耗尽或来宾未映射读取，未验收 PKCS#12 导入、身份选择、持久化、TCP/TLS 或 ARM64。
