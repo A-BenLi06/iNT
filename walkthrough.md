@@ -1422,3 +1422,9 @@ Windows x64 与 ARM64 宿主构建并核对 PE，ARM64 未上机。x64 隔离桌
 桌面 UIKit 空闲补帧在布局和动画采样后、分配位图前复用同位置滚轮队列检查。若用户又滚动，保留当前偏移和待补帧次数，跳过一次过时绘制，下一轮强制绘制以免连续输入饿死提交。已开始绘制的补帧仍按原有路径提交。
 
 重新编译 ioswine snapshot 和桥接库，在 Windows x64 用 Aidoku 0.9-4 跑 --window-settings --wheel-overlap --wheel-inflight。首次测试把第二个窗口误当第二帧，改为按 compose 区分帧后通过。补帧采样标记到反向输入取出 16 ms，未绘制过时窗口，已开始绘制时从 painted 到取出 20 ms，列表折返复原。单次首帧 15.634 s、设置点击至提交 14.162 s、反向滚轮至提交 541 ms，仍未达目标。未测 Windows ARM64。
+
+## 2026-12-18 17:03:19 UTC+08:00
+
+沿用只读固件的 MountRoots，为 /System/Cryptexes/OS/System/Library 的三个下级目录单独保留验证后的句柄。Aidoku 旧日志里框架反复沿这棵树查询日志配置。只在完整前缀匹配时逐级打开，仍检查重解析点，保留主系统目录与 Cryptex 的区分，每次重新解析 Preferences 和末端文件，挂载切换会释放句柄。README 已说明移动限制。
+
+Windows 10 x64 临时将 build/aidoku-reading.err 中这 461 条路径依次交给 Files::open 只读回放。旧、新、新、旧耗时 177.9、27.0、25.8、181.2 ms，各轮均为 461 次 ENOENT。Inbox 回归通过，覆盖主目录同名文件、缺失后新建、下层目录移走、挂载切换释放。重建 x64 宿主并运行 Aidoku 0.9-4 设置页，首帧 16.906 s，点击至提交 14.021 s，其中松开至合成 12.795 s，RGB 9f0142992a3b1939。单轮未证明端到端提速，主要耗时仍在合成前。未测 Windows ARM64。

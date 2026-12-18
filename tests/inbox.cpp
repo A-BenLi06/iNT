@@ -99,9 +99,28 @@ int main() {
         auto denied = lookup();
         CHECK(denied.error && denied.value == idroid::darwin::EACCES_);
         CHECK(fs::remove(info));
+        auto alternate = system / "Cryptexes" / "OS" / "System" / "Library";
+        auto probe = [&] {
+            return firmware.open("/System/Cryptexes/OS/System/Library/Preferences/log.plist",
+                                 idroid::darwin::O_RDONLY_);
+        };
+        CHECK(fs::create_directories(system / "Library" / "Preferences"));
+        CHECK(std::ofstream(system / "Library" / "Preferences" / "log.plist") << "primary");
+        CHECK(probe().error);
+        CHECK(fs::create_directories(alternate));
+        CHECK(probe().error);
+        CHECK(!MoveFileW(alternate.c_str(), (root / "MovedLibrary").c_str()));
+        auto prefs = alternate / "Preferences";
+        CHECK(fs::create_directory(prefs));
+        CHECK(std::ofstream(prefs / "log.plist") << "alternate");
+        auto log = probe();
+        CHECK(!log.error && !firmware.close(log.value).error);
+        CHECK(MoveFileW(prefs.c_str(), (alternate / "Old").c_str()));
+        CHECK(probe().error);
         paths.sysroot = moved;
         firmware.mount(paths);
         CHECK(lookup().error);
+        CHECK(MoveFileW(alternate.c_str(), (root / "MovedLibrary").c_str()));
         CHECK(MoveFileW(frameworks.c_str(), (root / "MovedFrameworks").c_str()));
     }
 

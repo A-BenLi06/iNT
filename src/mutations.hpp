@@ -91,6 +91,7 @@ class MountRoots {
         // Only these fixed firmware directories can become submounts.
         // Do not pin individual frameworks, app resources or failed lookups.
         inbox::Entry system, library, frameworks, privateFrameworks, cryptexes;
+        inbox::Entry os, osSystem, osLibrary;
     };
     std::map<std::filesystem::path, Root> roots;
 public:
@@ -114,7 +115,15 @@ public:
             return 0;
         };
         if (int e = descend(root.system, L"System")) return e;
-        if (path.starts_with("Cryptexes/")) return descend(root.cryptexes, L"Cryptexes");
+        if (path.starts_with("Cryptexes/")) {
+            if (int e = descend(root.cryptexes, L"Cryptexes")) return e;
+            // Framework logging probes repeatedly walk this alternate system
+            // tree. Keep its handles distinct from the primary System/Library.
+            if (!path.starts_with("OS/System/Library/")) return 0;
+            if (int e = descend(root.os, L"OS")) return e;
+            if (int e = descend(root.osSystem, L"System")) return e;
+            return descend(root.osLibrary, L"Library");
+        }
         if (!path.starts_with("Library/")) return 0;
         if (int e = descend(root.library, L"Library")) return e;
         if (path.starts_with("PrivateFrameworks/")) return descend(root.privateFrameworks, L"PrivateFrameworks");
