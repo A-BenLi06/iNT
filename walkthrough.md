@@ -2242,3 +2242,9 @@ Windows 10 x64 重建宿主和两个 ARM64 夹具。25 项 SystemRoot 通过，�
 ## 2026-12-19 07:42:10 UTC+08:00 将 WSM 注册槽回归纳入 SystemBoot
 
 复用现有带 guard 的 Mach 注册端口跨进程用例，在标准 SystemBoot 入口与任务 bootstrap 槽用例一同运行。Windows 10 x64 使用 e8190bc 合并宿主，15 项 boot-abi 和 2 项 boot-bootstrap 均通过。结果位于 build/test-results/a3fd6c25-165a-426a-9d2d-48eb7cf93e69/results.json。
+
+## 2026-12-19 07:43:15 UTC+08:00 实际 Windows Shell 快捷方式启动与窗口唤回
+
+用 Windows 10 x64、e8190bc 宿主、24C69 和临时库安装经过摘要核对的原版 Calculator 1.1.1（3）。通过现有脚本生成 Unicode 快捷方式，Shell 读取已安装应用的 AppUserModelID。实际在独立桌面启动，三次 Shell 唤回均恢复同一 HWND、Windows PID 29508 和数字区域。窗口可见中位数 1.933 秒，数字区域读回 2.032 秒。直接调用现有宿主激活入口的对应中位数是 0.107 和 0.213 秒。宿主正常退出。单独尝试在父进程切换工作线程桌面时，Shell 启动落到默认桌面，已按本次临时库和映像路径核对并正常关闭该测试进程。成功对照继续使用显式指定独立桌面的 Windows 子进程。
+
+采用区域像素对照，避免首次 UIKit 过渡帧参与相等判定。日志为 build/shell-link-e8190bc/verification-repeated.log，SHA-256 为 705e51e28cd5c4ebce8a1a5d88f045e1ec9a9d5804510ad4a5a12f5404e9b988。实际开始菜单、Manager 生成的快捷方式和 1 秒 Shell 阶段目标仍待验收。

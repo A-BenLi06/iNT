@@ -266,3 +266,14 @@ PC 按当前指令及内联符号分类。该方法未展开调用栈，内存�
 采样 PC 原始记录为独立工作树 `build/wsm-aidoku-native-pc.json`，SHA-256 为 `e3bdb499b5f484b4720b7f77a1035515495030aa4a0289b733c343005bcca725`，符号归类记录为 `build/wsm-aidoku-native-symbols.log`，SHA-256 为 `6f31b5bef516e39bf15ab783c37ce3946c5cf92d5c9676f22a4eae78c3320129`。
 
 无采样对照原始记录 `build/wsm-vector-aidoku-ab.log` 的 SHA-256 为 `4b7dbd5de011fbb59722a56c29d94616a91a57aa2544063f1b980bd0290acb78`。共同的宿主 EXE 为 `3a118fd766bd9be2edff104d16e82000ebae17508f645eeeb7dd7ecec59b6cf1`，旧版 DLL 为 `f69dd043df78e8c2e89687c52932fdad58f561091c593ebe4c76a3afea1adaf6`，候选 DLL 为 `7f29a4d92ba5117eeec8918cc93aa40c7808cb1ce85eba347c9cdc279d79f031`。
+
+### Windows Shell 快捷方式唤回
+
+Windows 10 22H2 x64 在 `e8190bc` 宿主和 iOS 27.3 24C69 上安装原版 Calculator 1.1.1（3）。用 `tools/desktop-shortcut.ps1` 为隔离应用库创建 Unicode `.lnk`。Shell 读取到安装对应的 `AppUserModelID`。在隔离桌面进程调用 Windows Shell 的 `open`，实测同一 390×844 窗口最小化后的恢复。记录窗口可见和数字区域读回时刻。三次 Shell 唤回和三次直接调用 `--activate-window` 均保持原 PID、HWND 及数字区域，最后正常退出。
+
+| 唤回方式 | 可见中位数（范围） | 相同数字区域读回中位数（范围） |
+| --- | ---: | ---: |
+| Shell 打开 `.lnk` | 1.933 s（1.912–2.084 s） | 2.032 s（1.980–2.136 s） |
+| 直接调用宿主激活入口 | 0.107 s（0.105–0.108 s） | 0.213 s（0.155–0.217 s） |
+
+Shell 计时包含启动调用进程，其打开操作在 1.598–1.714 秒返回。这组 Windows 10 隔离桌面测试未分解 Shell 调度与启动器的耗时。实际开始菜单、Manager 生成的快捷方式及物理上屏待测。原始日志为 `build/shell-link-e8190bc/verification-repeated.log`，SHA-256 为 `705e51e28cd5c4ebce8a1a5d88f045e1ec9a9d5804510ad4a5a12f5404e9b988`。
