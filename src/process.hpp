@@ -121,6 +121,7 @@ class Process {
     std::map<uint64_t, Coalition> coalitions;
     Mounts::Membership membership{};
     std::optional<Mounts::Credentials> credentials;
+    bool foregroundApplication = false;
     uint64_t nextCoalition = 2; // COALITION_ID_KERNEL is reserved.
     std::filesystem::path processRoot;
     const Mounts* application = nullptr;
@@ -288,9 +289,11 @@ class Process {
         auto tsdOffset = field<uint32_t>(data.data() + 24);
         auto portOffset = field<uint32_t>(data.data() + 32);
         if (uint64_t(tsdOffset) + portOffset + 8 > a[2]) return {EINVAL_, true};
-        constexpr uint64_t defaultPriority = (1u << 11) | 0xff;
+        // XNU task_compute_main_thread_qos starts APP_DEFAULT at
+        // THREAD_QOS_USER_INTERACTIVE. Encode it as a libpthread priority.
+        uint64_t mainPriority = (1u << (foregroundApplication ? 13 : 11)) | 0xff;
         uint64_t hint = stackBottom;
-        std::memcpy(data.data() + 16, &defaultPriority, 8);
+        std::memcpy(data.data() + 16, &mainPriority, 8);
         std::memcpy(data.data() + 36, &hint, 8);
         constexpr uint32_t firstFit = 0;
         std::memcpy(data.data() + 44, &firstFit, 4);
@@ -301,7 +304,7 @@ class Process {
             return cache && cache->auth ? cache->auth->authenticate(pc, 0, 0) : pc;
         };
         thread = {entry(a[0]), entry(a[1]), a[2], tsdOffset, portOffset};
-        threads[current].qos = defaultPriority;
+        threads[current].qos = mainPriority;
         // Fine priorities, thread control, set-self, maintenance and default QoS.
         constexpr unsigned dispatchFunction = 1, directKevent = 0x40, workloop = 0x80;
         return {0x4000001eu | (memory.hasThreadPointer() ? dispatchFunction | directKevent | workloop : 0u)};
@@ -565,6 +568,11 @@ class Process {
         return {7, true}; // Darwin E2BIG.
     }
 
+    bool canSetSystemSpawnPolicy() const {
+        return credentials && ports.selfPid == 1 && !ports.kernel.uid && processSigning &&
+               processSigning->verifiedInitParent && processTrust;
+    }
+
     Result spawnCredentials(spawn_abi::Block block, std::span<uint8_t> attrs, bool newSession,
                             system_process::Startup& state) {
         using namespace idroid::darwin;
@@ -572,9 +580,7 @@ class Process {
         constexpr auto offsetFromEnd = (abi::Descriptor::extensionCount - abi::Descriptor::credentialsIndex) * sizeof(uint64_t);
         auto pointer = attrs.subspan(attrs.size() - offsetFromEnd, sizeof(uint64_t));
         if (field<uint64_t>(pointer.data()) != block.pointer) return {EINVAL_, true};
-        if (!credentials || ports.selfPid != 1 || ports.kernel.uid || !processSigning ||
-            !processSigning->verifiedInitParent || !processTrust)
-            return {EPERM_, true};
+        if (!canSetSystemSpawnPolicy()) return {EPERM_, true};
         abi::PosixCredentials request{};
         if (block.size != sizeof request) return {ERANGE_, true};
         if (!copyIn(block.pointer, &request, sizeof request)) return {EFAULT_, true};
@@ -666,6 +672,15 @@ class Process {
             (!processSigning || !processSigning->panicCrashEntitled)) unsupported = "crash-entitlement";
         if (!unsupported && !policy.systemService()) unsupported = policy.unsupportedBehavior();
         if (!unsupported && (attr.flags & ~supported)) unsupported = "flags";
+        if (!unsupported && policy.processType == abi::appDefault) {
+            if (!canSetSystemSpawnPolicy()) return {EPERM_, true};
+            auto role = input.subspan(0x58, sizeof(uint32_t));
+            auto requested = field<uint32_t>(role.data());
+            if (requested && requested != abi::uiFocal) return {ENOTSUP_, true};
+            // The default iOS role for APP_DEFAULT is foreground too.
+            state.foregroundApplication = 1;
+            std::ranges::fill(role, 0);
+        }
         // Only verified system launches may set an effective priority. Memory
         // limits still need their own accounting and must remain at default.
         if (!unsupported && policy.systemService() &&
@@ -2024,6 +2039,7 @@ public:
         if (paths.init || paths.systemParent) {
             if (!paths.applicationChild) {
                 credentials = paths.credentials;
+                foregroundApplication = paths.foregroundApplication;
                 ports.kernel.uid = credentials->uid;
                 ports.kernel.gid = credentials->gid;
             }
@@ -2523,6 +2539,13 @@ public:
         case B_getsid: case B_getpgid:
             if (uint32_t(a[0]) && uint32_t(a[0]) != ports.selfPid) return {ESRCH_, true};
             return {number == B_getsid ? sessionId : groupId};
+        case B_getpriority: {
+            if (a[0] != spawn_abi::darwinRole || !credentials) return {ENOSYS_, true};
+            auto pid = uint32_t(a[1]);
+            if (!pid || pid == ports.selfPid) return {foregroundApplication ? spawn_abi::uiFocal : 0u};
+            if (ports.kernel.uid) return {EPERM_, true};
+            return children ? children->darwinRole(pid) : Result{ESRCH_, true};
+        }
         case B_getuid: case B_geteuid: return {ports.kernel.uid};
         case B_getgid: case B_getegid: return {ports.kernel.gid};
         case B_getgroups: {

@@ -76,7 +76,7 @@ struct Mounts {
             });
         }
     } credentials{};
-    bool registeredBootstrap = false, nanoAllocator = false;
+    bool registeredBootstrap = false, nanoAllocator = false, foregroundApplication = false;
     bool init = false;
     uint32_t systemPid = 0, systemParent = 0, systemGroup = 0, systemSession = 0, systemSignalMask = 0;
     using Login = std::array<char, 256>;

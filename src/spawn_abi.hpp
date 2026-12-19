@@ -63,7 +63,9 @@ inline bool supportedAttributeLayout(uint64_t bytes) {
 constexpr uint8_t systemServiceLaunch = 1;
 // XNU bsd/sys/spawn.h and bsd/kern/kern_exit.c.
 constexpr uint32_t panicOnCrash = 0x1, panicOnNonzeroExit = 0x2;
-constexpr uint32_t daemonInteractive = 0x400;
+constexpr uint32_t appDefault = 0x100, daemonInteractive = 0x400;
+// XNU bsd/sys/resource_private.h.
+constexpr uint32_t darwinRole = 6, uiFocal = 1;
 
 struct Policy {
     uint32_t processType = 0, crashBehavior = 0, taskSecurity = 0;
@@ -75,7 +77,7 @@ struct Policy {
         if (crashBehavior & ~(panicOnCrash | panicOnNonzeroExit)) return "crash-policy";
         // Interactive early boot helpers execute synchronously with launchd.
         // Mach importance propagation across services is still unsupported.
-        if (processType == daemonInteractive && systemService()) return nullptr;
+        if (processType == appDefault || (processType == daemonInteractive && systemService())) return nullptr;
         if (processType) return "process-type";
         return nullptr;
     }

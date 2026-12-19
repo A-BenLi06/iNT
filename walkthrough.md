@@ -2311,3 +2311,9 @@ Windows 10 22H2 x64、原版 iOS 27.3（24C69），使用 a0920ef 自包含 x64 
 在 Windows 10 x64 真实 24C69 启动中，562473c 记录 SpringBoard 请求 flags f0000、UID/GID 501/501、4 个附组和 gmuid 4294967195。此前误把 UINT32_MAX 当解析哨兵。358de38 候选把实际请求推进到 additional-attributes 校验，资源与 conclave 属性仍需兼容，SpringBoard 工作进程未启动。既有启动检查通过至直接 SpringBoard 请求，宿主预算耗尽退出 125。复测日志为 build/official-24c69-credentials-358de38/startup.stderr.log，SHA-256 为 c4589c7ee0a21794d37671e453d3039f3d098cbbdf17a5e06010bd8003ea50c3。
 
 主线合并树使用已经通过构建和真实 Aidoku 对照的 Unicorn，重新编译宿主及 bootipc。标准 SystemBoot 通过 15 项 ABI、2 项引导 IPC 和 1 项凭据测试，后者覆盖两个结构布局与拒绝场景。独立应用助手回归通过。报告 build/test-results/ab8b80f0-8609-4b8d-b49a-4d02414cb0c6/results.json。Windows ARM64 交叉构建的凭据候选通过 PE 核对，真机待验收。
+
+## 2026-12-19 08:22:47 UTC+08:00
+
+- 对照 XNU xnu-12377.1.9 的 spawn_internal.h、resource_private.h 和 task_policy.c，为经验证的 System Mode init 与平台受信映像实现 APP_DEFAULT 的前台客体角色。iOS 默认角色和显式 UI_FOCAL 都能通过 PRIO_DARWIN_ROLE 查询。主线程的 libpthread 注册使用 USER_INTERACTIVE 优先级，角色随成功 exec 保留，由子进程回收清除。现有签名及 launch type 检查继续适用。
+- 原版 24C69 SpringBoard 记录见 build/official-24c69-credentials-358de38/startup.stderr.log 第 34563 行，角色 0x58=1，线程字段 0x5c=512，Jetsam priority=160、活跃与非活跃阈值均为 450 MB。固定 XNU 中该线程字段是开发或调试版本的诊断阈值，与真正的线程硬上限不同。本次仍拒绝非默认资源、未知角色、DAEMON_ADAPTIVE 与 conclave。
+- Windows x64 构建、15 项 SystemBoot ABI 和应用 helper 通过。最终探针定向通过 4 项，覆盖两种 attrs 布局、默认及显式角色、子进程回收、真实 exec、初始线程 QoS、未授权调用及保留资源拒绝路径。修正了合成 dyld 探针的常量 argv 构造后复测通过。本轮未运行原版固件或 ARM64。

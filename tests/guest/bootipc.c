@@ -48,7 +48,7 @@ struct posix_credentials {
 };
 _Static_assert(sizeof(struct posix_credentials) == 340, "Darwin POSIX credentials ABI");
 
-static long spawn_boot_child(unsigned *pid, word *desc, char **argv) {
+static long spawn_boot_child(unsigned *pid, word *desc, const volatile void *argv) {
     return call(244, (word)pid, (word)"/sbin/boot-ipc-child", (word)desc, (word)argv, 0, 0);
 }
 
@@ -81,10 +81,85 @@ static int check_child_credentials(unsigned pid) {
     return spawn_boot_child(&denied, desc, argv) == -1 && !denied ? 0 : 23;
 }
 
+enum { darwin_role = 6, ui_focal = 1 };
+
+static int foreground_child(int after_exec) {
+    unsigned pid = call(20, 0, 0, 0, 0, 0, 0);
+    if (call(100, darwin_role, pid, 0, 0, 0, 0) != ui_focal) return 40;
+
+    word registration[7] = {56, 0, 0, 64, 16};
+    const unsigned interactive_qos = 0x20ff;
+    if (call(366, (word)foreground_child, (word)foreground_child, 16384,
+             (word)registration, sizeof registration, 0) < 0 ||
+        registration[2] != interactive_qos) return 41;
+    unsigned self = call(-27, 0, 0, 0, 0, 0, 0);
+    if (call(478, 0x20, self, 0, 0, 0, 0) != interactive_qos) return 42;
+    if (after_exec) return 37;
+
+    char *volatile argv[3];
+    argv[0] = "boot-ipc-child";
+    argv[1] = "foreground-exec";
+    argv[2] = 0;
+    return call(59, (word)"/sbin/boot-ipc-child", (word)argv, 0, 0, 0, 0) < 0 ? 43 : 44;
+}
+
+static int foreground_parent(const char *mode) {
+    static word attr[32] = {0x80, [4] = 0x100ul << 32, [11] = ui_focal}, desc[18];
+    desc[0] = sizeof attr;
+    desc[1] = (word)attr;
+    char *volatile argv[3];
+    argv[0] = "boot-ipc-child";
+    argv[1] = "foreground";
+    argv[2] = 0;
+    unsigned child = 0, status;
+    if (same(mode, "BOOT_FOREGROUND=unverified"))
+        return spawn_boot_child(&child, desc, argv) == -1 && !child ? 0 : 45;
+    if (same(mode, "BOOT_FOREGROUND=untrusted-child"))
+        return spawn_boot_child(&child, desc, argv) == -13 && !child ? 0 : 46;
+
+    attr[11] = 0x20000000000ul | ui_focal; // Unimplemented thread threshold.
+    if (spawn_boot_child(&child, desc, argv) != -45 || child) return 47;
+    attr[11] = 0x80; // Unknown role.
+    if (spawn_boot_child(&child, desc, argv) != -45 || child) return 48;
+    attr[11] = ui_focal;
+    attr[8] = 0x8000; // Requires actual Jetsam accounting.
+    if (spawn_boot_child(&child, desc, argv) != -45 || child) return 49;
+    attr[8] = 0;
+    static char conclave[128] = "test";
+    attr[31] = (word)conclave;
+    desc[16] = sizeof conclave;
+    desc[17] = (word)conclave;
+    if (spawn_boot_child(&child, desc, argv) != -45 || child) return 50;
+    attr[31] = desc[16] = desc[17] = 0;
+
+    for (unsigned expected = 2; expected <= 3; ++expected) {
+        if (expected == 3) {
+            desc[0] = 248; // Published XNU layout. Let the APP_DEFAULT role default.
+            attr[11] = 0;
+        }
+        if (spawn_boot_child(&child, desc, argv) || child != expected) return 51;
+        if (call(100, darwin_role, child, 0, 0, 0, 0) != ui_focal ||
+            call(100, darwin_role, 0, 0, 0, 0, 0)) return 52;
+        if (call(37, child, 19, 0, 0, 0, 0) ||
+            call(7, child, (word)&status, 0, 0, 0, 0) != child) return 53;
+        if (status != (37 << 8)) return status >> 8 ? status >> 8 : 54;
+        if (call(100, darwin_role, child, 0, 0, 0, 0) != -3) return 55;
+    }
+    static const char success[] = "foreground policy OK\n";
+    return output(1, success, sizeof success - 1) == sizeof success - 1 ? 0 : 56;
+}
+
 int main(int argc, char **args, char **env) {
     const unsigned task = call(-28, 0, 0, 0, 0, 0, 0);
     const unsigned reply = call(-26, 0, 0, 0, 0, 0, 0);
     const unsigned pid = call(20, 0, 0, 0, 0, 0, 0);
+    if (pid > 1 && argc == 2) {
+        if (same(args[1], "foreground")) return foreground_child(0);
+        if (same(args[1], "foreground-exec")) return foreground_child(1);
+    }
+    const char *mode = env[0] ? env[0] : "";
+    if (pid == 1 && (same(mode, "BOOT_FOREGROUND=accepted") || same(mode, "BOOT_FOREGROUND=unverified") ||
+                     same(mode, "BOOT_FOREGROUND=untrusted-child"))) return foreground_parent(mode);
     unsigned current = bootstrap(task, reply);
     if (current == ~0u) return 1;
     if (pid > 1) {
@@ -113,7 +188,6 @@ int main(int argc, char **args, char **env) {
         return 37;
     }
 
-    const char *mode = env[0] ? env[0] : "";
     int use_credentials = same(mode, "BOOT_CREDENTIALS=accepted");
     int deny_parent = same(mode, "BOOT_CREDENTIALS=unverified");
     int deny_child = same(mode, "BOOT_CREDENTIALS=untrusted-child");
