@@ -2228,3 +2228,7 @@ Decode XNU port soft and hard limits, report the warning threshold once under tr
 ## 2026-12-19T14:58:55+08:00 Keep queued boot messages with transferred Mach receive rights
 
 Query WSM queue depth for readiness and defer copyout until a receive or consuming kevent. This leaves the first request on the service port while launchd moves it. Rebuild the phase3 bridge with the host. Seven bridge tests, 25 SystemRoot tests and three Runtime tests passed. Firmware notifyd obtained its check-in reply and then failed on shm_open.
+
+## 2026-12-19T15:22:39+08:00 Provide boot-scoped POSIX shared memory for notification delivery
+
+Share a bounded page pool through the boot process mapping. Guest names stay out of the host namespace. Enforce owner and group access and preserve mapped pages after close or unlink. The pool retains allocated slots until shutdown and supports 128 creations and 16 MiB per boot. All 25 SystemRoot tests passed including both multi-process mapping cases. Original notifyd now answers SpringBoard and the client maps its notification page. SpringBoard next waits for logd.

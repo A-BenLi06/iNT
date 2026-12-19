@@ -48,6 +48,13 @@ int main(int argc, char **args, char **env) {
     const unsigned pid = call(20, 0, 0, 0, 0, 0, 0);
     unsigned current = bootstrap(task, reply);
     if (current == ~0u) return 1;
+    word key = (word)"/boot-ipc";
+    long fd = call(266, key, pid == 1 ? 0xa02 : 0, 0644, 0, 0, 0);
+    if (fd < 0 || (pid == 1 && call(201, fd, 4, 0, 0, 0, 0))) return 28;
+    long view = call(197, 0, 16384, pid == 1 ? 3 : 1, 1, fd, 0);
+    if (view <= 0 || call(6, fd, 0, 0, 0, 0, 0)) return 30;
+    volatile unsigned *shared = (volatile unsigned*)view;
+    if (pid > 1 && *shared != pid) return 31;
     if (pid > 1) {
         if (pid == 3) {
             unsigned groups[] = {504, 506};
@@ -56,6 +63,8 @@ int main(int argc, char **args, char **env) {
                 call(23, 503, 0, 0, 0, 0, 0) ||
                 call(23, 0, 0, 0, 0, 0, 0) != -1 ||
                 call(80, 2, (word)groups, 0, 0, 0, 0) != -1) return 20;
+            if (call(266, key, 2, 0, 0, 0, 0) != -13 ||
+                call(267, key, 0, 0, 0, 0, 0) != -13) return 29;
         }
         int via_slot = argc == 2 && same(args[1], "registered");
         if (via_slot) {
@@ -98,6 +107,7 @@ int main(int argc, char **args, char **env) {
     if (call(-18, task, receive, 0, 0, 0, 0)) return 5;
     char *argv[] = {"boot-ipc-child", use_registered ? "registered" : 0, 0};
     for (unsigned expected = 2; expected < 4; ++expected) {
+        *shared = expected;
         unsigned child = 0, status;
         if (call(244, (word)&child, (word)"/sbin/boot-ipc-child", 0, (word)argv, 0, 0) ||
             child != expected) return 6;
@@ -120,6 +130,8 @@ int main(int argc, char **args, char **env) {
             status != (37 << 8) || call(7, child, (word)&status, 1, 0, 0, 0) != -10) return 9;
         if (*(volatile unsigned*)alias != child) return 27;
     }
+    if (call(267, key, 0, 0, 0, 0, 0) || call(266, key, 0, 0, 0, 0, 0) != -2 || *shared != 3)
+        return 32;
     if (use_registered) {
         if (!set_registered(task, reply, 0) || registered(task, reply) || bootstrap(task, reply) ||
             call(-42, task, receive, 42, 0, 0, 0)) return 16;

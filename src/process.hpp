@@ -1307,6 +1307,7 @@ class Process {
                     const uint64_t* offset = nullptr, const uint64_t* guard = nullptr) {
         using namespace idroid::darwin;
         if (!files.allowed(fd, writing)) return {EBADF_, true};
+        if (files.sharedObject(fd)) return {ENOTSUP_, true};
         if (files.stream(fd)) {
             if (offset) return {ESPIPE_, true};
             return network.transfer(*this, fd, {{addr, length}}, writing, 0, 0, guard);
@@ -1820,7 +1821,7 @@ class Process {
         if ((fixed && (a[0] % kPage || !range_in_guest(a[0], a[1]))) ||
             (file ? a[5] % kPage : a[5])) return {EINVAL_, true};
         if (file && !files.allowed(a[4], false)) return {EBADF_, true};
-        if (file && (files.device(a[4]) || files.stream(a[4]))) return {ENXIO_, true};
+        if (file && !files.sharedObject(a[4]) && (files.device(a[4]) || files.stream(a[4]))) return {ENXIO_, true};
         // XNU kern_mman.c accepts VM tags and allocation flags in the
         // 32-bit fd for MAP_ANON. ImageIO requests tagged purgeable pages.
         uint32_t vmFlags = file || uint32_t(a[4]) == UINT32_MAX ? 0 : uint32_t(a[4]);
@@ -1828,6 +1829,7 @@ class Process {
         if (vmFlags & ~allowed) return {EINVAL_, true};
         // All threads in this task already share its anonymous pages.
         bool sharedFile = shared && file;
+        if (file && !shared && files.sharedObject(a[4])) return {EINVAL_, true};
         bool live = sharedFile && !files.readOnlyMount(a[4]);
         if (sharedFile && (a[2] & 2) && !files.allowed(a[4], true)) return {EACCES_, true};
         if (live && !memory.supportsSharedFiles()) return {ENOTSUP_, true};
@@ -2614,6 +2616,14 @@ public:
         case B_pread: case B_pread_nocancel: return transfer(a[0], a[1], a[2], false, &a[3]);
         case B_pwrite: case B_pwrite_nocancel: return transfer(a[0], a[1], a[2], true, &a[3]);
         case B_fsync: case B_fsync_nocancel: return files.sync(a[0]);
+        case B_shm_open: case B_shm_unlink: {
+            if (!children || !files.systemMode()) return {ENOSYS_, true};
+            std::string name;
+            auto result = copyPath(a[0], name, sizeof(BootMemory::Object::name));
+            if (result.error) return result;
+            return files.sharedObject(children->sharedMemory(), name, number == B_shm_unlink,
+                                      uint32_t(a[1]), uint32_t(a[2]), credentials);
+        }
         case B_ftruncate: {
             auto result = files.truncate(a[0], a[1]);
             if (!result.error) vnodes.fileChanged(files, a[0], VnodeWatch::attributed);

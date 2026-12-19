@@ -233,11 +233,11 @@ struct Child {
 class Table {
     Handle job;
     Handle pidMapping;
-    View pidView;
+    std::shared_ptr<BootMemory> pool;
     std::vector<Child> children;
 
     uint32_t allocatePid() {
-        auto last = static_cast<volatile LONG*>(const_cast<void*>(pidView.get()));
+        auto last = &pool->lastPid;
         LONG current = InterlockedCompareExchange(last, 0, 0);
         while (current > 0 && current < INT32_MAX) {
             auto previous = InterlockedCompareExchange(last, current + 1, current);
@@ -265,11 +265,12 @@ public:
         children.reserve(std::min(processLimit, defaultLimit) - 1);
         const bool nested = bool(pidMapping);
         if (!nested)
-            pidMapping.reset(CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0, sizeof(LONG), nullptr));
-        pidView.reset(MapViewOfFile(pidMapping.get(), FILE_MAP_WRITE, 0, 0, sizeof(LONG)));
-        if (!pidView) throw std::runtime_error("cannot map guest process counter");
+            pidMapping.reset(CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0, sizeof(BootMemory), nullptr));
+        pool.reset(static_cast<BootMemory*>(MapViewOfFile(pidMapping.get(), FILE_MAP_WRITE, 0, 0,
+                                                         sizeof(BootMemory))), UnmapViewOfFile);
+        if (!pool) throw std::runtime_error("cannot map guest boot state");
         if (nested) return;
-        *static_cast<LONG*>(const_cast<void*>(pidView.get())) = 1;
+        pool->lastPid = 1;
         job.reset(CreateJobObjectW(nullptr, nullptr));
         JOBOBJECT_EXTENDED_LIMIT_INFORMATION config{};
         config.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_ACTIVE_PROCESS;
@@ -280,6 +281,7 @@ public:
     }
 
     bool full() const { return children.size() == processLimit - 1; }
+    std::shared_ptr<BootMemory> sharedMemory() const { return pool; }
     bool has(uint32_t pid) { return child(pid) != nullptr; }
     const Mounts::Membership* membership(uint32_t pid) {
         auto record = child(pid);
