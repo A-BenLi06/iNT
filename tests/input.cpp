@@ -208,7 +208,7 @@ int main() {
             });
         if (result.size() < 36) return -1;
         if (auto error = field<int32_t>(&result[32])) return error;
-        if (request == IUWP_PICK_DOCUMENTS && result.size() == 40)
+        if ((request == IUWP_PICK_DOCUMENTS || request == IUWP_TAKE_DOCUMENT_DROP) && result.size() == 40)
             return int(field<uint32_t>(&result[36]));
         return result.size() == 40 && field<uint32_t>(&result[36]) == std::strlen(buffer) ? 0 : -1;
     };
@@ -285,5 +285,26 @@ int main() {
     CHECK(multiple() == 4 && !buffer[0]);
     batch.clear();
     CHECK(multiple() == 0 && !buffer[0]);
-    std::puts("Document and photo request validation, file delivery and cancellation: ok");
+
+    // Drop paths only come from the queued shell action, never a picker call.
+    words[8] = 0;
+    words[12] = 0;
+    auto take = [&] { return pick(sizeof words, IUWP_TAKE_DOCUMENT_DROP); };
+    CHECK(!queue.pushKey(IUWP_INPUT_DOCUMENT_DROP) && !queue.pushDocumentDrop({}) && take() == 4);
+    const unsigned promptsBeforeDrop = prompts;
+    unsigned grantsTaken = 0;
+    std::vector<std::string> dropped{"/Data/Documents/Inbox/r1234567812345678/拖入.txt",
+                                     "/Data/Documents/Inbox/rabcdef1234567890/second.md"};
+    auto queueDrop = [&] {
+        return queue.pushDocumentDrop([&] {
+            ++grantsTaken;
+            return dropped;
+        });
+    };
+    CHECK(queue.pushKey(IUWP_KEY_ESCAPE) && queueDrop() && poll() == IUWP_KEY_ESCAPE && take() == 4);
+    CHECK(poll() == IUWP_INPUT_DOCUMENT_DROP && take() == 2 && grantsTaken == 1);
+    CHECK(dropped[0] == buffer && dropped[1] == buffer + IUWP_DOCUMENT_PATH);
+    CHECK(take() == 4 && queueDrop() && poll() == IUWP_INPUT_DOCUMENT_DROP);
+    CHECK(waiting() == 0 && take() == 4 && grantsTaken == 1 && prompts == promptsBeforeDrop);
+    std::puts("Document and photo request validation, file and drop delivery and cancellation: ok");
 }

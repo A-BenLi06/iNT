@@ -225,6 +225,15 @@ public:
         return true;
     }
 
+    bool pushDocumentDrop(TakeDocuments take) {
+        std::lock_guard lock(mutex);
+        if (!take || count + active.has_value() == capacity) return false;
+        auto& event = append();
+        event.key = IUWP_INPUT_DOCUMENT_DROP;
+        event.documents = std::move(take);
+        return true;
+    }
+
     std::optional<PendingInput> pollInput() {
         std::lock_guard lock(mutex);
         if (!count) return {};

@@ -23,6 +23,7 @@ class KernelMessages {
     static_assert(sizeof(Range) == 16);
     std::vector<Range> ranges;
     ClipboardAction clipboard;
+    TakeDocuments documentDrop;
     uint32_t clipboardListener = 0;
     std::optional<IuwpImeCaret> stagedCaret;
     Frame retained{};
@@ -173,6 +174,7 @@ public:
         // The action is single use and expires on the next display request,
         // including a failed transfer, a new poll or a frame submission.
         auto action = std::exchange(clipboard, {});
+        if (documentDrop && m.id != IUWP_TAKE_DOCUMENT_DROP) documentDrop = {};
         auto listener = std::exchange(clipboardListener, 0u);
         auto caret = std::exchange(stagedCaret, {});
         if (m.id == IUWP_STAGE_IME_CARET) {
@@ -191,15 +193,18 @@ public:
             pickDocument(std::nullopt);
             return response(m, 0);
         }
-        if (m.id == IUWP_PICK_DOCUMENT || m.id == IUWP_PICK_DOCUMENTS || m.id == IUWP_PICK_PHOTO) {
+        bool drop = m.id == IUWP_TAKE_DOCUMENT_DROP;
+        if (drop || m.id == IUWP_PICK_DOCUMENT || m.id == IUWP_PICK_DOCUMENTS || m.id == IUWP_PICK_PHOTO) {
+            auto takeDrop = drop ? std::exchange(documentDrop, {}) : TakeDocuments{};
             if (request.size() != 56 || field<uint32_t>(request.data() + 24) != 0 ||
                 field<uint32_t>(request.data() + 28) != 1) return response(m, badArguments);
             auto types = field<uint64_t>(request.data() + 32);
             auto path = field<uint64_t>(request.data() + 40);
             auto length = field<uint32_t>(request.data() + 48);
             auto capacity = field<uint32_t>(request.data() + 52);
-            bool multiple = m.id == IUWP_PICK_DOCUMENTS;
-            if (!pickDocument || !path || capacity != (multiple ? sizeof(IuwpDocuments) : IUWP_DOCUMENT_PATH) ||
+            bool multiple = drop || m.id == IUWP_PICK_DOCUMENTS;
+            if ((drop ? !takeDrop || types || length : !pickDocument) || !path ||
+                capacity != (multiple ? sizeof(IuwpDocuments) : IUWP_DOCUMENT_PATH) ||
                 path > UINT64_MAX - capacity || length >= IUWP_DOCUMENT_TYPES ||
                 (length && (!types || types > UINT64_MAX - length))) return response(m, invalidArgument);
             std::string extensions(length, '\0');
@@ -210,7 +215,7 @@ public:
             // Check the complete destination before prompting the user.
             std::vector<char> buffer(capacity);
             if (!write(path, buffer.data(), capacity)) return response(m, 1);
-            auto result = pickDocument(PickFilter{extensions, photo, multiple});
+            auto result = drop ? takeDrop() : pickDocument(PickFilter{extensions, photo, multiple});
             if (result.size() > (multiple ? IUWP_DOCUMENT_COUNT : 1u)) return response(m, invalidArgument);
             for (size_t i = 0; i < result.size(); ++i) {
                 const auto& name = result[i];
@@ -269,6 +274,7 @@ public:
             IuwpInput input{};
             if (event) {
                 input = *event;
+                if (event->documents) documentDrop = std::move(event->documents);
                 // Bind only explicit board transfers. A lazy service may
                 // start after this poll, but must be live at transfer time.
                 bool boardKey = input.key == IUWP_KEY_EXPORT_BOARD || input.key == IUWP_KEY_IMPORT_BOARD;

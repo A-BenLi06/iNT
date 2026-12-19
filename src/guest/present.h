@@ -21,6 +21,7 @@
 #define IUWP_WHEEL_WAITING 15u
 #define IUWP_PRESENT_RETAINED 16u
 #define IUWP_STAGE_IME_CARET 17u
+#define IUWP_TAKE_DOCUMENT_DROP 18u
 #define IUWP_DEFER_WHEEL (-2)
 // Full-width list viewport [top,bottom) and available pixel travel.
 typedef struct { uint32_t top, bottom, up, down; } IuwpList;
@@ -85,6 +86,7 @@ typedef struct {
 #define IUWP_KEY_SELECT_HOME 18u
 #define IUWP_KEY_SELECT_END 19u
 #define IUWP_KEY_FORWARD_DELETE 20u
+#define IUWP_INPUT_DOCUMENT_DROP 21u
 
 #define IUWP_CLIPBOARD_UNITS 16384u
 #define IUWP_DOCUMENT_PATH 1024u
@@ -153,6 +155,8 @@ int iuwp_pick_document(const char *extensions, char *path, uint32_t capacity);
 // occupied slots, each holding a NUL-terminated UTF-8 path in shell order.
 typedef struct { char paths[IUWP_DOCUMENT_COUNT][IUWP_DOCUMENT_PATH]; } IuwpDocuments;
 int iuwp_pick_documents(const char *extensions, IuwpDocuments *documents);
+// Consume the paths committed by the OLE drop associated with the current input.
+int iuwp_take_document_drop(IuwpDocuments *documents);
 // Same return values. The host checks photo size and signature before import.
 int iuwp_pick_photo(char *path, uint32_t capacity);
 // Complete an unsupported picker request without consuming a host file.

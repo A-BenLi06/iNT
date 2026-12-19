@@ -8,12 +8,14 @@
 extern Class objc_getClass(const char *);
 extern id objc_retain(id);
 extern void objc_release(id);
+extern void *iuwp_key_window(void);
 extern int open(const char *, int, ...);
 extern int close(int);
 extern long long lseek(int, long long, int);
 
 __attribute__((objc_root_class))
 @interface NSObject
++ (id)alloc;
 + (_Bool)respondsToSelector:(SEL)selector;
 - (_Bool)respondsToSelector:(SEL)selector;
 - (_Bool)isKindOfClass:(Class)cls;
@@ -21,6 +23,9 @@ __attribute__((objc_root_class))
 @interface NSString : NSObject
 + (instancetype)stringWithUTF8String:(const char *)bytes;
 - (const char *)UTF8String;
+- (unsigned long)length;
+- (_Bool)isEqualToString:(NSString *)other;
+- (long)caseInsensitiveCompare:(NSString *)other;
 @end
 @interface NSArray : NSObject
 + (instancetype)arrayWithObject:(id)object;
@@ -28,12 +33,26 @@ __attribute__((objc_root_class))
 - (unsigned long)count;
 - (id)objectAtIndex:(unsigned long)index;
 @end
+@interface NSDictionary : NSObject
++ (instancetype)dictionary;
+- (id)objectForKey:(NSString *)key;
+@end
+@interface NSBundle : NSObject
++ (instancetype)mainBundle;
+- (id)objectForInfoDictionaryKey:(NSString *)key;
+@end
+@interface NSSet : NSObject
++ (instancetype)setWithObjects:(const id *)objects count:(unsigned long)count;
+@end
 @interface NSURL : NSObject
 + (instancetype)fileURLWithPath:(NSString *)path isDirectory:(_Bool)directory;
+- (NSString *)pathExtension;
 @end
 @interface UTType : NSObject
 + (instancetype)typeWithIdentifier:(NSString *)identifier;
++ (instancetype)typeWithFilenameExtension:(NSString *)extension;
 - (NSString *)preferredFilenameExtension;
+- (_Bool)conformsToType:(UTType *)type;
 @end
 @interface DOCRemoteViewController : NSObject
 + (id)serviceExtension;
@@ -45,8 +64,28 @@ __attribute__((objc_root_class))
 - (_Bool)isBeingPresented;
 - (_Bool)isBeingDismissed;
 @end
+@interface UIScene : NSObject
+- (long)activationState;
+- (id)delegate;
+- (id)_FBSScene;
+- (void)scene:(id)scene didReceiveActions:(NSSet *)actions;
+@end
 @interface UIWindow : NSObject
 - (UIViewController *)rootViewController;
+- (UIScene *)windowScene;
+@end
+@interface UIApplication : NSObject
++ (instancetype)sharedApplication;
+- (long)applicationState;
+- (id)delegate;
+- (void)_applicationOpenURL:(NSURL *)url payload:(NSDictionary *)payload;
+@end
+@interface UISceneOpenURLOptions : NSObject
++ (instancetype)_optionsFromDictionary:(NSDictionary *)options;
+@end
+@interface UIOpenURLAction : NSObject
+- (instancetype)initWithURL:(NSURL *)url openURLOptions:(UISceneOpenURLOptions *)options
+  workspaceOriginatingProcess:(id)process responder:(id)responder;
 @end
 @interface UIDocumentPickerViewController : UIViewController
 - (unsigned long)documentPickerMode;
@@ -84,10 +123,11 @@ static _Bool filenameExtensions(NSArray *types, char *out) {
 }
 
 // Each URL must refer to a staged file in the application's Inbox.
-static NSURL *importedURL(const char *path, int length, long long maxBytes) {
-    static const char prefix[] = "/Data/tmp/Inbox/";
+static NSURL *importedURL(const char *path, int length, long long maxBytes, _Bool persistent) {
+    static const char temporary[] = "/Data/tmp/Inbox/", documents[] = "/Data/Documents/Inbox/";
+    const char *prefix = persistent ? documents : temporary;
     if (length <= 0 || (unsigned)length >= IUWP_DOCUMENT_PATH || path[length]) return 0;
-    unsigned start = sizeof prefix - 1;
+    unsigned start = (persistent ? sizeof documents : sizeof temporary) - 1;
     if ((unsigned)length <= start) return 0;
     for (unsigned i = 0; i < start; ++i) if (path[i] != prefix[i]) return 0;
     unsigned parts = 0;
@@ -112,7 +152,7 @@ static NSURL *importedURL(const char *path, int length, long long maxBytes) {
 id iuwp_pick_photo_url(void) {
     char path[IUWP_DOCUMENT_PATH];
     int length = iuwp_pick_photo(path, sizeof path);
-    return importedURL(path, length, IUWP_PHOTO_MAX_BYTES);
+    return importedURL(path, length, IUWP_PHOTO_MAX_BYTES, 0);
 }
 
 static NSArray *importDocuments(const char *types) {
@@ -126,10 +166,150 @@ static NSArray *importDocuments(const char *types) {
         const char *path = documents.paths[i];
         unsigned length = 0;
         while (length < IUWP_DOCUMENT_PATH && path[length]) ++length;
-        urls[i] = importedURL(path, (int)length, 0);
+        urls[i] = importedURL(path, (int)length, 0, 0);
         if (!urls[i]) return 0;
     }
     return [objc_getClass("NSArray") arrayWithObjects:urls count:(unsigned long)count];
+}
+
+
+static NSString *text(const char *value) {
+    return [objc_getClass("NSString") stringWithUTF8String:value];
+}
+
+static _Bool isArray(id value) {
+    return [value isKindOfClass:objc_getClass("NSArray")];
+}
+
+static _Bool isDictionary(id value) {
+    return [value isKindOfClass:objc_getClass("NSDictionary")];
+}
+
+static _Bool isString(id value) {
+    return [value isKindOfClass:objc_getClass("NSString")];
+}
+
+static _Bool matchesExtension(id tags, NSString *extension) {
+    if (isString(tags)) return [tags caseInsensitiveCompare:extension] == 0;
+    if (!isArray(tags)) return 0;
+    for (unsigned long i = 0; i < [tags count]; ++i) {
+        NSString *tag = [tags objectAtIndex:i];
+        if (isString(tag) && [tag caseInsensitiveCompare:extension] == 0) return 1;
+    }
+    return 0;
+}
+
+static _Bool matchesDeclaredTags(NSArray *declarations, NSString *identifier, NSString *extension) {
+    if (!isArray(declarations)) return 0;
+    for (unsigned long i = 0; i < [declarations count]; ++i) {
+        NSDictionary *declaration = [declarations objectAtIndex:i];
+        if (!isDictionary(declaration)) continue;
+        NSString *name = [declaration objectForKey:text("UTTypeIdentifier")];
+        if (!isString(name) || ![name isEqualToString:identifier]) continue;
+        NSDictionary *tags = [declaration objectForKey:text("UTTypeTagSpecification")];
+        if (isDictionary(tags) && matchesExtension([tags objectForKey:text("public.filename-extension")], extension))
+            return 1;
+    }
+    return 0;
+}
+
+static _Bool acceptsDocument(NSBundle *bundle, NSArray *declarations, NSURL *url) {
+    NSString *extension = [url pathExtension];
+    if (![extension length]) return 0;
+    Class ut = objc_getClass("UTType");
+    UTType *fileType = [ut respondsToSelector:@selector(typeWithFilenameExtension:)] ?
+        [ut typeWithFilenameExtension:extension] : 0;
+    NSArray *exported = [bundle objectForInfoDictionaryKey:text("UTExportedTypeDeclarations")];
+    NSArray *imported = [bundle objectForInfoDictionaryKey:text("UTImportedTypeDeclarations")];
+    for (unsigned long i = 0; i < [declarations count]; ++i) {
+        NSDictionary *entry = [declarations objectAtIndex:i];
+        if (!isDictionary(entry)) continue;
+        NSString *role = [entry objectForKey:text("CFBundleTypeRole")];
+        if (role && (!isString(role) ||
+            (![role isEqualToString:text("Viewer")] && ![role isEqualToString:text("Editor")]))) continue;
+        NSString *rank = [entry objectForKey:text("LSHandlerRank")];
+        if (rank && (!isString(rank) || [rank isEqualToString:text("None")])) continue;
+
+        NSArray *types = [entry objectForKey:text("LSItemContentTypes")];
+        if (!isArray(types)) {
+            if (matchesExtension([entry objectForKey:text("CFBundleTypeExtensions")], extension)) return 1;
+            continue;
+        }
+        for (unsigned long j = 0; j < [types count]; ++j) {
+            NSString *identifier = [types objectAtIndex:j];
+            if (!isString(identifier) || ![identifier length]) continue;
+            UTType *allowed = [ut respondsToSelector:@selector(typeWithIdentifier:)] ?
+                [ut typeWithIdentifier:identifier] : 0;
+            if ((allowed && [fileType conformsToType:allowed]) ||
+                matchesDeclaredTags(exported, identifier, extension) ||
+                matchesDeclaredTags(imported, identifier, extension))
+                return 1;
+        }
+    }
+    return 0;
+}
+
+static _Bool openSceneDocuments(UIScene *scene, NSDictionary *settings, NSURL **urls, unsigned count) {
+    id delegate = [scene delegate];
+    if ([scene activationState] != 0 || ![delegate respondsToSelector:@selector(scene:openURLContexts:)] ||
+        ![scene respondsToSelector:@selector(_FBSScene)] ||
+        ![scene respondsToSelector:@selector(scene:didReceiveActions:)]) return 0;
+    id frontboard = [scene _FBSScene];
+    Class actionClass = objc_getClass("UIOpenURLAction");
+    Class optionsClass = objc_getClass("UISceneOpenURLOptions");
+    if (!frontboard || !actionClass ||
+        ![optionsClass respondsToSelector:@selector(_optionsFromDictionary:)]) return 0;
+    // Use UIKit's incoming action path. UIKit creates the URL contexts and
+    // calls the active scene delegate with a normal document-open request.
+    UISceneOpenURLOptions *options = [optionsClass _optionsFromDictionary:settings];
+    if (!options) return 0;
+    id actions[IUWP_DOCUMENT_COUNT];
+    unsigned n = 0;
+    for (unsigned i = 0; i < count; ++i) {
+        UIOpenURLAction *action = [actionClass alloc];
+        if ([action respondsToSelector:@selector(initWithURL:openURLOptions:workspaceOriginatingProcess:responder:)]) {
+            action = [action initWithURL:urls[i] openURLOptions:options workspaceOriginatingProcess:0 responder:0];
+            if (action) actions[n++] = action;
+        } else objc_release(action);
+    }
+    if (n) [scene scene:frontboard didReceiveActions:[objc_getClass("NSSet") setWithObjects:actions count:n]];
+    for (unsigned i = 0; i < n; ++i) objc_release(actions[i]);
+    return n != 0;
+}
+
+_Bool iuwp_open_dropped_documents(void *keyWindow) {
+    static IuwpDocuments documents;
+    int count = iuwp_take_document_drop(&documents);
+    if (count <= 0 || !keyWindow) return 0;
+    UIApplication *app = [objc_getClass("UIApplication") sharedApplication];
+    if ([app applicationState] != 0) return 0;
+    NSBundle *bundle = [objc_getClass("NSBundle") mainBundle];
+    NSArray *declarations = [bundle objectForInfoDictionaryKey:text("CFBundleDocumentTypes")];
+    if (!isArray(declarations) || ![declarations count]) return 0;
+
+    NSURL *urls[IUWP_DOCUMENT_COUNT];
+    unsigned n = 0;
+    for (int i = 0; i < count; ++i) {
+        const char *path = documents.paths[i];
+        unsigned length = 0;
+        while (length < IUWP_DOCUMENT_PATH && path[length]) ++length;
+        NSURL *url = importedURL(path, (int)length, 0, 1);
+        if (url && acceptsDocument(bundle, declarations, url)) urls[n++] = url;
+    }
+    if (!n || iuwp_key_window() != keyWindow || [app applicationState] != 0) return 0;
+    NSDictionary *settings = [objc_getClass("NSDictionary") dictionary];
+    UIScene *scene = [(UIWindow *)keyWindow windowScene];
+    if ([scene delegate]) return openSceneDocuments(scene, settings, urls, n);
+    if ([bundle objectForInfoDictionaryKey:text("UIApplicationSceneManifest")] ||
+        ![app respondsToSelector:@selector(_applicationOpenURL:payload:)]) return 0;
+
+    id delegate = [app delegate];
+    if (![delegate respondsToSelector:@selector(application:openURL:options:)] &&
+        ![delegate respondsToSelector:@selector(application:openURL:sourceApplication:annotation:)] &&
+        ![delegate respondsToSelector:@selector(application:handleOpenURL:)]) return 0;
+    for (unsigned i = 0; i < n && iuwp_key_window() == keyWindow && [app applicationState] == 0; ++i)
+        [app _applicationOpenURL:urls[i] payload:settings];
+    return 1;
 }
 
 // Called on the main run loop. Each presentation owns one synchronous request
@@ -183,7 +363,7 @@ _Bool iuwp_update_picker(void *keyWindow) {
             urls = importDocuments(types);
         } else {
             int length = iuwp_pick_document(types, path, sizeof path);
-            NSURL *url = importedURL(path, length, 0);
+            NSURL *url = importedURL(path, length, 0, 0);
             if (url) urls = [objc_getClass("NSArray") arrayWithObject:url];
         }
     } else iuwp_decline_document();
