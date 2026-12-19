@@ -195,8 +195,8 @@ static int runSystemChild(int argc, wchar_t** argv) {
             bool(state.trustMapping) != bool(state.trustBytes) || !state.credentials.valid() ||
             state.login.back() || state.posixCredentials > 1 || state.foregroundApplication > 1 ||
             (state.posixCredentials && !state.credentials.uid) ||
-            ((state.posixCredentials || state.foregroundApplication) &&
-             (state.parent != 1 || !state.trustMapping)) ||
+            ((state.posixCredentials || state.foregroundApplication || state.portHardLimit) &&
+             (state.applicationChild || state.parent != 1 || !state.trustMapping)) ||
             length != sizeof state + fileBytes + state.textBytes) return 125;
         if (state.applicationChild) {
             if (state.parent <= 1 || state.trustMapping || state.bootstrapName || state.pidMapping ||
@@ -265,6 +265,7 @@ static int runSystemChild(int argc, wchar_t** argv) {
         paths.registeredBootstrap = state.registeredBootstrap;
         paths.nanoAllocator = state.nanoAllocator;
         paths.foregroundApplication = state.foregroundApplication != 0;
+        paths.systemPortHardLimit = state.portHardLimit;
         if (state.trustMapping)
             paths.bootTrust = codesign::BootTrust::adopt(reinterpret_cast<HANDLE>(state.trustMapping), state.trustBytes);
         paths.systemFiles.resize(state.descriptorCount);

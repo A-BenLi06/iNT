@@ -55,6 +55,7 @@ static_assert(sizeof(Attributes) == 16);
 // The original iOS 27.3 libsystem_kernel allocates 256 bytes, publishes that
 // size in posix_spawn, and reads those pointers at offsets 0xc8 through 0xf8.
 inline constexpr size_t xnuAttributeBytes = 248, ios27AttributeBytes = 256;
+inline constexpr size_t portSpaceHardLimitOffset = 0x88;
 inline bool supportedAttributeLayout(uint64_t bytes) {
     return bytes == xnuAttributeBytes || bytes == ios27AttributeBytes;
 }

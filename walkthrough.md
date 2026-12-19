@@ -2526,3 +2526,15 @@ WSM 875f781 及本地桥为 GPL-3.0-only。保留固定 WSM tarball、十个适�
 ## 2026-12-19 10:18:01 UTC+08:00 合入 Windows x64 可选的独立剪贴板便携包
 
 合入 d174b41。核对与主线 eabc3e8 宿主和当前 Manager 同源的打包验收结果。归档核对 577 个文件及 16 个 PE，另核对 ARM64 客体 Mach-O。系统 PATH 环境下从解包目录运行 Manager 导入、原版 UIKit 首帧和实际启动器的 WSM 剪贴板。192/256 KiB OOL、Unicode、空板和替换通过。随包对应源码在全新 Cargo 缓存离线重建三件套，未要求二进制逐位一致。候选归档 SHA-256 为 2d6a44c48bcc1f98f1402865670f7d892ddaaa7889d094d220756ae65d39f2c8。普通包仍支持原来的平台矩阵，独立剪贴板发行包目前仅为 x64 选项。
+
+## 2026-12-19 10:16:05 UTC+08:00 实现无诊断接收方时的 Mach 端口空间硬限额
+
+固定 XNU f6217f891ac0bb64f3d375211650a4c1ff8ca1ea 的端口空间硬限额会在表项申请时安排资源通知，表项申请仍正常完成。硬限额通知携带 fatal port，最后一个发送权释放时杀死任务。无资源诊断接收方的 System Mode 在受信 init 与平台受信子映像之间接受 hard-only 属性。用客体命名空间的现有计数核对新的表项，含保留索引、端口集与死名。私有 WSM 的内部传输别名和未交付权利不会重复计数。Mach 操作完成后，在进入下一段客体代码前按 SIGKILL 终止越限 worker。真机有接收方时会先等待采集诊断，本路径不模拟报告传递。[XNU 表项申请](https://github.com/apple-oss-distributions/xnu/blob/f6217f891ac0bb64f3d375211650a4c1ff8ca1ea/osfmk/ipc/ipc_entry.c#L176) · [XNU fatal port](https://github.com/apple-oss-distributions/xnu/blob/f6217f891ac0bb64f3d375211650a4c1ff8ca1ea/osfmk/kern/task.c#L8092)
+
+Windows x64 重建，21 项 SystemBoot 检查通过。ARM64 客体夹具验证未受信调用者和未受信目标拒绝。硬阈值 6 的 worker 先回收重用端口，错误 copyout 未产生新权。越限的申请仍记录 KERN_SUCCESS，随后 8 个表项时父进程收集到信号 9。未设阈值的另一个 worker 继续运行，触及原有运行时容量上限时重复失败保持输出原值，释放接收权后可重试并正常退出。报告为 build/test-results/488ac18e-7e5e-4067-9d00-755de29492c2/results.json。
+
+软限额、受保护 SETEXEC、Jetsam 以及其他未实现属性继续拒绝。此轮没有启动原版 UserEventAgent。原版 PID 1 的代数 0 令牌写入点仍未定位，校验规则沿用现有实现。
+
+## 2026-12-19 10:20:19 UTC+08:00 合入 System Mode 端口空间硬限额
+
+合入 11dbea4。用主线 x64 Unicorn 重链宿主并重建 ARM64 客体夹具。受信启动的端口硬限额及既有前台进程策略定向回归均通过。build/int-port-limit-merge/regression.log SHA-256 为 031b29e199bf308e5c3404b9d9dbec1d3217509a316e21dec2e222bb6abdfb83。当前实现覆盖无诊断接收方时的 SIGKILL。既有命名空间容量仍限制可达到的表项数。原版常驻服务、受保护替换、软限额和诊断交付仍待验证。

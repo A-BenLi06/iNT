@@ -1735,6 +1735,18 @@ public:
         localPasteboard = local;
         isolatedPasteboard = isolated;
     }
+    size_t ipcEntries(uint32_t threshold = 0) const {
+        // Index zero is reserved. Track guest names, including dead names and
+        // sets, once each. WSM aliases and message-held rights add no guest name.
+        const auto upperBound = 1 + ports.size() + sets.size() + kernelSends.size() + sendOnce.size() +
+            sessionOnce.size() + deadNames.size();
+        if (upperBound <= threshold) return upperBound;
+        auto hidden = std::ranges::count_if(ports, [](const auto& named) {
+            const auto& port = named.second;
+            return port.transit && !port.sends;
+        });
+        return upperBound - size_t(hidden);
+    }
     explicit Ports(uint32_t pid) : selfPid(pid) {}
     KernelMessages kernel;
     void enableKeychain() { kernel.keychainPort = newName(); }

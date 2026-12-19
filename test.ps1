@@ -96,6 +96,8 @@ try {
     Invoke-RegressionCase SystemBoot boot-credentials $bootCredentials @($hostFile, 'build/linker-probe', 'build/bootipc.o', 'build/iuwp_phase3.dll') $bootIpcMissing
     $bootAppPolicy = @('tests/cache.py', '-k', 'boot_sets_foreground_policy')
     Invoke-RegressionCase SystemBoot boot-app-policy $bootAppPolicy @($hostFile, 'build/linker-probe', 'build/bootipc.o') $bootMissing
+    $bootPorts = @('tests/cache.py', '-k', 'boot_applies_port_hard_limit')
+    Invoke-RegressionCase SystemBoot boot-port-space $bootPorts @($hostFile, 'build/linker-probe', 'build/bootipc.o') $bootMissing
     $platformName = if ($architecture -eq 'Arm64') { 'arm64-runtime' } else { 'pe-headers-and-x64-runtime' }
     Invoke-RegressionCase Platform $platformName @('tests/arm64.py') @('build/iuwp.exe', 'build/iuwp-arm64.exe', 'build/iuwp-native-arm64.exe')
     if ($PortableZip) {
