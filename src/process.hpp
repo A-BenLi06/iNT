@@ -2667,6 +2667,12 @@ public:
         case B_getattrlist: return pathAttributes(a[0], a[1], a[2], a[3], a[4]);
         case B_getattrlistbulk: return pathAttributes(a[0], a[1], a[2], a[3], a[4], true);
         case B_fstat64: return statFile(a[0], a[1], false);
+        case B_flistxattr: {
+            // XNU forbids NOFOLLOW, NOSECURITY, NODEFAULT, NOFOLLOW_ANY and RESOLVE_BENEATH on fd calls.
+            constexpr uint32_t invalidOptions = 0x01 | 0x08 | 0x10 | 0x40 | 0x80;
+            if (uint32_t(a[3]) & invalidOptions) return {EINVAL_, true};
+            return files.listExtendedAttributes(a[0]);
+        }
         case B_stat64_extended: case B_lstat64_extended: case B_fstat64_extended: {
             auto result = statFile(a[0], a[1], number != B_fstat64_extended);
             // XNU reports zero bytes if the vnode has no Darwin filesec.

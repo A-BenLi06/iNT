@@ -2770,3 +2770,9 @@ Windows 10 x64 主线构建通过。现有启动夹具验证基本与完整布�
 原版 Aidoku 的备份导入进入 Foundation 文件复制，克隆回退后的 `lstat64_extended` 返回 ENOSYS。将 ARM64 的 `stat64_extended`、`lstat64_extended`、`fstat64_extended` 接到现有文件元数据和路径策略。请求扩展安全信息时，按 XNU 的无 Darwin filesec 分支写回 64 位零长度。保留现有路径、描述符、只读挂载和重解析点规则，NT ACL 仍由宿主执行。[XNU 的扩展 stat 实现](https://github.com/apple-oss-distributions/xnu/blob/main/bsd/vfs/vfs_syscalls.c)
 
 在 Windows 10 22H2 x64 重链 Unicorn 宿主并编译原有 `filepolicy` Mach-O。旧宿主在第一个新扩展调用断言退出 36，新宿主退出 0。覆盖三个入口、元数据一致、大小回写、无缓冲区时不访问大小指针、EFAULT、ENOENT、路径越界拒绝和无效描述符。验证日志 `build/stat-qa/filepolicy.log` 的 SHA-256 为 `ad30d49053934176cacf45b3544fa67b947babf4ae4fcbb1e950b75da5f20ddc`。未运行 ARM64 Windows。
+
+## 2026-12-19 12:15:20 UTC+08:00 · 准确报告客体卷的扩展属性能力
+
+扩展 stat 生效后，原版 Foundation 打开了 Aidoku 的 Inbox 文件及备份目标，但复制在 `flistxattr` 返回 ENOSYS 时中止。Apple copyfile 将 ENOTSUP 当作源或目标文件系统没有扩展属性能力，从而继续复制文件内容。客体 `flistxattr` 现在验证进程自己的描述符和 XNU 规定的无效选项，对现有文件返回 ENOTSUP，保持 EBADF 与非 vnode 的 EINVAL。宿主文件属性和 NT 流仍在客体 VFS 之外。[XNU 的 flistxattr](https://github.com/apple-oss-distributions/xnu/blob/main/bsd/vfs/vfs_syscalls.c) · [Apple copyfile 的读取回退](https://github.com/apple-oss-distributions/copyfile/blob/main/copyfile.c)
+
+Windows 10 x64 的原有 `filepolicy` 扩展测试覆盖两个缓冲区形态、无缓冲区写入、无权选项、kqueue 和已关闭描述符。仅有扩展 stat 的宿主退出 54，含此能力报告的应用集成宿主退出 0。`build/doc-open/xattr-filepolicy.log` 的 SHA-256 为 `be215ad91229343a35457e8a649dca5417ace4d5390599552cc5f8c459510557`。
