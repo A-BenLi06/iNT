@@ -162,10 +162,15 @@ class Ports {
         complexMessage = 0x80000000u
     };
 
+    uint32_t nameLimit = 4096, nameWarning = 0;
     uint32_t newName() {
-        if (ports.size() + sets.size() + kernelSends.size() + sendOnce.size() +
-                sessionOnce.size() + deadNames.size() >= 4096 ||
-            next > UINT32_MAX - 256) return 0;
+        auto count = ports.size() + sets.size() + kernelSends.size() + sendOnce.size() +
+                     sessionOnce.size() + deadNames.size();
+        if (count >= nameLimit || next > UINT32_MAX - 256) return 0;
+        if (nameWarning && count + 1 >= nameWarning) {
+            if (trace) std::fprintf(stderr, " mach-port-soft-limit=%u", nameWarning);
+            nameWarning = 0;
+        }
         auto name = next;
         next += 256;
         return name;
@@ -1519,6 +1524,11 @@ class Ports {
     }
 
 public:
+    void setNameLimits(uint32_t soft, uint32_t hard) {
+        // Keep the host resource ceiling even for a larger guest allowance.
+        if (hard) nameLimit = std::min(nameLimit, hard);
+        nameWarning = soft;
+    }
     std::shared_ptr<void> readerMapping(uint64_t& address, uint32_t length) {
         return length <= maxSessionPayload ? session.mapping(address, length) : nullptr;
     }

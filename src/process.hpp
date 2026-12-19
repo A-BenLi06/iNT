@@ -748,6 +748,10 @@ class Process {
                     return {ENOTSUP_, true};
             }
             if (input.size() == abi::ios27AttributeBytes) {
+                limits.portSoftLimit = take(0x84);
+                limits.portHardLimit = take(0x88);
+                if (limits.portHardLimit && limits.portSoftLimit > limits.portHardLimit)
+                    return {EINVAL_, true};
                 limits.crashCount = take(0xb4);
                 limits.throttleSeconds = take(0xb8);
             }
@@ -2148,6 +2152,7 @@ public:
         sessionId = paths.init ? 0 : paths.systemParent ? paths.systemSession : 1;
         groupId = paths.init ? 0 : paths.systemParent ? paths.systemGroup : 1;
         membership = paths.membership;
+        ports.setNameLimits(membership.portSoftLimit, membership.portHardLimit);
         ports.kernel = {image.allImages, bool(image.auth), ports.selfPid};
         if (paths.bootTrust && (paths.signing.flags & codesign::bootStatusPlatform)) {
             ports.enableIOKit();

@@ -2220,3 +2220,7 @@ Keep purge control with the original mapping while sharing its backing with read
 ## 2026-12-19T14:37:04+08:00 Transport live read-only purgeable entries between boot workers
 
 Use the WSM section as the primary backing for fresh purgeable readers. Preserve the original read-only maximum when importing the port. Both bootstrap variants verified a write made after the receiving parent mapped the buffer and retained after child exit. All 25 SystemRoot tests and both Mach regressions passed. Original SpringBoard now sends the libdispatch message and waits on the notification service.
+
+## 2026-12-19T14:41:59+08:00 Carry Mach port limits into boot service workers
+
+Decode XNU port soft and hard limits, report the warning threshold once under trace and enforce the lower of the guest hard limit and host ceiling. Include notifyd and logd in the firmware manifest. Both reach SETEXEC on 24C69. A pending notification message still prevents launchd from transferring the receive right. SystemRoot (25), Mach ports and memory entry tests passed.

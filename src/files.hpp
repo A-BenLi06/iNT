@@ -63,6 +63,7 @@ struct Mounts {
         int32_t jetsamPriority = -1;
         uint32_t memoryLimitMB = 0, threadLimit = 0, role = 0;
         uint32_t crashCount = 0, throttleSeconds = 0;
+        uint32_t portSoftLimit = 0, portHardLimit = 0;
     };
     Membership membership{};
     bool registeredBootstrap = false, nanoAllocator = false;
