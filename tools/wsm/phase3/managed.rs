@@ -201,7 +201,10 @@ fn catalog_control(kernel: &Arc<Kernel>, grants: BTreeMap<String, Arc<ClientGran
                 else { break; };
             match command {
                 "retire" if kernel.retire_service(name) => (),
-                "revoke" if grants.contains_key(name) => grants[name].revoke(&kernel),
+                "revoke" if grants.contains_key(name) => {
+                    grants[name].revoke(&kernel);
+                    eprintln!("catalog-client-revoked id={name}");
+                }
                 _ => break,
             }
         }

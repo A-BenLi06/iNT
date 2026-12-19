@@ -168,6 +168,43 @@ class Catalog(unittest.TestCase):
         self.assertCountEqual(closed, launches)
         self.assertFalse(service_alive.is_set())
 
+    def test_shared_text_requires_exact_install_versions_and_uses_one_worker(self):
+        first, second = "org.example.first", "org.example.second"
+        versions = {first: "a" * 32, second: "b" * 32}
+        launches = dict.fromkeys(versions, {})
+        with (mock.patch.object(ipa, "native_machine", return_value=0x8664),
+              mock.patch.object(ipa, "check_library"),
+              mock.patch.object(ipa, "isolated_pasteboard_version", side_effect=lambda _lib, key: versions[key]),
+              mock.patch.object(ipa, "pasteboard_catalog") as catalog):
+            with self.assertRaisesRegex(ValueError, "current installation versions"):
+                ipa.run_pasteboard_group(self.library, Path("ios"), launches,
+                                         shared_versions={first: "c" * 32, second: versions[second]})
+            catalog.assert_not_called()
+
+        worker = self.library / "worker"
+        self.library.mkdir()
+        worker.write_bytes(b"pasted fixture")
+        commands = io.BytesIO()
+
+        @contextmanager
+        def daemon(command, _trace, catalog):
+            manifest = json.loads(command[-1].read_text(encoding="ascii"))
+            service, = manifest["services"]
+            self.assertEqual(service["arguments"][-1], "--shared-text")
+            self.assertEqual(manifest["clients"], [{"id": version, "services": [service["name"]]}
+                                                   for version in versions.values()])
+            self.assertTrue(catalog)
+            endpoints = {version: f"{port}:{version}" for port, version in enumerate(versions.values(), 1000)}
+            yield {}, json.dumps(endpoints).encode("ascii"), commands
+
+        with (mock.patch.object(ipa, "pasteboard_components", return_value=(Path("sessiond"), worker)),
+              mock.patch.object(ipa, "pasteboard_daemon", side_effect=daemon),
+              ipa.pasteboard_catalog(Path("ios"), versions, False, shared_text=True) as (grants, revoke)):
+            self.assertEqual(grants[first].env["IUWP_IPC_SERVICE"], grants[second].env["IUWP_IPC_SERVICE"])
+            self.assertNotEqual(grants[first].env["WSM_SESSION"], grants[second].env["WSM_SESSION"])
+            revoke(first)
+        self.assertEqual(commands.getvalue(), f"revoke {versions[first]}\n".encode("ascii"))
+
     def test_failed_pasteboard_launch_leaves_the_other_app_running(self):
         first, second = "org.example.first", "org.example.second"
         versions = {first: "a" * 32, second: "b" * 32}
