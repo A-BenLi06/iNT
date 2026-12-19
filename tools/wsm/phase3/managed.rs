@@ -81,6 +81,11 @@ struct ConfiguredClient {
     services: Vec<String>,
 }
 
+struct ManagedGrant {
+    credential: Arc<ClientGrant>,
+    services: Vec<String>,
+}
+
 impl Catalog {
     fn read(path: &OsStr) -> io::Result<Self> {
         let mut bytes = Vec::new();
@@ -127,9 +132,10 @@ pub(super) fn serve_catalog() -> io::Result<()> {
     let mut endpoints = BTreeMap::new();
     let mut grants = BTreeMap::new();
     for client in catalog.clients {
-        let grant = Arc::new(ClientGrant::default());
-        let endpoint = listen_with_grant(kernel.clone(), Access::Client(client.services.into()), Some(grant.clone()))?;
-        grants.insert(client.id.clone(), grant);
+        let credential = Arc::new(ClientGrant::default());
+        let access = Access::Client(client.services.clone().into());
+        let endpoint = listen_with_grant(kernel.clone(), access, Some(credential.clone()))?;
+        grants.insert(client.id.clone(), ManagedGrant { credential, services: client.services });
         endpoints.insert(client.id, endpoint);
     }
     let mut workers = Vec::new();
@@ -184,9 +190,22 @@ fn stop_on_stdin(kernel: &Arc<Kernel>) -> io::Result<()> {
     Ok(())
 }
 
+fn revoke_catalog_client(kernel: &Kernel, grants: &mut BTreeMap<String, ManagedGrant>, id: &str) -> bool {
+    let Some(grant) = grants.get_mut(id) else { return false; };
+    grant.credential.revoke(kernel);
+    for service in std::mem::take(&mut grant.services) {
+        if !grants.values().any(|other| other.services.contains(&service)) {
+            // A revoked app may keep running. Release the service without
+            // waiting for that app or the rest of the catalog to close.
+            kernel.retire_service(&service);
+        }
+    }
+    true
+}
+
 // Only the trusted coordinator owns this pipe. EOF or an invalid command
 // shuts down the catalog. Retiring a name also invalidates existing rights.
-fn catalog_control(kernel: &Arc<Kernel>, grants: BTreeMap<String, Arc<ClientGrant>>) -> io::Result<()> {
+fn catalog_control(kernel: &Arc<Kernel>, mut grants: BTreeMap<String, ManagedGrant>) -> io::Result<()> {
     let kernel = kernel.clone();
     thread::Builder::new().spawn(move || {
         let stdin = io::stdin();
@@ -201,14 +220,13 @@ fn catalog_control(kernel: &Arc<Kernel>, grants: BTreeMap<String, Arc<ClientGran
                 else { break; };
             match command {
                 "retire" if kernel.retire_service(name) => (),
-                "revoke" if grants.contains_key(name) => {
-                    grants[name].revoke(&kernel);
+                "revoke" if revoke_catalog_client(&kernel, &mut grants, name) => {
                     eprintln!("catalog-client-revoked id={name}");
                 }
                 _ => break,
             }
         }
-        for grant in grants.values() { grant.revoke(&kernel); }
+        for grant in grants.values() { grant.credential.revoke(&kernel); }
         kernel.stop();
     })?;
     Ok(())
@@ -361,13 +379,24 @@ fn managed_catalog_revokes_one_client_of_same_service() {
 
     let kernel = Arc::new(Kernel::default());
     let name = "org.test.catalog.shared";
+    let unrelated = "org.test.catalog.unrelated";
     kernel.manage(name.into());
-    let grant = Arc::new(ClientGrant::default());
+    kernel.manage(unrelated.into());
     let access = || Access::Client(vec![name.into()].into());
-    let endpoint = listen_with_grant(kernel.clone(), access(), Some(grant.clone())).unwrap();
+    let mut grants = BTreeMap::new();
+    let mut new_grant = |id: &str, service: &str| {
+        let credential = Arc::new(ClientGrant::default());
+        grants.insert(id.into(), ManagedGrant { credential: credential.clone(), services: vec![service.into()] });
+        credential
+    };
+    let endpoint = listen_with_grant(kernel.clone(), access(), Some(new_grant("first", name))).unwrap();
+    let second_endpoint = listen_with_grant(kernel.clone(), access(), Some(new_grant("second", name))).unwrap();
+    let unrelated_endpoint = listen_with_grant(kernel.clone(), Access::Client(vec![unrelated.into()].into()),
+                                               Some(new_grant("other", unrelated))).unwrap();
     let connect = |address: &str| Client::connect(Connection::connect(address).unwrap()).unwrap();
     let mut first = connect(&endpoint);
-    let mut second = connect(&listen_for(kernel.clone(), access()).unwrap());
+    let mut second = connect(&second_endpoint);
+    let mut other = connect(&unrelated_endpoint);
     let mut outsider = connect(&listen_for(kernel.clone(), Access::Client(vec![].into())).unwrap());
     assert!(outsider.lookup(name).is_err());
     let mut worker = connect(&listen_for(kernel.clone(), Access::Listener(name.into())).unwrap());
@@ -383,7 +412,9 @@ fn managed_catalog_revokes_one_client_of_same_service() {
     assert_eq!(worker.stats().unwrap().messages, 2);
     let generation = second.service_generation(true);
     assert_ne!(generation, 0);
-    grant.revoke(&kernel);
+    assert!(!revoke_catalog_client(&kernel, &mut grants, "unknown"));
+    assert!(revoke_catalog_client(&kernel, &mut grants, "first"));
+    assert!(revoke_catalog_client(&kernel, &mut grants, "first"));
     assert!(first.lookup(name).is_err());
     assert!(Connection::connect(&endpoint).is_err());
     assert_eq!(worker.stats().unwrap().messages, 1);
@@ -391,4 +422,10 @@ fn managed_catalog_revokes_one_client_of_same_service() {
     assert_eq!(worker.last_sender(), second.pid());
     assert_eq!(second.service_generation(true), generation);
     assert_eq!(worker.stats().unwrap().messages, 0);
+    assert!(revoke_catalog_client(&kernel, &mut grants, "second"));
+    assert!(Connection::connect(&second_endpoint).is_err());
+    assert!(!kernel.active_service(name));
+    assert_eq!(kernel.wait_for_demand(name), None);
+    assert!(kernel.active_service(unrelated));
+    assert!(other.lookup(unrelated).is_ok());
 }

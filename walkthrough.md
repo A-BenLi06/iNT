@@ -2923,3 +2923,11 @@ Windows 10 22H2 x64 上重新链接主线宿主并运行 `tests/input.cpp`，捕
 Windows 10 22H2 x64 构建和信任端口定向回归通过。用原版 iOS 27.3 24C69 Foundation/libxpc 和原 ioswine NamedListener 夹具运行现有双服务目录验证。未授权的旧式查询由 WSM 拒绝，返回 113，未启动工作进程。授权的原版 Foundation 客体通过公开名称连接到私有别名，开始、请求、回复均经过独立进程。移除另一服务后，旧授权查询被拒，后续公开查询继续复用别名下的 PID 6136 / WSM task 104。此处工作进程运行 NamedListener 夹具，实际原版 notifyd 的启动及通知往返单独验收。
 
 首次用根构建目录里较早的未配套 WSM 组件时，旧服务撤销后连接失败。改用先前双应用已验收的同组服务端和 DLL 复测通过。候选宿主 SHA-256 `822a3aa633e60bf37242061b2da66729c935025e5c0ffe728a3fd31719b7f190`。本机标准目录输出 `build/int-notify-route/catalog-linked-check.log` SHA-256 `ce89975c1a31b53e3f90aeff8822a68a103ed6a15debcdf6e7ffeffe032de201`，同轮工作进程日志 `build/int-notify-route/catalog-linked/catalog.log` SHA-256 `cb198dead51b6230139b8b355ed53b8743190b3e17c756c0e4015e4966d85804`。
+
+## 2026-12-19 15:43:55 UTC+08:00 · 在最后一个客户端撤销后回收受管服务
+
+Hybrid 的 WSM 目录记录每个客户端入口授权的服务。撤销时先断开该客户端在内核中的授权和待交付消息。没有剩余授权的服务交给已有的退役与子进程监督路径处理，关闭队列与发送权，结束 worker。撤销的应用可以继续运行。同一服务有其他授权时则继续沿用现有工作进程。重复撤销仍有效，其他服务按各自授权继续运行。
+
+Windows 10 22H2 x64 离线重建会话服务与 DLL。八项现有定向 Rust 回归通过，包含共享服务撤销后的单方存续、最后一个授权退役及无关服务仍可查询。原版 Foundation + ioswine 夹具验证目录 PID 10324。撤销另一项服务后，公开通知路由继续使用 PID 38216 / WSM task 104。撤销其最后一个客户端凭据后，两个仍在运行的夹具客户端没有收到关闭指令，监督进程记录该 worker 已退出，目录随后退出 0。原版 iOS notifyd 的业务回复仍取决于原版 launchd 事件发布器的准备状态。
+
+本机记录 `build/int-notify-lifecycle/wsm-build.log` SHA-256 `c9f6830a909590daaf969381edc5c27ddb187003bd7d6a85a5bf8360dba05134`，`catalog-check.log` SHA-256 `7d90228aff6c9ca1fb39a13dfa64348410d12c79fdc65719e1c75fca8b511fdf`，`catalog/catalog.log` SHA-256 `d97885100497f050bcbb620a26de2d3632e7ac38f63753b8021a3abd25419ade`。

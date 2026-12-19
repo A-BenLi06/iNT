@@ -531,9 +531,18 @@ def catalog_run(host, daemon, sysroot, program, folder):
         assert surviving.wait(timeout=60) == 0, survivor_trace.read_bytes()[-1800:]
         assert b"PASS code=0" in survivor_out.read_bytes()
         assert re.findall(rb"service-start pid=(\d+) name=([^\r\n]+)", Path(diagnostics.name).read_bytes()) == starts
+        # No remaining grant authorizes the second listener after this revoke.
+        # The two original clients have not been told to exit.
+        server.stdin.write(b"revoke both\n")
+        server.stdin.flush()
+        assert server.wait(timeout=10) == 0
+        record = Path(diagnostics.name).read_bytes()
+        assert b"catalog-client-revoked id=both" in record
+        assert f"service-exit pid={scope[secondary]} ".encode("ascii") in record
+        assert first.poll() is None and second.poll() is None
         print(f"catalog PID={server.pid}, services={scope}, WSM service tasks={tasks}")
         print(f"restricted denied secondary (113), clients {first.pid}/{shared.pid} used the same first service")
-        print("Retired the first service, denied a formerly authorized lookup and reused the surviving worker.")
+        print("Retired the first service, reused the second worker, then reaped it after its last grant was revoked.")
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)

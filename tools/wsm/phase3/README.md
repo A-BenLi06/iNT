@@ -16,6 +16,8 @@ pwsh -NoProfile -File tools/wsm/phase3/build.ps1 -RuntimeOnly -OutputDirectory b
 
 使用 `tests/named_session.py <sysroot> --catalog` 复测原版 Foundation 的请求与回复、客户授权、撤销和其他服务继续运行。使用 `--on-demand` 复测旧单服务接口。
 
+协调器发送 `revoke 客户端ID` 时，目录会撤销该客户端的连接授权和未交付请求。如果某项服务已没有任何客户端授权，目录立即撤销这个服务端口并回收工作进程。只要服务仍有一个授权客户端，就继续使用现有工作进程。
+
 ### 成组启动已授权的桌面应用
 
 在 Manager 为每个待启动应用的当前安装版本选择「独立进程」剪贴板模式，再以可信 Windows 启动器传入已安装的 Bundle ID。
