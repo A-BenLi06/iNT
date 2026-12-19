@@ -1,0 +1,22 @@
+diff --git a/qemu/include/exec/tb-lookup.h b/qemu/include/exec/tb-lookup.h
+--- a/qemu/include/exec/tb-lookup.h
++++ b/qemu/include/exec/tb-lookup.h
+@@ -36,7 +36,15 @@ static inline bool iuwp_tb_match(CPUState *cpu, TranslationBlock *tb,
+                                  target_ulong pc, target_ulong cs_base,
+                                  uint32_t flags, uint32_t cf_mask)
+ {
+-    return tb && tb->pc == pc && tb->cs_base == cs_base &&
+-           tb->flags == flags && tb->trace_vcpu_dstate == *cpu->trace_dstate &&
+-           (tb_cflags(tb) & (CF_HASH_MASK | CF_INVALID)) == cf_mask;
++    if (!tb) {
++        return false;
++    }
++
++    /* Most indirect lookups hit. Combine the independent comparisons so
++     * that these hits need only a single branch after the null check. */
++    const target_ulong addr_diff = (tb->pc ^ pc) | (tb->cs_base ^ cs_base);
++    const uint32_t state_diff = (tb->flags ^ flags) |
++                                (tb->trace_vcpu_dstate ^ *cpu->trace_dstate) |
++                                ((tb_cflags(tb) & (CF_HASH_MASK | CF_INVALID)) ^ cf_mask);
++    return (addr_diff | state_diff) == 0;
+ }
