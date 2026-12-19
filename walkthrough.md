@@ -2812,3 +2812,9 @@ Windows 10 22H2 x64 与原版 iOS 27.3（24C69）上，复用 SceneLifecycleProb
 正向报告 `build/doc-open/real-aidoku-f85f3ea3/verification.json` SHA-256 为 `82719f4c63252ddfae689b1f86103c8a1fb9fd3f249a1a840748241462bbc0ec`，同目录的 `imported.png` 为 `177ef53a33d6bad4306fe358cf4a7e9ccb963149bb22d3bde4118959e3743f42`。未声明类型报告 `build/doc-open/real-aidoku-control-22ba4d8a/verification.json` 为 `0c85698188a6a25f0ae3ba8b681f99a0a0274ccc3d26aaff3f3fdbd46c441e48`。场景夹具报告 `build/doc-open/real-scene-48b7a295/verification.json` 为 `d9d322098302c66690d6bf237bf746056ec4eed39923f27509191a63e807d05e`。另一个无场景清单的夹具将实际窗口绑定到 UIKit 已连接的场景，同样经资源管理器拖放，由原有 UIApplication 分派调用 `application:openURL:options:` 并精确读取 24 字节，较旧的 `handleOpenURL:` 未被调用，两次进程退出 0。传统委托报告 `build/doc-open/real-legacy-cb56027a/verification.json` 为 `244c8b73e737251819eb01a47a9a89fe0b919b5e01076df75c853d7df7dc894a`，选择器回归日志 `build/doc-open/window-picker.log` 为 `05fd68d79bd63477ed51dc2f480c64cd97395ff24c3406a3aa16827b7bc30196`。
 
 精简固件尚缺 `lsd.mapdb`，系统 UTI 无法解析时停留在 Inbox。本次范围是文档 URL 打开，通用 UIKit 放置、应用拖出、备份恢复操作和 Windows ARM64 真机待验收。
+
+## 2026-12-19 12:24:18 UTC+08:00 核对真实应用的信任请求边界与拖放整合
+
+复核 Windows 10 x64 上的共享原版 trustd 试验。原版 24C69 工作进程保持离线，撤销一个仍存活的探针客户端后，已撤销的任务被拒，另一任务继续收到原版评估结果。Downloader 和 Aidoku 的四次实际 SSL 请求允许 Keychain 与网络取证，沿用各自的原版工作进程。临时 CA 未安装，四次均收到原版拒绝。生产共享与安装版本授权仍待接入。[共享撤销试验](https://github.com/A-BenLi06/iNT/commit/040c34729a4a2ccd5c50a10ebd94f475b7b52cf0) · [两款真实应用的私有通道证据](https://github.com/A-BenLi06/iNT/commit/2345206e0b6cff871c785c4b92eb636dff2d50b3)
+
+在合入 Explorer 文档投递的 bb7e33d 上复核 x64 宿主、客体 UIKit 桥和输入单测。复用已有客体对象时发现它们早于 IME 桥接口，从当前源码重编 ioswine 的三个对象后链接通过。合并宿主的子孙进程及版本读取冒烟通过，build/int-drop-integrated/merge-smoke.log SHA-256 为 9567d0c854a2664e209551efbef7a3b79e5f97eca8a44ed7ad1d16c8b81b9c24。宿主 SHA-256 为 e6d32f9646eedf45b5c59415ee1c5b484482101b7c01d1608d056c7b2fdf8b27，UIKit 桥为 44d99072db261b9c3ff7c0f095a0aaa2d518f039a63afb79cca32936ae5b1541。纵向的真实拖放及原位更新沿用同一桌面改动在本机的原始报告。
