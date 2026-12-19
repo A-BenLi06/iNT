@@ -106,6 +106,8 @@ inline BootSigning bootSigning(const Image& image, Bytes file, const BootTrust* 
         bool(entry) && verifiedBooleanEntitlement(*code, panicCrashEntitlement)};
     identity.serviceProxy = entry && cache->matchesSystemLaunchProfile() &&
         verifiedBooleanEntitlement(*code, "com.apple.private.xpc.is.xpcproxy");
+    identity.lowSpaceWritesEntitled = entry &&
+        verifiedBooleanEntitlement(*code, "com.apple.private.vfs.allow-low-space-writes");
     for (auto slot : {SpecialSlot::launchResponsible, SpecialSlot::libraryConstraint}) {
         auto policy = verifiedSpecialSlot(*code, slot);
         if (!policy || !policy->empty()) return {std::move(identity), EmbeddedLaunchPolicy::unsupported, entry};

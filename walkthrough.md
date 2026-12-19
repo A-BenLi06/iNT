@@ -2180,3 +2180,7 @@ Implement guest UID, GID and group changes in system mode only. Carry real and e
 ## 2026-12-19T12:27:53+08:00 Replace verified service proxies in their existing boot tasks
 
 Implement the system-service SETEXEC path for a verified firmware proxy with an init parent and signed proxy entitlement. Validate the replacement image against the system launch policy. Preserve the WSM task, guest PID, credentials and worker budget, adopt the selected bootstrap alias and enforce thread and private allocation limits. The original runningboardd reached its low-space I/O policy call. The SystemRoot suite passed on the first build, with final eligibility checks tightened afterwards.
+
+## 2026-12-19T12:32:43+08:00 Handle entitled guest low-space write policy requests
+
+Implement process-scoped Darwin I/O policy 9 with a verified DER entitlement and readback. No Windows disk reserve is consumed or bypassed. The original runningboardd now continues past its previous abort. All 25 SystemRoot tests passed, including denial for an unsigned guest and invalid pointer handling.

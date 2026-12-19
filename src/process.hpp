@@ -126,6 +126,7 @@ class Process {
     const Mounts* application = nullptr;
     std::shared_ptr<const codesign::BootTrust> processTrust;
     std::optional<Mounts::Signing> processSigning;
+    bool allowLowSpaceWrites = false;
     uint64_t childInstructions = 0;
     uint32_t childTimeout = 0;
     std::function<Result(Mounts::Exec)> replaceImage;
@@ -2609,6 +2610,24 @@ public:
             sessionId = groupId = ports.selfPid;
             return {sessionId};
         case B_getpgrp: return {groupId};
+        case B_iopolicysys: {
+            struct Policy { int32_t scope, type, value; } p{};
+            constexpr int get = 1, set = 2, processScope = 0, lowSpaceWrites = 9;
+            if (!copyIn(a[1], &p, sizeof p)) return {EFAULT_, true};
+            if (ports.trace) std::fprintf(stderr, " io-policy=%d/%d/%d", p.type, p.scope, p.value);
+            if (p.type != lowSpaceWrites) return {ENOTSUP_, true};
+            if (p.scope != processScope) return {EINVAL_, true};
+            if (a[0] == get) {
+                p.value = allowLowSpaceWrites;
+                return copyOut(a[1], &p, sizeof p) ? Result{0} : Result{EFAULT_, true};
+            }
+            if (a[0] != set || (p.value != 0 && p.value != 1)) return {EINVAL_, true};
+            if (!processSigning || !processSigning->lowSpaceWritesEntitled) return {EPERM_, true};
+            // No guest-reserved blocks on this volume. Windows disk-full
+            // errors still propagate to the caller for both policy states.
+            allowLowSpaceWrites = p.value != 0;
+            return {0};
+        }
         case B_setuid: case B_setgid: case B_setgroups: case B_initgroups: {
             if (!files.systemMode()) return {ENOSYS_, true};
             if (ports.kernel.uid) return {EPERM_, true};

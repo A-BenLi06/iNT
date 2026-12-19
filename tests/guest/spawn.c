@@ -406,6 +406,10 @@ int main(int argc, char **argv, char **envp, char **apple) {
     }
     unsigned flags = ~0u;
     if (call(169, 0, 0, (word)&flags, sizeof flags, 0, 0) || flags) return 24;
+    int io_policy[] = {0, 9, 1};
+    if (call(322, 2, (word)io_policy, 0, 0, 0, 0) != -1 ||
+        call(322, 1, (word)io_policy, 0, 0, 0, 0) || io_policy[2] ||
+        call(322, 1, 1, 0, 0, 0, 0) != -14) return 28;
     int mib[] = {1, 6}, maxproc = 0;
     word bytes = sizeof maxproc;
     if (call(202, (word)mib, 2, (word)&maxproc, (word)&bytes, 0, 0) || maxproc != 9) return 22;
