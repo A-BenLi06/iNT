@@ -327,3 +327,22 @@ Windows 10 22H2 x64、iOS 27.3 24C69、原版 Aidoku 0.9-4、390×844 隔离窗�
 标准基准 `tests/aidoku_benchmark.py <系统目录> <官方 Aidoku IPA> --window-settings --direct-composition --wheel` 现在报告各方向的客体提交跨度、稳定 RGB、成功宿主预览笔数、跨度及上传量。实验日志 `build/wheel-layout-abba.log` 的 SHA-256 为 `c72eaded323081d3fc7613655a6c40acedee30192953a5d05430f14b311c772e`，暂存的候选差异 `build/wheel-layout-candidate.patch` 为 `479361f27e65650bd8aa20dc8bed48780e2ce2751e840a379ec8939e930dd087`。
 
 标准入口的功能冒烟记录到向下 6 次独立预览坐标日志、8 次成功的 DirectComposition 事务及 2 次客体提交。向上有 9 次成功事务和 2 次客体提交。两方向稳定 RGB 与交替实验一致，程序退出 0。冒烟与其他任务并行，时长仅用于核对输出。日志 `build/wheel-benchmark-smoke.log` 的 SHA-256 为 `1dba9f9fc09916634c7ef0bce9e8b8a1ef865e7119e62966109eddbe1704ba64`。
+
+### Unicorn AArch64 译码器与 TCG 指令生成的同单元编译
+
+既有首帧归因中，翻译占 17.679 秒中的 4.698 秒。iNT 在 Windows x64 上用固定 Unicorn 2.1.4 的 AArch64 译码器生成 TCG 中间指令。将译码器和频繁调用的 TCG 指令生成函数放入同一 C 编译单元，让现有 Zig/Clang 在生成 IR 的宿主路径内联。两份 C 源预处理后进行对照，除断言中的文件路径拼写，两个函数体集合完全一致。
+
+反汇编中，一组常用生成函数的静态调用点由 750 降至 12。该项是静态代码统计。实验二进制增加 18,432 字节，约 0.46%。两版均通过分支、执行上限、可执行重映射和访存故障共四项定向回归。
+
+Windows 10 22H2 x64 上对比以 `32be4a5` 的同一宿主前端链接的两版。在 iOS 27.3 24C69、原版 Aidoku 0.9-4 和 390×844 隔离桌面上，四轮各新建临时应用库，使用相同 UIKit 桥和自然文件缓存。仅启用 `--profile-translation` 的阶段计数，关闭逐 PC 采样和系统调用跟踪。
+
+| 顺序 | 编译方式 | 进程至首次观察到客体提交 | 首帧前翻译累计 | 首帧前翻译块数 | 客体抬手至设置页提交 |
+| --- | --- | ---: | ---: | ---: | ---: |
+| 1 | 独立单元 | 14.928 s | 4.460 s | 395,979 | 13.325 s |
+| 2 | 同一单元 | 14.058 s | 4.138 s | 395,932 | 11.975 s |
+| 3 | 同一单元 | 12.854 s | 3.863 s | 395,974 | 11.587 s |
+| 4 | 独立单元 | 12.992 s | 3.909 s | 395,953 | 11.573 s |
+
+两顺序的首帧翻译时间均缩短。翻译中位数从 4.184 秒降至 4.000 秒，首次提交从 13.960 秒降至 13.456 秒。点击到提交的差值随顺序改变，尚无重复改善证据。四轮都正常退出，完整设置页 RGB 核对一致，摘要前缀为 `e8644945aac7fcf9`。此轮纳入测量的时间来自带阶段计数的构建，仍需独立验收发布包的 0.5 性能目标。
+
+复测使用 `tests/aidoku_benchmark.py $sysroot $ipa --window-settings --profile-translation --compare $before --host $after --repeat 2`。原始日志 `build/translation/aidoku-profile-abba.log` 的 SHA-256 为 `2341071f0229b89b4876c095113604afd81c5f7f0335794dc3e481f9c53b3769`。两版 Windows x64 宿主的 SHA-256 为 `1965f1ced60da7d0fa2454b9f2c1a0752a47ec1b60dbd6be49156758f8c0d5b4` 和 `010b7ba83397973c06cd3b0ee2604bfc108cf8eaf06c0d301f2f6a202102dcfe`。另外单次关闭计数的候选冒烟正常退出，设置页摘要相同。

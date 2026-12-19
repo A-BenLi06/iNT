@@ -143,6 +143,12 @@ $config
     # original address-regime and control-register checks in PAC operations.
     $arch = $arch -ne 'qemu/target/arm/pauth_helper.c'
     Add-Content -LiteralPath "$stage/qemu/target/arm/helper.c" -Value '#include "pauth_helper.c"' -Encoding ascii
+    if ($Architecture -eq 'x64') {
+        # The decoder emits many small IR operations per guest instruction.
+        # Inline these builders while still producing an ordinary COFF library.
+        $arch = $arch -ne 'qemu/tcg/tcg-op.c'
+        Add-Content -LiteralPath "$stage/qemu/target/arm/translate-a64.c" -Value '#include "tcg/tcg-op.c"' -Encoding ascii
+    }
     $units = $arch + @(Get-UnicornSources 'set(UNICORN_SRCS') + @(Get-UnicornSources 'set(UNICORN_COMMON_SRCS')
     # MinGW uses pthreads for QemuThread and VirtualAlloc for memory.
     $units += 'qemu/util/oslib-win32.c', 'qemu/util/qemu-thread-posix.c'
