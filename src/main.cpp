@@ -84,6 +84,9 @@ static int runSystemProcess(Mounts& paths, bool trace, std::span<const std::stri
         target = paths;
         target.replaceImage = {};
         target.nanoAllocator = false;
+        if (!request.keepBootstrap) target.systemBootstrap.reset();
+        target.registeredBootstrap = request.registeredBootstrap;
+        if (!request.keepRegisteredMemory) target.registeredMemory.reset();
         target.executableName = request.path;
         auto resolved = system_process::executable(paths.sysroot, request.path, target.executable);
         if (resolved.error) return resolved;

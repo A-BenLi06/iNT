@@ -137,6 +137,7 @@ class Ports {
     };
     std::map<uint32_t, MemoryEntry> memoryEntries;
     size_t entryBytes = 0;
+    uint32_t inheritedBootstrap = 0, inheritedMemory = 0;
     struct Semaphore { uint32_t count; bool lifo; };
     struct SemaphoreWait {
         size_t thread;
@@ -1662,6 +1663,7 @@ public:
             value.shared.emplace_back(entry->view, static_cast<uint8_t*>(entry->view.get()) + i);
         memoryEntries.emplace(name, std::move(value));
         entryBytes += entry->length;
+        inheritedMemory = name;
         kernel.registered[0] = name;
         if (trace) std::fprintf(stderr, "registered-memory=%x length=%x\n", name, entry->length);
     }
@@ -1724,9 +1726,31 @@ public:
         port.transit = UINT32_MAX;
         port.inFlight = 1; // The task slot retains one send reference.
         port.bootstrapShadow = true;
+        inheritedBootstrap = name;
         (registered ? kernel.registered[0] : kernel.bootstrapPort) = name;
         sessionPoll = Clock::now();
         if (trace) std::fprintf(stderr, "ipc=boot-adopt port=%x task=%u\n", name, session.call(SessionIpc::pid));
+    }
+
+    struct ExecPorts { bool bootstrap, registeredBootstrap, registeredMemory; };
+    std::optional<ExecPorts> execPorts() {
+        const auto bootstrap = kernel.bootstrapPort;
+        const auto registered = kernel.registered[0];
+        if ((bootstrap && bootstrap != inheritedBootstrap) || kernel.registered[1] || kernel.registered[2] ||
+            (registered && (registered == bootstrap ||
+                            (registered != inheritedBootstrap && registered != inheritedMemory)))) return {};
+
+        const bool registeredBootstrap = registered && registered == inheritedBootstrap;
+        const bool keepBootstrap = bootstrap || registeredBootstrap;
+        if (keepBootstrap) {
+            // Carry the same live send right already held by this worker's
+            // WSM task. Ports created by the discarded image stay local.
+            auto port = ports.find(inheritedBootstrap);
+            if (port == ports.end() || !port->second.bootstrapShadow || !port->second.shared ||
+                !port->second.inFlight || session.call(SessionIpc::type, port->second.shared) != idroid::ipc::TYPE_SEND)
+                return {};
+        }
+        return ExecPorts{keepBootstrap, registeredBootstrap, registered && registered == inheritedMemory};
     }
 
     void configurePasteboard(bool local, bool isolated) {

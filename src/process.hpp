@@ -674,7 +674,7 @@ class Process {
         if (!unsupported && policy.crashBehavior &&
             (!processSigning || !processSigning->panicCrashEntitled)) unsupported = "crash-entitlement";
         constexpr uint16_t supportedExec = abi::setExec | abi::closeUnlisted;
-        if (!unsupported && setExec && (!replaceImage || !credentials || application || ports.kernel.bootstrapPort ||
+        if (!unsupported && setExec && (!replaceImage || !credentials || application ||
             (attr.flags & ~supportedExec) || policy.launchType || policy.processType || policy.crashBehavior ||
             actions.size || groups.size || posixCred.size)) unsupported = "setexec-options";
         if (!unsupported && !policy.systemService()) unsupported = policy.unsupportedBehavior();
@@ -954,7 +954,7 @@ class Process {
 
     Result execve(const Args& a) {
         using namespace idroid::darwin;
-        if (!replaceImage || ports.kernel.bootstrapPort) return {ENOTSUP_, true};
+        if (!replaceImage) return {ENOTSUP_, true};
         Mounts::Exec next{};
         if (auto read = copyPath(a[0], next.path); read.error) return read;
         size_t remaining = system_process::maxText - next.path.size() - 1;
@@ -970,6 +970,11 @@ class Process {
     }
 
     Result replaceProcessImage(Mounts::Exec next) {
+        auto surviving = ports.execPorts();
+        if (!surviving) return {idroid::darwin::ENOTSUP_, true};
+        next.keepBootstrap = surviving->bootstrap;
+        next.registeredBootstrap = surviving->registeredBootstrap;
+        next.keepRegisteredMemory = surviving->registeredMemory;
         auto result = replaceImage(std::move(next));
         if (!result.error) exited = true;
         return result;

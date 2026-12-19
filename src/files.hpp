@@ -92,6 +92,7 @@ struct Mounts {
         std::vector<BootDescriptor> files;
         uint32_t signalMask, group, session;
         Login login;
+        bool keepBootstrap = false, registeredBootstrap = false, keepRegisteredMemory = false;
     };
     std::function<Result(Exec)> replaceImage;
     struct ExecutionBudget {

@@ -582,7 +582,10 @@ class SystemRoot(unittest.TestCase):
     def test_boot_inherits_registered_send_right(self):
         self.check_boot_ipc(b"registered IPC OK\n", "--guest-env", "BOOT_REGISTERED=1")
 
-    def check_boot_ipc(self, expected, *options):
+    def test_boot_preserves_bootstrap_across_exec(self):
+        self.check_boot_ipc(b"boot IPC OK\n", "--guest-env", "BOOT_BOOTSTRAP_EXEC=1", replace=True)
+
+    def check_boot_ipc(self, expected, *options, replace=False):
         if not HOST.resolve().with_name("iuwp_phase3.dll").is_file():
             self.skipTest("build the matching x64 WSM IPC bridge to test cross-process bootstrap")
         image = self.root / "sbin/launchd"
@@ -605,6 +608,10 @@ class SystemRoot(unittest.TestCase):
         parents = re.findall(rb"ipc=boot-copy port=[a-f0-9]+ task=(\d+)", trace)
         children = re.findall(rb"ipc=boot-adopt port=[a-f0-9]+ task=(\d+)", trace)
         self.assertEqual(len(parents), 2)
+        if replace:
+            self.assertEqual(len(children), 4)
+            self.assertEqual(children[::2], children[1::2])
+            children = children[::2]
         self.assertEqual(len(children), 2)
         self.assertEqual(parents[0], parents[1])
         self.assertEqual(len({parents[0], *children}), 3)

@@ -2630,3 +2630,11 @@ FileManager 的 Windows 应用、会话和工作进程 PID 依次为 30688、349
 ## 2026-12-19 10:58:52 UTC+08:00 合入 Unicorn 执行预算负结果
 
 合入 8c2456e。排他四轮原版 Aidoku 的画面一致且均正常退出。候选仍需在内存中读取预算字，点击至设置页提交的中位数从 11.473 秒升至 13.733 秒。候选已撤回，主线保留诊断、性能数据和五项定向回归记录。
+
+## 2026-12-19 11:09:26 UTC+08:00 保持 System Mode 普通映像替换的活跃 bootstrap 权限
+
+原版 XNU 在任务建立时传继已持有的 bootstrap 和登记发送权。iNT 沿用宿主 WSM 的既有任务，只恢复旧映像在成功替换时实际保留、仍有效的继承发送权。若送出权在任务自己持有的 bootstrap 槽及登记槽之间移动，新映像读取实际最后存放的单一槽。被清除的槽或内存登记保持为空。未经支持的新本地权利和重复挂接在旧映像仍运行时被拒，失败回滚保留旧映像。成功替换后继续更新已有 WSM 审计代数。受保护启动类型、附加策略和签名校验沿用现有规则。[固定版 XNU 任务 IPC](https://github.com/apple-oss-distributions/xnu/blob/f6217f891ac0bb64f3d375211650a4c1ff8ca1ea/osfmk/kern/ipc_tt.c)
+
+Windows 10 x64 重建并通过六项相关回归。ARM64 客体实际以普通 execve 及普通 SETEXEC 在同一 Windows 工作进程中与父进程继续用标准 Mach 收发，并验证代数递增、无效的路径与本地端口回滚、只在一个槽保留、清空后再次替换及注册共享内存的原字节。最终定向报告 build/int-exec-boot-rights/controlled-rights.log SHA-256 为 825b48628d35b25af9338c888ea7dd2807ddefde3c330f2f9caf03c505229746。
+
+在同一只读原版 24C69 固件、独立 /var 和禁网下重跑。通过 tests/userspace.py 的 41 个证据检查点，达到原版 SpringBoard 启动请求。UserEventAgent、watchdogd 等受保护的同 PID 接力仍按策略拒绝。SpringBoard 仍处于附加属性验证。1.5B 指令预算结束时宿主退出 125。build/int-exec-boot-rights/24C69-e4f7eb67ae4b480b802432e03f10e777/startup.stderr.log SHA-256 为 40bd21665c5b8bef6c99c68bbe6d13dc795abe2a982c5caf133c651e63215a62。

@@ -78,6 +78,17 @@ static long spawn_boot_child(unsigned *pid, word *desc, const volatile void *arg
     return call(244, (word)pid, (word)"/sbin/boot-ipc-child", (word)desc, (word)argv, 0, 0);
 }
 
+static long replace_boot_child(const char *mode, int setexec) {
+    const char *volatile argv[] = {"boot-ipc-child", mode, 0};
+    if (!setexec)
+        return call(59, (word)"/sbin/boot-ipc-child", (word)argv, 0, 0, 0, 0);
+    static unsigned attr[64] = {0x40}; // POSIX_SPAWN_SETEXEC
+    static word desc[18];
+    desc[0] = sizeof attr;
+    desc[1] = (word)attr;
+    return spawn_boot_child(0, desc, argv);
+}
+
 static void prepare_credentials(word *desc, word *attr, struct posix_credentials *cred, word size) {
     desc[0] = size;
     desc[1] = (word)attr;
@@ -254,9 +265,14 @@ int main(int argc, char **args, char **env) {
     unsigned current = bootstrap(task, reply);
     if (current == ~0u) return 1;
     if (pid > 1) {
-        int after_exec = argc == 2 && same(args[1], "credentials-exec");
-        int use_credentials = after_exec || (argc == 2 && same(args[1], "credentials"));
-        int via_slot = use_credentials || (argc == 2 && same(args[1], "registered"));
+        const char *child_mode = argc == 2 ? args[1] : "";
+        if (same(child_mode, "bootstrap-detached")) return !current && !registered(task, reply) ? 37 : 81;
+        int after_credentials_exec = same(child_mode, "credentials-exec");
+        int after_registered_exec = same(child_mode, "bootstrap-executed-registered");
+        int after_bootstrap_exec = after_registered_exec || same(child_mode, "bootstrap-executed");
+        int after_exec = after_credentials_exec || after_bootstrap_exec;
+        int use_credentials = after_credentials_exec || same(child_mode, "credentials");
+        int via_slot = use_credentials || after_registered_exec || same(child_mode, "registered");
         if (use_credentials) {
             int error = check_child_credentials(pid);
             if (error) return error;
@@ -284,6 +300,31 @@ int main(int argc, char **args, char **env) {
             call(59, (word)"/sbin/boot-ipc-child", (word)argv, 0, 0, 0, 0);
             return 59;
         }
+        if (same(child_mode, "bootstrap-exec")) {
+            const char *volatile argv[] = {"boot-ipc-child", "bootstrap-executed", 0};
+            if (call(59, (word)"/sbin/missing", (word)argv, 0, 0, 0, 0) != -2 ||
+                bootstrap(task, reply) != current) return 82;
+            unsigned local = 0;
+            if (call(-16, task, 1, (word)&local, 0, 0, 0) ||
+                call(-21, task, local, local, 20, 0, 0) || !set_bootstrap(task, reply, local)) return 83;
+            if (replace_boot_child("bootstrap-executed", pid == 3) != -45 ||
+                bootstrap(task, reply) != local || !set_bootstrap(task, reply, current)) return 84;
+            if (pid == 3) {
+                const char *next = "bootstrap-executed-registered";
+                if (!set_registered(task, reply, current) || replace_boot_child(next, 1) != -45 ||
+                    !set_bootstrap(task, reply, 0) || registered(task, reply) != current) return 88;
+                replace_boot_child(next, 1);
+            } else replace_boot_child("bootstrap-executed", 0);
+            return 85;
+        }
+        if (after_bootstrap_exec) {
+            int cleared = after_registered_exec ? set_registered(task, reply, 0) : set_bootstrap(task, reply, 0);
+            if (!cleared || bootstrap(task, reply) || registered(task, reply)) return 86;
+            // Keep the visible send reference live. The new image must still
+            // start with an empty task slot and no inherited connection.
+            replace_boot_child("bootstrap-detached", 0);
+            return 87;
+        }
         if (call(-18, task, current, 0, 0, 0, 0)) return 4;
         if (via_slot) {
             if (!set_registered(task, reply, 0) || registered(task, reply)) return 14;
@@ -292,6 +333,7 @@ int main(int argc, char **args, char **env) {
     }
 
     int use_credentials = same(mode, "BOOT_CREDENTIALS=accepted");
+    int use_bootstrap_exec = same(mode, "BOOT_BOOTSTRAP_EXEC=1");
     int deny_parent = same(mode, "BOOT_CREDENTIALS=unverified");
     int deny_child = same(mode, "BOOT_CREDENTIALS=untrusted-child");
     int use_registered = use_credentials || same(mode, "BOOT_REGISTERED=1");
@@ -299,7 +341,8 @@ int main(int argc, char **args, char **env) {
     static struct posix_credentials cred = {0xf0000, child_uid, child_gid, 2,
                                      {child_gid, advisory_group}, ~0u - 100u, "boot-audit"};
     prepare_credentials(desc, attr, &cred, sizeof attr);
-    char *argv[] = {"boot-ipc-child", use_credentials ? "credentials" : use_registered ? "registered" : 0, 0};
+    char *argv[] = {"boot-ipc-child", use_credentials ? "credentials" : use_registered ? "registered" :
+                                    use_bootstrap_exec ? "bootstrap-exec" : 0, 0};
     if (deny_parent || deny_child) {
         unsigned child = 0;
         long expected = deny_parent ? -1 : -13;
@@ -361,6 +404,7 @@ int main(int argc, char **args, char **env) {
             request[2] == 0 || request[3] != receive || request[5] != 780 || request[6] != 1) return 7;
         if (!boot_audit(request, child, use_credentials ? child_uid : 0,
                         use_credentials ? child_gid : 0)) return 19;
+        unsigned old_version = request[19];
         unsigned old_token[8];
         if (use_credentials) {
             for (unsigned i = 0; i < 8; ++i) old_token[i] = request[12 + i];
@@ -375,13 +419,14 @@ int main(int argc, char **args, char **env) {
         unsigned response[] = {18, 28, request[2], 0, 0, 781, child + 80};
         if (call(-31, (word)response, 1, 28, 0, 0, 0) ||
             !call(-31, (word)response, 1, 28, 0, 0, 0)) return 8;
-        if (use_credentials) {
+        if (use_credentials || use_bootstrap_exec) {
             if (call(-31, (word)request, audit_trailer | 0x102, 0, sizeof request, receive, 3000) ||
                 request[2] == 0 || request[3] != receive || request[5] != 782 || request[6] != 1 ||
-                !boot_audit(request, child, child_uid, child_gid)) return 62;
-            if (request[19] <= old_token[7] || !audited_status(child, old_token, -3) ||
-                !audited_status(child, request + 12, 0)) return 63;
-            if (dirty_control(child, dirty_get, 0) != 1) return 79;
+                !boot_audit(request, child, use_credentials ? child_uid : 0,
+                            use_credentials ? child_gid : 0) || request[19] <= old_version) return 62;
+            if (use_credentials && (!audited_status(child, old_token, -3) ||
+                !audited_status(child, request + 12, 0))) return 63;
+            if (use_credentials && dirty_control(child, dirty_get, 0) != 1) return 79;
             response[2] = request[2];
             if (call(-31, (word)response, 1, 28, 0, 0, 0)) return 64;
         }

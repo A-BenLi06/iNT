@@ -90,7 +90,7 @@ try {
     )
     $bootFixtures = @($hostFile, 'build/boot', 'build/linker-probe', 'build/spawn', 'build/spawn.o', 'build/signed-probe')
     Invoke-RegressionCase SystemBoot boot-abi $bootAbi $bootFixtures $bootMissing
-    $bootIpc = @('tests/cache.py', '-k', 'boot_inherits_bootstrap', '-k', 'boot_inherits_registered')
+    $bootIpc = @('tests/cache.py', '-k', 'boot_inherits_bootstrap', '-k', 'boot_inherits_registered', '-k', 'boot_preserves_bootstrap')
     Invoke-RegressionCase SystemBoot boot-bootstrap $bootIpc @($hostFile, 'build/linker-probe', 'build/bootipc', 'build/iuwp_phase3.dll') $bootIpcMissing
     $bootCredentials = @('tests/cache.py', '-k', 'boot_drops_spawn_credentials')
     Invoke-RegressionCase SystemBoot boot-credentials $bootCredentials @($hostFile, 'build/linker-probe', 'build/bootipc.o', 'build/iuwp_phase3.dll') $bootIpcMissing

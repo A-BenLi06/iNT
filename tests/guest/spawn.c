@@ -156,13 +156,15 @@ static int spawn_coalitions(long pid) {
     return 0;
 }
 
-static int registered_memory(long pid) {
+static int registered_memory(long pid, const char *mode) {
     enum { page = 16384, masked_rw = 0x43, vm_share = 0x400000, rpc = 19 | (21 << 8) };
     unsigned task = call(-28, 0, 0, 0, 0, 0, 0), reply = call(-26, 0, 0, 0, 0, 0, 0);
     if (pid != 1) {
         unsigned lookup[32] = {rpc, 24, task, reply, 0, 3404};
         if (call(-31, (word)lookup, 3, 24, sizeof lookup, reply, 0) || lookup[5] != 3504 ||
-            lookup[6] != 3 || !lookup[7] || lookup[9] != (17 << 16) || lookup[10] || lookup[13]) return 71;
+            lookup[6] != 3 || lookup[9] != (17 << 16) || lookup[10] || lookup[13]) return 71;
+        if (same(mode, "SPAWN_MEMORY=cleared")) return lookup[7] ? 76 : 0;
+        if (!lookup[7]) return 71;
         // mach_vm_map with copy=false must refer to the parent's backing page.
         unsigned map[32] = {0x80000000u | rpc, 100, task, reply, 0, 4811, 1, lookup[7], 0, 19 << 16,
                             0, 1, 0, 0, page, 0, 0, 0, 1, 0, 0, 0, masked_rw, masked_rw, 2};
@@ -170,8 +172,17 @@ static int registered_memory(long pid) {
         word address = map[9] | ((word)map[10] << 32);
         volatile unsigned *data = (volatile unsigned *)address;
         if (!address || address % page || data[0] != 0x12345678) return 73;
-        data[1] = 0x87654321;
-        return 0;
+        char *args[] = {"spawn-child", 0};
+        char *env[] = {"SPAWN_MEMORY=exec", 0};
+        if (same(mode, "SPAWN_MEMORY=exec")) {
+            data[1] = 0x87654321;
+            unsigned clear[32] = {0x80000000u | rpc, 64, task, reply, 0, 3403, 3,
+                                  0, 0, 19 << 16, 0, 0, 19 << 16, 0, 0, 19 << 16};
+            if (call(-31, (word)clear, 3, 64, sizeof clear, reply, 0) || clear[5] != 3503 || clear[8]) return 74;
+            env[0] = "SPAWN_MEMORY=cleared";
+        }
+        call(59, (word)"/sbin/spawn-child", (word)args, (word)env, 0, 0, 0);
+        return 75;
     }
 
     word source = 0;
@@ -559,7 +570,8 @@ int main(int argc, char **argv, char **envp, char **apple) {
     word bytes = sizeof maxproc;
     if (call(202, (word)mib, 2, (word)&maxproc, (word)&bytes, 0, 0) || maxproc != 9) return 22;
     if (envp[0] && same(envp[0], "SPAWN_COALITIONS=1")) return spawn_coalitions(pid);
-    if (envp[0] && same(envp[0], "SPAWN_MEMORY=1")) return registered_memory(pid);
+    if (envp[0] && (same(envp[0], "SPAWN_MEMORY=1") || same(envp[0], "SPAWN_MEMORY=exec") ||
+                   same(envp[0], "SPAWN_MEMORY=cleared"))) return registered_memory(pid, envp[0]);
     if (envp[0] && same(envp[0], "SPAWN_TREE=1")) return spawn_tree(pid, argc, argv);
     if (envp[0] && (same(envp[0], "EXEC_PROBE=parent") || same(envp[0], "EXEC_PROBE=before") ||
                     same(envp[0], "EXEC_PROBE=after"))) return exec_probe(pid, argc, argv, envp, apple);
