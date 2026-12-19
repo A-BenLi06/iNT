@@ -160,6 +160,58 @@ static int foreground_parent(const char *mode) {
     return output(1, success, sizeof success - 1) == sizeof success - 1 ? 0 : 56;
 }
 
+static int port_limit_child(unsigned task, int limited) {
+    unsigned port;
+    for (unsigned i = 0; i < 12; ++i) {
+        // Failed copyout never adds an entry, and a destroyed receive name
+        // frees its space even after the task has allocated many names.
+        if (call(-16, task, 1, 1, 0, 0, 0) != 1 ||
+            call(-16, task, 1, (word)&port, 0, 0, 0) ||
+            call(-25, task, port, 0, 0, 0, 0)) return 66;
+    }
+    unsigned first = 0;
+    for (unsigned i = 0; i <= 4096; ++i) {
+        port = ~0u;
+        long result = call(-16, task, 1, (word)&port, 0, 0, 0);
+        if (limited && (result || i == 16)) return 67; // The hard policy must have killed us.
+        if (!result && port != ~0u) {
+            if (!i) first = port;
+            continue;
+        }
+        if (result != 6 || i < 32 || port != ~0u ||
+            call(-16, task, 1, (word)&port, 0, 0, 0) != 6 || port != ~0u) return 68;
+        if (call(-25, task, first, 0, 0, 0, 0) ||
+            call(-16, task, 1, (word)&port, 0, 0, 0) || port == ~0u || port == first) return 69;
+        return 37;
+    }
+    return 70;
+}
+
+static int port_limit_parent(const char *mode) {
+    static unsigned attr[64] = {[0x88 / sizeof(unsigned)] = 6};
+    word desc[18] = {sizeof attr, (word)attr};
+    char *volatile argv[3];
+    argv[0] = "boot-ipc-child";
+    argv[1] = "port-limited";
+    argv[2] = 0;
+    unsigned child = 0, status;
+    if (same(mode, "BOOT_PORT_LIMIT=unverified"))
+        return spawn_boot_child(&child, desc, argv) == -1 && !child ? 0 : 71;
+    if (same(mode, "BOOT_PORT_LIMIT=untrusted-child"))
+        return spawn_boot_child(&child, desc, argv) == -13 && !child ? 0 : 72;
+
+    attr[0x84 / sizeof(unsigned)] = 3; // Soft notification is unsupported.
+    if (spawn_boot_child(&child, desc, argv) != -45 || child) return 73;
+    attr[0x84 / sizeof(unsigned)] = 0;
+    if (spawn_boot_child(&child, desc, argv) || child != 2 ||
+        call(7, child, (word)&status, 0, 0, 0, 0) != child || status != 9) return 74;
+    argv[1] = "port-default";
+    if (spawn_boot_child(&child, 0, argv) || child != 3 ||
+        call(7, child, (word)&status, 0, 0, 0, 0) != child || status != (37 << 8)) return 75;
+    static const char success[] = "port hard limit OK\n";
+    return output(1, success, sizeof success - 1) == sizeof success - 1 ? 0 : 76;
+}
+
 int main(int argc, char **args, char **env) {
     const unsigned task = call(-28, 0, 0, 0, 0, 0, 0);
     const unsigned reply = call(-26, 0, 0, 0, 0, 0, 0);
@@ -167,10 +219,14 @@ int main(int argc, char **args, char **env) {
     if (pid > 1 && argc == 2) {
         if (same(args[1], "foreground")) return foreground_child(0);
         if (same(args[1], "foreground-exec")) return foreground_child(1);
+        if (same(args[1], "port-limited")) return port_limit_child(task, 1);
+        if (same(args[1], "port-default")) return port_limit_child(task, 0);
     }
     const char *mode = env[0] ? env[0] : "";
     if (pid == 1 && (same(mode, "BOOT_FOREGROUND=accepted") || same(mode, "BOOT_FOREGROUND=unverified") ||
                      same(mode, "BOOT_FOREGROUND=untrusted-child"))) return foreground_parent(mode);
+    if (pid == 1 && (same(mode, "BOOT_PORT_LIMIT=accepted") || same(mode, "BOOT_PORT_LIMIT=unverified") ||
+                     same(mode, "BOOT_PORT_LIMIT=untrusted-child"))) return port_limit_parent(mode);
     unsigned current = bootstrap(task, reply);
     if (current == ~0u) return 1;
     if (pid > 1) {

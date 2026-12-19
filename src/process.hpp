@@ -121,6 +121,7 @@ class Process {
     std::map<uint64_t, Coalition> coalitions;
     Mounts::Membership membership{};
     std::optional<Mounts::Credentials> credentials;
+    uint32_t portHardLimit = 0;
     bool foregroundApplication = false;
     uint64_t nextCoalition = 2; // COALITION_ID_KERNEL is reserved.
     std::filesystem::path processRoot;
@@ -677,6 +678,15 @@ class Process {
             actions.size || groups.size || posixCred.size)) unsupported = "setexec-options";
         if (!unsupported && !policy.systemService()) unsupported = policy.unsupportedBehavior();
         if (!unsupported && (attr.flags & ~supported)) unsupported = "flags";
+        auto portLimit = input.subspan(abi::portSpaceHardLimitOffset, sizeof(uint32_t));
+        if (!unsupported && !setExec) {
+            state.portHardLimit = field<uint32_t>(portLimit.data());
+            if (state.portHardLimit) {
+                if (!canSetSystemSpawnPolicy()) return {EPERM_, true};
+                std::ranges::fill(portLimit, 0);
+                if (ports.trace) std::fprintf(stderr, " port-hard-limit=%u", state.portHardLimit);
+            }
+        }
         if (!unsupported && policy.processType == abi::appDefault) {
             if (!canSetSystemSpawnPolicy()) return {EPERM_, true};
             auto role = input.subspan(0x58, sizeof(uint32_t));
@@ -1866,6 +1876,17 @@ public:
     std::optional<system_process::CriticalExit> criticalChildExit() const noexcept {
         return children ? children->criticalExit() : std::nullopt;
     }
+    void checkPortHardLimit(size_t previous) const {
+        if (!portHardLimit || previous <= portHardLimit) return;
+        const auto count = ports.ipcEntries();
+        if (count <= previous) return;
+        // XNU reports this via a fatal port after the allocation. There is
+        // no resource-report recipient in this system session, so the final
+        // reference is released before the worker can return to guest code.
+        throw system_process::SignaledExit(system_process::GuestSignal::kill, false,
+            "guest IPC port hard limit " + std::to_string(portHardLimit) + " exceeded by PID " +
+            std::to_string(ports.selfPid) + " (" + std::to_string(count) + " entries)");
+    }
     // Only idle CPUs sleep here. A service reply may arrive sooner than
     // either the next guest timer or the process execution deadline.
     void waitForEvent(std::chrono::steady_clock::time_point next,
@@ -1891,11 +1912,15 @@ public:
     auto pollWaits(Notify notify) {
         if (auto fatal = criticalChildExit()) throw fatal->failure();
         ports.blocking = locks.blocking = false;
+        auto previousEntries = portHardLimit ? ports.ipcEntries(portHardLimit) : 0;
         ports.fireTimers();
         auto next = ports.pollReceivers(*this, [&](size_t thread, uint32_t value) {
             notify(thread, std::exchange(threads[thread].bsdSemaphore, false)
                 ? semaphoreResult(value) : Result{value});
+            checkPortHardLimit(previousEntries);
+            if (portHardLimit) previousEntries = ports.ipcEntries(portHardLimit);
         });
+        checkPortHardLimit(previousEntries);
         next = std::min({next, locks.expire(), ports.nextTimer(), network.pollWaits(notify)});
         while (!locks.completed.empty()) {
             auto [index, result] = locks.completed.front();
@@ -2071,6 +2096,7 @@ public:
                 ports.kernel.gid = credentials->gid;
                 ports.kernel.auditVersion = paths.systemAuditVersion;
                 uniqueInfo.version = int32_t(paths.systemAuditVersion);
+                portHardLimit = paths.systemPortHardLimit;
             }
             processSigning = paths.signing;
             ports.kernel.parentPid = paths.systemParent;
@@ -2219,12 +2245,14 @@ public:
             for (size_t i = 0; i < std::min<size_t>(args.size(), entry.nargs); ++i)
                 std::fprintf(stderr, " %llx", (unsigned long long)args[i]);
         }
+        const auto previousEntries = portHardLimit ? ports.ipcEntries(portHardLimit) : 0;
         auto result = syscall(number, args);
         if (ports.trace) {
             if (waiting()) std::fprintf(stderr, " -> waiting thread=%zu\n", current + 1);
             else std::fprintf(stderr, " -> %s%llx\n", result.error ? "errno " : "",
                               (unsigned long long)result.value);
         }
+        checkPortHardLimit(previousEntries);
         return result;
     }
 

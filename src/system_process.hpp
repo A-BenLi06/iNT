@@ -23,7 +23,7 @@ struct Startup {
     Mounts::Membership membership{};
     Mounts::Credentials credentials{};
     Mounts::Login login{};
-    uint32_t posixCredentials = 0, foregroundApplication = 0;
+    uint32_t posixCredentials = 0, foregroundApplication = 0, portHardLimit = 0;
     uint32_t registeredBootstrap = 0, nanoAllocator = 0;
     uint32_t pid, parent, group, session, auditVersion;
     uint32_t arguments, environment, textBytes, timeout, descriptorCount, signalMask;
@@ -177,7 +177,7 @@ struct IdentityUpdates {
 inline constexpr DWORD guestExitTag = 0x200, guestSignalTag = 0x300, guestCrashTag = 0x400;
 inline constexpr DWORD exitKind(DWORD code) { return code & ~DWORD(255); }
 
-enum class GuestSignal : uint8_t { trap = 5, abort = 6 }; // Darwin signal.h.
+enum class GuestSignal : uint8_t { trap = 5, abort = 6, kill = 9 }; // Darwin signal.h.
 struct SignaledExit : std::runtime_error {
     GuestSignal signal;
     bool crash;
@@ -424,6 +424,10 @@ public:
             }
             if (state.foregroundApplication && !(signing.flags & codesign::bootStatusPlatform)) {
                 if (trace) std::fprintf(stderr, " unsupported-spawn-policy=app-default-image");
+                return {EACCES_, true};
+            }
+            if (state.portHardLimit && !(signing.flags & codesign::bootStatusPlatform)) {
+                if (trace) std::fprintf(stderr, " unsupported-spawn-policy=port-limit-image");
                 return {EACCES_, true};
             }
             if (policy.systemService()) {

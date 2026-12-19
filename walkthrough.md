@@ -2504,3 +2504,11 @@ Windows 10 x64 候选通过 20 项 SystemBoot 回归。在同一只读 24C69 固
 ## 2026-12-19 10:08:55 UTC+08:00 合入 System Mode 普通 SETEXEC 与原版启动归因
 
 合入 6bf9051、3362e00 和 c176a10。主线在 Windows 10 x64 独立重链宿主并重建 ARM64 Mach-O 客体夹具。普通 exec 与 SETEXEC、跨进程凭据、映像替换后的状态和 DER 权限声明共四项定向回归通过。日志 build/int-setexec-merge/setexec-regression.log SHA-256 为 b3984d0fb19c48ca9aaadd84d76237024b5644192baccdc425413a0acee3b56c。宿主 SHA-256 为 f90ac97c9e18f961bb82b2cbfd2257d8c8b9968cd9cb3ff12e9bd34e1b7ffbad。保留现有审计代数检查和受保护启动规则。原版服务仍需实现 bootstrap 权限交接及附加资源约束。
+
+## 2026-12-19 10:16:05 UTC+08:00 实现无诊断接收方时的 Mach 端口空间硬限额
+
+固定 XNU f6217f891ac0bb64f3d375211650a4c1ff8ca1ea 的端口空间硬限额会在表项申请时安排资源通知，表项申请仍正常完成。硬限额通知携带 fatal port，最后一个发送权释放时杀死任务。无资源诊断接收方的 System Mode 在受信 init 与平台受信子映像之间接受 hard-only 属性。用客体命名空间的现有计数核对新的表项，含保留索引、端口集与死名。私有 WSM 的内部传输别名和未交付权利不会重复计数。Mach 操作完成后，在进入下一段客体代码前按 SIGKILL 终止越限 worker。真机有接收方时会先等待采集诊断，本路径不模拟报告传递。[XNU 表项申请](https://github.com/apple-oss-distributions/xnu/blob/f6217f891ac0bb64f3d375211650a4c1ff8ca1ea/osfmk/ipc/ipc_entry.c#L176) · [XNU fatal port](https://github.com/apple-oss-distributions/xnu/blob/f6217f891ac0bb64f3d375211650a4c1ff8ca1ea/osfmk/kern/task.c#L8092)
+
+Windows x64 重建，21 项 SystemBoot 检查通过。ARM64 客体夹具验证未受信调用者和未受信目标拒绝。硬阈值 6 的 worker 先回收重用端口，错误 copyout 未产生新权。越限的申请仍记录 KERN_SUCCESS，随后 8 个表项时父进程收集到信号 9。未设阈值的另一个 worker 继续运行，触及原有运行时容量上限时重复失败保持输出原值，释放接收权后可重试并正常退出。报告为 build/test-results/488ac18e-7e5e-4067-9d00-755de29492c2/results.json。
+
+软限额、受保护 SETEXEC、Jetsam 以及其他未实现属性继续拒绝。此轮没有启动原版 UserEventAgent。原版 PID 1 的代数 0 令牌写入点仍未定位，校验规则沿用现有实现。

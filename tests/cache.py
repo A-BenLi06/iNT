@@ -619,6 +619,9 @@ class SystemRoot(unittest.TestCase):
     def test_boot_sets_foreground_policy(self):
         self.check_boot_spawn_policy("BOOT_FOREGROUND", b"foreground policy OK\n", b"app-default-image")
 
+    def test_boot_applies_port_hard_limit(self):
+        self.check_boot_spawn_policy("BOOT_PORT_LIMIT", b"port hard limit OK\n", b"port-limit-image")
+
     def check_boot_spawn_policy(self, key, expected, image_failure):
         folder = self.root / "sbin"
         folder.mkdir()
@@ -650,6 +653,10 @@ class SystemRoot(unittest.TestCase):
                     if key == "BOOT_CREDENTIALS":
                         self.assertIn(b"audit-pid=2 audit-uid=501 audit-gid=20", p.stderr)
                         self.assertIn(b"audit-pid=3 audit-uid=501 audit-gid=20", p.stderr)
+                    if key == "BOOT_PORT_LIMIT":
+                        self.assertRegex(p.stderr, rb"_kernelrpc_mach_port_allocate_trap[^\r\n]+ -> 0\r?\n"
+                                         rb"(?:x\d+=[^\r\n]+\r?\n|stop [^\r\n]+\r?\n)*"
+                                         rb"system child: guest IPC port hard limit 6 exceeded by PID 2 \(8 entries\)")
                 else:
                     self.assertNotIn(b" host-pid=", p.stderr)
                     if mode == "untrusted-child":

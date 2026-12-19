@@ -80,6 +80,7 @@ struct Mounts {
     bool init = false;
     uint32_t systemPid = 0, systemParent = 0, systemAuditVersion = 0;
     uint32_t systemGroup = 0, systemSession = 0, systemSignalMask = 0;
+    uint32_t systemPortHardLimit = 0;
     using Login = std::array<char, 256>;
     Login systemLogin{};
     std::vector<BootDescriptor> systemFiles;
