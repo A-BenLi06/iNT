@@ -2714,3 +2714,9 @@ Windows 10 x64 构建通过。默认及显式 2、3 上限的嵌套夹具通过�
 ## 2026-12-19 11:39:31 UTC+08:00 合入本机私有窗口站剪贴板证据
 
 核对 13bde04 的原版 EditProbe 报告和 SHA-256 cea4f048e24d587184b39197ee4b5e0ca570eb1712d679fca3457b4725a6d62a。真实剪贴板完成两种文本往返。测试线程的真实焦点在两个 Win32 窗口间切换，已排队的 Ctrl+X 被取消，安全字段的 Ctrl+C 保留剪贴板序号。原版客体退出 0。诊断宿主使用私有窗口站的线程活动窗判断，物理前台资格仍待实测。仅合入证据和实施状态。
+
+## 2026-12-19 11:44:09 UTC+08:00 支持原版 dyld 更新客体映像信息
+
+原版 24C69 的 dyld 曾对 PID 1 和各个子进程发出 PROC_INFO_CALL_SET_DYLD_IMAGES 并收到 ENOTSUP。现复用已解析的加载器映像信息，允许本客体 PID 在已有映像表的基础上更新一次，随后由 TASK_DYLD_INFO 返回最新范围。拒绝跨 PID、空地址、地址求和溢出及重复更新。登记只保存来宾地址与长度。复用 XNU 的状态规则和已有 iDroid/MIG 夹具，新的进程映像按现有初始化路径重置该状态。[XNU proc_info](https://github.com/apple-oss-distributions/xnu/blob/main/bsd/kern/proc_info.c) · [XNU task_set_dyld_info](https://github.com/apple-oss-distributions/xnu/blob/main/osfmk/kern/task.c)
+
+Windows 10 x64 的三个定向 dyld 夹具通过，保留 TASK_DYLD_INFO 旧布局和任务名字端口原有权限。日志 build/int-dyld-registration/dyld-abi.log SHA-256 为 bcebc09df9a8784e3eaa3f1f94c7e28fd71a6b94dd14098e5a54774f7d9d9538。原版 24C69 的 PID 1、fsck 和 mount 读到登记成功。禁网与独立 /var 下，16 进程、15 亿指令预算完成全部 42 个检查点，运行码 125，外层未超时。build/int-dyld-registration/24C69-ad815a3aa3334aa6b6c60e91b77dcf5b/boot.json 的 SHA-256 为 fea486a581a3603921a12a862ac185276f4669c4e98bb04079b712eef2c15e55，原始启动日志摘要为 95aeb6c4ffa67fd0bdc26a336f32ca2ecb5ea1577b7a2d7df5af2e83a849e6da。原版常驻服务与图形会话仍待运行。ARM64 翻译宿主交叉链接并核对 PE 0xaa64，未上真机。

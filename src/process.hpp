@@ -2725,6 +2725,12 @@ public:
         case B___mac_syscall: return queryPolicy(a);
         case B_issetugid: return {0}; // no set-ID exec in this namespace
         case B_proc_info: {
+            if (a[0] == 15) { // PROC_INFO_CALL_SET_DYLD_IMAGES
+                if (uint32_t(a[1]) != ports.selfPid || !ports.kernel.setDyldInfo(a[4], uint32_t(a[5])))
+                    return {EINVAL_, true};
+                if (ports.trace) std::fprintf(stderr, " dyld-images-registered");
+                return {0};
+            }
             if (a[0] == 8) // PROC_INFO_CALL_DIRTYCONTROL
                 return procDirtyControl(uint32_t(a[1]), uint32_t(a[2]), uint32_t(a[3]));
             if (a[0] == 5 && a[2] == 2) { // PROC_INFO_CALL_SETCONTROL / PROC_SELFSET_THREADNAME

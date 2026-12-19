@@ -27,6 +27,8 @@ class KernelMessages {
     std::optional<IuwpImeCaret> stagedCaret;
     Frame retained{};
     uint64_t retainedSerial = 0;
+    Image::Code allImages{};
+    bool finalDyldInfo = false;
 
     // Inline lookup replies follow ioswine libsystem_kernel/src/launchd.c.
     std::vector<uint8_t> lookup(const idroid::ipc::MsgArgs& m, Bytes request) const {
@@ -344,7 +346,6 @@ public:
         return response(m, 0);
     }
     Display display;
-    Image::Code allImages{};
     bool arm64e = false;
     // The iOS mobile account inside the guest. No Windows privileges are
     // inferred from these virtual credentials.
@@ -358,6 +359,15 @@ public:
     KernelMessages() = default;
     KernelMessages(Image::Code images, bool pac, uint32_t process)
         : allImages(images), arm64e(pac), pid(process) {}
+
+    bool setDyldInfo(uint64_t address, uint32_t size) {
+        // XNU task_set_dyld_info: dyld may move the loader's initial
+        // image info once. The kernel only stores the guest range.
+        if (!address || address > UINT64_MAX - size || finalDyldInfo) return false;
+        finalDyldInfo = allImages.base || allImages.size;
+        allImages = {address, size};
+        return true;
+    }
 
     // XNU mach_types.defs: mach_port_info_t is a variable length array of
     // at most 17 natural_t values, including mach_port_info_ext_t's padding.

@@ -65,6 +65,19 @@ int main(void) {
     restricted[1] = message[8];
     if (call(-18, task, name, 0, 0, 0, 0) || !call(-46, name, (word)&reported, 0, 0, 0, 0)) return 16;
     if (output(1, restricted, sizeof restricted) != sizeof restricted) return 17;
+    const u32 setDyldImages = 15;
+    u32 relocated[16] = {17};
+    word address = (word)relocated;
+    if (call(336, setDyldImages, 0, 0, 0, address, sizeof relocated) != -22 ||
+        call(336, setDyldImages, pid, 0, 0, 0, sizeof relocated) != -22 ||
+        call(336, setDyldImages, pid, 0, 0, ~(word)15, sizeof relocated) != -22) return 19;
+    if (call(336, setDyldImages, pid, 0, 0, address, sizeof relocated) ||
+        call(336, setDyldImages, pid, 0, 0, address + 4, sizeof relocated) != -22) return 20;
+    message[8] = 17;
+    message[9] = 5;
+    if (query(message, 0, task, port, 3405, 40, 0) || message[8] || message[9] != 5 ||
+        (message[10] | ((word)message[11] << 32)) != address ||
+        message[12] != sizeof relocated || message[13] || message[14] != 1) return 21;
     if (output(1, "end: reached\n", 13) != 13) return 18;
     return 0;
 }

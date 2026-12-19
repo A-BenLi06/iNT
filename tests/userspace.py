@@ -35,6 +35,7 @@ def executable_uuids(path):
 def check_startup(trace, identifiers):
     milestones = [
         ("guest PID 1", r"getpid\[20\] -> 1\b"),
+        ("dyld image info registered by PID 1", r"proc_info\[336\] f 1 .* dyld-images-registered -> 0\b"),
         ("firmware executable", r"stat64\[338\].* path=/sbin/launchd -> 0\b"),
         ("launchd identity", r"com\.apple\.xpc\.launchd\|.*hello, launchd UUID: (?i:" +
          "|".join(map(re.escape, identifiers)) + r")\b"),
