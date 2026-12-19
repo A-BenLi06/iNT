@@ -1364,7 +1364,8 @@ class Ports {
             }
             auto context = it->second.context;
             uint32_t trailer[] = {0, trailerBytes, it->second.sequence, uid, pid ? gid : 1u,
-                                  uid, uid, gid, uid, gid, pid, asid, pid ? 1u : 0u,
+                                  uid, uid, gid, uid, envelope.bootSender ? envelope.bootSender->realGid :
+                                      (pid == selfPid ? kernel.realGid : gid), pid, asid, pid ? 1u : 0u,
                                   uint32_t(context), uint32_t(context >> 32), 0, 0};
             // Install transferred rights only when the message leaves the queue.
             bodyError = copyout(guest, envelope, false);

@@ -31,6 +31,7 @@ struct SharedEntry {
 
 struct BootPeer {
     uint32_t task = 0, pid = 0, uid = 0, gid = 0;
+    uint32_t realGid = 0;
 };
 struct BootstrapEndpoint {
     IpcHandle input, output;

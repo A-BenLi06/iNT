@@ -966,6 +966,7 @@ class Process {
         next.group = groupId;
         next.session = sessionId;
         next.login = login;
+        next.credentials = credentials;
         auto result = replaceImage(std::move(next));
         if (!result.error) exited = true;
         return result;
@@ -2075,6 +2076,7 @@ public:
                 credentials = paths.credentials;
                 ports.kernel.uid = credentials.uid;
                 ports.kernel.gid = credentials.groups[0];
+                ports.kernel.realGid = credentials.gid;
             }
             processSigning = paths.signing;
             ports.kernel.parentPid = paths.systemParent;
@@ -2554,6 +2556,26 @@ public:
             sessionId = groupId = ports.selfPid;
             return {sessionId};
         case B_getpgrp: return {groupId};
+        case B_setuid: case B_setgid: case B_setgroups: case B_initgroups: {
+            if (!files.systemMode()) return {ENOSYS_, true};
+            if (ports.kernel.uid) return {EPERM_, true};
+            if (number == B_setuid) {
+                ports.kernel.uid = credentials.uid = uint32_t(a[0]);
+            } else if (number == B_setgid) {
+                ports.kernel.gid = credentials.groups[0] = uint32_t(a[0]);
+                ports.kernel.realGid = credentials.gid = ports.kernel.gid;
+            } else {
+                auto count = uint32_t(a[0]);
+                if (count > credentials.groups.size()) return {EINVAL_, true};
+                auto groups = credentials.groups;
+                if (count && !copyIn(a[1], groups.data(), count * sizeof(uint32_t))) return {EFAULT_, true};
+                credentials.groups = groups;
+                credentials.count = std::max(count, 1u);
+                credentials.membershipUid = number == B_initgroups ? uint32_t(a[2]) : UINT32_MAX;
+                ports.kernel.gid = groups[0];
+            }
+            return {0};
+        }
         case B_setlogin: {
             if (ports.kernel.uid) return {EPERM_, true};
             Mounts::Login next{};

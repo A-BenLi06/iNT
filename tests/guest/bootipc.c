@@ -6,10 +6,10 @@ static int boot_sender(const unsigned *message, unsigned pid) {
     if (message[1] != 28) return 0;
     const unsigned *trailer = message + 7;
     const unsigned *audit = trailer + 5;
-    // These system children and PID 1 run as guest root. Verify the security
-    // token and both real and effective credentials in the audit token.
-    return trailer[0] == 0 && trailer[1] == 52 && !trailer[3] && !trailer[4] &&
-           !audit[1] && !audit[2] && !audit[3] && !audit[4] && audit[5] == pid;
+    unsigned uid = pid == 3 ? 503 : 0, gid = pid == 3 ? 504 : 0;
+    return trailer[0] == 0 && trailer[1] == 52 && trailer[3] == uid && trailer[4] == gid &&
+           audit[1] == uid && audit[2] == gid && audit[3] == uid &&
+           audit[4] == (pid == 3 ? 505 : 0) && audit[5] == pid;
 }
 
 static int same(const char *left, const char *right) {
@@ -49,6 +49,14 @@ int main(int argc, char **args, char **env) {
     unsigned current = bootstrap(task, reply);
     if (current == ~0u) return 1;
     if (pid > 1) {
+        if (pid == 3) {
+            unsigned groups[] = {504, 506};
+            if (call(181, 505, 0, 0, 0, 0, 0) ||
+                call(243, 2, (word)groups, 503, 0, 0, 0) ||
+                call(23, 503, 0, 0, 0, 0, 0) ||
+                call(23, 0, 0, 0, 0, 0, 0) != -1 ||
+                call(80, 2, (word)groups, 0, 0, 0, 0) != -1) return 20;
+        }
         int via_slot = argc == 2 && same(args[1], "registered");
         if (via_slot) {
             if (current) return 12;

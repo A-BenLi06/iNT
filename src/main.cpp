@@ -114,6 +114,7 @@ static int runSystemProcess(Mounts& paths, bool trace, std::span<const std::stri
         target.systemGroup = request.group;
         target.systemSession = request.session;
         target.systemLogin = request.login;
+        target.credentials = request.credentials;
         next.request = std::move(request);
         pending.emplace(std::move(next));
         return {0};

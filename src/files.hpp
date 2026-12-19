@@ -77,6 +77,7 @@ struct Mounts {
     Credentials credentials{};
     std::vector<BootDescriptor> systemFiles;
     struct Exec {
+        Credentials credentials;
         std::string path;
         std::vector<std::string> args, env;
         std::vector<BootDescriptor> files;

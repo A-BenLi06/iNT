@@ -196,6 +196,16 @@ uint32_t sendShared(Guest& guest, idroid::ipc::MsgArgs m, std::optional<uint32_t
             std::memcpy(d, &raw, 4);
         }
     }
+    // Snapshot the host-maintained guest credentials when the message is
+    // sent, before a proxy can drop privileges or replace its executable.
+    // The inner Darwin auxiliary vector remains opaque to the transport.
+    if (!bootPeers.empty()) {
+        uint32_t header[] = {0, 0, kernel.uid, kernel.gid, kernel.realGid};
+        if (aux.size() > 1024 - sizeof header) return sendTooLarge;
+        header[0] = uint32_t(aux.size() + sizeof header);
+        aux.insert(aux.begin(), sizeof header, 0);
+        std::memcpy(aux.data(), header, sizeof header);
+    }
     auto kr = session.send(bytes, aux, uint32_t(m.timeout_ms));
     if (kr) return kr;
     for (auto [source, length] : deallocate)
@@ -305,16 +315,24 @@ void pollShared() {
         auto sender = session.call(SessionIpc::sender);
         if (trace) std::fprintf(stderr, " ipc=recv port=%x id=%x size=%u kr=0 sender=%u ", name, id, size, sender);
         std::memcpy(bytes.data() + 12, &name, 4);
+        std::optional<BootPeer> identity;
+        if (!bootPeers.empty() && sender) {
+            if (aux.size() < 20) throw std::runtime_error("missing boot sender credentials");
+            if (auto peer = bootPeers.find(sender); peer != bootPeers.end())
+                identity = BootPeer{sender, peer->second.pid, field<uint32_t>(aux.data()+8),
+                    field<uint32_t>(aux.data()+12), field<uint32_t>(aux.data()+16)};
+            aux.erase(aux.begin(), aux.begin()+20);
+        }
         if (trace && !aux.empty()) std::fprintf(stderr, " ipc=aux size=%zu ", aux.size());
         Envelope e{std::move(bytes), std::move(aux), 0, true};
         e.sender = Sender::session;
         e.senderTask = sender;
         // Resolve only dispatcher-assigned task IDs. Keep the identity in
         // the queued envelope even if the Windows worker exits before copyout.
-        if (auto peer = bootPeers.find(sender); peer != bootPeers.end()) {
-            e.bootSender = peer->second;
-            if (trace) std::fprintf(stderr, " guest-sender=%u/%u/%u ", peer->second.pid,
-                                    peer->second.uid, peer->second.gid);
+        if (identity) {
+            e.bootSender = identity;
+            if (trace) std::fprintf(stderr, " guest-sender=%u/%u/%u ", identity->pid,
+                                    identity->uid, identity->gid);
         }
         if (e.bytes[0] && e.bytes[0] != 18)
             throw std::runtime_error("unsupported session reply disposition");

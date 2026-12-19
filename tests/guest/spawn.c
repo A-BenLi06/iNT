@@ -277,11 +277,13 @@ static int exec_probe(long pid, int argc, char **argv, char **envp, char **apple
         // A failed replacement must leave even the close-on-exec descriptor open.
         if (call(59, (word)"/sbin/missing", (word)args, (word)env, 0, 0, 0) != -2 ||
             output(4, "before", 6) != 6) return 37;
+        if (call(181, 503, 0, 0, 0, 0, 0) || call(23, 502, 0, 0, 0, 0, 0)) return 46;
         call(59, (word)"/sbin/replacement", (word)args, (word)env, 0, 0, 0);
         return 38;
     }
     if (!same(envp[0], "EXEC_PROBE=after") || argc != 2 || !same(argv[0], "custom argv0") ||
         !same(argv[1], "new argument") || !same(*apple, "executable_path=/sbin/replacement")) return 39;
+    if (call(24, 0, 0, 0, 0, 0, 0) != 502 || call(47, 0, 0, 0, 0, 0, 0) != 503) return 47;
     if (output(3, "after", 5) != 5 || output(4, "closed", 6) != -9 ||
         call(92, 3, 3, 0, 0, 0, 0) != (1 | append)) return 40;
     char login[32];

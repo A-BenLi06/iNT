@@ -338,6 +338,7 @@ public:
     // The iOS mobile account inside the guest. No Windows privileges are
     // inferred from these virtual credentials.
     uint32_t uid = 501, gid = 501, pid = 0, parentPid = 1;
+    uint32_t realGid = 501;
     uint32_t bootstrapPort = bootstrap;
     // XNU host_special_ports.h reserves 0..7 for the kernel.
     static constexpr uint32_t lastKernelPort = 7;
@@ -696,7 +697,7 @@ public:
         if (m.id == MIG_task_info_from_user && m.remote == kTaskName && flavor == 15) {
             if (capacity < 8) return response(m, invalidArgument);
             // TASK_AUDIT_TOKEN. One audit session per guest process.
-            uint32_t info[] = {8, uid, uid, gid, uid, gid, pid, pid, 1};
+            uint32_t info[] = {8, uid, uid, gid, uid, realGid, pid, pid, 1};
             return response(m, 0, info);
         }
         if (m.id == MIG_task_info_from_user && m.remote == kTaskName && flavor == 13) {

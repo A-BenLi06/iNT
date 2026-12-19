@@ -2172,3 +2172,7 @@ Set the rectangle extents independently of the leading display parameters. A dir
 ## 2026-12-19T11:47:33+08:00 Recognize adaptive system daemons and list Home firmware resources
 
 Add the Home resource list for use alongside the existing boot and UIKit inputs. Restoring CoreFoundation and Foundation from 24C69 resolved the localization crash. Verified adaptive service launches retain normal Windows scheduling. Mach importance propagation remains unsupported. The real runningboardd proxy started as guest PID 10, then encountered unsupported setgid. All 25 SystemRoot tests passed.
+
+## 2026-12-19T12:00:28+08:00 Preserve guest credentials through exec and boot IPC
+
+Implement guest UID, GID and group changes in system mode only. Carry real and effective GIDs across image replacement and snapshot credentials for Mach audit trailers at send time. The private boot transport reserves 20 bytes of its 1024-byte auxiliary vector. All 25 SystemRoot tests passed, including privilege drop, audit and exec checks. The original runningboardd proxy reached its SETEXEC request with flags 0x4040.
