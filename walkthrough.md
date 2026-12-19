@@ -2274,3 +2274,9 @@ Windows 10 x64 重建宿主和两个 ARM64 夹具。25 项 SystemRoot 通过，�
 ## 2026-12-19 07:55:45 UTC+08:00 补齐上游依赖与代码复用索引
 
 在 docs/UPSTREAM.md 集中记录已使用的上游固定版本、本地适配、许可入口和独立研究范围。对照构建脚本、锁文件和随源码附带的许可，检查所有仓库内链接。架构文档链接至同一索引。仅变更工程文档。
+
+## 2026-12-19 08:01:34 UTC+08:00
+
+- 对照固定 XNU xnu-12377.1.9 的 bsd/sys/spawn_internal.h 和 kern_exec.c，解码 System Mode 的 340 字节 POSIX 凭据块。原版 24C69 的 SpringBoard 记录在 build/boot-audit-9ef64a2/startup.stderr.log 第 33521 行，对应扩展槽 4。扩展槽 6 的 128 字节 conclave 和非默认资源、进程类型仍由原策略拒绝。
+- 仅允许现有签名校验确认的 root init 为平台受信的客体子进程指定非 root UID/GID。支持固定的非 root 附组，以及创建新会话时设置客体登录名。子进程读取新身份，不能通过 spawn 凭据或凭据修改陷入恢复 root。父进程从已验证的客体身份绑定 WSM 审计 PID/UID/GID。Windows 进程权限沿用现有 Job 和宿主身份。
+- Windows x64 的 SystemBoot 中 15 项引导 ABI、2 项 bootstrap 和 1 项凭据测试通过，既有应用 helper 回归通过。凭据探针覆盖 248/256 字节 attrs、子进程 UID 501/GID 20 与附组、登录名、父身份、Mach 审计令牌、无效描述符和授权拒绝。ARM64 交叉编译及 PE 架构检查通过，真机和原版固件本轮未运行。外部附组查询和不同实效 GID 不在本次支持范围。

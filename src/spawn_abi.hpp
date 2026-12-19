@@ -15,7 +15,8 @@ struct Block {
 };
 struct Descriptor {
     Block attributes, actions;
-    std::array<Block, 7> extensions;
+    static constexpr size_t extensionCount = 7, credentialsIndex = 4;
+    std::array<Block, extensionCount> extensions;
 };
 static_assert(sizeof(Descriptor) == 144);
 struct Coalition {
@@ -24,6 +25,18 @@ struct Coalition {
     uint64_t padding;
 };
 static_assert(sizeof(Coalition) == 24);
+// XNU bsd/sys/spawn_internal.h with NGROUPS=16 and MAXLOGNAME=255.
+struct PosixCredentials {
+    uint32_t flags, uid, gid, groupCount;
+    std::array<uint32_t, 16> groups;
+    uint32_t membershipUid;
+    std::array<char, 256> login;
+};
+static_assert(sizeof(PosixCredentials) == 340);
+enum CredentialFlag : uint32_t {
+    credentialUid = 0x10000, credentialGid = 0x20000,
+    credentialGroups = 0x40000, credentialLogin = 0x80000,
+};
 constexpr uint16_t jetsamSet = 0x8000, useEffectivePriority = 1;
 
 enum Flag : uint16_t {
