@@ -370,7 +370,10 @@
         "Win32 mouse and WM_CHAR create a named folder containing a text file",
         "first guest saves the actual UTF-8 bytes and closes with exit zero",
         "a new guest process shows the folder and opens the original text in its editor",
-        "the second guest edits and saves the text, and closes with exit zero"
+        "the second guest edits and saves the text, and closes with exit zero",
+        "a native Manager file picker and its update confirmation install the official 1.3.3 (27) over official 1.3.2 (26) in the same test installation",
+        "the existing Windows shortcut opens the updated app with the same AppUserModelID and private data directory",
+        "the updated app renders the retained text and Red & Black theme, exits normally and preserves the exact document and preference hashes"
       ],
       "known_issues": [
         "document import, PDF, Quick Look, file protection, sharing and Windows ARM64 remain unverified"
@@ -382,7 +385,10 @@
         ".cache/roadmap-filemanager/reopen/restoredroot.png",
         ".cache/roadmap-filemanager/reopen/restoredtext.png",
         ".cache/roadmap-filemanager/reopen/editedtext.png",
-        ".cache/roadmap-filemanager/reopen/stderr.log"
+        ".cache/roadmap-filemanager/reopen/stderr.log",
+        "build/manager-filemanager-update-d92a64f/e60b7b1f1394453f8dfbc44917a55f1c/verification.json",
+        "build/manager-filemanager-update-d92a64f/e60b7b1f1394453f8dfbc44917a55f1c/new-update.log",
+        "build/manager-filemanager-update-d92a64f/e60b7b1f1394453f8dfbc44917a55f1c/new-document.png"
       ]
     },
     "opennotes": {
