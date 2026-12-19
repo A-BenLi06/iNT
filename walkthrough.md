@@ -2931,3 +2931,19 @@ Hybrid 的 WSM 目录记录每个客户端入口授权的服务。撤销时先�
 Windows 10 22H2 x64 离线重建会话服务与 DLL。八项现有定向 Rust 回归通过，包含共享服务撤销后的单方存续、最后一个授权退役及无关服务仍可查询。原版 Foundation + ioswine 夹具验证目录 PID 10324。撤销另一项服务后，公开通知路由继续使用 PID 38216 / WSM task 104。撤销其最后一个客户端凭据后，两个仍在运行的夹具客户端没有收到关闭指令，监督进程记录该 worker 已退出，目录随后退出 0。原版 iOS notifyd 的业务回复仍取决于原版 launchd 事件发布器的准备状态。
 
 本机记录 `build/int-notify-lifecycle/wsm-build.log` SHA-256 `c9f6830a909590daaf969381edc5c27ddb187003bd7d6a85a5bf8360dba05134`，`catalog-check.log` SHA-256 `7d90228aff6c9ca1fb39a13dfa64348410d12c79fdc65719e1c75fca8b511fdf`，`catalog/catalog.log` SHA-256 `d97885100497f050bcbb620a26de2d3632e7ac38f63753b8021a3abd25419ade`。
+
+## 2026-12-19 15:41:39 UTC+08:00
+
+为已明确配置在 WSM 会话中的私有服务别名补齐原版 `bootstrap_check_in`。iOS 27.3 24C69 的 notifyd 以 `0x400000ce` 发送 `type=7`、`handle=0`、`flags=0` 的原版 XPC 字典。复用现有 Mach MOVE_RECEIVE 回复构造和 WSM 假名登记。WSM listener 授权仍决定谁可取得接收权，没有显式路由时保留原拒绝路径。旧式请求的未实现标志、现代请求中错用的类型及保留名称继续拒绝。没有对外开放 Apple 名称的登记。
+
+Windows 10 x64、PowerShell 7。未经修改的原版 `/usr/sbin/notifyd`（24C69，SHA-256 `207b93ed3522f5ca281896af529d2df1f51f0835c18e18ebb68e0ea931d3b95f`）以自身的 `-service org.iuwp.notifyd -shm_pages 0` 选项启动，固件只读，使用临时专用数据目录和禁网宿主。修改前原版返回 bootstrap check-in 错误 5，退出 1。修改后 Windows PID 35888 / WSM 任务 102 通过原版请求获得接收权 `0x1203`，原版 `mach_port_move_member` 成功。WSM 桥收到客户 WSM 任务 101 已排队的 36 B 例行 MIG 请求 `0x3ea`，其后未收到原版服务回复。目录拒绝未授权查找、未授权登记及客户冒用监听角色，退出后回收工作进程。已有 `tests/trust_ports.cpp` 定向回归通过，覆盖准确的类型、标志及未配置时不授予接收权。
+
+WSM Phase 4 固定 `cb2cbbded26cdb9eba9f19594ba439d95cacecbd` 的真实往返使用 macOS 26C62 原版 launchd 与 notifyutil；可复用其受控作业、bootstrap 槽继承及持续持有通知注册的验收思路。隔离 iOS worker 已登记端口，但启动还需要原版 launchd 事件发布器的初始屏障，Apple Libnotify 固定 `715d461778f6b93c821d99390a0078bd6f6d8c04` `notifyd/notifyd.c` 的初始化回调证明这一依赖。实测 worker 出现原版 XPC 管理请求 `0x40000193` 与 `0x40000196`，未收到有效的初始化序列。没有伪造屏障或通知结果。正在推进原版 launchd 监督下的 Hybrid 服务入口，iOS 原版状态与通知往返仍待验证。目录日志 `build/notifyd-catalog/727b272b2e8b490a8058489baade5dc8/daemon.log` SHA-256 `ef4dbf4b815175fd38b8b680aa4191022038c46583de0aa6945d6fd22c21db54`，报告 SHA-256 `637ce7c3e4c52320807de4528d2d2bf6b016130c9bd7810d2fe49fa7fc517cde`。
+
+## 2026-12-19 15:48:39 UTC+08:00 · 合入原版 notifyd 的旧式登记
+
+在独立工作树合入 `4e0a9bf`，加入原版 notifyd 使用的旧式服务登记。与公开查询共用 WSM 目录。公开 Apple 名称仍供查询，工作进程只从私有别名取得接收权。原本地端口路径和 WSM 监听角色回归通过。
+
+Windows 10 22H2 x64 用合并宿主和新 WSM 服务复跑原版 24C69 notifyd。原版工作进程 PID 22840、WSM task 102 通过 `0x400000ce` 获得接收端口 0x1203，客体端口集动作返回 0。授权任务 101 的 36 B 请求进入同一客体队列。组外查询被拒。原版服务随后发出事件发布器初始化请求，在 22 秒内没有业务回复。关闭目录后工作进程回收。脚本初次读取日志时漏匹配端口字段，已在同一轮原始日志上按完整字段重验。
+
+本机证据为 `build/int-original-notifyd-merge/50c3c01f074249779bb1655e9b522357/verified.json`，SHA-256 `ffedf8d1f7f7ff66c8c9edf5f7082d3cbd4d789c23a643d3fa3afc58a4fed16f`。原始日志 SHA-256 `b5915d56e2bcd22d93e6d845515087f7a983a91a8a399b283be0cf6372915b69`，合并宿主 SHA-256 `4efc6e83a8d3ace0b9004d391e2f29c9e3092548639e745dadd864eaab86b52e`。

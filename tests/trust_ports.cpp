@@ -98,12 +98,12 @@ static int namedListeners(auto& msg, auto trap, auto send, uint32_t task, uint32
     auto destroy = [&](uint32_t port) {
         return trap(M__kernelrpc_mach_port_mod_refs_trap, {task, port, 1, UINT32_MAX});
     };
-    auto registration = [](std::string_view name, uint64_t type = 6) {
+    auto registration = [](std::string_view name, uint64_t type = 6, uint64_t flags = 0) {
         return dictionary([&](Writer& w) {
             w.text("name", name);
             w.unsignedInteger("type", type);
             w.unsignedInteger("handle", 0);
-            w.unsignedInteger("flags", 0);
+            w.unsignedInteger("flags", flags);
         });
     };
     auto error = [&](int64_t code) {
@@ -114,6 +114,15 @@ static int namedListeners(auto& msg, auto trap, auto send, uint32_t task, uint32
     auto check = [&](const Bytes& body) { return send(bootstrap, reply, checkIn, body, true); };
     auto name = dictionary([](Writer& w) { w.text("name", "org.iuwp.echo"); });
     auto request = registration("org.iuwp.echo");
+    using iuwp::launchd::CheckIn;
+    using iuwp::launchd::checkInName;
+    const auto legacy = registration("org.iuwp.echo", 7);
+    CHECK(checkInName(legacy, CheckIn::bootstrap) == "org.iuwp.echo");
+    CHECK(!checkInName(legacy) && !checkInName(request, CheckIn::bootstrap));
+    CHECK(!checkInName(registration("org.iuwp.echo", 7, 1), CheckIn::bootstrap));
+    // The older bootstrap ABI is only enabled for a provisioned WSM route.
+    CHECK(!send(bootstrap, reply, iuwp::launchd::bootstrapCheckIn, legacy, true) &&
+          !(msg[0] & 0x80000000u));
     CHECK(!check({1, 2, 3, 4}) && error(22));
     CHECK(!check(registration("org.iuwp.echo", 7)) && error(124));
     CHECK(!check(registration("com.apple.trustd")) && error(124));
