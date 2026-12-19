@@ -814,6 +814,10 @@ class Firmware(unittest.TestCase):
         p = subprocess.run([*runner, BUILD / "cas"], capture_output=True, timeout=20)
         self.assertEqual((p.returncode, p.stdout, p.stderr), (2, b"", b""))
         args = [*runner, "--display", "393x852@3", BUILD / "cas"]
+        for geometry, width, height in [("393x852@3", 1179, 2556), ("360x780", 360, 780)]:
+            info = subprocess.run([*runner, "--display", geometry, BUILD / "cas", "info",
+                                   str(width), str(height)], capture_output=True, timeout=20)
+            self.assertEqual((info.returncode, info.stderr), (0, b""))
         p = subprocess.run(args, capture_output=True, timeout=20)
         self.assertEqual((p.returncode, p.stderr), (0, b""))
         self.assertEqual(plistlib.loads(p.stdout), [

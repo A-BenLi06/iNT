@@ -54,6 +54,18 @@ int main(int argc, char **argv) {
     if (bootstrap_look_up(bootstrap_port, "com.apple.CARenderServer", &server) || !server) return 2;
     u32 reply = mach_reply_port();
     if (!reply) return 3;
+    if (argc == 4) {
+        union { Request req; u32 words[320]; } info;
+        info.req = (Request){{19 | (21 << 8), sizeof(Request), server, reply, 0, 40233}, {0, 1}, 1};
+        if (mach_msg(&info, send_msg | receive_msg | receive_timeout, sizeof(Request),
+                     sizeof(info), reply, 1000, 0) || info.words[5] != 40333 ||
+            info.words[6] != 6 || info.words[1] < 0x208) return 18;
+        for (unsigned i = 0; i < 2; ++i) {
+            unsigned expected = 0;
+            for (char *p = argv[i + 2]; *p; ++p) expected = expected * 10 + (*p - '0');
+            if (info.words[32 + i] != expected) return 19;
+        }
+    }
     Mapping first, second;
     int error = query(server, reply, 1, &first);
     if (error) return error;

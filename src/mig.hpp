@@ -458,6 +458,37 @@ public:
             return response(m, 0, payload);
         }
         if (renderPort && m.remote == renderPort) {
+            if (m.id == 40233) {
+                using namespace ioswine::scene;
+                if (request.size() != 36 || (m.bits & 0x80000000u)) return response(m, badArguments);
+                if (field<uint32_t>(request.data() + 32) != mainDisplayID) return response(m, invalidArgument);
+                double width = std::round(double(display.width) * display.scale);
+                double height = std::round(double(display.height) * display.scale);
+                if (width < 1 || height < 1 || width > INT32_MAX || height > INT32_MAX)
+                    return response(m, invalidArgument);
+                // QuartzCore 24C69 display info. Five empty OOL regions and
+                // a null port precede the inline NDR, dimensions and strings.
+                constexpr size_t padded = (sizeof(mainDisplayName) + 3) & ~size_t(3);
+                std::vector<uint8_t> bytes(0x208 + 3 * padded);
+                auto put = [&](size_t offset, uint32_t v) { std::memcpy(bytes.data() + offset, &v, 4); };
+                put(0, 0x80001200);
+                put(4, uint32_t(bytes.size()));
+                put(12, m.local);
+                put(20, m.id + 100);
+                put(24, 6);
+                for (auto offset : {28, 44, 60, 76, 104}) bytes[offset + 11] = 1;
+                bytes[102] = 17;
+                put(124, 1);
+                put(128, uint32_t(width));
+                put(132, uint32_t(height));
+                size_t cursor = 136;
+                for (unsigned i = 0; i < 3; ++i) {
+                    put(cursor + 4, sizeof(mainDisplayName));
+                    std::memcpy(bytes.data() + cursor + 8, mainDisplayName, sizeof(mainDisplayName));
+                    cursor += 8 + padded;
+                }
+                return bytes;
+            }
             // CASGetDisplays. QuartzCore needs the same display identity as
             // FrontBoard when it creates a display link for the active scene.
             if (m.id != 40232) return response(m, badId);

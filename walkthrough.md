@@ -2160,3 +2160,7 @@ Permit an otherwise transferable receive right with a single launch watch. Drop 
 ## 2026-12-19T10:56:19+08:00 Propagate boot display geometry and route display service lookups
 
 Pass --display through the system worker startup record and reuse the existing display and render service endpoints for their own bootstrap queries. The 390x844@2 run reached CARenderServer calls 40232 and 40233 after the prior empty display assertion. The child later faulted during exception handling at 0x2cf404b98. This enables display discovery only. All 25 SystemRoot tests passed.
+
+## 2026-12-19T11:12:32+08:00 Return scaled pixel dimensions in 24C69 CAS display information
+
+Implement the six-descriptor reply and inline strings for the main display. The firmware CAS test passed for 393x852 at 3x and 360x780 at 1x. The original Home process now issues one 40233 query but still reports invalid configuration bounds. Current and preferred mode data remain unresolved.
