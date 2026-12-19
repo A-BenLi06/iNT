@@ -989,6 +989,13 @@ class Ports {
     #include "ports_session.inc"
 
     std::optional<uint32_t> namedService(const idroid::ipc::MsgArgs& m, Bytes body) {
+        if (m.id == launchd::bootstrapCheckIn) {
+            auto key = launchd::checkInName(body, launchd::CheckIn::bootstrap);
+            // A system process launched under a private alias can use the
+            // original bootstrap ABI. WSM still owns the listener grant.
+            if (!key || !session.routes(*key) || *key == IUWP_DISPLAY_SERVICE) return {};
+            return sharedService(m, true, *key);
+        }
         bool checkIn = m.id == 0x40000325;
         if (!checkIn && ((services.empty() && !session.hasServices()) ||
                          (m.id != 0x40000324 && m.id != 0x400000cf))) return {};

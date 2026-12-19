@@ -2,7 +2,7 @@
 
 在 PowerShell 7.3 或更新版本下，从仓库运行 `./build.ps1 -Test -Library` 准备 x64 宿主、客体探针和应用库。构建 ARM64 离线验证包时加 `-Arm64`，按 [README 固件说明](../README.md#运行开发原型)准备可信系统目录。需要跨进程服务时，另按 [WSM 构建说明](../tools/wsm/phase3/README.md)安装配套的桥和会话守护程序。
 
-`test.ps1` 使用已有探针和构建产物。每次调用生成唯一的 `build/test-results/<ID>/results.json` 及各用例日志。结果区分 `passed`、`failed` 和 `unavailable`。进程返回 0 表示所有选定用例成功，1 表示至少一项失败，2 表示没有失败但部分用例缺少条件。报告记录检出的源提交，该提交不能证明现有二进制正由它构建。
+`test.ps1` 使用已有探针和构建产物。每次调用生成唯一的 `build/test-results/<ID>/results.json` 及各用例日志。使用 `-Case` 可在所选套件中限定用例名称。结果区分 `passed`、`failed` 和 `unavailable`。进程返回 0 表示所有选定用例成功，1 表示至少一项失败，2 表示没有失败但部分用例缺少条件。报告记录检出的源提交，二进制来源还需查对应构建记录。
 
 当前交互和发行物实测在本机 Windows 10 x64 上进行。验证前台键鼠、文件拖放或输入法时使用项目自己的测试应用和临时应用库。报告标明实际平台、DPI 及测试路径。
 
@@ -24,11 +24,20 @@
 | Kernel | T1 Mach-O、Mach、VM、BSD、缓存及路径。 |
 | Framework | T2 原版系统库与持久化，需系统目录及客体构建。 |
 | Applications | T4 完整 Aidoku 回归、Aidoku/UTM Remote 并行强退，以及 Calculator 的 Win32 鼠标运算和重启历史。使用 `-AidokuIpa`、`-UtmIpa`、`-CalculatorIpa` 提供各自的固定版本。 |
-| Services | T5 Foundation 自动重连、多服务授权、并行独立剪贴板、临时 SecItem 和离线 trustd。各用例需对应的本地资产，WSM 会话用例要求 x64。 |
+| Services | T5 Foundation 自动重连、多服务授权、Hybrid 原版通知服务登记、并行独立剪贴板、临时 SecItem 和离线 trustd。各用例需对应的本地资产，WSM 会话用例要求 x64。 |
 | Performance | T6 默认三轮 Aidoku 首帧，并保留原始指标。窗口交互需要运行下文的专用基准。 |
 | SystemBoot | T8 验证客体 PID 1、启动授权、关键退出、独立可写数据卷、嵌套 PID、会话进程上限、exec 替换及父进程签名查询、注册共享内存、Jetsam 配置和 coalition 成员关系。x64 另执行私有 WSM bootstrap 继承探针。传入 `-BootSysroot` 后，额外用该完整固件根复测原版 launchd 启动检查点。 |
 | Platform | T7 双架构 PE 和当前机器适用的运行测试。x64 上只验证 ARM64 的 PE 架构。 |
 | Full | 上述所有套件。它是现有回归的集合，iNT 0.5 对照 [验收状态](IMPLEMENTATION_STATUS.md)逐项核对。 |
+
+在包含 `/usr/sbin/notifyd` 的 iOS 27.3 固件上，可单独验收 Hybrid 登记。用 `tests/notify.py` 构建原版 libnotify 的调用探针。默认位置为 `build/notify/Bundle/notify`，可通过 `-NotifyProbe` 指定其他位置。测试在禁网的独立 WSM 目录中启动固件原版程序，核对组外拒绝、授权客体的公开查找、原版服务登记、请求入队和退出回收。
+
+```powershell
+./test.ps1 -Suite Services -Case notifyd-registration -Sysroot $systemRoot -NotifyProbe $notifyProbe
+./test.ps1 -Suite Services -Case notifyd-roundtrip -Sysroot $systemRoot -NotifyProbe $notifyProbe
+```
+
+`notifyd-roundtrip` 按需单独执行。该用例要求两个授权探针通过同一个原版工作进程写入并读回状态，监听方实际收到通知。原版服务尚在等待事件发布器初始化时，报告保留已完成的登记证据并返回失败。
 
 给 Platform 套件传入 `-PortableZip` 时，额外核验 ZIP 中每个文件的 SHA-256 和原生组件 PE 架构。在匹配架构的机器上同时提供 `-Sysroot`，会将本地 TapLamp IPA 传给隔离桌面上的解包版 Manager，确认该应用实际进入临时应用库。然后用包内 Python 启动同一个安装并核对首帧。运行验证需要 `build/TapLamp.ipa`，子进程的 PATH 仅含 Windows System32。
 
