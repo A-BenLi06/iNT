@@ -2712,3 +2712,11 @@ Windows 10 x64、PowerShell 7。修补现有 trust_ports 测试客体以满足�
 Windows 10 x64、Unicorn、原版 24C69，复用离线 PublicTrust 证书链。Windows 原版工作进程 PID 7212 对应 WSM 任务 100，应用 PID 33840/21212 分别对应任务 101/102。有效链客户端接受并核对原版返回链。名称不符的客户端返回 -67602，强退另一个后再次从同一工作进程收到 -67602。请求 Keychain 时由范围检查返回 -4，原版进程没有收到额外评估。未携带继承授权句柄的启动返回 125。两条管道离开后原版 worker 退出 0。七项 Rust，Mach 权利与审计夹具以及原有独立 PublicTrust 的并发和缺中间证书回归通过。
 
 复测入口为 tests/public_trust.py 的 --shared。记录位于独立工作树 build/shared-trust-report/verification.json，SHA-256 为 20ffb451baeced0d4d8e3ba0dc4368b432cf5b54605e6d09e40dfc28f334466b。此处实测为不同进程内的原版系统库探针。两个原版 IPA 的共享请求、安装库持久授权、运行中单独撤销共享实例的客户端以及 ARM64 仍待验收。
+
+## 2026-12-19 12:01:29 UTC+08:00 · 原版 Downloader 触发默认私有 trustd 的 SSL 评估
+
+Windows 10 x64、Unicorn、原版 24C69。安装维护者发布的 Downloader 1.1.0 (2)，IPA SHA-256 为 98f1adb3527f07152ab504ddf6ba5fd3218f6a88718365bca4d93b1e39867e17。用既有离屏帧脚本打开原版「Add download」并提交 https://127.0.0.1:31537/fixture.json。复用 tests/tls.py 的 RFC 兼容 TLS 夹具和临时本机根，未把该根安装进 Windows 或固件。应用 Windows PID 32072，独立原版 trustd PID 35460。[Downloader 发布](https://github.com/c12n/downloader/releases/tag/v1.1.0)
+
+原版客户端三次发送 op8、decode=6（SSL）、certs=1。WSM 任务 101 向原版 worker 任务 100 的端口 1003 发出 1588 字节消息体，服务登记 2203、peer 2403、answer 2503。三次原版评估均返回 verdict=5，WSM 将各 804 字节回复交到任务 101 的 1103 端口。TLS 监听收到了三次 ClientHello，连接因测试证书被拒绝而未完成。原版应用保存失败状态和证书错误，宿主正常退出 0。另行核对 UTM Remote 5.0.9-2 的早期私有日志 utm-native-tls.log，32360→9052 服务实际收到 Basic X.509 op8，并返回 1740 字节原版应答。两款真实 IPA 均已确认调用原版验证器。
+
+这条记录只补真实应用证据。Downloader 和 UTM 演示的均是默认部署路径的独立 trustd。共享 CLI 以及 PublicTrust 双客户端夹具属于独立实验，未将两款真实应用接入同一个实例。实验日志位于 build/downloader-trust/6c053425d73341849766a8ed47cbac13，verification.json SHA-256 为 0ed9c98da25f9c45ad863770a0c0642fee747a53272d2946a886378b37247c7e。
