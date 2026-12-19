@@ -3037,3 +3037,9 @@ FileManager 1.3.3 (27) 和 OpenNotes 0.1.0 (36) 在 Windows 10 22H2 x64 新安�
 原版 Aidoku 0.9 (4)，Windows 10 x64，Intel HD Graphics P530，24C69，390×844。使用 WGC 对比真实窗口的 RGB 变化。5 秒、240 Hz 输入，旧路径 266 次变化，第一版 292 次，保留换向点后 299 次。交付版本的 10 秒、60 Hz 输入复测为 595 次变化，全段 59.40 Hz，运动段 59.54 Hz，P95 间隔 16.72 ms，最长 33.39 ms。另一次并行编译时为 582 次，最长 116.75 ms。缓存内运动的上传和客体布局、绘制均为零。六组起始、滚动和恢复画面摘要相同。滚轮首变约 17 至 24 ms，UIKit 首次确认约 541 至 557 ms，抬手后首个模型提交约 661 ms。未达全场景稳定 60 FPS。
 
 详见 [实验记录](docs/HYBRID_EXPERIMENTS.md)。原始记录和构建产物留在本机，汇总 `build/arch-ipa/verification.json` 的 SHA-256 为 `ec6850ea4d0abe443e6434b5b331f36f7bdb17abac9b20506f7e9e206d3cfc9d`。已核对默认 build 目录的 x64 宿主、桥和夹具与受测版本一致，原产物备份在 `build/arch-ipa/previous`。计时二进制基于 `22e5b9e` 加本次改动，提交前快进到并行开发的 `7eae098`，其 Mach COPY_SEND 改动未计入本轮计时。
+
+## 2026-12-19 16:38:19 UTC+08:00 · 让客体标准输出即时写入继承的描述符
+
+客体的 `write` 现在通过 Windows CRT 描述符直接写出，客体 libc 继续决定自己的 stdio 缓冲。此前宿主 `fwrite` 在重定向时额外缓冲 stdout，等待原版 libnotify 监听进程报告订阅令牌的测试协调器直到进程退出才看到输出。改动后，协调器在监听进程等待期间即启动发布进程。原版通知投递仍超时，发布进程已成功设置并读回状态，原型报告为 `build/notify-publisher/0e33631634fa46a5ba3d5c9f30a47960/verification.json`。
+
+在本机 Windows 10 22H2 x64，用最新主线重新构建候选宿主。独立 ARM64 Mach-O 对照确认，旧宿主直到进程退出才在文件中显示第一行，候选宿主在客体运行期间即可读到第一行。两版完整输出相同且退出码为 0。报告 `build/merge-stdio/verification.json` SHA-256 为 `51156078e65ebbfa8dbb1053ca51497d832bf5da8a66249d3a7cecf26feb5235`。

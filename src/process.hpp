@@ -16,6 +16,7 @@
 #include <bcrypt.h>
 #include <array>
 #include <cstdio>
+#include <io.h>
 #include <map>
 #include <set>
 #include <string>
@@ -1379,8 +1380,11 @@ class Process {
             if (writing) memory.read(addr + done, chunk, count);
             Result result{};
             if (console) {
-                result.value = std::fwrite(chunk, 1, count, files.standardOutput(fd) ? stdout : stderr);
-                if (!result.value) result = {EIO_, true};
+                // The guest's stdio owns its buffering. A guest write to an
+                // inherited sink must reach that descriptor before returning.
+                auto* stream = files.standardOutput(fd) ? stdout : stderr;
+                auto written = _write(_fileno(stream), chunk, unsigned(count));
+                result = written > 0 ? Result{uint64_t(written)} : Result{EIO_, true};
             } else if (offset) result = files.transferAt(fd, writing, *offset + done, chunk, DWORD(count));
             else result = files.transfer(fd, writing, chunk, DWORD(count));
             if (result.error) {
