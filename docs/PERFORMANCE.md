@@ -417,3 +417,25 @@ Windows 10 22H2 x64、Intel HD Graphics P530、iOS 27.3 24C69、原版 Aidoku 0.
 复测使用 `tests/aidoku_benchmark.py $sysroot $ipa --window-settings --direct-composition --wheel --compare $before --host $after`。独立工作树 `build/layers/aidoku-graphics.log` SHA-256 为 `8d1fa0bfb7f30f6a933bcd7fb9f15688f951454a16a3db34966bbbb16049634c`，`iuwp-before-aidoku.trace` 与 `iuwp-after-aidoku.trace` 分别为 `7dc7b5a53b695499f10fb2e55da3c5e2366b7ea28b6d5389abd99f59eb090152` 和 `065d2f56d3619ec4e9dc545de24da2988286a6b531126d270d5d46af7078af90`。实际合成的 `build/layers/aidoku-wgc.log` SHA-256 为 `fbdb0153ec38c94bf7673add84d434a8bdc589a10b9fc54d612d73b5bd1d30ba`。
 
 补充回归对维持 +18 行预览的测试窗口强制重绘。该 WM_PAINT 确实走 DirectComposition 且上传 0 字节。旧实现报告的相同位置提交数从 1 次增加到 2 次，修正后保持 1 次。滚动补区和三层纹理实际更新的定向测试同样通过。此前原版 Aidoku 的上传量、客体提交和截图数据保留为原实测记录。
+
+
+### Unicorn 热 TLB 槽紧凑布局实验
+
+在 `387c260` 的原版 Aidoku 基准上，重新查看前述 6,364 个抬手至合成的客体块入口。按缓存映射反汇编至第一个控制转移或第 24 条指令，3,096 个入口邻域含常见读或写，2,730 个含读取。2,197 个含普通非栈读取，387 个含栈上的成对读取。类别可重叠，统计用于选择要验证的访存路径。
+
+候选把固定版 Unicorn 的 TLB 热槽从 64 B 缩小到 32 B。客体物理页号放到已有的慢路径 IOTLB 项，和主槽及牺牲槽同步迁移。生成码仍验证原有虚拟标记和内存权限，TLB 尺寸策略、失效和停止语义沿用原实现。两版各通过七项定向回归。公共 Unicorn 4 KiB 和 16 KiB 客体页测试均通过地址冲突、牺牲槽、物理地址回调、刷新后重映射和拒绝物理只读页写入。
+
+同一 Windows 10 22H2 x64、官方发布的 Aidoku 0.9-4 及原版 iOS 27.3 24C69，同源宿主仅链接的 Unicorn 库有差异。沿用默认窗口路径和自然文件缓存，每轮建立新的应用数据目录，关闭性能插桩。
+
+| 条件 | 顺序 | 首帧 | 抬手至设置页提交 |
+| --- | --- | ---: | ---: |
+| 有其他客体并行 | 原版 | 14.574 s | 11.592 s |
+| 有其他客体并行 | 候选 | 12.127 s | 11.529 s |
+| 有其他客体并行 | 候选 | 14.800 s | 11.762 s |
+| 有其他客体并行 | 原版 | 14.143 s | 15.074 s |
+| 其他测试客体退出后 | 候选 | 15.322 s | 11.011 s |
+| 其他测试客体退出后 | 原版 | 12.615 s | 11.216 s |
+
+六轮设置页完整 RGB 一致，均正常退出。并行对照的交互中位数从 13.333 s 到 11.645 s，数值主要受第四轮原版影响。反序复核只观察到 205 ms（1.8%）的交互差值，候选首帧较慢。撤回紧凑布局候选。
+
+使用 `tests/aidoku_benchmark.py $sysroot $ipa --window-settings --compare $before --host $after --repeat 2` 复测。交换两个宿主并省略 `--repeat 2` 可复现单组反序。原始记录在独立工作树的 `build/tlb`。`aidoku-abba.log` SHA-256 为 `8626eee627502e8aaf13708621e8f23b3cba67bb67145b67330e967b7c0dd3d1`，`aidoku-reverse.log` 为 `3816faa8738dc96ae8eb41483ac2d719d862facf27498c4e1c65637ee3b47113`，候选差异 `compact-tlb-candidate.patch` 为 `d0c34eaab9a2db373ded548a171d769165f73b93b20596c9c3882f786f7fa8a7`。
