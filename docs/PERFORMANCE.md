@@ -346,3 +346,5 @@ Windows 10 22H2 x64 上对比以 `32be4a5` 的同一宿主前端链接的两版�
 两顺序的首帧翻译时间均缩短。翻译中位数从 4.184 秒降至 4.000 秒，首次提交从 13.960 秒降至 13.456 秒。点击到提交的差值随顺序改变，尚无重复改善证据。四轮都正常退出，完整设置页 RGB 核对一致，摘要前缀为 `e8644945aac7fcf9`。此轮纳入测量的时间来自带阶段计数的构建，仍需独立验收发布包的 0.5 性能目标。
 
 复测使用 `tests/aidoku_benchmark.py $sysroot $ipa --window-settings --profile-translation --compare $before --host $after --repeat 2`。原始日志 `build/translation/aidoku-profile-abba.log` 的 SHA-256 为 `2341071f0229b89b4876c095113604afd81c5f7f0335794dc3e481f9c53b3769`。两版 Windows x64 宿主的 SHA-256 为 `1965f1ced60da7d0fa2454b9f2c1a0752a47ec1b60dbd6be49156758f8c0d5b4` 和 `010b7ba83397973c06cd3b0ee2604bfc108cf8eaf06c0d301f2f6a202102dcfe`。另外单次关闭计数的候选冒烟正常退出，设置页摘要相同。
+
+另以 `tools/build-unicorn.ps1 -Architecture x64` 从独立的固定源码树完整重建。归档成员核对确认 `translate-a64` 包含 TCG 指令生成代码，重复运行命中构建缓存。用生成的标准静态库重新链接 x64 宿主，分支、执行限额、可执行重映射与访问故障四项定向回归均通过。标准归档 SHA-256 为 `e551f85384bca87b9cbf6b2dd9de21864fa63c25784cc73800f1fbb58b548a9d`，链接后的宿主为 `58f7e3c54e1618ad103b6694b0a24c64385953e03d5fd82f21ff0a57183ae0bd`。此构建用于工程验证。
