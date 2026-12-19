@@ -4,6 +4,8 @@
 
 `test.ps1` 使用已有探针和构建产物。每次调用生成唯一的 `build/test-results/<ID>/results.json` 及各用例日志。结果区分 `passed`、`failed` 和 `unavailable`。进程返回 0 表示所有选定用例成功，1 表示至少一项失败，2 表示没有失败但部分用例缺少条件。报告记录检出的源提交，该提交不能证明现有二进制正由它构建。
 
+当前交互和发行物实测在本机 Windows 10 x64 上进行。验证前台键鼠、文件拖放或输入法时使用项目自己的测试应用和临时应用库。报告标明实际平台、DPI 及测试路径。
+
 ```powershell
 ./test.ps1 -Suite Quick
 ./test.ps1 -Suite Kernel

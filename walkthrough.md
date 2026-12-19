@@ -2572,3 +2572,7 @@ Windows 10 x64 主机以原版 iOS 27.3 24C69、Aidoku 0.9-4 进行双版功能�
 ## 2026-12-19 10:30:09 UTC+08:00 合入 DirectComposition 滚动纹理增量更新
 
 合入 225de77 和 24e96e8。复核原版 Aidoku 的纹理上传统计和实际 Windows Graphics Capture 画面对照。合并后的主线宿主在 Windows 10 x64 重链，三项 DirectComposition 定向用例及两项 System Mode 进程状态回归通过。build/int-dcomp-system-merge/lifecycle.log SHA-256 为 d84c475416669448db1e1fb402a301c9d04230c1ff8e7c3a891043dd4de7a929，system.log 为 70caa2dde9b636014c1b51ffd2a0bfb197df82564fe079eed39962654d945111。客体持续 30 FPS 和 Windows ARM64 真机仍待验收。
+
+## 2026-12-19 10:37:41 UTC+08:00 按本机范围执行当前验收
+
+按用户确认，将当前交互和发行物验收放在本机 Windows 10 x64。先前的 Windows 11 虚拟机报告作为已有证据留档。已停止本轮虚拟机流程，核对专用 QA 虚拟机为 Off。更新路线图和测试入口说明，继续记录实测平台、物理 DPI 与运行环境。
