@@ -42,6 +42,10 @@ python tools/ipa.py run-pasteboard-group --sysroot .cache/sysroot com.xsxs18.Fil
 
 x64 的 `tests/cache.py SystemRoot` 在独立 Windows 子进程验证标准 Mach 请求、一次性回复和退出。凭据夹具通过消息的审计尾部查询子进程签名，核对成功 exec 后旧令牌失效、新令牌可用。
 
+### Hybrid 单服务授权
+
+`phase3_boot_grant_service_v1` 复用发送权复制、任务审计身份和继承管道，并将租约交给受信协调器。应用得到自己的发送权和管道，租约留在协调器。释放租约时复用 WSM 的任务撤销，移除该应用的权利与未投递请求。私有管道在收到撤销后的请求时结束。应用在下一次同步接收轮询或发送权健康检查时感知关闭。其他授权仍通过同一工作进程服务。`build/trust_ports.exe --hybrid-notify` 用配套 DLL 核对等待、空闲和接入前撤销。
+
 完整验证需要先完成[实验宿主构建](../README.md)。
 
 ```powershell

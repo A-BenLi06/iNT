@@ -3,6 +3,7 @@
 // corresponding local Port name is ever put in a guest header or descriptor.
 SessionIpc session;
 uint32_t inheritedNotificationService = 0;
+Clock::time_point inheritedNotificationPoll = Clock::time_point::min();
 static constexpr size_t maxSessionPayload = 16u << 20;
 static constexpr size_t maxSessionSections = 64;
 // In the private WSM transport only, the OOL pad byte distinguishes
@@ -270,9 +271,10 @@ void refreshSharedName(uint32_t name) {
 }
 
 void pollShared() {
-    if (Clock::now() < sessionPoll) return;
+    const auto now = Clock::now();
+    if (now < sessionPoll) return;
     sessionPoll = Clock::time_point::max();
-    auto next = Clock::now() + std::chrono::milliseconds(3);
+    auto next = now + std::chrono::milliseconds(3);
     std::vector<uint8_t> bytes, aux;
     std::vector<uint32_t> dead;
     for (auto it = sessionOnce.begin(); it != sessionOnce.end();) {
@@ -284,7 +286,18 @@ void pollShared() {
     }
     for (auto& [name, port] : ports) {
         if (!port.shared) continue;
-        sessionPoll = next;
+        if (name == inheritedNotificationService) {
+            // A send-only grant may have no pending reply or dead-name request.
+            // Check its pipe at the idle cadence so revocation is still observed.
+            if (now >= inheritedNotificationPoll) {
+                inheritedNotificationPoll = now + std::chrono::milliseconds(50);
+                if (session.call(SessionIpc::type, port.shared) == idroid::ipc::TYPE_DEAD_NAME)
+                    dead.push_back(name);
+            }
+            sessionPoll = std::min(sessionPoll, inheritedNotificationPoll);
+        } else {
+            sessionPoll = std::min(sessionPoll, next);
+        }
         if (port.transit == UINT32_MAX) {
             if ((!port.sends && !port.inFlight) ||
                 ((port.backup || deathNotices.contains(name)) &&

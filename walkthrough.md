@@ -3013,3 +3013,11 @@ FileManager 1.3.3 (27) 和 OpenNotes 0.1.0 (36) 在 Windows 10 22H2 x64 新安�
 两份独立 Windows 进程的原版 CoreFoundation 回调由单发送权分支验证。正式 Manager 接入仍需原版服务的发布权，以及同一受信协调器提供的安装版本绑定和独立撤销。
 
 合并产物的 Windows x64 构建、`named-catalog`、`notifyd-registration` 和 `notifyd-revoke` 通过。统一报告为 `build/test-results/4cbc8c2c-c709-4c19-996a-ec5ddd00acfc/results.json`。
+
+## 2026-12-19 16:23:20 UTC+08:00 · 独立撤销 Hybrid 继承的通知发送权
+
+发送权与协调器持有的租约分别交付。复用固定版 WSM 的 `bootstrap_child` 复制权利，以及现有服务目录使用的 `Kernel::revoke_task` 清理目标任务的权利与未投递请求。私有管道在下一次调用时结束，客体复用已有的 `MACH_NOTIFY_SEND_ONCE` 结束同步等待。仅有发送权的空闲任务每 50 ms 检查一次管道。协调器可在应用接入前释放租约。原版服务接入沿用当前的发送权与审计身份交付接口。
+
+本机 Windows 10 22H2 x64 配套构建宿主、WSM 会话守护进程和桥接 DLL。8 项 WSM 定向测试以及 `trust_ports` 和 `trust_ports --hybrid-notify` 通过。后者在两个同时持权的客体任务中撤销第一份授权，核对未投递请求清理、同步回复权通知和本地接收权存续，然后让第二个任务通过同一接收端口完成一次性回复。也验证空闲与接入前撤销，以及服务退役。
+
+原版 24C69 的 `notifyd-registration` 和 `notifyd-revoke` 使用本次配套二进制通过。该两项覆盖现有目录授权路径；继承授权的撤销由 Mach 夹具覆盖。报告在 `build/test-results/305729d0-7e1c-44c3-a644-ae21dfc3e0d4/results.json`。原版事件发布器就绪、通知状态与投递，以及 Manager 按安装版本持有租约仍待接通。

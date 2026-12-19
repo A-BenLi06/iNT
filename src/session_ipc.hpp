@@ -57,6 +57,12 @@ struct NotificationEndpoint {
     }
 };
 
+struct NotificationGrant {
+    NotificationEndpoint client;
+    // The supervisor owns the lease. Only client is inherited by the app.
+    std::unique_ptr<void, void (*)(void*)> lease{nullptr, nullptr};
+};
+
 // Optional WSM IPC client. Only the private session launcher supplies both
 // environment settings. Do not search PATH or an application bundle for code.
 class SessionIpc {
@@ -77,6 +83,17 @@ class SessionIpc {
     }
     uint32_t (*bootCopy)(void*, uint32_t, HANDLE, HANDLE, uint32_t, uint32_t, uint32_t, uint32_t) = nullptr;
     void (*bootAudit)(const void*, BootAudit*) = nullptr;
+
+    static BootstrapEndpoint copyInherited(auto grant) {
+        HANDLE input, output;
+        if (!CreatePipe(&input, &output, nullptr, 0)) return {};
+        IpcHandle parentInput(input), childOutput(output);
+        if (!CreatePipe(&input, &output, nullptr, 0)) return {};
+        IpcHandle childInput(input), parentOutput(output);
+        auto name = grant(parentInput.release(), parentOutput.release());
+        if (!name) return {};
+        return {std::move(childInput), std::move(childOutput), name};
+    }
 
     static HMODULE loadBridge() {
         return LoadLibraryExW(L"iuwp_phase3.dll", nullptr,
@@ -176,19 +193,22 @@ public:
     }
     BootstrapEndpoint copyBootstrap(uint32_t name, BootAudit identity) {
         if (!bootCopy || !task) return {};
-        HANDLE input, output;
-        if (!CreatePipe(&input, &output, nullptr, 0)) return {};
-        IpcHandle parentInput(input), childOutput(output);
-        if (!CreatePipe(&input, &output, nullptr, 0)) return {};
-        IpcHandle childInput(input), parentOutput(output);
-        auto childName = bootCopy(task, name, parentInput.release(), parentOutput.release(),
-                                  identity.pid, identity.uid, identity.gid, identity.version);
-        if (!childName) return {};
-        return {std::move(childInput), std::move(childOutput), childName};
+        return copyInherited([&](HANDLE input, HANDLE output) {
+            return bootCopy(task, name, input, output, identity.pid, identity.uid, identity.gid, identity.version);
+        });
     }
-    NotificationEndpoint copyNotificationService(uint32_t sendRight, BootAudit identity) {
-        if (!NotificationEndpoint::validIdentity(identity)) return {};
-        return {copyBootstrap(sendRight, identity), identity};
+    NotificationGrant copyNotificationService(uint32_t sendRight, BootAudit identity) {
+        if (!bootCopy || !task || !NotificationEndpoint::validIdentity(identity)) return {};
+        using Grant = uint32_t (*)(void*, uint32_t, HANDLE, HANDLE, uint32_t, uint32_t, uint32_t, uint32_t, void**);
+        auto dll = bootBridge();
+        auto grant = std::bit_cast<Grant>(GetProcAddress(dll, "phase3_boot_grant_service_v1"));
+        auto revoke = std::bit_cast<void (*)(void*)>(GetProcAddress(dll, "phase3_boot_revoke_service_v1"));
+        if (!grant || !revoke) return {};
+        void* lease = nullptr;
+        auto endpoint = copyInherited([&](HANDLE input, HANDLE output) {
+            return grant(task, sendRight, input, output, identity.pid, identity.uid, identity.gid, identity.version, &lease);
+        });
+        return {{std::move(endpoint), identity}, {lease, revoke}};
     }
     bool bootSession() const { return bootAudit != nullptr; }
     static bool bootExec(BootstrapEndpoint& endpoint, uint32_t version) {

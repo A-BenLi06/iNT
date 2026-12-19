@@ -274,16 +274,20 @@ static int hybridNotificationRight() {
     iuwp::Ports outside(42);
     CHECK(!bootstrapRequest(outside, guest, serviceName, 0x400000cf) && denied(guest, 124));
 
-    auto roundtrip = [&](iuwp::Ports& app, const iuwp::BootAudit& audit, uint32_t lookup) -> int {
+    auto adopt = [&](iuwp::Ports& app, iuwp::NotificationGrant& grant) -> int {
         const auto originalBootstrap = app.kernel.bootstrapPort;
-        auto grant = supervisor.copyNotificationService(service, audit);
-        CHECK(grant.endpoint.name);
-        CHECK(!outside.adoptNotificationService(grant));
-        CHECK(app.adoptNotificationService(grant));
-        CHECK(!grant.endpoint.name && !grant.endpoint.attached && !grant.endpoint.input && !grant.endpoint.output);
-        CHECK(!app.adoptNotificationService(grant));
+        auto& client = grant.client;
+        CHECK(client.endpoint.name && grant.lease);
+        CHECK(!outside.adoptNotificationService(client));
+        CHECK(app.adoptNotificationService(client));
+        CHECK(!client.endpoint.name && !client.endpoint.attached && !client.endpoint.input && !client.endpoint.output);
+        CHECK(!app.adoptNotificationService(client));
         CHECK(app.kernel.bootstrapPort == originalBootstrap &&
               std::ranges::all_of(app.kernel.registered, [](auto name) { return !name; }));
+        return 0;
+    };
+
+    auto roundtrip = [&](iuwp::Ports& app, const iuwp::BootAudit& audit, uint32_t lookup) -> int {
         CHECK(!bootstrapRequest(app, guest, "com.apple.xpc.launchd", lookup) && denied(guest, 124));
         CHECK(!bootstrapRequest(app, guest, serviceName, 0x40000325) && denied(guest, 124));
 
@@ -317,21 +321,50 @@ static int hybridNotificationRight() {
         CHECK(guest.words[5] == response[5] && !std::memcmp(guest.words + 6, request.data(), request.size()));
         return 0;
     };
-    {
-        iuwp::Ports first(30);
-        CHECK(!roundtrip(first, {30, 501, 501, 4}, 0x400000cf));
-    }
-    iuwp::Ports second(31);
-    CHECK(!roundtrip(second, {31, 501, 501, 5}, 0x40000324));
-    CHECK(!supervisor.copyNotificationService(service, {32, 0, 0, 6}).endpoint.name);
-    CHECK(!supervisor.copyNotificationService(service, {32, 501, 501, 0}).endpoint.name);
-    CHECK(!supervisor.copyNotificationService(service, {UINT32_MAX, 501, 501, 6}).endpoint.name);
-    CHECK(!supervisor.copyNotificationService(service, {32, 501, 501, UINT32_MAX}).endpoint.name);
+    iuwp::BootAudit firstAudit{30, 501, 501, 4}, secondAudit{31, 501, 501, 5};
+    iuwp::Ports first(30), second(31);
+    auto firstGrant = supervisor.copyNotificationService(service, firstAudit);
+    auto secondGrant = supervisor.copyNotificationService(service, secondAudit);
+    CHECK(!adopt(first, firstGrant) && !adopt(second, secondGrant));
+    CHECK(!roundtrip(first, firstAudit, 0x400000cf));
+
+    CHECK(!bootstrapRequest(first, guest, serviceName, 0x400000cf));
+    const auto firstReply = first.trap(guest, M_mach_reply_port, {});
+    const uint32_t request[] = {0x1513, 24, guest.words[7], firstReply, 0, 0xab12};
+    std::memcpy(guest.words, request, sizeof request);
+    CHECK(!first.trap(guest, M_mach_msg_trap, {0, 3, sizeof request, sizeof guest.words, firstReply}));
+    CHECK(first.blocking);
+    firstGrant.lease.reset();
+    std::vector<uint8_t> wire(512), aux;
+    CHECK(supervisor.poll(service, wire, aux) == idroid::ipc::MACH_RCV_TIMED_OUT);
+    first.fireTimers();
+    bool resumed = false;
+    first.pollReceivers(guest, [&](size_t thread, uint32_t result) { resumed = thread == guest.current && !result; });
+    CHECK(resumed && first.canReceive(firstReply) && guest.words[5] == 71);
+    CHECK(!bootstrapRequest(first, guest, serviceName, 0x400000cf) && denied(guest, 113));
+    CHECK(!roundtrip(second, secondAudit, 0x40000324));
+
+    auto idleGrant = supervisor.copyNotificationService(service, {32, 501, 501, 6});
+    iuwp::Ports idle(32);
+    CHECK(!adopt(idle, idleGrant));
+    idleGrant.lease.reset();
+    idle.fireTimers();
+    CHECK(idle.nextTimer() == std::chrono::steady_clock::time_point::max());
+
+    auto revokedBeforeAttach = supervisor.copyNotificationService(service, {33, 501, 501, 7});
+    CHECK(revokedBeforeAttach.client.endpoint.name && revokedBeforeAttach.lease);
+    revokedBeforeAttach.lease.reset();
+    iuwp::Ports unlaunched(33);
+    CHECK(!unlaunched.adoptNotificationService(revokedBeforeAttach.client));
+    CHECK(!supervisor.copyNotificationService(service, {32, 0, 0, 6}).client.endpoint.name);
+    CHECK(!supervisor.copyNotificationService(service, {32, 501, 501, 0}).client.endpoint.name);
+    CHECK(!supervisor.copyNotificationService(service, {UINT32_MAX, 501, 501, 6}).client.endpoint.name);
+    CHECK(!supervisor.copyNotificationService(service, {32, 501, 501, UINT32_MAX}).client.endpoint.name);
     CHECK(!supervisor.call(SessionIpc::destroy, service));
     CHECK(!bootstrapRequest(second, guest, serviceName, 0x400000cf) && denied(guest, 113));
-    CHECK(!supervisor.copyNotificationService(service, {32, 501, 501, 6}).endpoint.name);
+    CHECK(!supervisor.copyNotificationService(service, {32, 501, 501, 6}).client.endpoint.name);
     CHECK(!supervisor.call(SessionIpc::destroy, privateBootstrap));
-    std::puts("Hybrid single-service lookup, wire reply, audit snapshot and service retirement passed");
+    std::puts("Hybrid service grant, audit snapshot, isolated revocation and service retirement passed");
     return 0;
 }
 

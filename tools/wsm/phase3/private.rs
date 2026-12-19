@@ -21,16 +21,19 @@ impl Pipe {
 
     pub(crate) fn serve(self, kernel: Arc<Kernel>) {
         let task = kernel.attach();
-        self.serve_task(&kernel, task);
+        self.serve_task(&kernel, task, || false);
     }
 
-    pub(crate) fn serve_task(mut self, kernel: &Kernel, task: u64) {
+    pub(crate) fn serve_task(mut self, kernel: &Kernel, task: u64, revoked: impl Fn() -> bool) {
         while let Ok(request) = read_frame(&mut self.0) {
+            if revoked() {
+                break;
+            }
             let reply = match request {
                 Request::BootExec(version) => Reply::Value(kernel.exec_boot_audit(task, version)),
                 request => kernel.dispatch(task, request),
             };
-            if write_frame(&mut self.1, &reply).is_err() {
+            if revoked() || write_frame(&mut self.1, &reply).is_err() {
                 break;
             }
         }

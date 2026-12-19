@@ -5,6 +5,34 @@ use crate::ipc::{BootAudit, Kernel};
 use crate::private::Pipe;
 use std::os::windows::io::RawHandle;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+pub struct ServiceLease {
+    kernel: Arc<Kernel>,
+    task: u64,
+    revoked: Arc<AtomicBool>,
+}
+
+impl Drop for ServiceLease {
+    fn drop(&mut self) {
+        self.kernel.revoke_task(self.task);
+        self.revoked.store(true, Ordering::Release);
+    }
+}
+
+fn serve_child(root: &mut Task, name: u32, pipe: Pipe, audit: BootAudit,
+               revoked: Option<Arc<AtomicBool>>) -> Option<(Arc<Kernel>, u64, u32)> {
+    let (kernel, parent) = root.0.local_task()?;
+    let (child, granted) = kernel.bootstrap_child(parent, name, audit).ok()?;
+    let server = kernel.clone();
+    if std::thread::Builder::new().spawn(move || {
+        pipe.serve_task(&server, child, || revoked.as_ref().is_some_and(|state| state.load(Ordering::Acquire)));
+    }).is_err() {
+        kernel.detach(child);
+        return None;
+    }
+    Some((kernel, child, granted))
+}
 
 #[unsafe(no_mangle)]
 pub extern "C" fn phase3_boot_root_v3(pid: u32, uid: u32, gid: u32, version: u32) -> *mut Task {
@@ -34,21 +62,42 @@ pub unsafe extern "C" fn phase3_boot_copy_send_v3(
     version: u32,
 ) -> u32 {
     let pipe = unsafe { Pipe::from_handles(input, output) };
-    let Some((kernel, parent)) = root.0.local_task() else {
+    serve_child(root, name, pipe, BootAudit { pid, uid, gid, version }, None)
+        .map_or(0, |(_, _, granted)| granted)
+}
+
+/// # Safety
+/// Consumes both pipe handles like phase3_boot_copy_send_v3. Lease points to
+/// writable storage in the supervisor and must stay there after the handoff.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn phase3_boot_grant_service_v1(
+    root: &mut Task,
+    name: u32,
+    input: RawHandle,
+    output: RawHandle,
+    pid: u32,
+    uid: u32,
+    gid: u32,
+    version: u32,
+    lease: &mut *mut ServiceLease,
+) -> u32 {
+    let pipe = unsafe { Pipe::from_handles(input, output) };
+    *lease = std::ptr::null_mut();
+    let revoked = Arc::new(AtomicBool::new(false));
+    let Some((kernel, task, granted)) =
+        serve_child(root, name, pipe, BootAudit { pid, uid, gid, version }, Some(revoked.clone()))
+    else {
         return 0;
     };
-    let Ok((child, granted)) = kernel.bootstrap_child(parent, name, BootAudit { pid, uid, gid, version }) else {
-        return 0;
-    };
-    let server = kernel.clone();
-    if std::thread::Builder::new()
-        .spawn(move || pipe.serve_task(&server, child))
-        .is_err()
-    {
-        kernel.detach(child);
-        return 0;
-    }
+    *lease = Box::into_raw(Box::new(ServiceLease { kernel, task, revoked }));
     granted
+}
+
+/// # Safety
+/// Consumes a live lease returned by phase3_boot_grant_service_v1 exactly once.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn phase3_boot_revoke_service_v1(lease: *mut ServiceLease) {
+    drop(unsafe { Box::from_raw(lease) });
 }
 
 /// # Safety
