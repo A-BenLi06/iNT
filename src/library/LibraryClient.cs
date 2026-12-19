@@ -14,17 +14,25 @@ namespace Iuwp.Library;
 
 public record Folders(string Library, string Sysroot)
 {
-    static readonly string Profile = Path.Combine(Environment.GetFolderPath(
-        Environment.SpecialFolder.LocalApplicationData), "iUWP");
-    static readonly string Config = Path.Combine(Profile, "library.json");
+    static string Profile()
+    {
+        var profile = Environment.GetEnvironmentVariable("INT_MANAGER_PROFILE");
+        if (string.IsNullOrEmpty(profile))
+            return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "iUWP");
+        if (!Path.IsPathFullyQualified(profile))
+            throw new ArgumentException(App.Text("InvalidManagerProfile"));
+        return Path.GetFullPath(profile);
+    }
 
     public static Folders Load()
     {
-        if (File.Exists(Config))
+        var profile = Profile();
+        var config = Path.Combine(profile, "library.json");
+        if (File.Exists(config))
         {
             try
             {
-                var saved = JsonSerializer.Deserialize<Folders>(File.ReadAllText(Config));
+                var saved = JsonSerializer.Deserialize<Folders>(File.ReadAllText(config));
                 if (saved != null && Path.IsPathFullyQualified(saved.Library) && Path.IsPathFullyQualified(saved.Sysroot))
                     return saved;
                 throw new InvalidDataException();
@@ -34,7 +42,7 @@ public record Folders(string Library, string Sysroot)
                 MessageBox.Show(App.Text("InvalidSettings"), "iNT Manager");
             }
         }
-        return new(Path.Combine(Profile, "Apps"), Path.Combine(LibraryClient.Root, ".cache", "sysroot"));
+        return new(Path.Combine(profile, "Apps"), Path.Combine(LibraryClient.Root, ".cache", "sysroot"));
     }
 
     public void Save()
@@ -44,12 +52,13 @@ public record Folders(string Library, string Sysroot)
             || string.Equals(Path.TrimEndingDirectorySeparator(Path.GetFullPath(Library)),
                              Path.TrimEndingDirectorySeparator(Path.GetFullPath(Sysroot)), StringComparison.OrdinalIgnoreCase))
             throw new ArgumentException(App.Text("InvalidFolder"));
-        Directory.CreateDirectory(Profile);
-        var tmp = Path.Combine(Profile, Path.GetRandomFileName());
+        var profile = Profile();
+        Directory.CreateDirectory(profile);
+        var tmp = Path.Combine(profile, Path.GetRandomFileName());
         try
         {
             File.WriteAllText(tmp, JsonSerializer.Serialize(this));
-            File.Move(tmp, Config, true);
+            File.Move(tmp, Path.Combine(profile, "library.json"), true);
         }
         finally { File.Delete(tmp); }
     }

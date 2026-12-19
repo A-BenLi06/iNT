@@ -4,6 +4,8 @@
 
 包内附带自包含的 .NET 10 Windows Desktop Runtime、CPython 和 Pillow。x64 与 ARM64 应用模式包含对应的 Windows 宿主、UIKit 桥和应用内剪贴板组件。固件、IPA、用户数据、构建工具、测试资产和独立进程剪贴板组件均由包之外提供。开发预览只运行可信应用。
 
+要让另一份 Manager 使用独立配置，可在其进程环境中将 `INT_MANAGER_PROFILE` 设为配置目录的绝对路径。该目录存放 `library.json` 和默认应用库 `Apps`。未设置时继续使用 `%LOCALAPPDATA%\iUWP`。
+
 ## 在开发环境打包
 
 从 iNT 源码目录执行下面的命令。`-RuntimeBuild` 可指定已有的 `build` 目录。目录包含对应架构的宿主、`Runtime` 桥和 `x64` 或 `arm64` 下的 Unicorn 许可文本。`-Output` 可指定输出路径。

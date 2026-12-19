@@ -2363,3 +2363,9 @@ x64 在 Windows 10 上从 Unicode 解压目录和限制到 System32 的 PATH 实
 在 Windows 10 x64 的隔离 Win32 桌面和临时 Unicode 应用库中，用 a0920ef 便携版 Manager 和原版 Calculator 1.1.1 (3) 验证卸载流程。原版界面写入 `2 + 3 = 5`。应用运行时卸载按钮禁用。关闭后在 Manager 确认卸载，安装移入同一应用库的归档。按文档把该归档改回原目录名，刷新 Manager 后重新启动，原版 History 仍显示这条计算。
 
 再次通过 Manager 确认卸载，在实际文件选择器里导入同一 IPA。新的安装目录及数据目录文件 ID 均与归档不同，归档保留。新实例显示 `No History Yet`。核对原始界面截图和 verification.json。证据位于 build/manager-uninstall-03657ea/44c47efab34f42308214c550c516d6c8，报告 SHA-256 为 `ac587b48521c9a18aaa108961c7b4cc390f609a05e3b31d77f3f00e492503e45`。原位更新保留数据及从完整 IPSW 的首次图形化准备仍待实测。
+
+## 2026-12-19 08:54:12 UTC+08:00 支持独立 Manager 配置目录并复测运行环境错误
+
+为并行安装及首次环境准备提供可选的 `INT_MANAGER_PROFILE` 绝对路径。配置读取、默认 `Apps` 库和目录设置的原子保存使用该目录。未设置时沿用 Windows 用户目录及原有快捷方式参数。
+
+Windows 10 x64 用自包含候选包在隔离 Win32 桌面和 Unicode 配置目录运行。通过真实目录设置核对并保存已准备的 24C69 环境，正常关闭后由不同 Manager 进程读回并再次检查。通过实际文件选择器导入原版 Calculator，包内宿主响应窗口点击并正常退出。另一次使用空系统目录的启动在 Manager 显示 `iuwp: missing system interpreter: /usr/lib/dyld`。隔离配置和 Windows 默认 Manager 配置均保持原内容。ARM64 便携包的 572 项文件和 14 个原生 PE 通过校验，真机待验证。x64 实测报告在 build/manager-full-ipsw-c4b0b45/profile-/791454e6b1bf4827a18f67abd7c71989/verification.json，SHA-256 为 `71bc31390722f7394f6dd1c24a862e083f5f3c592daf97c6152555277d012f77`。完整 IPSW 流程另行验收。
