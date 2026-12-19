@@ -224,6 +224,7 @@ uint32_t sendShared(Guest& guest, idroid::ipc::MsgArgs m, std::optional<uint32_t
             --p.inFlight;
         }
         p.transit = UINT32_MAX;
+        p.pendingMessages = 0;
         p.context = 0;
         p.guarded = p.strict = false;
         if (!p.sends) {
@@ -274,8 +275,8 @@ void refreshSharedName(uint32_t name) {
         destroy(name);
 }
 
-void pollShared() {
-    if (Clock::now() < sessionPoll) return;
+void pollShared(uint32_t requested = 0) {
+    if (!requested && Clock::now() < sessionPoll) return;
     sessionPoll = Clock::time_point::max();
     auto next = Clock::now() + std::chrono::milliseconds(3);
     std::vector<uint8_t> bytes, aux;
@@ -288,6 +289,7 @@ void pollShared() {
         }
     }
     for (auto& [name, port] : ports) {
+        if (requested && name != requested) continue;
         if (!port.shared) continue;
         sessionPoll = next;
         if (port.transit == UINT32_MAX) {
@@ -299,6 +301,16 @@ void pollShared() {
         }
         if (port.transit || !port.queue.empty() || queued + 65536 + 1024 > maxQueuedBytes ||
             pendingSessionBytes > maxSessionPayload) continue;
+        // Readiness must not consume a boot service's first message.
+        // The dispatcher transfers its queue together with the receive right.
+        if (!requested && !bootPeers.empty()) {
+            port.pendingMessages = session.call(SessionIpc::queuedMessages, port.shared);
+            if (!port.pendingMessages && !port.sends && !port.inFlight && port.noSenders &&
+                !session.call(SessionIpc::senders, port.shared))
+                notify(std::exchange(port.noSenders, 0u), 70, port.makeCount);
+            continue;
+        }
+        port.pendingMessages = 0;
         bytes.resize(65536);
         auto kr = session.poll(port.shared, bytes, aux);
         if (kr == idroid::ipc::MACH_RCV_TIMED_OUT) {
@@ -434,6 +446,7 @@ void pollShared() {
             if (port.transit == UINT32_MAX) dead.push_back(name);
             else {
                 port.shared = 0;
+                port.pendingMessages = 0;
                 checkSenders(port);
             }
         }

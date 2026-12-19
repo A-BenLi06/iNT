@@ -2224,3 +2224,7 @@ Use the WSM section as the primary backing for fresh purgeable readers. Preserve
 ## 2026-12-19T14:41:59+08:00 Carry Mach port limits into boot service workers
 
 Decode XNU port soft and hard limits, report the warning threshold once under trace and enforce the lower of the guest hard limit and host ceiling. Include notifyd and logd in the firmware manifest. Both reach SETEXEC on 24C69. A pending notification message still prevents launchd from transferring the receive right. SystemRoot (25), Mach ports and memory entry tests passed.
+
+## 2026-12-19T14:58:55+08:00 Keep queued boot messages with transferred Mach receive rights
+
+Query WSM queue depth for readiness and defer copyout until a receive or consuming kevent. This leaves the first request on the service port while launchd moves it. Rebuild the phase3 bridge with the host. Seven bridge tests, 25 SystemRoot tests and three Runtime tests passed. Firmware notifyd obtained its check-in reply and then failed on shm_open.

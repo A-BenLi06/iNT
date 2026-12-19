@@ -482,7 +482,7 @@ private:
             return !inspectQueue(p, n.event, owned) && !owned;
         }
         return n.enabled && (n.active || n.deleting || (n.event.filter == -7 && n.deadline <= Clock::now()) ||
-               (n.event.filter == -8 && (p.ports.messageSize(n.event.ident) ||
+               (n.event.filter == -8 && (p.ports.messageReady(n.event.ident) ||
                ((n.event.flags & vanished) && !p.ports.receivable(n.event.ident)))));
     }
     struct Bucket { uint32_t priority; uint64_t loop; };

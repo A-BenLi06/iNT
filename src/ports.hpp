@@ -53,6 +53,7 @@ class Ports {
                               receiveVmError = 0x1000400c | 0x1000; // BODY_ERROR | VM_SPACE
     struct Port {
         uint32_t shared = 0; // task-private WSM alias
+        uint32_t pendingMessages = 0;
         uint32_t sends = 0;
         uint32_t sequence = 0;
         uint32_t transit = 0; // queue that currently holds this receive right
@@ -208,7 +209,8 @@ class Ports {
     uint32_t readyPort(uint32_t name) const {
         auto it = sets.find(name);
         if (it == sets.end()) return canReceive(name) ? name : 0;
-        for (auto member : it->second) if (!ports.at(member).queue.empty()) return member;
+        for (auto member : it->second)
+            if (!ports.at(member).queue.empty() || ports.at(member).pendingMessages) return member;
         return 0;
     }
 
@@ -452,7 +454,7 @@ class Ports {
             });
             uint32_t flags = port.importance ? 8u | uint32_t(port.tempOwner) : 0;
             if (port.guarded) flags |= 2u | (port.strict ? 4u : 0u) | (port.movable ? 0u : 0x40u);
-            info = {inSet, port.sequence, port.makeCount, port.limit, uint32_t(port.queue.size()),
+            info = {inSet, port.sequence, port.makeCount, port.limit, uint32_t(port.queue.size()) + port.pendingMessages,
                     sendOnceCount(name), port.sends || port.inFlight, port.backup != 0,
                     port.noSenders != 0, flags};
         }
@@ -1326,6 +1328,7 @@ class Ports {
         using namespace idroid::ipc;
         auto member = readyPort(m.rcv_name);
         if (!member) return sets.contains(m.rcv_name) ? MACH_RCV_TIMED_OUT : MACH_RCV_INVALID_NAME;
+        if (ports.at(member).pendingMessages) pollShared(member);
         auto it = ports.find(member);
         auto& q = it->second.queue;
         if (q.empty()) return MACH_RCV_TIMED_OUT;
@@ -1566,7 +1569,7 @@ public:
             if (w.signalled || !semaphores.contains(w.name) || w.deadline <= Clock::now()) return true;
         for (auto& w : receivers) {
             auto name = w.message.rcv_name;
-            if (!receivable(name) || messageSize(name) || w.deadline <= Clock::now()) return true;
+            if (!receivable(name) || messageReady(name) || w.deadline <= Clock::now()) return true;
         }
         return false;
     }
@@ -1591,7 +1594,7 @@ public:
             auto name = it->message.rcv_name;
             uint32_t result;
             if (!receivable(name)) result = MACH_RCV_PORT_DIED;
-            else if (messageSize(name)) result = receive(guest, it->message, it->auxBuffer, it->auxCapacity);
+            else if (messageReady(name)) result = receive(guest, it->message, it->auxBuffer, it->auxCapacity);
             else if (it->deadline <= Clock::now()) result = MACH_RCV_TIMED_OUT;
             else {
                 next = std::min(next, it->deadline);
@@ -1615,22 +1618,21 @@ public:
     bool receivable(uint64_t name) const {
         return name <= UINT32_MAX && (sets.contains(uint32_t(name)) || canReceive(name));
     }
-    size_t messageSize(uint64_t name) const {
+    bool messageReady(uint64_t name) const {
         auto member = name <= UINT32_MAX ? readyPort(uint32_t(name)) : 0;
-        if (!member) return 0;
-        auto& messages = ports.at(member).queue;
-        return messages.empty() ? 0 : messages.front().bytes.size();
+        return member && (!ports.at(member).queue.empty() || ports.at(member).pendingMessages);
     }
     template<class Guest, class Event>
     void deliver(Guest& guest, Event& e, uint64_t& top, uint64_t& bottom, bool downward = true) {
         using namespace idroid::ipc;
-        auto size = messageSize(e.ident);
         auto member = readyPort(uint32_t(e.ident));
         if (!(e.fflags & 2)) {
             e.data = member;
             e.fflags = 0;
             return;
         }
+        if (member && ports.at(member).pendingMessages) pollShared(member);
+        auto size = member && !ports.at(member).queue.empty() ? ports.at(member).queue.front().bytes.size() : 0;
         auto aux = size ? ports.at(member).queue.front().aux.size() : 0;
         auto total = size + trailerSize(e.fflags) + aux;
         MsgArgs m{};
