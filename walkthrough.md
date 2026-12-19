@@ -2457,3 +2457,11 @@ Windows x64 的 WSM bridge 通过 7 项定向测试，覆盖旧消息在代数�
 Windows x64 构建和现有两项签名及跨进程凭据回归通过。同一只读 iOS 27.3 24C69 固件在独立 /var、禁网及 7.5 亿指令下复跑。日志 16725 行显示原版 launchd（PID 1、代数 1、父 PID 0）查询自身，提供的令牌 PID 1、代数 0。目标代数为 1，故返回 ESRCH。这次查询发生在原版 xpcproxy 的服务接力之前。令牌代数校验保持严格。日志为 build/official-csops-scope-24C69/startup.stderr.log，SHA-256 为 d939b6da4be16b28f710dc60d58318947755fe9e72445f94e4216ae765f5331a，宿主耗尽预算返回 125。
 
 对照上一轮较长的 24C69 日志，原版 UserEventAgent-System 的 xpcproxy 已从 launchd 收到请求回复，随后以 POSIX_SPAWN_SETEXEC | POSIX_SPAWN_CLOEXEC_DEFAULT 和 launch type 1 请求替换为 UserEventAgent。该请求因 launch-type-caller 返回 ENOTSUP，launchd 随后观察到代理以 78 退出。该处是独立于 PID 1 审计查询的已测启动障碍。
+
+## 2026-12-19 09:56:36 UTC+08:00 实现普通 SETEXEC 并识别原版代理的 bootstrap 交接
+
+按固定 XNU f6217f891ac0bb64f3d375211650a4c1ff8ca1ea 的 spawn.h 与 kern_exec.c，在现有 System Mode 工作进程中支持普通 POSIX_SPAWN_SETEXEC 和 POSIX_SPAWN_CLOEXEC_DEFAULT。复用 exec 的映像验证、同 PID 替换、凭据与审计代数，并在临时描述符表应用文件动作。失败不改变旧进程状态，成功只继承 XNU 规则允许的描述符。SETEXEC 不向旧映像写 pid 输出。系统服务启动类型、端口操作、凭据和额外资源属性仍按原边界拒绝。
+
+Windows x64 重建并通过 SystemBoot 的 20 项检查。复用 ARM64 exec 夹具为旧 execve 和 SETEXEC 两条路径验证替换、父子 PID、会话、登录名、信号掩码及退出收集。SETEXEC 子例同时验证失败保留描述符、CLOEXEC_DEFAULT 收回未列出的描述符、CLOFORK 描述符显式继承、代数刷新和启动类型 1 保护性拒绝。报告在 build/test-results/ae164715-d966-4ee0-9394-4466895c4840/results.json。
+
+用同一只读原版 24C69 根和新的独立 /var，在禁网及 15 亿指令预算下复现原版交接。第 48647 行确认 UserEventAgent-System 的 xpcproxy 使用一个 PSPA_SPECIAL、选择器 4（TASK_BOOTSTRAP_PORT）、名称 0x1503，掩码、处理方式和 flavor 均为 0。第 69326 行原版 launchd 回收代理 PID 8，状态 78。固定静态信任缓存与原版 24C69 策略摘要匹配，源代理类别 3（含自身约束槽），目标 UserEventAgent 类别 1。尚未模拟启动类型 1 的同 PID 交接及跨映像 bootstrap 送出权限。日志 build/official-setexec-shape-24C69/startup.stderr.log，SHA-256 为 f41e0dc56d7fac9260d2fd58c0852569be0ef8c670f67f69e75e517e24607ef3，宿主返回 125。
