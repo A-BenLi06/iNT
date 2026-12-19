@@ -2319,3 +2319,11 @@ Windows 10 22H2 x64 使用 dc63faa 宿主和原版 iOS 27.3（24C69）。在私�
 替代验收使用临时 Unicode 应用库，验证原版 Calculator 1.1.1（3）的 IPA 摘要后以正式 `tools/ipa.py run --auto-uikit --reuse-window --window` 启动。隔离桌面禁网，使用鼠标完成 `2 + 3 = 5`。Trace 记录原版 Foundation 的 `renameat` 成功替换偏好文件，核对历史落盘后，仅强退经私有桌面窗口和可执行文件路径核对的本次宿主 PID 33208，宿主与正式启动器均返回 47。期间未发送窗口关闭消息。
 
 从同一安装和数据目录重新启动 PID 31112。原版 History 显示 `2 + 3` 与结果 `5`，偏好文件 SHA-256 在结束前后同为 `118bd049942c747cf118562e3705888e0f12a316f14c358c140d5cb52578b5f9`，安装记录也逐字节一致。第二个宿主和启动器均正常退出 0。该轮覆盖已写入历史在异常退出后的恢复。截图、日志和 `verification.json` 位于 `build/installed-recovery-dc63faa/ceca773b2ae74a46a0f30c8d5173ea77/`，本地入口为独立工作树 `.cache/track-e-proof/installed-recovery.py`。沿用现有应用、输入和 Win32 生命周期验证逻辑，无需修改运行时代码。[Calculator 1.1.1](https://github.com/c12n/swiftui-calculator/releases/tag/v1.1.1)
+
+## 2026-12-19 08:25:06 UTC+08:00 Manager 快捷方式在初始化 WPF 前唤回
+
+把 Manager 生成的快捷方式参数交给轻量入口。对匹配的数据目录身份及现有窗口调用原始宿主激活机制。保留普通命令解析、冷启动、导入及异常提示。
+
+Windows 10 x64 使用原版 Calculator 1.1.1（3）、同一个 a0920ef 宿主与同一安装。分别由两版 Manager 写临时 Programs 链接，验证 Shell 读到相同安装身份。第二轮交替对照中，Manager 进程创建至同一窗口恢复可见的中位数由 400.761 ms 降至 182.108 ms，Shell 调用至可见由 1.851 s 降至 1.581 s。作为对照，Shell 直接打开原生激活入口至可见也需 1.555 s。输入数字 2 后画面一致，宿主 PID 10792 按正常路径退出。冷启动附近存在约四秒的其他分支编译，冷启动时间仅作功能检查。
+
+改动后的自包含 x64 Manager 冷启动原版 Calculator 正常，另从 Unicode 临时数据目录导入 TapLamp 并正常关闭。ARM64 自包含 Manager 发布并核对 PE 0xaa64，尚未实机运行。Shell 端到端 1 秒门槛仍待验收。对照报告 build/manager-reactivation-study/0fa253eb2de846c88712aa93a531412a/optimization.json，SHA-256 为 20d3b407e0c389e8ba33465b50cdcfcdda9003c7eb383d2f0a3d36c6508a2493。

@@ -243,19 +243,20 @@ public sealed class LibraryClient(Folders paths)
 
     // Match tools/ipa.py location(). This hint can only activate an existing
     // window. The host verifies both the directory ID and the owning executable.
-    async Task<bool> TryActivateInstalled(string identifier)
+    internal static async Task<bool> TryActivateInstalled(string library, string identifier)
     {
         if (NextWindow(IntPtr.Zero) == IntPtr.Zero ||
             identifier.Length == 0 || identifier.Any(c => !char.IsAsciiLetterOrDigit(c) && c != '.' && c != '-'))
             return false;
         var hash = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(identifier)));
-        var data = new DirectoryInfo(Path.Combine(Paths.Library, hash, "data"));
+        var data = new DirectoryInfo(Path.Combine(library, hash, "data"));
         static bool OrdinaryDirectory(DirectoryInfo dir) =>
             (dir.Parent == null || OrdinaryDirectory(dir.Parent)) && dir.Exists &&
             !dir.Attributes.HasFlag(FileAttributes.ReparsePoint);
         try
         {
-            return OrdinaryDirectory(data) && await Activate(data.FullName);
+            return OrdinaryDirectory(data) && HasWindow(ShortcutIdentity.AppId(data.FullName)) &&
+                   await Activate(data.FullName);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception)
         {
@@ -267,7 +268,7 @@ public sealed class LibraryClient(Folders paths)
                                 bool localPasteboard = false, bool isolatedPasteboard = false)
     {
         if (!Directory.Exists(Paths.Sysroot)) throw new DirectoryNotFoundException(App.Text("MissingSystem"));
-        if (await TryActivateInstalled(identifier)) return true;
+        if (await TryActivateInstalled(Paths.Library, identifier)) return true;
         List<string> arguments = ["run", "--window", "--reuse-window", "--sysroot", Paths.Sysroot, "--auto-uikit"];
         if (!string.IsNullOrEmpty(display)) arguments.AddRange(["--display", display]);
         if (allowNetwork) arguments.AddRange(["--network", "client"]);
