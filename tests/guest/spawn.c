@@ -224,9 +224,34 @@ static int nested_child(char *role, unsigned expected_pid, unsigned expected_exi
     return 0;
 }
 
+static int boot_version(long pid) {
+    const char product[] = "kern.osproductversion", release[] = "kern.osreleasetype";
+    const char version[] = "27.77.3";
+    char output[48];
+    word length = sizeof output;
+    if (pid == 1 && (call(274, (word)product, sizeof product - 1, (word)output, (word)&length, 0, 0) ||
+        length != 1 || output[0] ||
+        call(274, (word)product, sizeof product - 1, 0, 0, 1, sizeof version) != -14 ||
+        call(274, (word)product, sizeof product - 1, 0, 0, (word)version, sizeof output) != -22 ||
+        call(274, (word)product, sizeof product - 1, 0, 0, (word)version, sizeof version - 1))) return 140;
+    unsigned lookup[] = {0, 3}, oid = 0;
+    length = sizeof oid;
+    if (call(202, (word)lookup, 2, (word)&oid, (word)&length, (word)product, sizeof product - 1) ||
+        length != sizeof oid || !oid) return 141;
+    length = sizeof output;
+    if (call(202, (word)&oid, 1, (word)output, (word)&length, 0, 0) ||
+        length != sizeof version || !same(output, version) ||
+        call(202, (word)&oid, 1, 0, 0, (word)version, sizeof version) != -1) return 142;
+    if (pid != 1 && call(274, (word)release, sizeof release - 1, 0, 0, (word)version, sizeof version) != -1)
+        return 143;
+    return 0;
+}
+
 static int spawn_tree(long pid, int argc, char **argv, char *budget, int limit) {
     long parent = call(39, 0, 0, 0, 0, 0, 0);
     if (call(24, 0, 0, 0, 0, 0, 0) || call(47, 0, 0, 0, 0, 0, 0)) return 64;
+    int version_error = boot_version(pid);
+    if (version_error) return version_error;
     if (argc == 1) {
         if (pid != 1 || parent) return 65;
         int error = nested_child("child", 2, 37, budget);

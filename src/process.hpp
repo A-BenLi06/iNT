@@ -2230,7 +2230,7 @@ public:
                                                 bool(image.auth), memory.hasThreadPointer());
             if (address == kCommpage)
                 sysctls.configure(data, bool(image.auth), children ? int32_t(children->limit()) : 1,
-                                  paths.systemMode() ? &files : nullptr);
+                                  paths.systemMode() ? &files : nullptr, paths.systemMode() ? children.get() : nullptr);
             reserve(address, kPage, 1, data, false);
         }
         for (auto s : image.segments) {

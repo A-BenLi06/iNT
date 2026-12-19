@@ -7,6 +7,7 @@
 #include "ports.hpp"
 #include "files.hpp"
 #include "interfaces.hpp"
+#include "system_process.hpp"
 
 namespace iuwp {
 class Sysctls {
@@ -17,6 +18,7 @@ class Sysctls {
         bool numeric;
     };
     std::vector<Entry> entries;
+    system_process::Table* bootSession = nullptr;
 
     template<class T>
     void add(std::string_view name, const T& value, uint32_t group = 0, uint32_t leaf = 0) {
@@ -57,11 +59,13 @@ class Sysctls {
     }
 
 public:
-    void configure(Bytes page, bool auth, int32_t processLimit = 1, Files* system = nullptr) {
+    void configure(Bytes page, bool auth, int32_t processLimit = 1, Files* system = nullptr,
+                   system_process::Table* boot = nullptr) {
         entries.clear();
+        bootSession = boot;
         auto ncpu = uint32_t(page[0x034]);
         auto memory = field<uint64_t>(page.data() + 0x038);
-        auto boot = field<uint64_t>(page.data() + 0x0a0);
+        auto bootTime = field<uint64_t>(page.data() + 0x0a0);
         add("kern.ostype", "Darwin", 1, 1);
         // No ExclaveOS coprocessor or specialized boot environment is
         // present on this host. See iDroid kernel/bsd_sysctl.cpp.
@@ -71,7 +75,7 @@ public:
         add("kern.bootargs", ""); // The host supplies no kernel command line.
         add("kern.maxproc", processLimit, 1, 6);
         add("kern.maxfilesperproc", int32_t(Files::descriptorLimit), 1, 29);
-        add("kern.boottime", std::array<uint64_t, 2>{boot / 1000000, boot % 1000000}, 1, 21);
+        add("kern.boottime", std::array<uint64_t, 2>{bootTime / 1000000, bootTime % 1000000}, 1, 21);
         add("kern.usrstack64", guest_hi(), 1, 59);
         // The virtual machine exposes an ARM64 guest without an Apple device model.
         add("hw.machine", "arm64", 6, 1);
@@ -102,6 +106,10 @@ public:
             add("security.mac.lockdown_mode_state_public", int32_t{0});
             addJetsamProfile(*system);
             add("hw.mempath", "");
+        }
+        if (bootSession) {
+            add("kern.osproductversion", "");
+            add("kern.osreleasetype", "");
         }
     }
 
@@ -157,6 +165,18 @@ public:
                     [&](void* dst, uint64_t src, size_t size) { return guest.copyIn(src, dst, size); },
                     [&](uint64_t dst, const void* src, size_t size) { return guest.copyOut(dst, src, size); });
                 return {uint64_t(err), err != 0};
+            }
+            if (bootSession && (entry.name == "kern.osproductversion" || entry.name == "kern.osreleasetype")) {
+                auto& slot = bootSession->bootString(entry.name == "kern.osproductversion");
+                auto value = slot.read();
+                if (!a[4] && !a[5]) return reply(value, false);
+                if (guest.ports.selfPid != 1 || value.size() > 1) return {EPERM_, true};
+                std::array<uint8_t, system_process::BootString::capacity> next{};
+                if (a[5] >= next.size()) return {EINVAL_, true};
+                if (a[5] && !guest.copyIn(a[4], next.data(), a[5])) return {EFAULT_, true};
+                auto status = reply(value, false);
+                if (!status.error) slot.publish(Bytes(next).first(std::ranges::find(next, 0) - next.begin() + 1));
+                return status;
             }
             if (!a[4] && !a[5]) return reply(entry.data, entry.numeric);
             // launchd publishes its selected memory policy path in the guest.

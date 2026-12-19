@@ -20,6 +20,26 @@ struct UnmapOnExit {
 };
 using View = std::unique_ptr<const void, UnmapOnExit>;
 
+// XNU kern_sysctl.c uses 48 bytes and a write-once rule for these strings.
+// Each boot has its own mapping. Only the init runtime publishes a value.
+struct BootString {
+    static constexpr size_t capacity = 48;
+    LONG length = 0;
+    std::array<uint8_t, capacity> value{};
+
+    Bytes read() {
+        static constexpr uint8_t empty{};
+        auto used = InterlockedCompareExchange(&length, 0, 0);
+        return used ? Bytes(value).first(size_t(used)) : Bytes(&empty, 1);
+    }
+
+    void publish(Bytes text) {
+        if (text.size() <= 1) return;
+        std::copy(text.begin(), text.end(), value.begin());
+        InterlockedExchange(&length, LONG(text.size()));
+    }
+};
+
 struct Startup {
     Mounts::Membership membership{};
     Mounts::Credentials credentials{};
@@ -262,7 +282,11 @@ struct Child {
 };
 
 class Table {
-    struct IdentityCounters { LONG pid, auditVersion; uint32_t processLimit; };
+    struct IdentityCounters {
+        LONG pid, auditVersion;
+        uint32_t processLimit;
+        BootString productVersion{}, releaseType{};
+    };
     Handle job;
     Handle pidMapping;
     View pidView;
@@ -315,6 +339,10 @@ public:
 
     uint32_t allocateAuditVersion() { return allocateIdentity(&IdentityCounters::auditVersion); }
     uint32_t limit() const { return processLimit; }
+    BootString& bootString(bool productVersion) {
+        auto boot = static_cast<IdentityCounters*>(const_cast<void*>(pidView.get()));
+        return productVersion ? boot->productVersion : boot->releaseType;
+    }
     bool has(uint32_t pid) { return child(pid) != nullptr; }
     Result exitReason(uint32_t pid, ExitReasonInfo& info, Bytes& data) {
         using namespace idroid::darwin;

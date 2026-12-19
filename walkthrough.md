@@ -2796,3 +2796,9 @@ Windows 10 x64 的原有 `filepolicy` 扩展测试覆盖两个缓冲区形态、
 ## 2026-12-19 12:14:25 UTC+08:00 · 对照 Unicorn 条件停止前的寄存器写回
 
 复用同轮宿主指令样本，184 个客体整数寄存器写回样本中 156 个紧邻停止字检查。按 TCG 活性信息试验正常路径保留寄存器、只在真正退出时补写。两次加载的正常路径从五次写回减到三次，生成块大小一致。读钩子、停止后仍可见的加载值、次读保护拒绝和六项现有回归通过。真实原版 Aidoku 排他四轮画面逐像素一致且正常关闭，点击至提交中位数从 10.752 秒增至 12.847 秒，两个顺序均变慢。撤回候选，保留原始记录、补丁和定向差分校验值于 docs/PERFORMANCE.md。
+
+## 2026-12-19 12:21:26 UTC+08:00 让原版 PID 1 向启动会话发布系统版本
+
+按 XNU 的限制添加 kern.osproductversion 和 kern.osreleasetype。使用现有客体 PID 映射中的独立固定大小槽，名称可通过 sysctlnametomib 解析。同一启动会话中的客体进程读到同一值，唯一的写入方为 PID 1。缓冲区访问失败不提交值，发布非空值后禁止覆盖。值由启动的原版 launchd 提供。[XNU 字符串发布规则](https://github.com/apple-oss-distributions/xnu/blob/main/bsd/kern/kern_sysctl.c) · [发行类型长度](https://github.com/apple-oss-distributions/xnu/blob/main/bsd/sys/sysctl.h)
+
+Windows 10 22H2 x64 宿主构建成功。现有三项子进程回归通过，覆盖首次获取、无效指针和长输入、按名发布、数字 OID 读取、跨层级读取及拒绝重复写入和非 PID 1 写入。包含 flistxattr 的 filepolicy 回归也通过。build/int-boot-versions/abi.log SHA-256 为 48a9afa454fea1dc50c0a5aa6e39525e6acab1c166f795521af5b20b4e64420c。原版 24C69 在禁网隔离数据卷成功执行两项发布，42 个早期检查点通过。kern.osversion 仍返回 ENOENT，指令预算退出 125，SpringBoard 尚未运行。build/int-boot-versions/24C69-6992b3a0e748428fad6444e7f78f1642/boot.json SHA-256 为 59fa3ddb1564a8daca0edaafbd891531a89b733c1e391ffa4a60692b120f2c8b，原始日志为 1c339c8c45317d4cbfa8f917dbbe0b2022ac95e458930ba5318f2a00d0f9a1f0。ARM64 实机待验证。
