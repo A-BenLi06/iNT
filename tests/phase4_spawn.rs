@@ -288,6 +288,44 @@ fn port_actions(p: &mut DarwinProcess, args: &[u64; 5], ports: &[(u32, u32, u32)
 }
 
 #[test]
+fn audit_port_action_joins_only_the_spawned_task() {
+    let f = Fixture::new();
+    // getauid(sp - 16), exit(*(uint32_t *)(sp - 16))
+    install(
+        &f,
+        &[0xd100_43ff, 0x9100_03e0, mov(16, 353), SVC, 0xb940_03e0],
+    );
+    let mut p = f.spawn("/").unwrap();
+    let addr = p.loaded.initial_sp - 512;
+    let original = trap(&mut p, 428, &[]) as u64;
+    assert_eq!(trap(&mut p, 357, &[addr, 48]), 0);
+    p.vm.write_u32(addr, 501);
+    p.vm.write_u32(addr + 36, 0);
+    assert_eq!(trap(&mut p, 358, &[addr, 48]), 0);
+    let target = trap(&mut p, 428, &[]) as u32;
+    assert_ne!(trap(&mut p, 429, &[original]), 22);
+    let args = request(&mut p, 0, 0);
+    port_actions(&mut p, &args, &[(2, 0x503, 0)]);
+    assert_eq!(trap(&mut p, 244, &args), 22);
+    port_actions(&mut p, &args, &[(2, target, 0)]);
+    assert_eq!(trap(&mut p, 244, &args), 0);
+    let pid = p.vm.read_u32(args[0]).unwrap();
+    let status = args[0] + 8;
+    assert_eq!(trap(&mut p, 7, &[pid.into(), status, 0, 0]), pid as i32);
+    assert_eq!(p.vm.read_u32(status), Some((501 & 255) << 8));
+    assert_eq!(p.ipc.refs(target, 0), Ok(1));
+    assert_eq!(trap(&mut p, 353, &[addr]), 0);
+    assert_eq!(p.vm.read_u32(addr), Some(0));
+    let args = request(&mut p, SETEXEC, 0);
+    port_actions(&mut p, &args, &[(2, target, 0), (2, 0x503, 0)]);
+    assert_eq!(trap(&mut p, 244, &args), 22);
+    assert_eq!(trap(&mut p, 353, &[addr]), 0);
+    assert_eq!(p.vm.read_u32(addr), Some(0));
+    port_actions(&mut p, &args, &[(2, target, 0)]);
+    assert_eq!(trap(&mut p, 244, &args), 501);
+}
+
+#[test]
 fn inherited_and_overridden_mach_ports_deliver_to_the_parent() {
     let f = Fixture::new();
     install_port_sender(&f);

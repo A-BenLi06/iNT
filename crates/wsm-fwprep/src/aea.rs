@@ -183,7 +183,8 @@ pub fn hpke_p256_open_base(
     // RFC 9180 DHKEM(P-256, HKDF-SHA256): suite_id = "KEM\x00\x10"
     let kem_suite_id = b"KEM\x00\x10";
     let pk_r_bytes = pk_r.to_encoded_point(false);
-    let mut kem_context = Vec::with_capacity(enc_uncompressed_pubkey.len() + pk_r_bytes.as_bytes().len());
+    let mut kem_context =
+        Vec::with_capacity(enc_uncompressed_pubkey.len() + pk_r_bytes.as_bytes().len());
     kem_context.extend_from_slice(enc_uncompressed_pubkey);
     kem_context.extend_from_slice(pk_r_bytes.as_bytes());
 
@@ -264,7 +265,13 @@ pub fn hpke_p256_seal_base(
         .map_err(|_| FwprepError::invalid("aea-hpke", "invalid AES-256-GCM key"))?;
     let nonce = GcmNonce::from_slice(&base_nonce);
     let ct = cipher
-        .encrypt(nonce, Payload { msg: plaintext, aad })
+        .encrypt(
+            nonce,
+            Payload {
+                msg: plaintext,
+                aad,
+            },
+        )
         .map_err(|_| FwprepError::integrity("aea-hpke", "HPKE AES-256-GCM encryption failed"))?;
     Ok((pk_e_bytes, ct))
 }
@@ -575,11 +582,15 @@ fn resolve_symmetric_key(prologue: &AeaPrologue, source: &AeaKeySource) -> Resul
             let enc_b64 = v
                 .get("enc-request")
                 .and_then(|x| x.as_str())
-                .ok_or_else(|| FwprepError::invalid("aea", "missing enc-request in fcs-response"))?;
+                .ok_or_else(|| {
+                    FwprepError::invalid("aea", "missing enc-request in fcs-response")
+                })?;
             let wrapped_b64 = v
                 .get("wrapped-key")
                 .and_then(|x| x.as_str())
-                .ok_or_else(|| FwprepError::invalid("aea", "missing wrapped-key in fcs-response"))?;
+                .ok_or_else(|| {
+                    FwprepError::invalid("aea", "missing wrapped-key in fcs-response")
+                })?;
             let enc = base64::engine::general_purpose::STANDARD
                 .decode(enc_b64)
                 .map_err(|_| FwprepError::invalid("aea", "invalid base64 enc-request"))?;
@@ -677,10 +688,8 @@ pub fn encrypt_aea_profile1(
                 AEA_COMP_LZFSE => crate::codec::lzfse::encode_lzfse_uncompressed(raw_seg),
                 AEA_COMP_LZVN => crate::codec::lzfse::encode_lzvn_literals(raw_seg),
                 AEA_COMP_ZLIB => {
-                    let mut enc = flate2::write::ZlibEncoder::new(
-                        Vec::new(),
-                        flate2::Compression::fast(),
-                    );
+                    let mut enc =
+                        flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::fast());
                     enc.write_all(raw_seg)?;
                     enc.finish()?
                 }

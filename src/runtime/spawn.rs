@@ -16,6 +16,10 @@ const ENOEXEC: i32 = 8;
 
 #[derive(Serialize, Deserialize)]
 struct Start {
+    nice: i32,
+    io_policy: BTreeMap<u32, u32>,
+    credentials: crate::ipc::Credentials,
+    supplementary_groups: Vec<u32>,
     ticket: SpawnTicket,
     cwd: String,
     program: String,
@@ -42,10 +46,22 @@ pub fn run_child() -> Result<i32, String> {
         start.trace,
     )?;
     child.trace_exec = start.trace_exec;
+    child.nice = start.nice;
+    child.io_policy = start.io_policy;
+    child.credentials = start.credentials;
+    child.supplementary_groups = start.supplementary_groups;
+    child
+        .ipc
+        .credentials(start.credentials)
+        .map_err(|_| "inherit credentials")?;
     child.ppid = child
         .ipc
         .inherit_ports(start.ticket)
         .map_err(|_| "missing session spawn handoff".to_owned())?;
+    child.credentials.audit = child
+        .ipc
+        .audit(crate::ipc::AuditRequest::Current)
+        .map_err(|_| "inherit audit session")?;
     child
         .ipc
         .set_image(&child.loaded.canonical_exe_path, child.ppid, child.pgid);
@@ -63,7 +79,16 @@ pub fn run_child() -> Result<i32, String> {
         .and_then(|_| out.flush())
         .map_err(|e| e.to_string())?;
     drop(out);
-    child.run()
+    let result = child.run();
+    if child.trace_exec {
+        eprintln!(
+            "[wsm] exit pid={} path={} status={:?}",
+            child.ipc.pid(),
+            child.loaded.canonical_exe_path,
+            result.as_ref().ok()
+        );
+    }
+    result
 }
 
 impl DarwinProcess {
@@ -127,9 +152,10 @@ impl DarwinProcess {
                     actions.registered.get_or_insert([0; 3])[registered] = name;
                     registered += 1;
                 }
-                // Copyin only. Exceptions, audit sessions, importance donation
+                2 => actions.audit.push(name), // PSPA_AU_SESSION
+                // Copyin only. Exceptions, importance donation
                 // and pointer-authentication policies aren't implemented yet.
-                1..=3 | 5 => actions.validate.push(name),
+                1 | 3 | 5 => actions.validate.push(name),
                 _ => return Err(EINVAL),
             }
         }
@@ -251,7 +277,25 @@ impl DarwinProcess {
 
         let mut budget = 262144;
         let argv = self.spawn_vector(args, &mut budget)?;
-        let env = self.spawn_vector(env, &mut budget)?;
+        let mut env = self.spawn_vector(env, &mut budget)?;
+        // The early console jobs can start before OpenDirectory is ready.
+        // Do not override a supplied HOME or use the pre-login agent's
+        // private home for the per-user SecurityAgent.
+        if self.iokit.enabled && !env.iter().any(|e| e.starts_with("HOME=")) {
+            let uid = match self.credentials.user[1] {
+                0 | 88 if program.ends_with("/Resources/WindowServer") => Some(88),
+                92 if program.ends_with("/SecurityAgent.bundle/Contents/MacOS/SecurityAgent") => {
+                    Some(92)
+                }
+                282 if program == "/usr/libexec/trustd" => Some(282),
+                _ => None,
+            };
+            if let Some(uid) = uid
+                && let Ok(Some(home)) = boot::prepare_user(&self.vfs, uid)
+            {
+                env.push(format!("HOME={home}"));
+            }
+        }
         let mut cwd = self.cwd.clone();
         let mut fds = BTreeMap::new();
         for (&fd, entry) in &self.fds {
@@ -263,6 +307,12 @@ impl DarwinProcess {
         let flags = self.file_actions(desc, &mut cwd, &mut fds)?;
         fds.retain(|_, entry| !entry.cloexec && !matches!(entry.kind, FdKind::Kqueue(_)));
         let stat = self.vfs.stat(&cwd, &program, true)?;
+        if crate::vfs::vault_root(&cwd).is_some()
+            || crate::vfs::vault_root(&stat.canonical_path).is_some()
+            || fds.values().any(FdEntry::protects_storage)
+        {
+            return Err(EACCES);
+        }
         if stat.mode & S_IFMT != crate::vfs::S_IFREG {
             return Err(EACCES);
         }
@@ -271,17 +321,15 @@ impl DarwinProcess {
         }
         if num == 59 || flags & SETEXEC != 0 {
             let mut vm = VmSpace::new();
-            let loaded = load_guest_process(
-                &mut vm,
-                &mut self.vfs,
-                &self.clock,
-                &cwd,
-                &program,
-                &argv,
-                &env,
-            )
-            .map_err(|_| ENOEXEC)?;
+            let mut vfs = GuestVfs::open(&self.vfs.runtime_dir).map_err(|_| ENOEXEC)?;
+            let loaded =
+                load_guest_process(&mut vm, &mut vfs, &self.clock, &cwd, &program, &argv, &env)
+                    .map_err(|_| ENOEXEC)?;
+            let join = !ports.audit.is_empty();
             self.ipc.stage_ports(None, ports).map_err(|_| EINVAL)?;
+            if join {
+                self.credentials.audit = self.ipc.audit(crate::ipc::AuditRequest::Current)?;
+            }
             self.reset_threads();
             self.events = Default::default();
             self.ctx = ThreadContext {
@@ -289,13 +337,23 @@ impl DarwinProcess {
                 sp: loaded.initial_sp,
                 ..Default::default()
             };
+            self.reset_iokit();
+            vfs.storage_classes = signature::storage_classes(&mut vfs, &loaded);
+            self.vfs = vfs;
             self.vm = vm;
             self.loaded = loaded;
             self.cwd = cwd;
-            self.fds = fds;
+            for old in std::mem::replace(&mut self.fds, fds).values() {
+                self.release_watch(old);
+            }
             self.ipc
                 .set_image(&self.loaded.canonical_exe_path, self.ppid, self.pgid);
             self.exec_pending = true;
+            if let Ok(name) = std::env::var("WSM_TRACE_IMAGE")
+                && program.rsplit('/').next() == Some(name.as_str())
+            {
+                self.trace_syscalls = true;
+            }
             if self.trace_exec {
                 let line = format!("[wsm] exec pid={} path={program}\n", self.ipc.pid());
                 let _ = io::stderr().write_all(line.as_bytes());
@@ -312,6 +370,10 @@ impl DarwinProcess {
             .stage_ports(Some(ticket), ports)
             .map_err(|_| EINVAL)?;
         let start = Start {
+            nice: self.nice,
+            io_policy: self.io_policy.clone(),
+            credentials: self.credentials,
+            supplementary_groups: self.supplementary_groups.clone(),
             ticket,
             cwd,
             program,

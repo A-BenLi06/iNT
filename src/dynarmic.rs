@@ -68,7 +68,11 @@ pub struct DynarmicCpu {
 }
 
 impl DynarmicCpu {
-    pub fn new(vm: &mut VmSpace, clock: &HostClock, interpret_threshold: usize) -> Result<Self, String> {
+    pub fn new(
+        vm: &mut VmSpace,
+        clock: &HostClock,
+        interpret_threshold: usize,
+    ) -> Result<Self, String> {
         let mut tpidr_el0 = Box::new(0u64);
         let tpidrro_el0 = Box::new(0u64);
 

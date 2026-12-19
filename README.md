@@ -1,6 +1,6 @@
 # WSM · 适用于 Windows 的 macOS 子系统
 
-WSM 研究如何在 Windows x64 上执行 Apple Silicon 版 macOS 用户程序。项目借鉴 iDroid 的用户态架构，独立实现 AArch64 执行器和 Darwin 内核接口。运行无需虚拟机、WSL 或 reims-vGPU；**当前自带测试指令片段无需固件，但 WSM 正式运行 macOS 用户空间必须由用户在本地提供官方 Apple Silicon macOS IPSW 固件**（用于提取 `/usr/lib/dyld`、`dyld_shared_cache`、`launchd`、`WindowServer` 与系统框架），仓库本身不分发任何 Apple 专有文件。
+WSM 研究如何在 Windows x64 上执行 Apple Silicon 版 macOS 用户程序。项目借鉴 iDroid 的用户态架构，独立实现 AArch64 执行器和 Darwin 内核接口。运行无需虚拟机或 WSL。无图形模式独立运行，Phase 5 的窗口呈现使用 [reims-vgpu](docs/reims-vgpu.md)。**当前自带测试指令片段无需固件，但 WSM 正式运行 macOS 用户空间必须由用户在本地提供官方 Apple Silicon macOS IPSW 固件**（用于提取 `/usr/lib/dyld`、`dyld_shared_cache`、`launchd`、`WindowServer` 与系统框架），仓库本身不分发任何 Apple 专有文件。
 
 **Phase 0 至 Phase 4 已通过阶段验收。** WSM 内置解释器、基线 JIT 和 **`x86sim/dynarmic`**（`0BSD`），支持 16 KiB 客体虚拟内存、ARM64 Commpage v3、24 MHz QPC 时钟、`GuestVfs` 与 Mach-O / `dyld_shared_cache` 装载。每个 Darwin 工作进程可通过会话服务传递 Mach 端口权和共享内存。真实 `/usr/lib/dyld` 与 `libSystem.B.dylib` 已能运行官方 macOS arm64e 的 `/bin/echo`、`/bin/pwd` 和 `/bin/ls`。
 
@@ -15,6 +15,21 @@ cargo run --release --example loop
 ```
 
 第一条运行[三后端对照示例](src/main.rs)（`Interpreter` / `Baseline Jit` / `x86sim/dynarmic`），第二条运行工作区常规测试，覆盖固件预处理、转译、装载、Mach IPC 和 Darwin 运行时，第三条测量倒计时循环。依赖本地 Apple 固件的测试需单独启用。
+
+## Phase 5 系统服务与图形登录（开发中）
+
+**系统服务、网络配置、目录认证和 `launchctl print` 已通过固件测试。** 在 macOS 27.3（26C62，j313ap）上，`launchd` 注册了 383 个系统作业和 686 个 Mach 端点。`cfprefsd` 按需启动后，第二个 `defaults` 客户端成功读回随机值，测试也核对了磁盘上的 plist。部分后台进程仍出现客体内存故障或断点。详见[服务与网络实测](docs/phase5-services.md)。
+
+先按下方 Phase 1 步骤准备固件。已有运行目录可[单独补齐静态信任缓存](docs/phase5-services.md#固件与静态信任缓存)。下面第二条命令串行运行 5 个固件测试，每次引导使用独立的临时可写卷，默认从 `runtime-out/` 读取系统文件。
+
+```powershell
+cargo test --locked --release --test phase5_surface --test phase5_iokit
+cargo test --locked --release --no-fail-fast --test phase5_launchctl --test phase5_services -- --ignored --nocapture --test-threads=1
+```
+
+手动启动完整服务集可运行 `cargo run --locked --release -- run --runtime .\runtime-out --phase5 --trace-exec /sbin/launchd`。该命令使用现有 `Data/` 及其中的服务设置。省略 `--phase5` 时沿用 Phase 4 核心服务配置。窗口呈现另需完成[图形后端构建步骤](docs/reims-vgpu.md)。
+
+[WindowServer 首帧探测](tests/phase5_graphics.rs)已在 26C62 隔离会话中确认真实 WindowServer 通过 reims-vgpu 和 DXGI 呈现 1920×1080 帧。观察到一次非纯色桌面提交和独立光标更新，鼠标点击后光标位置随之变化。[图形实测](docs/reims-vgpu.md#真实固件验证)仍未确认登录界面或桌面背景、实时跟随、键鼠登录及注销返回。
 
 ## Phase 4 核心服务启动与 XPC 验收
 
@@ -39,7 +54,7 @@ cargo run --locked --release -- run --runtime .\runtime-out --trace-exec /sbin/l
 Get-Content .\runtime-out\Data\private\var\log\com.apple.xpc.launchd\launchd.log -Tail 30
 ```
 
-每个客体进程占用一个 Windows 工作进程。为限制内存占用，WSM 只向 PID 1 展示上述三个系统作业，并让通常按需启动的 `notifyd` 在加载时运行。预处理目录中的原始 plist 保持不变。Phase 4 验收覆盖[核心服务启动与查询](docs/04-darwin.md#8-核心服务启动与查询)。完整系统服务集、网络配置、目录认证、`launchctl print` 和图形登录已列入 [Phase 5 集成测试范围](docs/07-roadmap.md#phase-5-集成测试范围)。
+每个客体进程占用一个 Windows 工作进程。为限制内存占用，Phase 4 默认配置只向 PID 1 展示上述三个系统作业，并让通常按需启动的 `notifyd` 在加载时运行。预处理目录中的原始 plist 保持不变。Phase 4 验收覆盖[核心服务启动与查询](docs/04-darwin.md#8-核心服务启动与查询)。完整系统服务集、网络配置、目录认证、`launchctl print` 和图形登录已列入 [Phase 5 集成测试范围](docs/07-roadmap.md#phase-5-集成测试范围)。
 
 ## Phase 3 跨任务 Mach IPC 验收
 
@@ -84,12 +99,15 @@ cargo test --locked --release --test phase2_firmware -- --ignored
 # 1. 拉取官方 Apple Silicon macOS IPSW 固件并自动核验 SHA-256 / SHA-1
 powershell -ExecutionPolicy Bypass -File .\scripts\fetch-ipsw.ps1 -Device MacBookAir10,1 -OutDir .\firmware
 
-# 2. 执行一键式离线预处理（提取 rootfs/ + fsmeta.bin、Slide-0 重定位与 arm64e PAC/TLS 改写、生成 registry.bin 与 Data/）
-cargo run -p wsm-fwprep --release -- install --ipsw .\firmware\<固件名>.ipsw --out .\runtime-out
+# 2. 用实际下载的文件名替换示例，提取系统文件、共享缓存、设备注册表和静态信任缓存，初始化 Data/
+$ipsw = '.\firmware\UniversalMac_27.3_26C62_Restore.ipsw'
+cargo run --locked -p wsm-fwprep --release -- install --ipsw $ipsw --board j313ap --out .\runtime-out
 
-# 3. 离线核验 manifest.json 及全部产物哈希
-cargo run -p wsm-fwprep --release -- verify --dir .\runtime-out
+# 3. 按 manifest.json 核对缓存、文件索引、设备注册表和 Data/ 初始化状态
+cargo run --locked -p wsm-fwprep --release -- verify --dir .\runtime-out
 ```
+
+旧版运行目录可直接运行 `cargo run --locked -p wsm-fwprep --release -- trust-cache --ipsw $ipsw --dir .\runtime-out`，然后重复第 3 步。命令从同版本、同构建号、同板型的 IPSW 提取 `StaticTrustCache.bin`，把 SHA-256 写入 `manifest.json`，保留现有 `rootfs/`、`cache/` 和 `Data/`。
 
 ## 设计资料
 

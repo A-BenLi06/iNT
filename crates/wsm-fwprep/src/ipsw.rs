@@ -7,6 +7,12 @@ use zip::ZipArchive;
 
 use crate::error::{FwprepError, Result};
 
+#[derive(Debug, Clone)]
+pub struct StaticTrustCache {
+    pub path: String,
+    pub digest: [u8; 48],
+}
+
 /// Metadata extracted from `BuildManifest.plist` for a selected target identity.
 #[derive(Debug, Clone)]
 pub struct IpswManifest {
@@ -17,6 +23,7 @@ pub struct IpswManifest {
     pub system_os_path: String,
     pub cryptex_system_os_path: Option<String>,
     pub device_tree_path: Option<String>,
+    pub static_trust_cache: Option<StaticTrustCache>,
 }
 
 /// Reader over an Apple IPSW (ZIP64) archive.
@@ -39,12 +46,29 @@ impl IpswArchive {
 
     /// Read a small entry (e.g. `BuildManifest.plist`, `DeviceTree.*.im4p`) into memory.
     pub fn read_entry_bytes(&mut self, name: &str) -> Result<Vec<u8>> {
+        self.read_entry_bounded(name, 128 << 20)
+    }
+
+    pub(crate) fn read_entry_bounded(&mut self, name: &str, limit: u64) -> Result<Vec<u8>> {
         let mut entry = self
             .archive
             .by_name(name)
             .map_err(|_| FwprepError::NotFound(format!("IPSW entry '{name}'")))?;
-        let mut buf = Vec::with_capacity(entry.size() as usize);
-        entry.read_to_end(&mut buf)?;
+        let size = entry.size();
+        if size > limit {
+            return Err(FwprepError::invalid(
+                "ipsw",
+                format!("entry '{name}' exceeds {limit} bytes"),
+            ));
+        }
+        let mut buf = Vec::with_capacity(size as usize);
+        entry.by_ref().take(size + 1).read_to_end(&mut buf)?;
+        if buf.len() as u64 != size {
+            return Err(FwprepError::integrity(
+                "ipsw",
+                format!("size mismatch for '{name}'"),
+            ));
+        }
         Ok(buf)
     }
 
@@ -122,12 +146,16 @@ pub fn parse_build_manifest(plist_bytes: &[u8], preferred_board: &str) -> Result
         return Err(FwprepError::invalid("ipsw", "BuildIdentities is empty"));
     }
 
-    let pref_lower = preferred_board.to_ascii_lowercase();
+    // Never silently fall back to the first identity for an unknown board.
+    let board = if preferred_board.eq_ignore_ascii_case("MacBookAir10,1") {
+        "j313ap"
+    } else {
+        preferred_board
+    };
     let selected = identities
         .iter()
-        .find(|id| identity_matches(id, &pref_lower))
-        .or_else(|| identities.first())
-        .unwrap();
+        .find(|id| identity_matches(id, board))
+        .ok_or_else(|| FwprepError::NotFound(format!("BuildIdentity for '{preferred_board}'")))?;
 
     let id_dict = selected
         .as_dictionary()
@@ -137,7 +165,7 @@ pub fn parse_build_manifest(plist_bytes: &[u8], preferred_board: &str) -> Result
     let device_class = info
         .and_then(|d| d.get("DeviceClass"))
         .and_then(Value::as_string)
-        .unwrap_or(preferred_board)
+        .ok_or_else(|| FwprepError::invalid("ipsw", "BuildIdentity missing DeviceClass"))?
         .to_string();
 
     let board_id = id_dict
@@ -154,6 +182,21 @@ pub fn parse_build_manifest(plist_bytes: &[u8], preferred_board: &str) -> Result
         .ok_or_else(|| FwprepError::NotFound("Manifest.OS.Info.Path".into()))?;
     let cryptex_system_os_path = extract_manifest_path(manifest, "Cryptex1,SystemOS");
     let device_tree_path = extract_manifest_path(manifest, "DeviceTree");
+    let static_trust_cache = if let Some(entry) = manifest.get("StaticTrustCache") {
+        let path = extract_manifest_path(manifest, "StaticTrustCache")
+            .ok_or_else(|| FwprepError::NotFound("Manifest.StaticTrustCache.Info.Path".into()))?;
+        let digest = entry
+            .as_dictionary()
+            .and_then(|d| d.get("Digest"))
+            .and_then(Value::as_data)
+            .and_then(|bytes| bytes.try_into().ok())
+            .ok_or_else(|| {
+                FwprepError::invalid("ipsw", "expected StaticTrustCache SHA-384 Digest")
+            })?;
+        Some(StaticTrustCache { path, digest })
+    } else {
+        None
+    };
 
     Ok(IpswManifest {
         product_version,
@@ -163,31 +206,24 @@ pub fn parse_build_manifest(plist_bytes: &[u8], preferred_board: &str) -> Result
         system_os_path,
         cryptex_system_os_path,
         device_tree_path,
+        static_trust_cache,
     })
 }
 
-fn identity_matches(identity: &Value, pref_lower: &str) -> bool {
+fn identity_matches(identity: &Value, board: &str) -> bool {
     let Some(dict) = identity.as_dictionary() else {
         return false;
     };
-    if let Some(info) = dict.get("Info").and_then(Value::as_dictionary) {
-        if let Some(dc) = info.get("DeviceClass").and_then(Value::as_string)
-            && dc.to_ascii_lowercase() == pref_lower
-        {
-            return true;
-        }
-        if let Some(cfg) = info.get("Variant").and_then(Value::as_string)
-            && cfg.to_ascii_lowercase().contains(pref_lower)
-        {
-            return true;
-        }
-    }
-    if let Some(board) = dict.get("ApBoardID").and_then(Value::as_string)
-        && board.to_ascii_lowercase() == pref_lower
-    {
-        return true;
-    }
-    false
+    let class = dict
+        .get("Info")
+        .and_then(Value::as_dictionary)
+        .and_then(|info| info.get("DeviceClass"));
+    !board.is_empty()
+        && [class, dict.get("ApBoardID")]
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_string)
+            .any(|name| name.eq_ignore_ascii_case(board))
 }
 
 fn extract_manifest_path(manifest: &plist::Dictionary, key: &str) -> Option<String> {

@@ -11,6 +11,97 @@ use crate::error::{FwprepError, Result};
 pub const FSMETA_MAGIC: &[u8; 8] = b"WSMFS001";
 pub const FSMETA_VERSION: u32 = 1;
 
+#[derive(Default, Debug)]
+pub struct RepairReport {
+    pub recoverable: usize,
+    pub correct: usize,
+    pub conflicts: usize,
+}
+
+/// Early extractions zero-filled inline type 9 data but preserved the
+/// original payload in the manifest-covered metadata. Do not modify Data,
+/// symlinks, missing files, or content edited since extraction.
+pub fn repair_inline(dir: &Path, apply: bool) -> Result<RepairReport> {
+    let manifest = crate::manifest::PrepManifest::read_from_file(dir.join("manifest.json"))?;
+    let summary = manifest
+        .fs
+        .ok_or_else(|| FwprepError::invalid("repair", "no fsmeta digest"))?;
+    let data = fs::read(dir.join("fsmeta.bin"))?;
+    if format!("{:x}", Sha256::digest(&data)) != summary.fsmeta_sha256 {
+        return Err(FwprepError::integrity("repair", "fsmeta SHA-256 mismatch"));
+    }
+    let root = dir.join("rootfs").canonicalize()?;
+    if root.parent() != Some(dir.canonicalize()?.as_path()) || !root.ends_with("rootfs") {
+        return Err(FwprepError::invalid("repair", "unexpected rootfs target"));
+    }
+    let count = entry_count(&data)?;
+    let mut pos = 16;
+    let mut files = BTreeMap::new();
+    for _ in 0..count {
+        let mut entry = read_entry(&data, &mut pos, true)?.unwrap();
+        if !entry.is_file() || entry.bsd_flags & crate::apfs::UF_COMPRESSED == 0 {
+            continue;
+        }
+        let Some(header) = entry.xattrs.remove("com.apple.decmpfs") else {
+            continue;
+        };
+        if header.get(4..8) != Some(&9u32.to_le_bytes()) || header.get(16) != Some(&0xcc) {
+            continue;
+        }
+        let path = PathBuf::from(entry.host_rel_path);
+        if path.as_os_str().is_empty()
+            || !path
+                .components()
+                .all(|c| matches!(c, std::path::Component::Normal(_)))
+            || path.as_os_str().to_string_lossy().contains(':')
+        {
+            return Err(FwprepError::invalid("repair", "invalid inline file path"));
+        }
+        let bytes = crate::apfs::decompress_decmpfs(&header, None)?;
+        if bytes.len() as u64 != entry.size || bytes != header[17..] {
+            return Err(FwprepError::invalid("repair", "inline file data mismatch"));
+        }
+        if let Some(prev) = files.insert(path.clone(), bytes)
+            && prev != files[&path]
+        {
+            return Err(FwprepError::invalid("repair", "inconsistent file aliases"));
+        }
+    }
+    let mut report = RepairReport::default();
+    for (name, bytes) in files {
+        let path = root.join(name);
+        let metadata = match fs::symlink_metadata(&path) {
+            Ok(meta) => meta,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                report.conflicts += 1;
+                continue;
+            }
+            Err(e) => return Err(e.into()),
+        };
+        if !metadata.is_file()
+            || metadata.len() != bytes.len() as u64
+            || !path.canonicalize()?.starts_with(&root)
+        {
+            report.conflicts += 1;
+            continue;
+        }
+        let current = fs::read(&path)?;
+        if current == bytes {
+            report.correct += 1;
+        } else if current.iter().any(|&b| b != 0) {
+            report.conflicts += 1;
+        } else {
+            if apply {
+                let mut out = tempfile::NamedTempFile::new_in(path.parent().unwrap())?;
+                out.write_all(&bytes)?;
+                out.persist(&path).map_err(|e| e.error)?;
+            }
+            report.recoverable += 1;
+        }
+    }
+    Ok(report)
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FsMetaEntry {
     /// Canonical POSIX guest path (e.g. `/usr/lib/dyld`, `/Foo.txt`).
@@ -97,64 +188,12 @@ impl FsMetaIndex {
 
     /// Deserialize from `fsmeta.bin` bytes.
     pub fn from_bytes(data: &[u8]) -> Result<Self> {
-        if data.len() < 16 || &data[0..8] != FSMETA_MAGIC {
-            return Err(FwprepError::invalid("fsmeta", "missing WSMFS001 magic"));
-        }
-        let version = u32::from_le_bytes(data[8..12].try_into().unwrap());
-        if version != FSMETA_VERSION {
-            return Err(FwprepError::unsupported(
-                "fsmeta",
-                format!("unsupported fsmeta version {version}"),
-            ));
-        }
-        let count = u32::from_le_bytes(data[12..16].try_into().unwrap()) as usize;
-        let mut pos = 16usize;
+        let count = entry_count(data)?;
+        let mut pos = 16;
         let mut entries = Vec::with_capacity(count);
-
         for _ in 0..count {
-            let guest_path = read_str(data, &mut pos)?;
-            let host_rel_path = read_str(data, &mut pos)?;
-            let symlink_target = read_str(data, &mut pos)?;
-            if pos + 28 > data.len() {
-                return Err(FwprepError::invalid("fsmeta", "truncated entry metadata"));
-            }
-            let mode = u16::from_le_bytes(data[pos..pos + 2].try_into().unwrap());
-            pos += 4; // mode + padding
-            let uid = u32::from_le_bytes(data[pos..pos + 4].try_into().unwrap());
-            let gid = u32::from_le_bytes(data[pos + 4..pos + 8].try_into().unwrap());
-            let bsd_flags = u64::from_le_bytes(data[pos + 8..pos + 16].try_into().unwrap());
-            let size = u64::from_le_bytes(data[pos + 16..pos + 24].try_into().unwrap());
-            let nxattr = u32::from_le_bytes(data[pos + 24..pos + 28].try_into().unwrap()) as usize;
-            pos += 28;
-
-            let mut xattrs = BTreeMap::new();
-            for _ in 0..nxattr {
-                let k = read_str(data, &mut pos)?;
-                if pos + 4 > data.len() {
-                    return Err(FwprepError::invalid("fsmeta", "truncated xattr length"));
-                }
-                let vlen = u32::from_le_bytes(data[pos..pos + 4].try_into().unwrap()) as usize;
-                pos += 4;
-                if pos + vlen > data.len() {
-                    return Err(FwprepError::invalid("fsmeta", "truncated xattr value"));
-                }
-                xattrs.insert(k, data[pos..pos + vlen].to_vec());
-                pos += vlen;
-            }
-
-            entries.push(FsMetaEntry {
-                guest_path,
-                host_rel_path,
-                symlink_target,
-                mode,
-                uid,
-                gid,
-                bsd_flags,
-                size,
-                xattrs,
-            });
+            entries.push(read_entry(data, &mut pos, true)?.unwrap());
         }
-
         Ok(Self { entries })
     }
 
@@ -175,13 +214,148 @@ impl FsMetaIndex {
     }
 }
 
+fn entry_count(data: &[u8]) -> Result<usize> {
+    if data.len() < 16 || &data[0..8] != FSMETA_MAGIC {
+        return Err(FwprepError::invalid("fsmeta", "missing WSMFS001 magic"));
+    }
+    let version = u32::from_le_bytes(data[8..12].try_into().unwrap());
+    if version != FSMETA_VERSION {
+        return Err(FwprepError::unsupported(
+            "fsmeta",
+            format!("unsupported fsmeta version {version}"),
+        ));
+    }
+    let count = u32::from_le_bytes(data[12..16].try_into().unwrap()) as usize;
+
+    // Three string lengths and 32 bytes of fixed fields, before any payload.
+    if count > (data.len() - 16) / 44 {
+        return Err(FwprepError::invalid("fsmeta", "truncated entry table"));
+    }
+    Ok(count)
+}
+
+// Both the eager and mapped readers validate the full file. When building
+// the offset table, skip allocations for strings and xattrs.
+fn read_entry(data: &[u8], pos: &mut usize, decode: bool) -> Result<Option<FsMetaEntry>> {
+    let guest_path = read_str(data, pos)?;
+    let host_rel_path = read_str(data, pos)?;
+    let symlink_target = read_str(data, pos)?;
+    if *pos + 32 > data.len() {
+        return Err(FwprepError::invalid("fsmeta", "truncated entry metadata"));
+    }
+    let mode = u16::from_le_bytes(data[*pos..*pos + 2].try_into().unwrap());
+    *pos += 4; // mode + padding
+    let uid = u32::from_le_bytes(data[*pos..*pos + 4].try_into().unwrap());
+    let gid = u32::from_le_bytes(data[*pos + 4..*pos + 8].try_into().unwrap());
+    let bsd_flags = u64::from_le_bytes(data[*pos + 8..*pos + 16].try_into().unwrap());
+    let size = u64::from_le_bytes(data[*pos + 16..*pos + 24].try_into().unwrap());
+    let nxattr = u32::from_le_bytes(data[*pos + 24..*pos + 28].try_into().unwrap()) as usize;
+    *pos += 28;
+
+    let mut xattrs = BTreeMap::new();
+    for _ in 0..nxattr {
+        let k = read_str(data, pos)?;
+        if *pos + 4 > data.len() {
+            return Err(FwprepError::invalid("fsmeta", "truncated xattr length"));
+        }
+        let vlen = u32::from_le_bytes(data[*pos..*pos + 4].try_into().unwrap()) as usize;
+        *pos += 4;
+        if *pos + vlen > data.len() {
+            return Err(FwprepError::invalid("fsmeta", "truncated xattr value"));
+        }
+        if decode {
+            xattrs.insert(k.to_owned(), data[*pos..*pos + vlen].to_vec());
+        }
+        *pos += vlen;
+    }
+
+    Ok(decode.then(|| FsMetaEntry {
+        guest_path: guest_path.to_owned(),
+        host_rel_path: host_rel_path.to_owned(),
+        symlink_target: symlink_target.to_owned(),
+        mode,
+        uid,
+        gid,
+        bsd_flags,
+        size,
+        xattrs,
+    }))
+}
+
+/// Retain only offsets and lazily materialized entries in each guest worker.
+/// The caller supplies immutable storage (normally a read-only file mapping).
+pub struct FsMetaView<T> {
+    data: T,
+    offsets: Vec<usize>,
+    entries: Vec<std::sync::OnceLock<Box<FsMetaEntry>>>,
+}
+
+impl<T: AsRef<[u8]>> FsMetaView<T> {
+    pub fn new(data: T) -> Result<Self> {
+        let bytes = data.as_ref();
+        let count = entry_count(bytes)?;
+        let mut pos = 16;
+        let mut offsets = Vec::with_capacity(count);
+        for _ in 0..count {
+            offsets.push(pos);
+            read_entry(bytes, &mut pos, false)?;
+        }
+        let entries = (0..count).map(|_| std::sync::OnceLock::new()).collect();
+        Ok(Self {
+            data,
+            offsets,
+            entries,
+        })
+    }
+
+    pub fn len(&self) -> usize {
+        self.offsets.len()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.offsets.is_empty()
+    }
+
+    fn path_at(&self, mut offset: usize) -> &str {
+        read_str(self.data.as_ref(), &mut offset).expect("validated path")
+    }
+
+    pub fn path(&self, index: usize) -> Option<&str> {
+        Some(self.path_at(*self.offsets.get(index)?))
+    }
+
+    pub fn find(&self, path: &str) -> Option<usize> {
+        self.offsets
+            .binary_search_by(|&off| self.path_at(off).cmp(path))
+            .ok()
+    }
+
+    pub fn partition_point(&self, from: usize, pred: impl Fn(&str) -> bool) -> usize {
+        from + self.offsets[from..].partition_point(|&off| pred(self.path_at(off)))
+    }
+
+    pub fn get(&self, index: usize) -> Option<&FsMetaEntry> {
+        Some(self.entries.get(index)?.get_or_init(|| {
+            let mut pos = self.offsets[index];
+            Box::new(
+                read_entry(self.data.as_ref(), &mut pos, true)
+                    .expect("validated entry")
+                    .unwrap(),
+            )
+        }))
+    }
+
+    pub fn lookup(&self, guest_path: &str) -> Option<&FsMetaEntry> {
+        self.get(self.find(&normalize_guest_path(guest_path))?)
+    }
+}
+
 fn write_str(out: &mut Vec<u8>, s: &str) {
     let b = s.as_bytes();
     out.extend_from_slice(&(b.len() as u32).to_le_bytes());
     out.extend_from_slice(b);
 }
 
-fn read_str(data: &[u8], pos: &mut usize) -> Result<String> {
+fn read_str<'a>(data: &'a [u8], pos: &mut usize) -> Result<&'a str> {
     if *pos + 4 > data.len() {
         return Err(FwprepError::invalid("fsmeta", "truncated string length"));
     }
@@ -190,7 +364,7 @@ fn read_str(data: &[u8], pos: &mut usize) -> Result<String> {
     if *pos + len > data.len() {
         return Err(FwprepError::invalid("fsmeta", "truncated string payload"));
     }
-    let s = String::from_utf8(data[*pos..*pos + len].to_vec())
+    let s = std::str::from_utf8(&data[*pos..*pos + len])
         .map_err(|_| FwprepError::invalid("fsmeta", "invalid UTF-8 in fsmeta string"))?;
     *pos += len;
     Ok(s)
@@ -248,8 +422,9 @@ fn needs_windows_sanitization(seg: &str) -> bool {
     if seg.is_empty() || is_windows_reserved_name(seg) || seg.ends_with('.') || seg.ends_with(' ') {
         return true;
     }
-    seg.chars()
-        .any(|c| matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*') || (c as u32) < 32)
+    seg.chars().any(|c| {
+        matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*') || (c as u32) < 32
+    })
 }
 
 fn sanitize_segment(seg: &str, collision_tag: Option<&str>) -> String {
@@ -328,7 +503,10 @@ impl StreamingRootfsMaterializer {
                     mat.stats.remapped_host_names += 1;
                 }
                 mat.used_host_names.insert(
-                    (parent_host.to_ascii_lowercase(), host_seg.to_ascii_lowercase()),
+                    (
+                        parent_host.to_ascii_lowercase(),
+                        host_seg.to_ascii_lowercase(),
+                    ),
                     guest_seg.to_string(),
                 );
             }
@@ -460,7 +638,8 @@ impl StreamingRootfsMaterializer {
                 self.stats.dirs += 1;
             }
             fs::create_dir_all(&host_abs)?;
-            self.dir_host_map.insert(norm.clone(), host_rel_path.clone());
+            self.dir_host_map
+                .insert(norm.clone(), host_rel_path.clone());
         } else if meta.is_file() {
             if !self.entries.contains_key(&norm) {
                 self.stats.total_entries += 1;

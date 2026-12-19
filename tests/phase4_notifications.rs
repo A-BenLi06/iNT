@@ -90,6 +90,53 @@ fn send_possible_handles_immediate_delivery_replacement_and_death() {
     let previous = p.vm.read_u32(out).unwrap();
     assert_eq!(p.ipc.refs(previous, 2), Ok(1));
     assert_eq!(p.ipc.deallocate(previous), 0);
+    // Disposing of a returned send-once right also notifies the receiver.
+    assert_eq!(
+        p.ipc.mach_msg(&mut p.vm, 0, 0, out, 128, inbox, 0x102, 0),
+        0
+    );
+    assert_eq!(p.vm.read_u32(out + 4), Some(24));
+    assert_eq!(p.vm.read_u32(out + 20), Some(71));
     assert_eq!(p.ipc.modify(port, 1, -1), 0);
     receive(&mut p, inbox, port, DEAD_NAME);
+}
+
+#[test]
+fn server_exit_wakes_a_pending_rpc_even_before_delivery() {
+    let fixture = Fixture::new();
+    let session = Session::start(env!("CARGO_BIN_EXE_wsm-sessiond")).unwrap();
+    let mut p = fixture.spawn("/").unwrap();
+    p.ipc = Client::connect(session.connect().unwrap()).unwrap();
+    let reply = p.ipc.allocate(1).unwrap();
+    let msg = p.ctx.sp - 4096;
+    for (label, delivered) in [("queued", false), ("delivered", true)] {
+        let mut server = Client::connect(session.connect().unwrap()).unwrap();
+        let port = server.allocate(1).unwrap();
+        assert_eq!(server.publish(label, port), 0);
+        let dest = p.ipc.lookup(label).unwrap();
+        for (i, n) in [0x1513, 24, dest, reply, 0, 0x40000000]
+            .into_iter()
+            .enumerate()
+        {
+            assert!(p.vm.write_u32(msg + i as u64 * 4, n));
+        }
+        assert_eq!(p.ipc.mach_msg(&mut p.vm, msg, 24, 0, 0, 0, 1, 0), 0);
+        if delivered {
+            assert_eq!(
+                server.mach_msg(&mut p.vm, 0, 0, msg, 128, port, 0x102, 0),
+                0
+            );
+        }
+        drop(server);
+        assert_eq!(
+            p.ipc
+                .mach_msg(&mut p.vm, 0, 0, msg, 128, reply, 0x102, 2000),
+            0
+        );
+        assert_eq!(p.vm.read_u32(msg), Some(18 << 8));
+        assert_eq!(p.vm.read_u32(msg + 4), Some(24));
+        assert_eq!(p.vm.read_u32(msg + 12), Some(reply));
+        assert_eq!(p.vm.read_u32(msg + 20), Some(71));
+        assert_eq!(p.ipc.ready_port(reply), Ok(0));
+    }
 }

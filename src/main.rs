@@ -76,9 +76,7 @@ fn run_demo() -> Result<(), String> {
 
 #[cfg(all(windows, target_arch = "x86_64"))]
 fn run_guest_cli(args: &[String]) -> Result<i32, String> {
-    if let Some(status) = wsm::session::launch_worker().map_err(|e| e.to_string())? {
-        return Ok(status);
-    }
+    let mut phase5 = false;
     let mut runtime_dir: Option<PathBuf> = None;
     let mut cwd = "/".to_string();
     let mut trace_syscalls = false;
@@ -96,6 +94,7 @@ fn run_guest_cli(args: &[String]) -> Result<i32, String> {
                 i += 1;
                 cwd = args.get(i).ok_or("--cwd requires a guest path")?.clone();
             }
+            "--phase5" => phase5 = true,
             "--trace-exec" => trace_exec = true,
             "--trace-syscalls" => {
                 trace_syscalls = true;
@@ -117,6 +116,11 @@ fn run_guest_cli(args: &[String]) -> Result<i32, String> {
         .get(i)
         .ok_or("missing <guest_prog> (e.g. /bin/echo)")?
         .clone();
+    if let Some(status) =
+        wsm::session::launch_worker_with_profile(phase5).map_err(|e| e.to_string())?
+    {
+        return Ok(status);
+    }
     let guest_args = if i + 1 < args.len() {
         args[i + 1..].to_vec()
     } else {
@@ -183,7 +187,7 @@ fn main() -> ExitCode {
     }
 
     eprintln!(
-        "Usage:\n  wsm\n  wsm run --runtime <dir> [--cwd <dir>] [--trace-syscalls] <guest_prog> [args...]"
+        "Usage:\n  wsm\n  wsm run --runtime <dir> [--phase5] [--cwd <dir>] [--trace-syscalls] <guest_prog> [args...]"
     );
     ExitCode::FAILURE
 }

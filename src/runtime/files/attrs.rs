@@ -7,6 +7,7 @@ const RETURNED: u32 = 0x8000_0000;
 const ERROR: u32 = 0x2000_0000;
 const PACK_INVALID: u64 = 8;
 const REPORT_FULLSIZE: u64 = 4;
+const VALID: [u32; 5] = [0xbe27_ffff, 0xc01a_f081, 0x3f, 0x36af, 0];
 
 #[derive(Clone, Copy)]
 struct Attributes([u32; 5]);
@@ -35,13 +36,8 @@ impl Attributes {
         bulk: bool,
     ) -> Result<Vec<u8>, i32> {
         let directory = st.mode & S_IFMT == S_IFDIR;
-        let supported = [
-            0xbe27_ffff,
-            0x8010_f081,
-            if directory { 0x3f } else { 0 },
-            if directory { 0 } else { 0x36af },
-            0,
-        ];
+        let mut supported = VALID;
+        supported[if directory { 3 } else { 2 }] = 0;
         let mut returned = self.0;
         for (mask, valid) in returned.iter_mut().zip(supported) {
             *mask &= valid;
@@ -61,7 +57,7 @@ impl Attributes {
             0
         };
         let allocated = st.size.saturating_add(4095) & !4095;
-        let writable = st.dev != GUEST_DEV_ROOTFS;
+        let writable = volume_flags(st.dev) & 1 == 0;
         let (filesystem, mount, source) = volume_names(st.dev);
         let object_type: u32 = match st.mode & S_IFMT {
             S_IFDIR => 2,
@@ -100,6 +96,7 @@ impl Attributes {
                             (_, 0x1000) => mount,
                             (_, 0x2000) => match st.dev {
                                 GUEST_DEV_DATA => "Data",
+                                GUEST_DEV_PREBOOT => "Preboot",
                                 GUEST_DEV_DEVFS => "devfs",
                                 _ => "Macintosh HD",
                             },
@@ -125,8 +122,29 @@ impl Attributes {
                     (0, 0x20_0000) => {
                         bytes.extend((if writable { 7u32 } else { 5u32 }).to_le_bytes())
                     }
-                    (1, 1) => bytes.extend(26u32.to_le_bytes()),
+                    (1, 1) => bytes.extend(volume_type(st.dev).to_le_bytes()),
                     (1, 0x4000) => bytes.extend(volume_flags(st.dev).to_le_bytes()),
+                    (1, 0x20000) => {
+                        // vol_capabilities_attr_t has two four-word arrays.
+                        // Report only capabilities backed by the guest VFS.
+                        let format = if st.dev == GUEST_DEV_DEVFS {
+                            0
+                        } else {
+                            // Symlinks, case preservation, fast statfs, 64-bit IDs.
+                            0x0002_0602u32
+                        };
+                        for word in [format, 2, 0, 0, format, 2, 0, 0] {
+                            bytes.extend(word.to_le_bytes());
+                        }
+                    }
+                    (1, 0x80000) => bytes.extend(u32::from(st.dev == GUEST_DEV_DATA).to_le_bytes()),
+                    (1, 0x4000_0000) => {
+                        // vol_attributes_attr_t: validattr, then nativeattr.
+                        // Computed sizes, times and access rights are synthetic.
+                        for word in VALID.into_iter().chain([0x0207_8009, 0, 0, 0x202, 0]) {
+                            bytes.extend(word.to_le_bytes());
+                        }
+                    }
                     (1, 0x8000_0000) => {} // ATTR_VOL_INFO
                     (2, 1) => bytes.extend(2u32.to_le_bytes()),
                     (2, 2) => {
@@ -137,7 +155,10 @@ impl Attributes {
                         };
                         bytes.extend(count.to_le_bytes());
                     }
-                    (2, 4) | (3, 0x20) => bytes.extend(0u32.to_le_bytes()),
+                    // ATTR_DIR_MOUNTSTATUS reports DIR_MNTSTATUS_MNTPOINT
+                    // on each volume root, including the root filesystem.
+                    (2, 4) => bytes.extend(u32::from(path == mount).to_le_bytes()),
+                    (3, 0x20) => bytes.extend(0u32.to_le_bytes()),
                     (2, 8) | (3, 4 | 0x400) => bytes.extend(allocated.to_le_bytes()),
                     (1, 0x80) | (2, 0x10) | (3, 8) => {
                         bytes.extend((GUEST_PAGE_SIZE as u32).to_le_bytes())
@@ -173,6 +194,9 @@ impl DarwinProcess {
     fn attributes(&mut self, num: u32, args: [u64; 6]) -> Result<u64, i32> {
         let [id, path, list, buf, size, opts] = args;
         let attrs = Attributes::read(&mut self.vm, list)?;
+        if self.trace_syscalls {
+            eprintln!("[wsm] attrlist {:x?}", attrs.0);
+        }
         let size = size as usize;
         if num == 461 {
             let entry = self.fds.get_mut(&(id as i32)).ok_or(EBADF)?;

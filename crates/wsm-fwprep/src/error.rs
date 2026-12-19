@@ -15,13 +15,22 @@ pub enum FwprepError {
     Json(#[from] serde_json::Error),
 
     #[error("Invalid format in {context}: {message}")]
-    InvalidFormat { context: &'static str, message: String },
+    InvalidFormat {
+        context: &'static str,
+        message: String,
+    },
 
     #[error("Unsupported feature in {context}: {message}")]
-    Unsupported { context: &'static str, message: String },
+    Unsupported {
+        context: &'static str,
+        message: String,
+    },
 
     #[error("Checksum or authentication failure in {context}: {message}")]
-    Integrity { context: &'static str, message: String },
+    Integrity {
+        context: &'static str,
+        message: String,
+    },
 
     #[error("Missing required asset: {0}")]
     NotFound(String),

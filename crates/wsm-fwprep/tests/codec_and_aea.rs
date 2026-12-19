@@ -47,7 +47,11 @@ fn aea_symmetric_and_hpke_fcs_roundtrip_and_tamper_detection() {
     // Prepare P-256 recipient & ephemeral keys for HPKE com.apple.wkms.fcs-response
     let recipient_priv: [u8; 32] = [0x11; 32];
     let recipient_sk = SecretKey::from_slice(&recipient_priv).unwrap();
-    let recipient_pub = recipient_sk.public_key().to_encoded_point(false).as_bytes().to_vec();
+    let recipient_pub = recipient_sk
+        .public_key()
+        .to_encoded_point(false)
+        .as_bytes()
+        .to_vec();
     let ephemeral_priv: [u8; 32] = [0x22; 32];
 
     let (enc_pub, wrapped_key) =
@@ -67,8 +71,12 @@ fn aea_symmetric_and_hpke_fcs_roundtrip_and_tamper_detection() {
 
         // 1. Decrypt with direct symmetric key
         let mut out_sym = Vec::new();
-        let hdr = decrypt_aea_to_writer(&aea_bytes, &AeaKeySource::SymmetricKey(sym_key), &mut out_sym)
-            .expect("decrypt AEA with symmetric key");
+        let hdr = decrypt_aea_to_writer(
+            &aea_bytes,
+            &AeaKeySource::SymmetricKey(sym_key),
+            &mut out_sym,
+        )
+        .expect("decrypt AEA with symmetric key");
         assert_eq!(hdr.raw_size as usize, payload.len());
         assert_eq!(out_sym, payload);
 

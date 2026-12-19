@@ -43,7 +43,10 @@ pub fn decompress_lzbitmap(src: &[u8], expected_size: Option<usize>) -> Result<V
         }
 
         if compressed_size < 15 + 17 {
-            return Err(FwprepError::invalid("lzbitmap", "truncated compressed block"));
+            return Err(FwprepError::invalid(
+                "lzbitmap",
+                "truncated compressed block",
+            ));
         }
 
         let blk = &src[pos..pos + compressed_size];
@@ -56,7 +59,10 @@ pub fn decompress_lzbitmap(src: &[u8], expected_size: Option<usize>) -> Result<V
             || token_offset < bitmap_offset
             || token_offset + 17 > compressed_size
         {
-            return Err(FwprepError::invalid("lzbitmap", "invalid substream offsets"));
+            return Err(FwprepError::invalid(
+                "lzbitmap",
+                "invalid substream offsets",
+            ));
         }
 
         let literals = &blk[15..distances_offset];
@@ -162,13 +168,19 @@ pub fn decompress_lzbitmap(src: &[u8], expected_size: Option<usize>) -> Result<V
             let tkn = token_map_tkn[t];
             if tkn == 1 {
                 if dp >= distances.len() {
-                    return Err(FwprepError::invalid("lzbitmap", "distance stream underrun (u8)"));
+                    return Err(FwprepError::invalid(
+                        "lzbitmap",
+                        "distance stream underrun (u8)",
+                    ));
                 }
                 dist = distances[dp] as usize;
                 dp += 1;
             } else if tkn == 2 {
                 if dp + 2 > distances.len() {
-                    return Err(FwprepError::invalid("lzbitmap", "distance stream underrun (u16)"));
+                    return Err(FwprepError::invalid(
+                        "lzbitmap",
+                        "distance stream underrun (u16)",
+                    ));
                 }
                 dist = (distances[dp] as usize) | ((distances[dp + 1] as usize) << 8);
                 dp += 2;
@@ -188,7 +200,10 @@ pub fn decompress_lzbitmap(src: &[u8], expected_size: Option<usize>) -> Result<V
                     if dist == 0 || dist > out.len() {
                         return Err(FwprepError::invalid(
                             "lzbitmap",
-                            format!("invalid back-reference dist={dist} at out.len={}", out.len()),
+                            format!(
+                                "invalid back-reference dist={dist} at out.len={}",
+                                out.len()
+                            ),
                         ));
                     }
                     let b = out[out.len() - dist];

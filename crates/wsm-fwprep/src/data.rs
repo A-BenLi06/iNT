@@ -62,7 +62,10 @@ pub fn init_data_volume(data_dir: impl AsRef<Path>, board: &str) -> Result<DataI
     }
 
     let launchd_db = data_dir.join("private/var/db/launchd.db/com.apple.launchd");
-    plist::to_file_xml(launchd_db.join("overrides.plist"), &Value::Dictionary(overrides))?;
+    plist::to_file_xml(
+        launchd_db.join("overrides.plist"),
+        &Value::Dictionary(overrides),
+    )?;
     plist::to_file_xml(
         launchd_db.join("disabled.plist"),
         &Value::Dictionary(disabled_flat),

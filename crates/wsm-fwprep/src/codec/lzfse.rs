@@ -16,16 +16,14 @@ const ENCODE_M_STATES: usize = 64;
 const ENCODE_D_STATES: usize = 256;
 const ENCODE_LITERAL_STATES: usize = 1024;
 
-const L_EXTRA_BITS: [u8; ENCODE_L_SYMBOLS] = [
-    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 3, 5, 8,
-];
+const L_EXTRA_BITS: [u8; ENCODE_L_SYMBOLS] =
+    [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 3, 5, 8];
 const L_BASE_VALUE: [i32; ENCODE_L_SYMBOLS] = [
     0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 20, 28, 60,
 ];
 
-const M_EXTRA_BITS: [u8; ENCODE_M_SYMBOLS] = [
-    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 5, 8, 11,
-];
+const M_EXTRA_BITS: [u8; ENCODE_M_SYMBOLS] =
+    [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 5, 8, 11];
 const M_BASE_VALUE: [i32; ENCODE_M_SYMBOLS] = [
     0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 24, 56, 312,
 ];
@@ -218,7 +216,10 @@ fn copy_match(out: &mut Vec<u8>, distance: usize, length: usize) -> Result<()> {
     if distance == 0 || distance > out.len() {
         return Err(FwprepError::invalid(
             "lzvn",
-            format!("invalid match distance {distance} (output len {})", out.len()),
+            format!(
+                "invalid match distance {distance} (output len {})",
+                out.len()
+            ),
         ));
     }
     out.reserve(length);
@@ -487,7 +488,8 @@ fn parse_v2_header(data: &[u8]) -> Result<(CompressedBlockHeaderV1, usize)> {
         ));
     }
 
-    let mut freqs = [0u16; ENCODE_L_SYMBOLS + ENCODE_M_SYMBOLS + ENCODE_D_SYMBOLS + ENCODE_LITERAL_SYMBOLS];
+    let mut freqs =
+        [0u16; ENCODE_L_SYMBOLS + ENCODE_M_SYMBOLS + ENCODE_D_SYMBOLS + ENCODE_LITERAL_SYMBOLS];
     decode_v2_freq_table(&data[32..header_size], &mut freqs)?;
 
     let mut l_freq = [0u16; ENCODE_L_SYMBOLS];
@@ -533,8 +535,8 @@ fn decode_v2_freq_table(src: &[u8], out: &mut [u16]) -> Result<()> {
         2, 14,
     ];
     const FREQ_VALUE: [i16; 32] = [
-        0, 2, 1, 4, 0, 3, 1, -1, 0, 2, 1, 5, 0, 3, 1, -1, 0, 2, 1, 6, 0, 3, 1, -1, 0, 2, 1, 7, 0, 3,
-        1, -1,
+        0, 2, 1, 4, 0, 3, 1, -1, 0, 2, 1, 5, 0, 3, 1, -1, 0, 2, 1, 6, 0, 3, 1, -1, 0, 2, 1, 7, 0,
+        3, 1, -1,
     ];
 
     let mut accum: u32 = 0;
@@ -814,7 +816,8 @@ fn decode_lzfse_block(
 
     // Decode LMD stream and reconstruct output
     let mut lmd_in = FseInStream::init(lmd_payload, h.lmd_bits)?;
-    let (mut l_state, mut m_state, mut d_state) = (h.l_state as usize, h.m_state as usize, h.d_state as usize);
+    let (mut l_state, mut m_state, mut d_state) =
+        (h.l_state as usize, h.m_state as usize, h.d_state as usize);
 
     let start_out = out.len();
     let mut lit_pos = 0usize;

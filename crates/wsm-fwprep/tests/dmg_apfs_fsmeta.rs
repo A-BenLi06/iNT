@@ -6,11 +6,9 @@ use wsm_fwprep::apfs::{
     S_IFREG, UF_COMPRESSED, XATTR_DATA_EMBEDDED, stamp_fletcher64,
 };
 use wsm_fwprep::codec::lzfse::encode_lzfse_lzvn;
-use wsm_fwprep::dmg::{
-    APFS_PARTITION_TYPE_GUID, DmgReader, SECTOR_SIZE, build_synthetic_dmg,
-};
+use wsm_fwprep::dmg::{APFS_PARTITION_TYPE_GUID, DmgReader, SECTOR_SIZE, build_synthetic_dmg};
 use wsm_fwprep::extract_nodes_from_block_reader;
-use wsm_fwprep::fsmeta::{FsMetaIndex, materialize_rootfs};
+use wsm_fwprep::fsmeta::{FsMetaIndex, FsMetaView, materialize_rootfs};
 
 const BLK: usize = 4096;
 
@@ -109,29 +107,37 @@ fn build_synthetic_apfs_container() -> Vec<u8> {
         make_drec_key(ROOT_DIR_INO_NUM, "Foo.txt"),
         10u64.to_le_bytes().to_vec(),
     ));
-    records.push((
-        make_extent_key(10, 0),
-        make_extent_val(BLK as u64, 7),
-    ));
+    records.push((make_extent_key(10, 0), make_extent_val(BLK as u64, 7)));
 
     // Inode 11: /foo.txt (case collision!)
     records.push((
         make_fs_key(APFS_TYPE_INODE, 11, &[]),
-        make_inode_val(11, S_IFREG | 0o600, 501, 20, 0, foo_lower_content.len() as u64),
+        make_inode_val(
+            11,
+            S_IFREG | 0o600,
+            501,
+            20,
+            0,
+            foo_lower_content.len() as u64,
+        ),
     ));
     records.push((
         make_drec_key(ROOT_DIR_INO_NUM, "foo.txt"),
         11u64.to_le_bytes().to_vec(),
     ));
-    records.push((
-        make_extent_key(11, 0),
-        make_extent_val(BLK as u64, 8),
-    ));
+    records.push((make_extent_key(11, 0), make_extent_val(BLK as u64, 8)));
 
     // Inode 12: /compressed.bin (UF_COMPRESSED + com.apple.decmpfs)
     records.push((
         make_fs_key(APFS_TYPE_INODE, 12, &[]),
-        make_inode_val(12, S_IFREG | 0o755, 0, 0, UF_COMPRESSED, comp_raw.len() as u64),
+        make_inode_val(
+            12,
+            S_IFREG | 0o755,
+            0,
+            0,
+            UF_COMPRESSED,
+            comp_raw.len() as u64,
+        ),
     ));
     records.push((
         make_drec_key(ROOT_DIR_INO_NUM, "compressed.bin"),
@@ -315,11 +321,26 @@ fn dmg_gpt_apfs_decmpfs_and_case_collision_fsmeta() {
     let (idx, stats) = materialize_rootfs(&nodes, &[], &rootfs_dir).expect("materialize rootfs");
     assert_eq!(stats.files, 3);
     assert_eq!(stats.symlinks, 1);
-    assert!(stats.remapped_host_names >= 1, "case collision must remap one filename");
+    assert!(
+        stats.remapped_host_names >= 1,
+        "case collision must remap one filename"
+    );
 
     let fsmeta_path = tmp.path().join("fsmeta.bin");
     idx.write_to_file(&fsmeta_path).unwrap();
     let loaded = FsMetaIndex::read_from_file(&fsmeta_path).unwrap();
+    let bytes = std::fs::read(&fsmeta_path).unwrap();
+    let view = FsMetaView::new(&bytes).unwrap();
+    assert_eq!(view.len(), loaded.entries.len());
+    for (i, entry) in loaded.entries.iter().enumerate() {
+        assert_eq!(view.path(i), Some(entry.guest_path.as_str()));
+        assert_eq!(view.lookup(&entry.guest_path), Some(entry));
+    }
+    assert!(view.lookup("/missing").is_none());
+    for end in 0..bytes.len() {
+        assert!(FsMetaView::new(&bytes[..end]).is_err());
+        assert!(FsMetaIndex::from_bytes(&bytes[..end]).is_err());
+    }
 
     // Verify /Foo.txt and /foo.txt both exist with distinct host files and exact contents
     let e_upper = loaded.lookup("/Foo.txt").expect("/Foo.txt in fsmeta");
@@ -341,14 +362,18 @@ fn dmg_gpt_apfs_decmpfs_and_case_collision_fsmeta() {
     assert_eq!(e_lower.mode, S_IFREG | 0o600);
 
     // Verify UF_COMPRESSED decmpfs LZFSE file was transparently decompressed
-    let e_comp = loaded.lookup("/compressed.bin").expect("/compressed.bin in fsmeta");
+    let e_comp = loaded
+        .lookup("/compressed.bin")
+        .expect("/compressed.bin in fsmeta");
     assert_eq!(
         std::fs::read(rootfs_dir.join(&e_comp.host_rel_path)).unwrap(),
         b"Transparently compressed APFS decmpfs LZFSE file content!"
     );
 
     // Verify symlink preserved losslessly without requiring Windows symlink privileges
-    let e_sym = loaded.lookup("/link_to_foo").expect("/link_to_foo in fsmeta");
+    let e_sym = loaded
+        .lookup("/link_to_foo")
+        .expect("/link_to_foo in fsmeta");
     assert!(e_sym.is_symlink());
     assert_eq!(e_sym.symlink_target, "/Foo.txt");
 }

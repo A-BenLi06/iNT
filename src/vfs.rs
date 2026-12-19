@@ -5,7 +5,9 @@ use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use wsm_fwprep::fsmeta::{FsMetaEntry, FsMetaIndex, normalize_guest_path};
+use wsm_fwprep::fsmeta::{FsMetaEntry, FsMetaIndex, FsMetaView, normalize_guest_path};
+mod vault;
+pub(crate) use vault::{UF_DATAVAULT, vault_ancestor, vault_root};
 
 // Firmware links are resolved in guest space. Never follow host links or
 // junctions when translating the resulting name into a Windows path.
@@ -73,6 +75,17 @@ fn checked_child(root: &Path, rel: &str) -> Result<PathBuf, i32> {
 pub const GUEST_DEV_ROOTFS: u32 = 0x0100_0001;
 pub const GUEST_DEV_DATA: u32 = 0x0100_0002;
 pub const GUEST_DEV_DEVFS: u32 = 0x0100_0003;
+pub const GUEST_DEV_PREBOOT: u32 = 0x0100_0004;
+
+// CarbonCore registers Preboot separately from the System volume, even
+// when both directories come from the same extracted firmware index.
+fn firmware_device(path: &str) -> u32 {
+    if path == "/System/Volumes/Preboot" || path.starts_with("/System/Volumes/Preboot/") {
+        GUEST_DEV_PREBOOT
+    } else {
+        GUEST_DEV_ROOTFS
+    }
+}
 
 pub const S_IFMT: u16 = 0o170000;
 pub const S_IFCHR: u16 = 0o020000;
@@ -108,13 +121,20 @@ pub struct GuestDirEntry {
     pub d_type: u8,
 }
 
+#[cfg(all(windows, target_arch = "x86_64"))]
+mod local;
+#[cfg(all(windows, target_arch = "x86_64"))]
+pub(crate) use local::user_folder;
+
 /// Read-only `rootfs/` + `fsmeta.bin` + writable `Data/` overlay VFS.
 pub struct GuestVfs {
     pub runtime_dir: PathBuf,
     pub rootfs_dir: PathBuf,
     pub data_dir: PathBuf,
     pub cache_dir: PathBuf,
-    index: FsMetaIndex,
+    plugin_root: Option<PathBuf>,
+    pub(crate) storage_classes: Vec<String>,
+    index: FsMetaView<IndexData>,
     /// Only dynamic nodes need tables. Firmware inode N corresponds to
     /// record N - 2 in the immutable, sorted fsmeta index.
     ino_to_path: HashMap<(u32, u64), String>,
@@ -122,36 +142,74 @@ pub struct GuestVfs {
     next_dynamic_ino: u64,
 }
 
+enum IndexData {
+    #[cfg(windows)]
+    Mapping(std::sync::Arc<crate::vm::MappedFile>),
+    Bytes(Vec<u8>),
+}
+
+impl AsRef<[u8]> for IndexData {
+    fn as_ref(&self) -> &[u8] {
+        match self {
+            #[cfg(windows)]
+            Self::Mapping(file) => file.as_slice(),
+            Self::Bytes(bytes) => bytes,
+        }
+    }
+}
+
+fn empty_index() -> IndexData {
+    IndexData::Bytes(
+        FsMetaIndex {
+            entries: Vec::new(),
+        }
+        .to_bytes(),
+    )
+}
+
 impl GuestVfs {
     pub fn open(runtime_dir: impl AsRef<Path>) -> Result<Self, String> {
         let runtime_dir = runtime_dir.as_ref().to_path_buf();
         let rootfs_dir = runtime_dir.join("rootfs");
-        let data_dir = runtime_dir.join("Data");
+        // Isolated boot tests can share the immutable firmware while using a
+        // separate writable volume for each launchd session and its clients.
+        let data_dir = std::env::var_os("WSM_DATA_DIR")
+            .filter(|dir| !dir.is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| runtime_dir.join("Data"));
         let cache_dir = runtime_dir.join("cache");
         let fsmeta_path = runtime_dir.join("fsmeta.bin");
 
-        let index = if fsmeta_path.exists() {
-            // Let concurrent workers share the file cache while decoding.
-            // A private read buffer can otherwise cost hundreds of MB per spawn.
+        let data = if fsmeta_path.exists() {
             #[cfg(windows)]
-            let result = FsMetaIndex::from_bytes(
-                crate::vm::MappedFile::open_readonly(&fsmeta_path)?.as_slice(),
-            );
-            #[cfg(not(windows))]
-            let result = FsMetaIndex::read_from_file(&fsmeta_path);
-            result.map_err(|e| format!("read fsmeta.bin: {e}"))?
-        } else {
-            FsMetaIndex {
-                entries: Vec::new(),
+            {
+                IndexData::Mapping(crate::vm::MappedFile::open_readonly(&fsmeta_path)?)
             }
+            #[cfg(not(windows))]
+            {
+                IndexData::Bytes(
+                    fs::read(&fsmeta_path).map_err(|e| format!("read fsmeta.bin: {e}"))?,
+                )
+            }
+        } else {
+            empty_index()
         };
 
-        let next_dynamic_ino = (index.entries.len() as u64) + 1_000_000;
+        let index = FsMetaView::new(data).map_err(|e| format!("read fsmeta.bin: {e}"))?;
+        let next_dynamic_ino = index.len() as u64 + 1_000_000;
         let mut vfs = Self {
             runtime_dir,
             rootfs_dir,
             data_dir,
             cache_dir,
+            storage_classes: Vec::new(),
+            plugin_root: std::env::var_os("WSM_REIMS_DLL")
+                .map(PathBuf::from)
+                .filter(|dll| {
+                    dll.is_absolute()
+                        && std::env::var_os("WSM_PHASE5").as_deref() == Some("1".as_ref())
+                })
+                .and_then(|dll| dll.parent().map(Path::to_owned)),
             index,
             ino_to_path: HashMap::new(),
             path_to_ino: HashMap::new(),
@@ -177,10 +235,10 @@ impl GuestVfs {
             rootfs_dir: runtime_dir.join("rootfs"),
             data_dir: runtime_dir.join("Data"),
             cache_dir: runtime_dir.join("cache"),
+            plugin_root: None,
+            storage_classes: Vec::new(),
             runtime_dir,
-            index: FsMetaIndex {
-                entries: Vec::new(),
-            },
+            index: FsMetaView::new(empty_index()).unwrap(),
             ino_to_path: HashMap::new(),
             path_to_ino: HashMap::new(),
             next_dynamic_ino: 1_000_000,
@@ -199,14 +257,11 @@ impl GuestVfs {
     }
 
     fn root_index(&self, canonical_path: &str) -> Option<usize> {
-        self.index
-            .entries
-            .binary_search_by(|e| e.guest_path.as_str().cmp(canonical_path))
-            .ok()
+        self.index.find(canonical_path)
     }
 
     pub fn intern_ino(&mut self, dev: u32, canonical_path: &str) -> (u32, u64) {
-        if dev == GUEST_DEV_ROOTFS
+        if dev == firmware_device(canonical_path)
             && let Some(i) = self.root_index(canonical_path)
         {
             return (dev, i as u64 + 2);
@@ -227,14 +282,17 @@ impl GuestVfs {
     }
 
     pub fn path_for_dev_ino(&self, dev: u32, ino: u64) -> Option<&str> {
-        if dev == GUEST_DEV_ROOTFS
+        if matches!(dev, GUEST_DEV_ROOTFS | GUEST_DEV_PREBOOT)
             && let Some(i) = ino.checked_sub(2).and_then(|n| usize::try_from(n).ok())
-            && let Some(entry) = self.index.entries.get(i)
+            && let Some(path) = self.index.path(i)
         {
-            let path = entry.guest_path.as_str();
-            return (!self.path_to_ino.contains_key(path)).then_some(path);
+            return (firmware_device(path) == dev && !self.path_to_ino.contains_key(path))
+                .then_some(path);
         }
-        self.ino_to_path.get(&(dev, ino)).map(String::as_str)
+        self.ino_to_path
+            .get(&(dev, ino))
+            .map(String::as_str)
+            .filter(|path| self.check_storage(path).is_ok())
     }
 
     /// Update cached Data object identities only after a successful host
@@ -300,10 +358,11 @@ impl GuestVfs {
                 }
                 parts.push((*seg).to_string());
                 let is_last = idx + 1 == raw_segs.len();
+                let probe = format!("/{}", parts.join("/"));
+                self.check_storage(&probe)?;
                 if is_last && !follow_final_symlink {
                     continue;
                 }
-                let probe = format!("/{}", parts.join("/"));
                 if let Some(target) = self.read_symlink_direct(&probe) {
                     hops += 1;
                     if hops > 32 {
@@ -365,8 +424,16 @@ impl GuestVfs {
         if let Some(target) = self.data_link(canonical_path) {
             return Some(target);
         }
+        if vault_root(canonical_path).is_some() {
+            return None;
+        }
         // Built-in macOS firmlink/symlink aliases when fsmeta doesn't list them
         match canonical_path {
+            // SetupAssistant resolves installed-system paths through the
+            // Data volume role. Keep all resolution in the guest namespace.
+            "/.resolve/33" if self.root_index(canonical_path).is_none() => {
+                return Some("..".to_string());
+            }
             "/var" => {
                 if let Some(e) = self.index.lookup("/var")
                     && e.is_symlink()
@@ -403,6 +470,10 @@ impl GuestVfs {
 
     /// Map writable guest paths (`/private/var/...`, `/private/tmp/...`, `/Users/...`, `/Library/Preferences/...`) to `Data/...`.
     pub fn data_overlay_host_path(&self, canonical_path: &str) -> Option<PathBuf> {
+        if let Some(root) = vault_root(canonical_path) {
+            self.check_storage(canonical_path).ok()?;
+            return self.vault_host(root, canonical_path).ok();
+        }
         let stripped = canonical_path.strip_prefix('/')?;
         if canonical_path == "/private/var"
             || canonical_path.starts_with("/private/var/")
@@ -431,6 +502,7 @@ impl GuestVfs {
 
     pub fn stat_canonical(&mut self, canonical: &str) -> Result<GuestStat, i32> {
         let canonical = normalize_guest_path(canonical);
+        self.check_storage(&canonical)?;
 
         // 1. Virtual `/dev/*` nodes
         if canonical == "/dev" {
@@ -455,15 +527,21 @@ impl GuestVfs {
                 | "/dev/urandom"
                 | "/dev/random"
                 | "/dev/tty"
+                | "/dev/fsevents"
                 | "/dev/console"
         ) {
+            let permissions = if canonical == "/dev/fsevents" {
+                0o644
+            } else {
+                0o666
+            };
             let (dev, ino) = self.intern_ino(GUEST_DEV_DEVFS, &canonical);
             return Ok(GuestStat {
                 canonical_path: canonical,
                 host_path: None,
                 dev,
                 ino,
-                mode: S_IFCHR | 0o666,
+                mode: S_IFCHR | permissions,
                 uid: 0,
                 gid: 0,
                 size: 0,
@@ -478,30 +556,46 @@ impl GuestVfs {
         {
             let (dev, ino) = self.intern_ino(GUEST_DEV_DATA, &canonical);
             let target = self.data_link(&canonical);
+            #[cfg(all(windows, target_arch = "x86_64"))]
+            let (uid, gid) = self.home_owner(&canonical).unwrap_or_default();
+            #[cfg(not(all(windows, target_arch = "x86_64")))]
+            let (uid, gid) = (0, 0);
             let mode = if target.is_some() {
                 S_IFLNK | 0o777
             } else if md.is_dir() {
-                S_IFDIR | 0o755
+                // Match the installed Data template for private containers
+                // and the shared parent of per-user trust databases.
+                S_IFDIR
+                    | match canonical.as_str() {
+                        "/private/var/root/Library/Containers" => 0o700,
+                        "/private/var/protected/trustd/private" => 0o777,
+                        _ => 0o755,
+                    }
             } else {
                 S_IFREG | 0o644
             };
+            let bsd_flags = self.vault_flags(&canonical)?;
             return Ok(GuestStat {
                 canonical_path: canonical,
                 host_path: Some(host_p),
                 dev,
                 ino,
                 mode,
-                uid: 0,
-                gid: 0,
+                uid,
+                gid,
                 size: target.as_ref().map_or(md.len(), |s| s.len() as u64),
-                bsd_flags: 0,
+                bsd_flags,
                 symlink_target: target,
             });
         }
 
+        if vault_root(&canonical).is_some() {
+            return Err(2);
+        }
+
         // 3. Check `fsmeta.bin` index
         if let Some(i) = self.root_index(&canonical) {
-            let entry = &self.index.entries[i];
+            let entry = self.index.get(i).unwrap();
             let host_path = if entry.host_rel_path.is_empty() {
                 if canonical == "/" {
                     Some(self.rootfs_dir.clone())
@@ -512,9 +606,9 @@ impl GuestVfs {
                 Some(checked_child(&self.rootfs_dir, &entry.host_rel_path)?)
             };
             return Ok(GuestStat {
+                dev: firmware_device(&canonical),
                 canonical_path: canonical,
                 host_path,
-                dev: GUEST_DEV_ROOTFS,
                 ino: i as u64 + 2,
                 mode: entry.mode,
                 uid: entry.uid,
@@ -531,9 +625,19 @@ impl GuestVfs {
 
         // 4. Direct host fallback inside `rootfs/` (for files present on disk without fsmeta entry)
         let rel = canonical.trim_start_matches('/');
-        let direct = checked_child(&self.rootfs_dir, rel)?;
+        let direct = if let Some(parent) = &self.plugin_root
+            && (canonical == "/Library/GPUBundles"
+                || canonical == "/Library/GPUBundles/reims-graphics.bundle"
+                || canonical.starts_with("/Library/GPUBundles/reims-graphics.bundle/"))
+        {
+            // The host bridge and its guest Metal plugin are built together.
+            // Keep the prepared System and writable Data volumes unchanged.
+            checked_child(parent, canonical.trim_start_matches("/Library/"))?
+        } else {
+            checked_child(&self.rootfs_dir, rel)?
+        };
         if let Ok(md) = fs::metadata(&direct) {
-            let (dev, ino) = self.intern_ino(GUEST_DEV_ROOTFS, &canonical);
+            let (dev, ino) = self.intern_ino(firmware_device(&canonical), &canonical);
             let mode = if md.is_dir() {
                 S_IFDIR | 0o755
             } else {
@@ -553,6 +657,13 @@ impl GuestVfs {
             });
         }
 
+        // The OS cryptex supplies additional libraries at the System volume's
+        // install names, including loginwindow's libLaunchServicesSupport.
+        if canonical.starts_with("/usr/lib/") || canonical.starts_with("/System/Library/") {
+            let mut st = self.stat_canonical(&format!("/System/Cryptexes/OS{canonical}"))?;
+            st.canonical_path = canonical;
+            return Ok(st);
+        }
         Err(2) // ENOENT
     }
 
@@ -593,24 +704,24 @@ impl GuestVfs {
         // 1. Enumerate the sorted prefix range. Skip nested subtrees as
         // contiguous runs, so listing / doesn't visit every firmware file.
         let prefix = format!("{}/", dir.trim_end_matches('/'));
-        let items = &self.index.entries;
-        let mut idx = items.partition_point(|e| e.guest_path <= prefix);
-        while let Some(e) = items.get(idx) {
-            let Some(name) = e.guest_path.strip_prefix(&prefix) else {
+        let items = &self.index;
+        let mut idx = items.partition_point(0, |path| path <= prefix.as_str());
+        while let Some(path) = items.path(idx).filter(|_| vault_root(&dir).is_none()) {
+            let Some(name) = path.strip_prefix(&prefix) else {
                 break;
             };
             if let Some(slash) = name.find('/') {
-                let subtree = &e.guest_path[..prefix.len() + slash + 1];
-                idx += items[idx..].partition_point(|child| child.guest_path.starts_with(subtree));
+                let subtree = &path[..prefix.len() + slash + 1];
+                idx = items.partition_point(idx, |child| child.starts_with(subtree));
                 continue;
             }
             let name = name.to_string();
             let (_, ino) = self
                 .path_to_ino
-                .get(&e.guest_path)
+                .get(path)
                 .copied()
                 .unwrap_or((GUEST_DEV_ROOTFS, idx as u64 + 2));
-            let d_type = mode_to_dtype(e.mode);
+            let d_type = mode_to_dtype(items.get(idx).unwrap().mode);
             entries.insert(name.clone(), GuestDirEntry { name, ino, d_type });
             idx += 1;
         }
@@ -623,11 +734,12 @@ impl GuestVfs {
             scan_dirs.push((GUEST_DEV_DATA, overlay_dir));
         }
         if entries.len() <= 2
-            && st.dev == GUEST_DEV_ROOTFS
+            && !(self.plugin_root.is_some() && dir == "/Library/GPUBundles")
+            && matches!(st.dev, GUEST_DEV_ROOTFS | GUEST_DEV_PREBOOT)
             && let Some(host_dir) = st.host_path
             && host_dir.is_dir()
         {
-            scan_dirs.push((GUEST_DEV_ROOTFS, host_dir));
+            scan_dirs.push((st.dev, host_dir));
         }
 
         for (dev, host_dir) in scan_dirs {
@@ -642,7 +754,15 @@ impl GuestVfs {
                     } else {
                         format!("{dir}/{name}")
                     };
-                    let (_, ino) = self.intern_ino(dev, &child_guest);
+                    if vault_root(&child_guest) == Some(&child_guest) {
+                        continue;
+                    }
+                    let child_dev = if dev == GUEST_DEV_DATA {
+                        dev
+                    } else {
+                        firmware_device(&child_guest)
+                    };
+                    let (_, ino) = self.intern_ino(child_dev, &child_guest);
                     let d_type = item
                         .file_type()
                         .ok()
@@ -661,6 +781,25 @@ impl GuestVfs {
             }
         }
 
+        self.enumerate_vaults(&dir, &mut entries);
+        if self.plugin_root.is_some() {
+            let child = match dir.as_str() {
+                "/Library" => Some("GPUBundles"),
+                "/Library/GPUBundles" => Some("reims-graphics.bundle"),
+                _ => None,
+            };
+            if let Some(name) = child
+                && let Ok(child) = self.stat_canonical(&format!("{dir}/{name}"))
+            {
+                entries
+                    .entry(name.to_string())
+                    .or_insert_with(|| GuestDirEntry {
+                        name: name.to_string(),
+                        ino: child.ino,
+                        d_type: mode_to_dtype(child.mode),
+                    });
+            }
+        }
         Ok(entries.into_values().collect())
     }
 }
@@ -685,6 +824,128 @@ fn mode_to_dtype(mode: u16) -> u8 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    #[test]
+    fn data_home_uses_local_owner_only_with_an_exact_record() {
+        use plist::{Dictionary, Value};
+        let root = tempfile::tempdir().unwrap();
+        let mut vfs = GuestVfs::empty_at(root.path());
+        let users = vfs
+            .data_dir
+            .join("private/var/db/dslocal/nodes/Default/users");
+        fs::create_dir_all(&users).unwrap();
+        for dir in [
+            "Users/lee/Library",
+            "Users/lee2",
+            "Users/Shared",
+            "private/var/tmp",
+        ] {
+            fs::create_dir_all(vfs.data_dir.join(dir)).unwrap();
+        }
+        fs::write(vfs.data_dir.join("Users/lee/Library/prefs"), b"data").unwrap();
+        let write = |file: &str, name: &str, home: &str, uid: &str, gid: &str| {
+            let mut record = Dictionary::new();
+            for (key, value) in [("name", name), ("home", home), ("uid", uid), ("gid", gid)] {
+                record.insert(key.into(), Value::Array(vec![Value::String(value.into())]));
+            }
+            Value::Dictionary(record)
+                .to_writer_binary(fs::File::create(users.join(format!("{file}.plist"))).unwrap())
+                .unwrap();
+        };
+        let mut owner = |path| {
+            let stat = vfs.stat("/", path, true).unwrap();
+            assert_eq!(stat.dev, GUEST_DEV_DATA);
+            (stat.uid, stat.gid)
+        };
+        assert_eq!(owner("/Users/lee"), (0, 0));
+        write("lee", "lee", "/Users/lee", "537", "24");
+        for path in [
+            "/Users/lee",
+            "/Users/lee/Library",
+            "/Users/lee/Library/prefs",
+        ] {
+            assert_eq!(owner(path), (537, 24));
+        }
+        write("Shared", "Shared", "/Users/Shared", "537", "24");
+        for path in [
+            "/Users",
+            "/Users/lee2",
+            "/Users/lee/../Shared",
+            "/private/var/tmp",
+        ] {
+            assert_eq!(owner(path), (0, 0));
+        }
+        for (name, home, uid, gid) in [
+            ("other", "/Users/lee", "537", "24"),
+            ("lee", "/Users/lee/../lee2", "537", "24"),
+            ("lee", "/private/var/tmp", "537", "24"),
+            ("lee", "/Users/lee", "-1", "24"),
+            ("lee", "/Users/lee", "537", "4294967295"),
+        ] {
+            write("lee", name, home, uid, gid);
+            assert_eq!(owner("/Users/lee"), (0, 0));
+            assert_eq!(owner("/Users/lee2"), (0, 0));
+            assert_eq!(owner("/private/var/tmp"), (0, 0));
+        }
+        fs::write(users.join("lee.plist"), b"malformed").unwrap();
+        assert_eq!(owner("/Users/lee/Library/prefs"), (0, 0));
+    }
+
+    #[test]
+    fn data_volume_resolver_uses_the_same_overlay_as_var() {
+        let root = tempfile::tempdir().unwrap();
+        let mut vfs = GuestVfs::empty_at(root.path());
+        let db = vfs.data_dir.join("private/var/db");
+        fs::create_dir_all(&db).unwrap();
+        let path = "/.resolve/33/private/var/db/.AppleSetupDone";
+        assert_eq!(vfs.stat("/", path, true).unwrap_err(), 2);
+        fs::write(db.join(".AppleSetupDone"), []).unwrap();
+        let marker = vfs.stat("/", path, true).unwrap();
+        let direct = vfs.stat("/", "/var/db/.AppleSetupDone", true).unwrap();
+        assert_eq!(marker.dev, GUEST_DEV_DATA);
+        assert_eq!(marker.ino, direct.ino);
+        assert_eq!(marker.canonical_path, direct.canonical_path);
+        assert!(
+            vfs.stat("/", "/.resolve/330/private/var/db/.AppleSetupDone", true)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn only_the_guest_graphics_bundle_is_exposed() {
+        let root = tempfile::tempdir().unwrap();
+        let plugins = root.path().join("GPUBundles");
+        let bundle = plugins.join("reims-graphics.bundle");
+        fs::create_dir_all(&bundle).unwrap();
+        fs::write(bundle.join("Info.plist"), b"test").unwrap();
+        fs::write(plugins.join("other.bundle"), b"hidden").unwrap();
+        fs::create_dir_all(root.path().join("rootfs/Library")).unwrap();
+        let mut vfs = GuestVfs::empty_at(root.path());
+        let dir = "/Library/GPUBundles";
+        assert!(vfs.stat_canonical(dir).is_err());
+        vfs.plugin_root = Some(root.path().to_owned());
+        let info = vfs
+            .stat_canonical(&format!("{dir}/reims-graphics.bundle/Info.plist"))
+            .unwrap();
+        assert_eq!(info.host_path.unwrap(), bundle.join("Info.plist"));
+        assert_eq!(info.dev, GUEST_DEV_ROOTFS);
+        assert!(vfs.stat_canonical(&format!("{dir}/other.bundle")).is_err());
+        assert_eq!(
+            vfs.read_dir(dir)
+                .unwrap()
+                .into_iter()
+                .map(|e| e.name)
+                .collect::<Vec<_>>(),
+            [".", "..", "reims-graphics.bundle"]
+        );
+        assert!(
+            vfs.read_dir("/Library")
+                .unwrap()
+                .iter()
+                .any(|e| e.name == "GPUBundles")
+        );
+    }
 
     #[test]
     fn firmware_directory_and_inode_lookups_share_one_sorted_index() {

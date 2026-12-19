@@ -1,5 +1,6 @@
 //! Mach IPC boundary. Only task-local names and descriptors cross the wire.
 //! The same kernel serves standalone library users and sessiond workers.
+mod display;
 mod kernel;
 mod message;
 use crate::runtime::files::FdSnapshot;
@@ -29,10 +30,84 @@ pub(crate) fn trailer_size(options: u32) -> u32 {
     }
 }
 
+pub(crate) const AUDIT_SESSION: u32 = 100001;
+
+#[derive(Clone, Copy, Serialize, Deserialize)]
+pub(crate) struct AuditInfo {
+    pub auid: u32,
+    pub mask: [u32; 2],
+    pub terminal: [u32; 6],
+    pub asid: u32,
+    pub flags: u64,
+}
+
+impl Default for AuditInfo {
+    fn default() -> Self {
+        Self {
+            auid: 0,
+            mask: [0; 2],
+            terminal: [0, 4, 0, 0, 0, 0],
+            asid: AUDIT_SESSION,
+            flags: 0,
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+pub(crate) enum AuditRequest {
+    Join(u32),
+    Current,
+    Session(u32),
+    Process(u32),
+    SetFlags(u64),
+    SetId(u32),
+    Set(AuditInfo),
+}
+
+#[derive(Default, Clone, Copy, Serialize, Deserialize)]
+pub(crate) struct Credentials {
+    pub user: [u32; 3],
+    pub group: [u32; 3],
+    // Snapshot credentials accompany Mach messages even after sender exit.
+    pub audit: AuditInfo,
+}
+
+impl Credentials {
+    pub fn change(&mut self, syscall: u32, value: u32) -> Result<(), i32> {
+        if value == u32::MAX {
+            return Err(22);
+        }
+        let privileged = self.user[1] == 0;
+        let ids = if matches!(syscall, 23 | 183) {
+            &mut self.user
+        } else {
+            &mut self.group
+        };
+        if !privileged && !ids.contains(&value) {
+            return Err(1);
+        }
+        if privileged && matches!(syscall, 23 | 181) {
+            *ids = [value; 3];
+        }
+        ids[1] = value;
+        Ok(())
+    }
+    pub fn token(self, pid: u32) -> [u32; 8] {
+        [
+            self.audit.auid,
+            self.user[1],
+            self.group[1],
+            self.user[0],
+            self.group[0],
+            pid,
+            self.audit.asid,
+            1,
+        ]
+    }
+}
+
 pub(crate) fn audit_token(pid: u32) -> [u32; 8] {
-    // Mirror the guest's root credentials. All tasks share the synthetic
-    // audit session. A session never recycles a PID.
-    [0, 0, 0, 0, 0, pid, 100001, 1]
+    Credentials::default().token(pid)
 }
 
 pub(crate) fn trailer(options: u32, seqno: u32, pid: u32, context: u64) -> Vec<u8> {
@@ -62,14 +137,39 @@ pub(crate) type SpawnTicket = [u8; 16];
 
 #[derive(Serialize, Deserialize, Default)]
 pub(crate) struct PortActions {
+    pub audit: Vec<u32>,
     pub special: Vec<(u32, u32)>,
     pub registered: Option<[u32; 3]>,
     // Other port actions also require a send right during copyin.
     pub validate: Vec<u32>,
 }
 
+// Polling is read-only. A receive, including descriptor copyout and the
+// receive trailer, always goes through the normal Mach message path.
+pub(crate) const MAX_POLL: usize = 1024;
+
+#[derive(Clone, Copy, Serialize, Deserialize)]
+pub(crate) enum Poll {
+    Port(u32),
+    Process(u32),
+}
+
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) enum Readiness {
+    Port(Kr<Option<(u32, u32)>>),
+    Process(Option<u32>),
+}
+
 #[derive(Serialize, Deserialize)]
 pub(crate) enum Request {
+    AuditPort(u32),
+    Audit(AuditRequest),
+    Display(display::Display),
+    Present(u32),
+    PresentCursor(u32, Option<[i32; 4]>),
+    LastCursorPresentation,
+    LastPresentation,
+    Credentials(Credentials),
     Pid,
     Init,
     Register([u32; 3]),
@@ -81,14 +181,29 @@ pub(crate) enum Request {
     CancelPorts,
     TaskName(u32),
     TaskPid(u32),
+    DenyAttach,
+    DebugAttach(u32),
+    CreateIdentity,
+    IdentityPid(u32),
+    ResolveIdentity(u32),
+    TaskAudit(u32),
     ProcessGeneration(u32),
     SetImage(String, u32, u32),
     Image(u32),
     Ready(u32),
+    Peek(u32),
+    Poll(Vec<Poll>),
     SelfPort(u32),
+    IoPort,
+    HidGlobals(u32, Option<bool>),
+    HidSetMouseLocation(u32, i32, i32),
+    HidMap(u32, bool),
+    HidNotify(u32, u32, bool),
     ThreadPort(u64),
     RetireThread(u64),
     Stats,
+    BootUuid,
+    Clock,
     Allocate(u32),
     TimerCreate,
     TimerDestroy(u32),
@@ -105,14 +220,24 @@ pub(crate) enum Request {
     IsSemaphore(u32),
     MakeFileport(FdSnapshot, Option<usize>),
     OpenFileport(u32),
+    MakeMemoryEntry(String, usize, u32),
+    OpenMemoryEntry(u32),
+    MapInto(u32, u32, MapRange),
+    Mapped(u64, Kr<u64>),
     ShmOpen(String, bool, bool),
     ShmUnlink(String),
     Limit(u32, u32),
-    SetContext(u32, u64, bool),
+    SetContext(u32, u64),
+    Guard(u32, u64, bool),
+    Unguard(u32, u64),
+    GetContext(u32),
+    BindService(u32, u32),
+    CheckService(u32, u32),
     AssertGuard(u32, u64),
     Notify(u32, u32, u32, bool),
     NotifySendPossible(u32, u32, u32, bool),
     Backup(u32, u32, u32),
+    NoSenders(u32, u32, u32, u32),
     Publish(String, u32),
     Lookup(String),
     CreateSemaphore(i32, i32),
@@ -121,11 +246,30 @@ pub(crate) enum Request {
     Send(Packet, Option<u32>, bool),
     Receive(u32, u32, Option<u32>, u32),
     FinishReceive(bool),
+    HidOpen(u32, bool, bool),
+    FsInterest,
+    FsWatch(Vec<u8>, u32),
+    FsFilter(u32, Vec<u32>),
+    FsUnwatch(u32),
+    FsRead(u32, u32),
+    FsNotify(u32, u32, Vec<u8>),
 }
 #[derive(Serialize, Deserialize, Default)]
 pub(crate) struct Packet {
     bytes: Vec<u8>,
     mappings: Vec<String>,
+    // Concatenated OOL port names in descriptor order. These need the same
+    // namespace translation as inline rights, never a shared byte mapping.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    ports: Vec<u32>,
+}
+
+#[derive(Serialize, Deserialize, Copy, Clone)]
+pub(crate) struct MapRange {
+    pub size: u64,
+    pub offset: u64,
+    pub prot: u32,
+    pub max: u32,
 }
 
 #[derive(Serialize, Deserialize, Debug, Default, PartialEq, Eq)]
@@ -138,15 +282,32 @@ pub struct Stats {
 }
 #[derive(Serialize, Deserialize)]
 pub(crate) enum Reply {
+    Audit(Result<AuditInfo, i32>),
+    TaskAudit([u32; 8]),
+    Surface(display::View),
+    Frame(Option<(display::View, u64, u32)>),
+    Serial(u64),
     Value(Kr<u32>),
     Stats(Stats),
+    LastPresentation(Option<crate::surface::Presentation>),
+    LastCursorPresentation(Option<crate::surface::CursorPresentation>),
+    BootUuid(String),
+    Clock((u64, u64, u64)),
     TimerDeadline(u64),
+    Context(u64),
     Image(String, u32, u32),
     Status([u32; 10]),
+    Peek(Option<(u32, u32)>),
+    Readiness(Vec<Readiness>),
     Message(Packet, Vec<u8>),
     File(FdSnapshot, Option<usize>),
+    MemoryEntry(String, usize, u32),
+    Install(u64, String, usize, MapRange),
+    Mapped(Kr<u64>),
     Shm(usize),
     TooLarge(u32),
+    FsInterest(String),
+    FsRecords(Vec<u8>),
 }
 
 enum Service {
@@ -157,6 +318,7 @@ pub struct Client {
     service: Service,
     pid: u32,
     endpoint: Option<String>,
+    fs_interest: Option<SharedMapping>,
 }
 impl Drop for Client {
     fn drop(&mut self) {
@@ -171,6 +333,32 @@ impl Default for Client {
     }
 }
 impl Client {
+    pub(crate) fn map_into(&mut self, task: u32, entry: u32, range: MapRange) -> Kr<u64> {
+        match self.call(Request::MapInto(task, entry, range)) {
+            Reply::Mapped(result) => result,
+            Reply::Value(Err(e)) => Err(e),
+            _ => Err(5),
+        }
+    }
+    pub(crate) fn make_memory_entry(&mut self, mapping: &SharedMapping, prot: u32) -> Kr<u32> {
+        self.value(Request::MakeMemoryEntry(
+            mapping.name().to_owned(),
+            mapping.len(),
+            prot,
+        ))
+    }
+
+    pub(crate) fn open_memory_entry(&mut self, name: u32) -> Kr<(SharedMapping, u32)> {
+        match self.call(Request::OpenMemoryEntry(name)) {
+            Reply::MemoryEntry(name, len, prot) => {
+                let mapping = SharedMapping::open(&name, len).map_err(|_| INVALID_RIGHT)?;
+                Ok((mapping, prot))
+            }
+            Reply::Value(Err(e)) => Err(e),
+            _ => Err(5),
+        }
+    }
+
     pub(crate) fn make_fileport(
         &mut self,
         info: FdSnapshot,
@@ -224,6 +412,7 @@ impl Client {
             service: Service::Local(k, task),
             pid: task as u32,
             endpoint: None,
+            fs_interest: None,
         }
     }
     pub fn from_env() -> Result<Self, String> {
@@ -240,6 +429,7 @@ impl Client {
             service: Service::Remote(c),
             pid,
             endpoint: None,
+            fs_interest: None,
         })
     }
     pub(crate) fn configure_child(
@@ -308,6 +498,28 @@ impl Client {
     pub(crate) fn task_pid(&mut self, port: u32) -> Kr<u32> {
         self.value(Request::TaskPid(port))
     }
+    pub(crate) fn deny_attach(&mut self) -> Kr<u32> {
+        self.value(Request::DenyAttach)
+    }
+    pub(crate) fn debug_attach(&mut self, pid: u32) -> Kr<u32> {
+        self.value(Request::DebugAttach(pid))
+    }
+    pub(crate) fn create_identity(&mut self) -> Kr<u32> {
+        self.value(Request::CreateIdentity)
+    }
+    pub(crate) fn identity_pid(&mut self, port: u32) -> Kr<u32> {
+        self.value(Request::IdentityPid(port))
+    }
+    pub(crate) fn resolve_identity(&mut self, name: u32) -> Kr<u32> {
+        self.value(Request::ResolveIdentity(name))
+    }
+    pub(crate) fn task_audit(&mut self, name: u32) -> Kr<[u32; 8]> {
+        match self.call(Request::TaskAudit(name)) {
+            Reply::TaskAudit(token) => Ok(token),
+            Reply::Value(Err(e)) => Err(e),
+            _ => Err(INVALID_VALUE),
+        }
+    }
     pub fn process_alive(&mut self, pid: u32) -> bool {
         self.process_generation(pid).is_some()
     }
@@ -317,11 +529,51 @@ impl Client {
     pub fn ready_port(&mut self, name: u32) -> Kr<u32> {
         self.value(Request::Ready(name))
     }
-    pub(crate) fn queued_size(&mut self, name: u32) -> Option<u32> {
-        // A zero-capacity MACH_RCV_LARGE probe leaves the message queued.
-        match self.call(Request::Receive(name, 0, Some(0), 4)) {
-            Reply::TooLarge(size) => Some(size),
-            _ => None,
+    pub(crate) fn poll(&mut self, queries: Vec<Poll>) -> Vec<Readiness> {
+        let n = queries.len();
+        match self.call(Request::Poll(queries)) {
+            Reply::Readiness(results) if results.len() == n => results,
+            // A dropped connection is not a port teardown. The caller can
+            // use the ordinary one-at-a-time checks if no snapshot arrived.
+            _ => Vec::new(),
+        }
+    }
+    /// The receiving member and message size, excluding the receive trailer.
+    /// Both describe the same queue head. The message remains available.
+    pub fn peek_port(&mut self, name: u32) -> Kr<Option<(u32, u32)>> {
+        match self.call(Request::Peek(name)) {
+            Reply::Peek(head) => Ok(head),
+            Reply::Value(Err(e)) => Err(e),
+            _ => Err(5),
+        }
+    }
+    pub(crate) fn credentials(&mut self, ids: Credentials) -> Kr<()> {
+        self.value(Request::Credentials(ids)).map(drop)
+    }
+
+    pub(crate) fn audit(&mut self, request: AuditRequest) -> Result<AuditInfo, i32> {
+        match self.call(Request::Audit(request)) {
+            Reply::Audit(result) => result,
+            _ => Err(5),
+        }
+    }
+
+    pub(crate) fn audit_port(&mut self, asid: u32) -> Result<u32, i32> {
+        self.value(Request::AuditPort(asid)).map_err(|e| e as i32)
+    }
+
+    pub(crate) fn present(&mut self, id: u32) -> Kr<()> {
+        self.value(Request::Present(id)).map(drop)
+    }
+    pub(crate) fn present_cursor(&mut self, id: u32, destination: Option<[i32; 4]>) -> Kr<()> {
+        self.value(Request::PresentCursor(id, destination))
+            .map(drop)
+    }
+    pub fn last_cursor_presentation(&mut self) -> Kr<Option<crate::surface::CursorPresentation>> {
+        match self.call(Request::LastCursorPresentation) {
+            Reply::LastCursorPresentation(cursor) => Ok(cursor),
+            Reply::Value(Err(e)) => Err(e),
+            _ => Err(5),
         }
     }
     pub fn pid(&self) -> u32 {
@@ -329,6 +581,9 @@ impl Client {
     }
     pub fn self_port(&mut self, name: u32) -> Kr<u32> {
         self.value(Request::SelfPort(name))
+    }
+    pub(crate) fn io_port(&mut self) -> Kr<u32> {
+        self.value(Request::IoPort)
     }
     pub(crate) fn thread_port(&mut self, id: u64) -> Kr<u32> {
         self.value(Request::ThreadPort(id))
@@ -339,8 +594,28 @@ impl Client {
     pub fn is_semaphore(&mut self, name: u32) -> bool {
         self.value(Request::IsSemaphore(name)) == Ok(1)
     }
-    pub(crate) fn set_context(&mut self, name: u32, context: u64, strict: bool) -> u32 {
-        self.code(Request::SetContext(name, context, strict))
+    pub(crate) fn port_context(&mut self, name: u32) -> Kr<u64> {
+        match self.call(Request::GetContext(name)) {
+            Reply::Context(v) => Ok(v),
+            Reply::Value(Err(kr)) => Err(kr),
+            _ => Err(5),
+        }
+    }
+    pub(crate) fn set_context(&mut self, name: u32, context: u64) -> u32 {
+        self.code(Request::SetContext(name, context))
+    }
+    pub(crate) fn guard_port(&mut self, name: u32, guard: u64, strict: bool) -> u32 {
+        self.code(Request::Guard(name, guard, strict))
+    }
+    pub(crate) fn unguard_port(&mut self, name: u32, guard: u64) -> u32 {
+        self.code(Request::Unguard(name, guard))
+    }
+    pub(crate) fn bind_service(&mut self, connection: u32, service: u32) -> u32 {
+        self.code(Request::BindService(connection, service))
+    }
+
+    pub(crate) fn check_service(&mut self, connection: u32, service: u32) -> Kr<u32> {
+        self.value(Request::CheckService(connection, service))
     }
     pub(crate) fn assert_guard(&mut self, name: u32, guard: u64) -> u32 {
         self.code(Request::AssertGuard(name, guard))
@@ -362,6 +637,28 @@ impl Client {
     }
     fn code(&mut self, req: Request) -> u32 {
         self.value(req).unwrap_or_else(|e| e)
+    }
+    pub(crate) fn clock(&mut self) -> Result<crate::commpage::HostClock, String> {
+        match self.call(Request::Clock) {
+            Reply::Clock((freq, start, boot)) => {
+                Ok(crate::commpage::HostClock::from_epoch(freq, start, boot))
+            }
+            _ => Err("missing session clock".into()),
+        }
+    }
+    pub(crate) fn boot_uuid(&mut self) -> Option<String> {
+        match self.call(Request::BootUuid) {
+            Reply::BootUuid(uuid) => Some(uuid),
+            _ => None,
+        }
+    }
+    /// The latest completed desktop submission, excluding cursor-only updates.
+    pub fn last_presentation(&mut self) -> Kr<Option<crate::surface::Presentation>> {
+        match self.call(Request::LastPresentation) {
+            Reply::LastPresentation(frame) => Ok(frame),
+            Reply::Value(Err(e)) => Err(e),
+            _ => Err(5),
+        }
     }
     pub fn stats(&mut self) -> Kr<Stats> {
         match self.call(Request::Stats) {
@@ -418,6 +715,15 @@ impl Client {
     }
     pub fn request_dead_name(&mut self, name: u32, notify: u32, disposition: u32) -> Kr<u32> {
         self.notify_dead_name(name, notify, disposition, true)
+    }
+    pub(crate) fn notify_no_senders(
+        &mut self,
+        name: u32,
+        notify: u32,
+        disposition: u32,
+        sync: u32,
+    ) -> Kr<u32> {
+        self.value(Request::NoSenders(name, notify, disposition, sync))
     }
     pub(crate) fn notify_port_destroyed(
         &mut self,
@@ -496,30 +802,58 @@ impl Client {
             }
         }
         if options & 2 != 0 {
-            let timeout = (options & 0x100 != 0).then_some(timeout_ms);
-            match self.call(Request::Receive(
-                recv_name,
-                recv_size,
-                timeout,
-                options as u32,
-            )) {
-                Reply::Message(packet, trailer) => {
-                    let result = message::copy_out(vm, recv, packet, trailer);
-                    let ack = self.code(Request::FinishReceive(result.is_ok()));
-                    return result.err().unwrap_or(ack);
-                }
-                Reply::TooLarge(size) => {
-                    if recv_size >= 8
-                        && !recv
-                            .checked_add(4)
-                            .is_some_and(|p| vm.guest_write_bytes(p, &size.to_le_bytes()))
-                    {
-                        return RCV_INVALID_DATA;
+            let start = std::time::Instant::now();
+            loop {
+                let timeout = (options & 0x100 != 0).then(|| timeout_ms.saturating_sub(start.elapsed().as_millis().min(u32::MAX as u128) as u32));
+                match self.call(Request::Receive(
+                    recv_name,
+                    recv_size,
+                    timeout,
+                    options as u32,
+                )) {
+                    Reply::Install(ticket, name, len, range) => {
+                        // The target worker owns its page tables. Service a pending
+                        // VM request without consuming a guest message or repeating
+                        // the send half of a combined send/receive.
+                        let result = SharedMapping::open(&name, len)
+                            .map_err(|_| INVALID_RIGHT)
+                            .and_then(|mapping| {
+                                let base = vm.find_free_range(range.size, 0, false).ok_or(3u32)?;
+                                vm.map_shared_fixed(
+                                    mapping.into(),
+                                    base,
+                                    range.size,
+                                    range.offset,
+                                    range.prot,
+                                    range.max,
+                                )
+                                .map_err(|_| 4u32)
+                            });
+                        if self.code(Request::Mapped(ticket, result)) != 0 {
+                            if let Ok(base) = result {
+                                vm.unmap(base, range.size);
+                            }
+                            return RCV_INVALID_DATA;
+                        }
                     }
-                    return 0x10004004;
+                    Reply::Message(packet, trailer) => {
+                        let result = message::copy_out(vm, recv, packet, trailer);
+                        let ack = self.code(Request::FinishReceive(result.is_ok()));
+                        return result.err().unwrap_or(ack);
+                    }
+                    Reply::TooLarge(size) => {
+                        if recv_size >= 8
+                            && !recv
+                                .checked_add(4)
+                                .is_some_and(|p| vm.guest_write_bytes(p, &size.to_le_bytes()))
+                        {
+                            return RCV_INVALID_DATA;
+                        }
+                        return 0x10004004;
+                    }
+                    Reply::Value(Err(e)) => return e,
+                    _ => return RCV_INVALID_DATA,
                 }
-                Reply::Value(Err(e)) => return e,
-                _ => return RCV_INVALID_DATA,
             }
         }
         0
@@ -555,7 +889,16 @@ impl Client {
             }
             let base = u64::from_le_bytes(d[..8].try_into().unwrap());
             let len = u32::from_le_bytes(d[12..16].try_into().unwrap()) as usize;
-            if len != 0 {
+            if d[11] == 2 {
+                let mut bytes = vec![0; len * 4];
+                if len != 0 && !vm.guest_read_bytes(base, &mut bytes) {
+                    return Err(SEND_INVALID_MEMORY);
+                }
+                packet.ports.extend(bytes.chunks_exact(4).map(|b| message::word(b, 0)));
+                if len != 0 && d[8] != 0 {
+                    unmap.push((base, bytes.len() as u64));
+                }
+            } else if len != 0 {
                 let share = d[9] == 1 && d[8] == 0;
                 let mapping = if share && let Some(m) = vm.shared_mapping(base, len) {
                     m
@@ -584,6 +927,41 @@ impl Client {
 #[cfg(test)]
 mod spawn_tests {
     use super::*;
+
+    #[test]
+    fn audit_membership_follows_spawn_and_outlives_parent() {
+        let kernel = Arc::new(Kernel::default());
+        let mut parent = Client::local(kernel.clone());
+        let mut child = Client::local(kernel.clone());
+        let mut observer = Client::local(kernel);
+        let info = parent
+            .audit(AuditRequest::Set(AuditInfo {
+                asid: 0,
+                auid: 501,
+                mask: [12, 34],
+                ..Default::default()
+            }))
+            .unwrap();
+        let ticket = [0x52; 16];
+        parent
+            .stage_ports(Some(ticket), PortActions::default())
+            .unwrap();
+        child.inherit_ports(ticket).unwrap();
+        parent.audit(AuditRequest::SetFlags(0x10)).unwrap();
+        drop(parent);
+        let current = child.audit(AuditRequest::Current).unwrap();
+        assert_eq!(
+            (current.asid, current.auid, current.mask, current.flags),
+            (info.asid, 501, [12, 34], 0x10)
+        );
+        let shared = observer.audit(AuditRequest::Session(info.asid)).unwrap();
+        assert_eq!((shared.flags, shared.mask), (0x10, [0; 2]));
+        drop(child);
+        assert!(matches!(
+            observer.audit(AuditRequest::Session(info.asid)),
+            Err(22)
+        ));
+    }
 
     #[test]
     fn staged_rights_are_single_use_and_survive_parent_reregistration() {

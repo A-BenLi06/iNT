@@ -90,7 +90,10 @@ impl<B: BlockReader> BlockReader for SubBlockReader<'_, B> {
 
     fn read_at(&mut self, offset: u64, buf: &mut [u8]) -> Result<()> {
         if offset.saturating_add(buf.len() as u64) > self.length {
-            return Err(FwprepError::invalid("sub-block", "partition read out of bounds"));
+            return Err(FwprepError::invalid(
+                "sub-block",
+                "partition read out of bounds",
+            ));
         }
         self.inner.read_at(self.base_offset + offset, buf)
     }
@@ -145,7 +148,10 @@ impl<R: Read + Seek> DmgReader<R> {
     pub fn open(mut reader: R) -> Result<Self> {
         let file_len = reader.seek(SeekFrom::End(0))?;
         if file_len < 512 {
-            return Err(FwprepError::invalid("dmg", "file smaller than 512-byte koly trailer"));
+            return Err(FwprepError::invalid(
+                "dmg",
+                "file smaller than 512-byte koly trailer",
+            ));
         }
         reader.seek(SeekFrom::Start(file_len - 512))?;
         let mut trailer = [0u8; 512];
@@ -161,7 +167,10 @@ impl<R: Read + Seek> DmgReader<R> {
         let sector_count = u64::from_be_bytes(trailer[492..500].try_into().unwrap());
 
         if xml_offset + xml_length > file_len {
-            return Err(FwprepError::invalid("dmg", "XML plist range exceeds file size"));
+            return Err(FwprepError::invalid(
+                "dmg",
+                "XML plist range exceeds file size",
+            ));
         }
 
         reader.seek(SeekFrom::Start(xml_offset))?;
@@ -255,17 +264,15 @@ impl<R: Read + Seek> BlockReader for DmgReader<R> {
 
         while remaining > 0 {
             let cur_sector = cur_off / SECTOR_SIZE;
-            let idx = self
-                .chunks
-                .binary_search_by(|c| {
-                    if cur_sector < c.sector_start {
-                        std::cmp::Ordering::Greater
-                    } else if cur_sector >= c.sector_start + c.sector_count {
-                        std::cmp::Ordering::Less
-                    } else {
-                        std::cmp::Ordering::Equal
-                    }
-                });
+            let idx = self.chunks.binary_search_by(|c| {
+                if cur_sector < c.sector_start {
+                    std::cmp::Ordering::Greater
+                } else if cur_sector >= c.sector_start + c.sector_count {
+                    std::cmp::Ordering::Less
+                } else {
+                    std::cmp::Ordering::Equal
+                }
+            });
 
             match idx {
                 Ok(chunk_idx) => {
@@ -377,7 +384,10 @@ fn parse_blkx_chunks(plist_val: &Value, data_fork_offset: u64) -> Result<Vec<Blk
 pub fn parse_gpt_partitions<B: BlockReader>(reader: &mut B) -> Result<Vec<GptPartition>> {
     let hdr = reader.read_vec(SECTOR_SIZE, 92)?;
     if &hdr[0..8] != b"EFI PART" {
-        return Err(FwprepError::invalid("gpt", "missing EFI PART signature at LBA 1"));
+        return Err(FwprepError::invalid(
+            "gpt",
+            "missing EFI PART signature at LBA 1",
+        ));
     }
     let part_entry_lba = u64::from_le_bytes(hdr[72..80].try_into().unwrap());
     let num_entries = u32::from_le_bytes(hdr[80..84].try_into().unwrap()) as usize;
@@ -493,7 +503,10 @@ pub fn build_synthetic_dmg(raw_disk: &[u8]) -> Result<Vec<u8>> {
     blkx_entry.insert("Name".into(), Value::String("Synthetic APFS".into()));
     blkx_entry.insert("Data".into(), Value::Data(mish));
     let mut rf = plist::Dictionary::new();
-    rf.insert("blkx".into(), Value::Array(vec![Value::Dictionary(blkx_entry)]));
+    rf.insert(
+        "blkx".into(),
+        Value::Array(vec![Value::Dictionary(blkx_entry)]),
+    );
     let mut root = plist::Dictionary::new();
     root.insert("resource-fork".into(), Value::Dictionary(rf));
 

@@ -169,13 +169,25 @@ pub fn serve() -> io::Result<()> {
 /// Keep `cargo run -- run ...` self-contained when only wsm.exe was built.
 /// A worker already launched by a Session simply executes its own guest.
 pub fn launch_worker() -> io::Result<Option<i32>> {
+    launch_worker_with_profile(false)
+}
+
+pub fn launch_worker_with_profile(phase5: bool) -> io::Result<Option<i32>> {
     if env::var_os(SESSION_ENV).is_some() {
+        if phase5 && env::var_os("WSM_PHASE5").as_deref() != Some(OsStr::new("1")) {
+            return Err(io::Error::other(
+                "use Session::start_phase5 for --phase5 workers",
+            ));
+        }
         job::join_from_env()?;
         return Ok(None);
     }
     let job = job::WorkerJob::new()?;
     let kernel = Arc::new(Kernel::default());
     let mut worker = Command::new(env::current_exe()?);
+    if phase5 {
+        worker.env("WSM_PHASE5", "1");
+    }
     job.configure(&mut worker);
     let status = worker
         .args(env::args_os().skip(1))
@@ -186,6 +198,7 @@ pub fn launch_worker() -> io::Result<Option<i32>> {
 
 /// Own a dedicated daemon and launch multiple workers in its namespace.
 pub struct Session {
+    phase5: bool,
     daemon: Child,
     endpoint: String,
     job: job::WorkerJob,
@@ -193,13 +206,23 @@ pub struct Session {
 
 impl Session {
     pub fn start(program: impl AsRef<OsStr>) -> io::Result<Self> {
+        Self::start_profile(program.as_ref(), false)
+    }
+
+    pub fn start_phase5(program: impl AsRef<OsStr>) -> io::Result<Self> {
+        Self::start_profile(program.as_ref(), true)
+    }
+
+    fn start_profile(program: &OsStr, phase5: bool) -> io::Result<Self> {
         let job = job::WorkerJob::new()?;
-        let mut daemon = Command::new(program)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .spawn()?;
+        let mut cmd = Command::new(program);
+        if phase5 {
+            cmd.env("WSM_PHASE5", "1");
+        }
+        let mut daemon = cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn()?;
         let mut startup = BufReader::new(daemon.stdout.take().unwrap());
         let mut session = Self {
+            phase5,
             daemon,
             endpoint: String::new(),
             job,
@@ -212,6 +235,9 @@ impl Session {
     }
 
     pub fn configure<'a>(&self, cmd: &'a mut Command) -> &'a mut Command {
+        if self.phase5 {
+            cmd.env("WSM_PHASE5", "1");
+        }
         self.job.configure(cmd);
         cmd.env(SESSION_ENV, &self.endpoint)
     }

@@ -1,0 +1,453 @@
+//! The Phase 5 IOService plane. Entry IDs match io_registry_entry_get_registry_entry_id
+//! and the sender IDs carried by HID event queues.
+use super::*;
+use plist::{Dictionary, Value, XmlWriteOptions};
+
+pub(super) fn available(i: usize) -> bool {
+    i < NODES.len() && (i != 7 || std::env::var_os("WSM_REIMS_DLL").is_some_and(|s| !s.is_empty()))
+}
+
+pub(super) fn node_name(i: usize) -> &'static str {
+    NODES[i]
+}
+
+pub(super) fn conforms(i: usize, class: &str) -> bool {
+    available(i)
+        && (class == node_name(i)
+            || matches!(class, "IORegistryEntry" | "OSObject")
+            || (class == "IOService" && SERVICES.contains(&i))
+            || matches!(
+                (i, class),
+                (1 | 2, "IOHIDEventService" | "IOHIDDevice")
+                    | (
+                        4,
+                        "IOMobileFramebuffer"
+                            | "IOFramebuffer"
+                            | "AppleCLCD"
+                            | "AppleCLCD2"
+                            | "IOMobileFramebufferAP"
+                    )
+                    | (7, "IOAccelerator" | "IOAcceleratorES")
+            ))
+}
+
+fn dict<const N: usize>(items: [(&str, Value); N]) -> Dictionary {
+    items.into_iter().collect()
+}
+
+fn snapshot(i: usize) -> Dictionary {
+    let class = if matches!(i, 0 | 8..=10) {
+        "IORegistryEntry"
+    } else {
+        node_name(i)
+    };
+    let mut d = dict([
+        ("IOClass", class.into()),
+        ("IOName", node_name(i).into()),
+        ("IORegistryEntryID", (0x1_0000_0000u64 + i as u64).into()),
+    ]);
+    match i {
+        1 | 2 => {
+            let (usage, product) = if i == 1 {
+                (2, "WSM Pointer")
+            } else {
+                (6, "WSM Keyboard")
+            };
+            d.insert("Transport".into(), "WSM".into());
+            d.insert("HIDServiceSupport".into(), true.into());
+            d.insert("Product".into(), product.into());
+            d.insert("Manufacturer".into(), "WSM".into());
+            d.insert("PrimaryUsagePage".into(), 1.into());
+            d.insert("PrimaryUsage".into(), usage.into());
+            let pair = dict([("DeviceUsagePage", 1.into()), ("DeviceUsage", usage.into())]);
+            d.insert("DeviceUsagePairs".into(), Value::Array(vec![pair.into()]));
+            d.insert("Built-In".into(), true.into());
+            d.insert(
+                "IOUserClientClass".into(),
+                "IOHIDEventServiceUserClient".into(),
+            );
+        }
+        3 => {
+            d.insert("IOUserClientClass".into(), "IOSurfaceRootUserClient".into());
+        }
+        4 => {
+            // Match fwprep's virtual display and the initial WindowServer preferences.
+            let (width, height) = (1920, 1080);
+            d.insert("width".into(), width.into());
+            d.insert("height".into(), height.into());
+            d.insert("bytes-per-row".into(), (width * 4).into());
+            d.insert("planes".into(), 1.into());
+            d.insert("pixel-format".into(), "BGRA".into());
+            d.insert("IOFBTransform".into(), 0.into());
+            d.insert("IOFBOnline".into(), true.into());
+            d.insert("IOMobileFramebuffer".into(), true.into());
+            d.insert("IOProviderClass".into(), "AppleARMIODevice".into());
+            d.insert(
+                "IOUserClientClass".into(),
+                "IOMobileFramebufferUserClient".into(),
+            );
+            d.insert("IOMFBDisplayExternal".into(), false.into());
+            d.insert("device_type".into(), Value::Data(b"display\0".to_vec()));
+            // The refresh dictionary uses 32.32 seconds and absolute Mach
+            // ticks. A fixed-rate panel has identical bounds and no steps.
+            let hz = 60u64;
+            let period = (1u64 << 32) / hz;
+            let ticks = crate::commpage::APPLE_TIMEBASE_HZ / hz;
+            d.insert(
+                "IOMFBDisplayRefresh".into(),
+                dict([
+                    ("displayMinRefreshInterval", period.into()),
+                    ("displayMaxRefreshInterval", period.into()),
+                    ("displayMinRefreshIntervalMachTime", ticks.into()),
+                    ("displayMaxRefreshIntervalMachTime", ticks.into()),
+                    ("displayRefreshStep", 0.into()),
+                    ("displayRefreshStepMachTime", 0.into()),
+                ])
+                .into(),
+            );
+            let uuid = "00000000-0000-0000-0000-000000000001";
+            d.insert("IOMFBUUID".into(), uuid.into());
+            d.insert("DisplayContainerID".into(), uuid.into());
+            // The shim scans out one BGRA8 desktop plus the Win32 cursor.
+            d.insert(
+                "IOMFBNumLayers".into(),
+                dict([
+                    ("MaxNumLayers", 2.into()),
+                    ("FullFrameRequired", false.into()),
+                ])
+                .into(),
+            );
+            d.insert("IOMFBRGBMultiPlaneSupportKey".into(), true.into());
+            d.insert(
+                "IOMFBMaxSrcPixels".into(),
+                dict([
+                    ("MaxSrcBufferWidth", 16384.into()),
+                    ("MaxSrcBufferHeight", 16384.into()),
+                    ("MaxSrcRectWidth", width.into()),
+                    ("MaxSrcRectTotal", (width * height).into()),
+                    ("IOMFBMaxCompressedSizeInBytes", 0.into()),
+                ])
+                .into(),
+            );
+            let product = dict([
+                ("ManufacturerID", "WSM".into()),
+                ("LegacyManufacturerID", 0x5e6d.into()),
+                ("ProductID", 1.into()),
+                ("ProductName", "WSM Display".into()),
+                ("SerialNumber", 1.into()),
+                // EDID uses whole centimetres. Selectors 28/29 report 110 ppi.
+                ("MaxHorizontalImageSize", 44.into()),
+                ("MaxVerticalImageSize", 25.into()),
+            ]);
+            let xy = |x: i32, y: i32| dict([("X", x.into()), ("Y", y.into())]).into();
+            let colors = dict([
+                ("Red", xy(41943, 21627)),
+                ("Green", xy(19661, 39322)),
+                ("Blue", xy(9830, 3932)),
+            ]);
+            d.insert(
+                "DisplayAttributes".into(),
+                dict([
+                    ("ProductAttributes", product.into()),
+                    ("DefaultColorSpaceIsSRGB", true.into()),
+                    ("Chromaticity", colors.into()),
+                    ("DefaultWhitePoint", xy(20493, 21561)),
+                ])
+                .into(),
+            );
+            let color = dict([
+                ("ID", 1.into()),
+                ("PixelEncoding", 0.into()),
+                ("Depth", 8.into()),
+                ("Colorimetry", 1.into()),
+                ("EOTF", 0.into()),
+                ("DynamicRange", 0.into()),
+                ("Range", 0.into()),
+                ("Score", 1.into()),
+            ]);
+            d.insert("ColorElements".into(), Value::Array(vec![color.into()]));
+            let axis = |active: i32, total: i32| {
+                dict([
+                    ("Active", active.into()),
+                    ("Total", total.into()),
+                    ("PreciseSyncRate", (hz << 16).into()),
+                    ("SyncRate", (hz << 16).into()),
+                ])
+            };
+            let timing = dict([
+                ("ID", 1.into()),
+                ("Score", 1.into()),
+                ("IsPreferred", true.into()),
+                ("IsVirtual", false.into()),
+                ("ColorModes", Value::Array(vec![1.into()])),
+                ("HorizontalAttributes", axis(width, 2200).into()),
+                ("VerticalAttributes", axis(height, 1125).into()),
+            ]);
+            d.insert("TimingElements".into(), Value::Array(vec![timing.into()]));
+        }
+        5 => {
+            // WindowServer queries HIDParameters before the event server
+            // starts. HIDClickTime is a nanosecond interval, encoded as data.
+            let ns = wsm_display::double_click_time().as_nanos() as u64;
+            let click = Value::Data(ns.to_le_bytes().to_vec());
+            let space = Value::Array(wsm_display::double_click_space().map(Value::from).to_vec());
+            let params = dict([("HIDClickTime", click), ("HIDClickSpace", space)]);
+            d.insert("HIDParameters".into(), params.into());
+        }
+        6 => {
+            d.insert("model".into(), Value::Data(b"MacBookAir10,1\0".to_vec()));
+        }
+        10 => {
+            // MobileGestalt reads iBoot's SysCfg before consulting diagnostic
+            // hardware. The virtual machine has no factory-specific records.
+            let data =
+                |words: &[u32]| Value::Data(words.iter().flat_map(|v| v.to_le_bytes()).collect());
+            d.insert(
+                "syscfg-v2-data".into(),
+                data(&[u32::from_be_bytes(*b"SCfg"), 24, 24, 0x20002, 0, 0]),
+            );
+            d.insert("housing-color".into(), data(&[1, 0, 0, 2]));
+            d.insert("display-scale".into(), data(&[1]));
+        }
+        9 => {
+            d.insert(
+                "device_type".into(),
+                Value::Data(b"display-subsystem\0".to_vec()),
+            );
+        }
+        7 => {
+            d.insert("IOMatchCategory".into(), "IOAccelerator".into());
+            d.insert("MetalPluginName".into(), "reims-graphics".into());
+            d.insert("MetalPluginClassName".into(), "RgfxMetalDevice".into());
+            d.insert("DisplayPortCount".into(), 1.into());
+        }
+        _ => {}
+    }
+    d
+}
+
+fn any(v: &Value, check: impl Fn(&Value) -> bool) -> bool {
+    match v {
+        Value::Array(values) => values.iter().any(check),
+        _ => check(v),
+    }
+}
+
+pub(super) fn accepts(i: usize, query: &Dictionary) -> bool {
+    // Service discovery usually only checks class and name. Avoid building
+    // full timing and colour dictionaries for those queries.
+    let props = std::cell::LazyCell::new(|| snapshot(i));
+    query.iter().all(|(key, v)| match key.as_str() {
+        "IOProviderClass" | "IOClass" => v.as_string().is_some_and(|class| conforms(i, class)),
+        "IONameMatch" => any(v, |s| {
+            s.as_string().is_some_and(|name| {
+                name == node_name(i)
+                    || (i == 4 && matches!(name, "disp0" | "display0" | "IOMobileFramebuffer"))
+            })
+        }),
+        "IOPathMatch" => {
+            v.as_string().and_then(|s| s.strip_prefix("IOService:/")) == Some(node_name(i))
+        }
+        "IOParentMatch" => i != 0 && v.as_dictionary().is_some_and(|parent| accepts(0, parent)),
+        "IOPropertyMatch" => any(v, |p| {
+            p.as_dictionary()
+                .is_some_and(|d| d.iter().all(|(k, expected)| props.get(k) == Some(expected)))
+        }),
+        "IOPropertyExistsMatch" => any(v, |s| s.as_string().is_some_and(|k| props.contains_key(k))),
+        "IOProbeScore" | "IOKitDebug" | "IONameMatched" => true,
+        _ => props.get(key) == Some(v),
+    })
+}
+
+pub(super) fn matches(query: &Dictionary) -> Vec<usize> {
+    SERVICES
+        .filter(|&i| available(i) && accepts(i, query))
+        .collect()
+}
+
+/// OSSerializeBinary tags carry a last-member bit in each collection. Dictionary
+/// keys are NUL-terminated symbols. OSString lengths exclude a terminator.
+fn write_object(out: &mut Vec<u8>, value: &Value, last: bool) -> Result<(), u32> {
+    let end = if last { 1u32 << 31 } else { 0 };
+    let tag = |out: &mut Vec<u8>, kind: u32, len: usize| {
+        out.extend((end | (kind << 24) | len as u32).to_le_bytes());
+    };
+    match value {
+        Value::Dictionary(d) => {
+            tag(out, 1, d.len());
+            for (idx, (k, v)) in d.iter().enumerate() {
+                out.extend((0x0800_0000 | (k.len() + 1) as u32).to_le_bytes());
+                out.extend(k.as_bytes());
+                out.resize((out.len() + 1).next_multiple_of(4), 0);
+                write_object(out, v, idx + 1 == d.len())?;
+            }
+        }
+        Value::Array(a) => {
+            tag(out, 2, a.len());
+            for (idx, v) in a.iter().enumerate() {
+                write_object(out, v, idx + 1 == a.len())?;
+            }
+        }
+        Value::Integer(i) => {
+            let n = i.as_unsigned().ok_or(BAD)?;
+            tag(out, 4, if n > u32::MAX as u64 { 64 } else { 32 });
+            out.extend(n.to_le_bytes());
+        }
+        Value::String(s) => {
+            tag(out, 9, s.len());
+            out.extend(s.as_bytes());
+        }
+        Value::Data(data) => {
+            tag(out, 10, data.len());
+            out.extend(data);
+        }
+        Value::Boolean(b) => tag(out, 11, *b as usize),
+        _ => return Err(BAD),
+    }
+    out.resize(out.len().next_multiple_of(4), 0);
+    Ok(())
+}
+
+pub(super) fn properties(i: usize, key: Option<&str>, binary: bool) -> Result<Vec<u8>, u32> {
+    if !available(i) {
+        return Err(NOT_FOUND);
+    }
+    let mut props = snapshot(i);
+    let value = match key {
+        None => Value::Dictionary(props),
+        Some(k) => props.remove(k).ok_or(NOT_FOUND)?,
+    };
+    let mut out = Vec::new();
+    if binary {
+        out.extend(0xd3u32.to_le_bytes());
+        write_object(&mut out, &value, true)?;
+    } else {
+        value
+            .to_writer_xml_with_options(&mut out, &XmlWriteOptions::default().root_element(false))
+            .map_err(|_| BAD)?;
+        out.push(0);
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clcd_match_exposes_one_preferred_bgra_mode() {
+        for class in [
+            "AppleCLCD",
+            "AppleCLCD2",
+            "IOMobileFramebufferAP",
+            "IOMobileFramebuffer",
+        ] {
+            assert_eq!(matches(&dict([("IOProviderClass", class.into())])), [4]);
+        }
+        for binary in [false, true] {
+            let props = codec::dictionary(&properties(4, None, binary).unwrap()).unwrap();
+            assert_eq!(props["IOMFBUUID"], props["DisplayContainerID"]);
+            assert_eq!(props["IOMFBDisplayExternal"].as_boolean(), Some(false));
+            let refresh = props["IOMFBDisplayRefresh"].as_dictionary().unwrap();
+            assert_eq!(
+                refresh["displayMinRefreshIntervalMachTime"].as_unsigned_integer(),
+                Some(400_000)
+            );
+            assert_eq!(
+                refresh["displayMaxRefreshInterval"].as_unsigned_integer(),
+                Some((1u64 << 32) / 60)
+            );
+            let modes = props["TimingElements"].as_array().unwrap();
+            assert_eq!(modes.len(), 1);
+            let mode = modes[0].as_dictionary().unwrap();
+            assert_eq!(mode["IsPreferred"].as_boolean(), Some(true));
+            let colors = props["ColorElements"].as_array().unwrap();
+            let first = colors[0].as_dictionary().unwrap();
+            assert_eq!(mode["ColorModes"].as_array().unwrap()[0], first["ID"]);
+            assert_eq!(first["Depth"].as_unsigned_integer(), Some(8));
+            for (axis, dimension) in [
+                ("HorizontalAttributes", "width"),
+                ("VerticalAttributes", "height"),
+            ] {
+                let fields = mode[axis].as_dictionary().unwrap();
+                assert_eq!(fields["Active"], props[dimension]);
+                assert_eq!(fields["SyncRate"].as_unsigned_integer(), Some(60 << 16));
+            }
+        }
+    }
+
+    #[test]
+    fn service_classes_ids_and_filters() {
+        assert!(!conforms(0, "IOService"));
+        assert!(conforms(0, "IORegistryEntry"));
+        let hid = dict([
+            ("IOProviderClass", "IOService".into()),
+            (
+                "IOPropertyMatch",
+                dict([("HIDServiceSupport", true.into())]).into(),
+            ),
+        ]);
+        assert_eq!(matches(&hid), [1, 2]);
+        let service_plugin = dict([("HIDServiceSupport", true.into())]);
+        assert!(accepts(1, &service_plugin));
+        assert!(accepts(2, &service_plugin));
+        assert!(!accepts(5, &service_plugin));
+        assert!(!accepts(1, &dict([("GameControllerSupport", true.into())])));
+        let mut q = dict([("IOProviderClass", "IOHIDEventService".into())]);
+        assert_eq!(matches(&q), [1, 2]);
+        q.insert(
+            "IOPropertyMatch".into(),
+            dict([("PrimaryUsage", 6.into())]).into(),
+        );
+        assert_eq!(matches(&q), [2]);
+        q.insert("IORegistryEntryID".into(), 0x1_0000_0001u64.into());
+        assert!(matches(&q).is_empty());
+        let q = dict([
+            (
+                "IONameMatch",
+                Value::Array(vec!["missing".into(), "display0".into()]),
+            ),
+            ("IOClass", "IOMobileFramebuffer".into()),
+            ("IOPropertyExistsMatch", "TimingElements".into()),
+        ]);
+        assert_eq!(matches(&q), [4]);
+        assert!(matches(&dict([("IOPropertyMatch", 0.into())])).is_empty());
+        let gpu = matches(&dict([("IOProviderClass", "IOAccelerator".into())]));
+        assert_eq!(gpu, if available(7) { vec![7] } else { vec![] });
+    }
+
+    #[test]
+    fn hid_click_interval_is_a_nanosecond_data_property() {
+        for binary in [true, false] {
+            let params = properties(5, Some("HIDParameters"), binary).unwrap();
+            let fields = codec::dictionary(&params).unwrap();
+            let data = fields["HIDClickTime"].as_data().unwrap();
+            let ns = u64::from_le_bytes(data.try_into().unwrap());
+            assert_eq!(u128::from(ns), wsm_display::double_click_time().as_nanos());
+            assert_eq!(
+                fields["HIDClickSpace"].as_array().unwrap().as_slice(),
+                wsm_display::double_click_space().map(Value::from)
+            );
+        }
+    }
+
+    #[test]
+    fn xml_and_osserialize_roundtrip() {
+        for i in (0..NODES.len()).filter(|&i| available(i)) {
+            for binary in [false, true] {
+                let data = properties(i, None, binary).unwrap();
+                assert_eq!(codec::dictionary(&data).unwrap(), snapshot(i));
+            }
+        }
+        let data = properties(2, Some("IORegistryEntryID"), true).unwrap();
+        assert_eq!(
+            data,
+            [0xd3u32, 0x8400_0040, 2, 1]
+                .into_iter()
+                .flat_map(u32::to_le_bytes)
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(properties(1, Some("absent"), false), Err(NOT_FOUND));
+        assert_eq!(properties(usize::MAX, None, true), Err(NOT_FOUND));
+    }
+}

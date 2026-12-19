@@ -86,6 +86,11 @@ unsafe extern "C" {
     pub fn wsm_dynarmic_get_fpsr(jit: *const WsmDynarmicJit) -> u32;
     pub fn wsm_dynarmic_set_fpsr(jit: *mut WsmDynarmicJit, value: u32);
 
-    pub fn wsm_dynarmic_get_vec(jit: *const WsmDynarmicJit, index: usize, out_lo: *mut u64, out_hi: *mut u64);
+    pub fn wsm_dynarmic_get_vec(
+        jit: *const WsmDynarmicJit,
+        index: usize,
+        out_lo: *mut u64,
+        out_hi: *mut u64,
+    );
     pub fn wsm_dynarmic_set_vec(jit: *mut WsmDynarmicJit, index: usize, lo: u64, hi: u64);
 }

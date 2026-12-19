@@ -89,9 +89,24 @@ impl DeviceTreeNode {
 /// }
 /// ```
 pub fn extract_im4p_payload(der: &[u8]) -> Result<(String, Vec<u8>)> {
-    let (tag, body, _) = read_der_tlv(der, 0)?;
-    if tag != 0x30 {
-        return Err(FwprepError::invalid("im4p", "outer ASN.1 tag is not SEQUENCE (0x30)"));
+    let (payload_type, payload_bytes) = raw_im4p_payload(der)?;
+    let decoded = if payload_bytes.len() >= 4
+        && matches!(&payload_bytes[0..4], b"bvx1" | b"bvx2" | b"bvx-" | b"bvxn")
+    {
+        decompress_lzfse(payload_bytes)?
+    } else {
+        payload_bytes.to_vec()
+    };
+    Ok((payload_type, decoded))
+}
+
+pub(crate) fn raw_im4p_payload(der: &[u8]) -> Result<(String, &[u8])> {
+    let (tag, body, end) = read_der_tlv(der, 0)?;
+    if tag != 0x30 || end != der.len() {
+        return Err(FwprepError::invalid(
+            "im4p",
+            "expected a single outer ASN.1 SEQUENCE (0x30)",
+        ));
     }
 
     let (t0, magic_bytes, next) = read_der_tlv(body, 0)?;
@@ -105,24 +120,22 @@ pub fn extract_im4p_payload(der: &[u8]) -> Result<(String, Vec<u8>)> {
     }
     let payload_type = String::from_utf8_lossy(type_bytes).to_string();
 
-    let (_t2, _desc_bytes, next) = read_der_tlv(body, next)?;
+    let (t2, _desc_bytes, next) = read_der_tlv(body, next)?;
+    if t2 != 0x16 {
+        return Err(FwprepError::invalid(
+            "im4p",
+            "missing IM4P description IA5String",
+        ));
+    }
     let (t3, payload_bytes, _) = read_der_tlv(body, next)?;
     if t3 != 0x04 {
-        return Err(FwprepError::invalid("im4p", "IM4P payload is not OCTET STRING (0x04)"));
+        return Err(FwprepError::invalid(
+            "im4p",
+            "IM4P payload is not OCTET STRING (0x04)",
+        ));
     }
 
-    // Auto-detect LZFSE compressed payload
-    let decoded = if payload_bytes.len() >= 4
-        && matches!(
-            &payload_bytes[0..4],
-            b"bvx1" | b"bvx2" | b"bvx-" | b"bvxn"
-        ) {
-        decompress_lzfse(payload_bytes)?
-    } else {
-        payload_bytes.to_vec()
-    };
-
-    Ok((payload_type, decoded))
+    Ok((payload_type, payload_bytes))
 }
 
 /// Wrap raw or LZFSE-compressed DeviceTree bytes into a valid ASN.1 DER `IM4P` container (for tests/fixtures).
@@ -200,7 +213,10 @@ fn parse_dt_node(data: &[u8], pos: &mut usize) -> Result<DeviceTreeNode> {
 
     for _ in 0..n_props {
         if *pos + 36 > data.len() {
-            return Err(FwprepError::invalid("devicetree", "truncated property header"));
+            return Err(FwprepError::invalid(
+                "devicetree",
+                "truncated property header",
+            ));
         }
         let raw_name = &data[*pos..*pos + 32];
         let name_end = raw_name.iter().position(|&b| b == 0).unwrap_or(32);
@@ -210,7 +226,10 @@ fn parse_dt_node(data: &[u8], pos: &mut usize) -> Result<DeviceTreeNode> {
         *pos += 36;
 
         if *pos + prop_len > data.len() {
-            return Err(FwprepError::invalid("devicetree", "truncated property value"));
+            return Err(FwprepError::invalid(
+                "devicetree",
+                "truncated property value",
+            ));
         }
         let val = data[*pos..*pos + prop_len].to_vec();
         let aligned = (prop_len + 3) & !3;
@@ -388,19 +407,28 @@ pub fn deserialize_registry_bin(data: &[u8]) -> Result<DeviceTreeNode> {
     let string_count = u32::from_le_bytes(data[12..16].try_into().unwrap()) as usize;
     let node_count = u32::from_le_bytes(data[16..20].try_into().unwrap()) as usize;
     if node_count == 0 {
-        return Err(FwprepError::invalid("registry", "empty registry node table"));
+        return Err(FwprepError::invalid(
+            "registry",
+            "empty registry node table",
+        ));
     }
 
     let mut pos = 20usize;
     let mut strings = Vec::with_capacity(string_count);
     for _ in 0..string_count {
         if pos + 4 > data.len() {
-            return Err(FwprepError::invalid("registry", "truncated string pool length"));
+            return Err(FwprepError::invalid(
+                "registry",
+                "truncated string pool length",
+            ));
         }
         let len = u32::from_le_bytes(data[pos..pos + 4].try_into().unwrap()) as usize;
         pos += 4;
         if pos + len > data.len() {
-            return Err(FwprepError::invalid("registry", "truncated string pool payload"));
+            return Err(FwprepError::invalid(
+                "registry",
+                "truncated string pool payload",
+            ));
         }
         let s = String::from_utf8(data[pos..pos + len].to_vec())
             .map_err(|_| FwprepError::invalid("registry", "invalid UTF-8 in string pool"))?;
@@ -425,17 +453,25 @@ pub fn deserialize_registry_bin(data: &[u8]) -> Result<DeviceTreeNode> {
         let mut properties = BTreeMap::new();
         for _ in 0..prop_count {
             if pos + 8 > data.len() {
-                return Err(FwprepError::invalid("registry", "truncated property header"));
+                return Err(FwprepError::invalid(
+                    "registry",
+                    "truncated property header",
+                ));
             }
             let k_idx = u32::from_le_bytes(data[pos..pos + 4].try_into().unwrap()) as usize;
             let v_len = u32::from_le_bytes(data[pos + 4..pos + 8].try_into().unwrap()) as usize;
             pos += 8;
             if pos + v_len > data.len() {
-                return Err(FwprepError::invalid("registry", "truncated property payload"));
+                return Err(FwprepError::invalid(
+                    "registry",
+                    "truncated property payload",
+                ));
             }
             let key = strings
                 .get(k_idx)
-                .ok_or_else(|| FwprepError::invalid("registry", "property key index out of bounds"))?
+                .ok_or_else(|| {
+                    FwprepError::invalid("registry", "property key index out of bounds")
+                })?
                 .clone();
             properties.insert(key, data[pos..pos + v_len].to_vec());
             pos += v_len;

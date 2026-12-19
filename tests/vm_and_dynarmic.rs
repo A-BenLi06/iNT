@@ -5,9 +5,7 @@
 use wsm::commpage::{COMMPAGE_RO_BASE, HostClock};
 use wsm::dynarmic::{DynarmicCpu, StepExit, ThreadContext};
 use wsm::loader::map_commpage;
-use wsm::vm::{
-    GUEST_PAGE_SIZE, PROT_EXEC, PROT_READ, PROT_WRITE, VmSpace,
-};
+use wsm::vm::{GUEST_PAGE_SIZE, PROT_EXEC, PROT_READ, PROT_WRITE, VmSpace};
 use wsm::{Engine, Machine, Memory};
 
 const SVC_80: u32 = 0xD400_1001; // svc #0x80
@@ -24,6 +22,42 @@ fn map_code(vm: &mut VmSpace, base: u64, words: &[u32]) {
     vm.write_bytes_force(base, &bytes);
     vm.protect(base, GUEST_PAGE_SIZE, PROT_READ | PROT_EXEC)
         .unwrap();
+}
+
+#[test]
+fn dynarmic_reads_and_writes_reserved_device_pages() {
+    use wsm::vm::{AlignedPage16K, PROT_NONE};
+    let mut vm = VmSpace::new();
+    let clock = HostClock::new();
+    let text = 0x1_0000_0000;
+    map_code(&mut vm, text, &[0xf940_0020, 0xf900_0422, SVC_80]); // ldr x0,[x1]; str x2,[x1,#8]
+    let page = AlignedPage16K::from_slice(&42u64.to_le_bytes());
+    let base = vm.map_anon(0, GUEST_PAGE_SIZE, PROT_NONE, false).unwrap();
+    let mut cpu = DynarmicCpu::new(&mut vm, &clock, 0).unwrap();
+    // SAFETY: the guest has exclusive access to the allocation during execution.
+    unsafe {
+        vm.map_device_fixed(
+            page.clone(),
+            page.as_mut_ptr(),
+            GUEST_PAGE_SIZE as usize,
+            base,
+            GUEST_PAGE_SIZE,
+            0,
+        )
+        .unwrap();
+    }
+    let mut ctx = ThreadContext {
+        pc: text,
+        ..Default::default()
+    };
+    ctx.x[1] = base;
+    ctx.x[2] = 1234;
+    assert_eq!(
+        cpu.run_until_event(&mut vm, &clock, &mut ctx),
+        StepExit::Svc(0x80)
+    );
+    assert_eq!(ctx.x[0], 42);
+    assert_eq!(page.as_slice()[8..16], 1234u64.to_le_bytes());
 }
 
 #[test]
@@ -180,9 +214,16 @@ fn dynarmic_lse_atomics_ldapr_pauth_fjcvtzs_tls_and_cntvct() {
     assert_eq!(ctx.x[7], 0x1_5000_0000, "inline MRS TPIDRRO_EL0");
     assert_eq!(ctx.x[8], 0x1_6000_0000, "inline MRS TPIDR_EL0");
     assert_eq!(ctx.tpidr_el0, 0xCAFE_0000_0000_1234, "inline MSR TPIDR_EL0");
-    assert!(ctx.x[14] > 0, "CNTVCT_EL0 returns non-zero 24 MHz QPC ticks");
+    assert!(
+        ctx.x[14] > 0,
+        "CNTVCT_EL0 returns non-zero 24 MHz QPC ticks"
+    );
     assert_eq!(ctx.x[15], 42, "FJCVTZS converts 42.0 -> 42");
-    assert_eq!(ctx.x[16] & 0xF000_0000, 0x4000_0000, "FJCVTZS sets Z=1 for exact int32");
+    assert_eq!(
+        ctx.x[16] & 0xF000_0000,
+        0x4000_0000,
+        "FJCVTZS sets Z=1 for exact int32"
+    );
     assert_eq!(ctx.x[21], 0x1234, "BLRAA + RETAA roundtrip");
 }
 
@@ -305,8 +346,13 @@ fn vm_16k_split_shared_alias_icache_invalidation_and_cow() {
 
     // 1. Allocate 64 KiB (4 x 16 KiB pages), then replace only page #1 (offset +0x4000) via MAP_FIXED
     let base = 0x1_0020_0000u64;
-    vm.map_anon_fixed(base, 64 * 1024, PROT_READ | PROT_WRITE, PROT_READ | PROT_WRITE)
-        .unwrap();
+    vm.map_anon_fixed(
+        base,
+        64 * 1024,
+        PROT_READ | PROT_WRITE,
+        PROT_READ | PROT_WRITE,
+    )
+    .unwrap();
     vm.write_u64(base + 0x0000, 0xAAAA);
     vm.write_u64(base + 0x4000, 0xBBBB);
     vm.write_u64(base + 0x8000, 0xCCCC);
@@ -336,21 +382,39 @@ fn vm_16k_split_shared_alias_icache_invalidation_and_cow() {
 
     // Write `movz x0, #1; svc #0x80` through rw_va and execute at rx_va
     let prog1: [u32; 2] = [0xD280_0020, SVC_80];
-    vm.guest_write_bytes(rw_va, &prog1.iter().flat_map(|w| w.to_le_bytes()).collect::<Vec<_>>());
+    vm.guest_write_bytes(
+        rw_va,
+        &prog1
+            .iter()
+            .flat_map(|w| w.to_le_bytes())
+            .collect::<Vec<_>>(),
+    );
     let mut cpu = DynarmicCpu::new(&mut vm, &clock, 0).unwrap();
     let mut ctx = ThreadContext::default();
     ctx.pc = rx_va;
-    assert_eq!(cpu.run_until_event(&mut vm, &clock, &mut ctx), StepExit::Svc(0x80));
+    assert_eq!(
+        cpu.run_until_event(&mut vm, &clock, &mut ctx),
+        StepExit::Svc(0x80)
+    );
     assert_eq!(ctx.x[0], 1);
 
     // Patch through the RW view and have the guest invalidate the RX view.
     let prog2: [u32; 2] = [0xD280_0040, SVC_80];
-    vm.guest_write_bytes(rw_va, &prog2.iter().flat_map(|w| w.to_le_bytes()).collect::<Vec<_>>());
+    vm.guest_write_bytes(
+        rw_va,
+        &prog2
+            .iter()
+            .flat_map(|w| w.to_le_bytes())
+            .collect::<Vec<_>>(),
+    );
     let flush = 0x1_002c_0000;
     map_code(&mut vm, flush, &[0xd50b_7520, 0xd61f_0000]); // ic ivau, x0 / br x0
     ctx.x[0] = rx_va;
     ctx.pc = flush;
-    assert_eq!(cpu.run_until_event(&mut vm, &clock, &mut ctx), StepExit::Svc(0x80));
+    assert_eq!(
+        cpu.run_until_event(&mut vm, &clock, &mut ctx),
+        StepExit::Svc(0x80)
+    );
     assert_eq!(ctx.x[0], 2);
 
     // 3. Logical COW page split: writing to a COW page creates a private copy and updates data
@@ -415,9 +479,15 @@ fn commpage_matches_xnu_layout_and_clock_advances_without_svc() {
     let text = 0x1_0000_0000;
     map_code(&mut vm, text, &[0xf940_0020, SVC_80]); // ldr x0, [x1]
     let mut cpu = DynarmicCpu::new(&mut vm, &clock, 0).unwrap();
-    let mut ctx = ThreadContext { pc: text, ..Default::default() };
+    let mut ctx = ThreadContext {
+        pc: text,
+        ..Default::default()
+    };
     ctx.x[1] = rw + 0xc0;
     let before = clock.now_ticks_24mhz();
-    assert_eq!(cpu.run_until_event(&mut vm, &clock, &mut ctx), StepExit::Svc(0x80));
+    assert_eq!(
+        cpu.run_until_event(&mut vm, &clock, &mut ctx),
+        StepExit::Svc(0x80)
+    );
     assert!((before..=clock.now_ticks_24mhz()).contains(&ctx.x[0]));
 }

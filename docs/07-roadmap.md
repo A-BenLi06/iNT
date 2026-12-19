@@ -18,7 +18,7 @@
 | **系统调用拦截** | 改写 `libsystem_kernel` 与 `dyld` 中的 `svc #0x80` 为快速调用，其余通过 Linux `seccomp` `SIGSYS` 捕获 | 替换 `libsystem` 直接走 `dserver_rpc_*`（或经由 Dynarmic 拦截 `svc`） | **CPU 翻译器内联拦截**：AArch64→x86_64 转译器遇到 `svc #0x80` 时直接退出执行块并保存完整 EL0 寄存器上下文，零信号开销 |
 | **进程模型与地址空间** | `fork()` 派生子进程，单一 `mmap` 共享区，来宾 16 KiB 页 | Linux 进程 + `process_vm_readv/writev` 跨进程读写内存 | **每个 Darwin 任务对应独立 Windows 进程**，由 WSM 会话服务协调跨进程对象；针对 Windows 64 KiB 分配粒度与 4 KiB 硬件页实现 16 KiB 虚拟页管理 |
 | **时间基准与 Commpage** | 在特定高地址映射 `commpage`，提供 `mach_absolute_time` 乘除因子与 CPU 特性位 | 内核模块或用户态映射模拟 commpage | 必须在客体地址空间准确映射 macOS ARM64 `commpage`，将宿主 `QueryPerformanceCounter` / `RDTSC` 换算为单调时钟 |
-| **图形与窗口合成** | 无 GPU 时走 `IOMobileFramebuffer` + CoreAnimation CPU 渲染；GPU 模式走 `reims-vgpu` / `metal2vulkan` | AppKit 兼容层或 `x86Sim` 集成 `reims-vgpu` | **先验证纯软件合成出帧，再按需接入独立图形后端**（D3D12 / Vulkan），不绑定外部 `reims-vgpu` 构建体系 |
+| **图形与窗口合成** | 无 GPU 时走 `IOMobileFramebuffer` + CoreAnimation CPU 渲染；GPU 模式走 `reims-vgpu` / `metal2vulkan` | AppKit 兼容层或 `x86Sim` 集成 `reims-vgpu` | **Phase 5 采用 `reims-vgpu` 作为 GPU 后端**，由 WSM 对接客体图形接口和 Windows 窗口呈现 |
 
 ---
 
@@ -31,8 +31,8 @@
 | **Phase 2** | 统一虚拟内存与真实 Mach-O / `dyld` 装载 | 合并取指/数据空间，实现 16 KiB 页与 `commpage`，运行真实 `/usr/lib/dyld` | 静态及动态链接的官方 macOS CLI 工具（如 `/bin/echo`、`/bin/ls`）在 Windows 上退出码为 0 |
 | **Phase 3** | 多进程架构与跨任务 Mach IPC | 拆分 WSM 会话服务与任务工作进程，实现完整 Mach 端口权与跨进程消息 | 双进程 Mach 客户端/服务端通过端口传递消息与共享内存，通过 iDroid 端口集 ABI 测试集 |
 | **Phase 4** | POSIX/BSD 完备化与 `launchd` 系统启动 | 补齐 `kqueue`、pthread 工作队列、`posix_spawn`、文件描述符与 XPC 引导 | 客体 PID 1（真实 `launchd`）启动核心系统服务，完成一次端到端 XPC Bootstrap 查询 |
-| **Phase 5** | 系统服务、显示输出、HID 输入与图形登录 | 验证完整系统服务集、网络配置、目录认证和 `launchctl print`，实现共享帧缓冲与 Windows 窗口呈现 | `WindowServer` 提交首帧，键鼠可操作登录界面，完成图形登录并通过系统服务测试 |
-| **Phase 6** | 完整桌面交互与性能优化 | 跑通 Finder、Dock、Terminal 闭环，引入热点 JIT 优化与可选 GPU 加速后端 | 在 Terminal 写入持久化文件并重启验证；完成与 QEMU TCG 的同负载基准对比 |
+| **Phase 5** | 系统服务、显示输出、HID 输入与图形登录 | 接入 `reims-vgpu`，实现共享帧缓冲与 Windows 窗口呈现，验证完整系统服务集、网络配置、目录认证和 `launchctl print` | `WindowServer` 提交首帧，键鼠可操作登录界面，完成图形登录并通过系统服务测试 |
+| **Phase 6** | 完整桌面交互与性能优化 | 跑通 Finder、Dock、Terminal 闭环，优化热点 JIT 与桌面图形性能 | 在 Terminal 写入持久化文件并重启验证；完成与 QEMU TCG 的同负载基准对比 |
 
 ---
 
@@ -116,15 +116,18 @@
 ### Phase 5：系统服务、显示输出、HID 输入与图形登录
 在 Phase 4 核心服务启动的基础上，验证系统服务、`WindowServer` 首帧和用户登录流程。
 
+**图形后端决策（2026-12-18）**　Phase 5 已选定 [`reims-vgpu`](https://github.com/steelbrain/reims-vgpu) 作为 GPU 后端。接入工作从本阶段开始，与 `IOSurface` 共享和 Windows 窗口呈现同步推进。Phase 0 至 Phase 4 的无图形运行路径保持独立。
+
 1. **IOSurface 与虚拟显示服务（`IOMobileFramebuffer`）**：
    - 在 `wsm-sessiond` 中实现 `IOSurfaceRoot` IOKit 用户客户端，基于 Win32 共享内存分配多平面/单平面像素表面（支持 `BGRA8` 及记录 `b3a8` 等 10 位格式），维护表面 ID（`IOSurfaceID`）的跨进程查找与引用计数。
    - 实现帧缓冲交换（Swap）通知与同步原语，确保呈现端读取完成前生产者不覆盖缓冲区。
 2. **Windows 原生窗口宿主与 IOHID 输入**：
    - 创建原生 Win32 窗口（D3D12 / DXGI SwapChain 呈现），将 `IOSurface` 像素数据上传并显示到窗口客户区，独立处理硬件光标层。
    - 捕获 Windows 鼠标移动、点击、滚轮及键盘扫描码，转换为 macOS `IOHIDEvent` 结构体并投递至 IOKit HID 事件队列。
-3. **`WindowServer` 合成验证与图形分支决策**：
-   - 启动真实 `WindowServer` 与 `loginwindow`，记录其 IOKit 加速器查询与帧提交日志。
-   - **分支策略**：若软件渲染路径可正常输出桌面帧，优先完成桌面功能闭环；若确认 `WindowServer` 强依赖 Metal 加速器才能出帧，则启动独立图形后端开发（实现 WSM IOKit 加速器用户客户端与 D3D12 命令回放）。
+3. **接入 `reims-vgpu` 并验证 `WindowServer` 合成**
+   - 确定上游版本及 Windows 构建方式，对接客体 IOKit 加速器请求、`IOSurface` 共享和帧同步。
+   - 启动真实 `WindowServer` 与 `loginwindow`，记录加速器查询、`reims-vgpu` 处理图形请求及 Windows 窗口呈现首帧的日志。
+
 #### Phase 5 集成测试范围
 
 | 测试项 | 通过条件 |
@@ -137,7 +140,7 @@
 
 **Phase 5 验收标准**
 
-- `WindowServer` 在 Windows 窗口内稳定显示 macOS 登录界面或基础桌面背景，移动鼠标时客体光标位置实时同步。
+- 通过日志确认 `reims-vgpu` 参与首帧渲染。`WindowServer` 在 Windows 窗口内稳定显示 macOS 登录界面或基础桌面背景，移动鼠标时客体光标位置实时同步。
 - 上述五项集成测试逐项通过并记录结果。首帧显示与图形登录分别验收。
 
 ---

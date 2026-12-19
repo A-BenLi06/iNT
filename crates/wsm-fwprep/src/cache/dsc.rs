@@ -108,7 +108,9 @@ pub fn parse_cache_header(buf: &[u8]) -> Result<DyldCacheHeader> {
         ));
     }
     let magic_end = buf[..16].iter().position(|&b| b == 0).unwrap_or(16);
-    let magic = String::from_utf8_lossy(&buf[..magic_end]).trim().to_string();
+    let magic = String::from_utf8_lossy(&buf[..magic_end])
+        .trim()
+        .to_string();
 
     let mapping_offset = read_u32(buf, 0x10);
     let mapping_count = read_u32(buf, 0x14);
@@ -215,7 +217,10 @@ pub fn parse_mappings_with_slide(
         for i in 0..hdr.mapping_with_slide_count as usize {
             let off = base + i * 56;
             if off + 56 > buf.len() {
-                return Err(FwprepError::invalid("dsc", "truncated mapping_with_slide_info"));
+                return Err(FwprepError::invalid(
+                    "dsc",
+                    "truncated mapping_with_slide_info",
+                ));
             }
             out.push(DyldCacheMappingAndSlide {
                 address: read_u64(buf, off),
@@ -258,8 +263,7 @@ pub fn parse_subcache_entries(buf: &[u8], hdr: &DyldCacheHeader) -> Result<Vec<D
     let base = hdr.subcache_array_offset as usize;
     let count = hdr.subcache_array_count as usize;
     // Detect v2 (56 bytes: uuid[16] + cacheVMOffset[8] + fileSuffix[32]) vs v1 (24 bytes: uuid[16] + cacheVMOffset[8])
-    let is_v2 = base + count * 56 <= buf.len()
-        && buf[base + 24..base + 56].first() == Some(&b'.');
+    let is_v2 = base + count * 56 <= buf.len() && buf[base + 24..base + 56].first() == Some(&b'.');
     let stride = if is_v2 { 56 } else { 24 };
 
     for i in 0..count {
@@ -300,10 +304,7 @@ pub fn parse_images(buf: &[u8], hdr: &DyldCacheHeader) -> Result<Vec<DyldImageIn
         let address = read_u64(buf, off);
         let path_off = read_u32(buf, off + 24) as usize;
         let path = if path_off < buf.len() {
-            let end = buf[path_off..]
-                .iter()
-                .position(|&b| b == 0)
-                .unwrap_or(0);
+            let end = buf[path_off..].iter().position(|&b| b == 0).unwrap_or(0);
             String::from_utf8_lossy(&buf[path_off..path_off + end]).to_string()
         } else {
             String::new()
@@ -608,9 +609,7 @@ pub fn prepare_shared_cache_with_options(
         .and_then(|n| n.to_str())
         .ok_or_else(|| FwprepError::invalid("dsc", "invalid main cache filename"))?
         .to_string();
-    let src_dir = main_cache_path
-        .parent()
-        .unwrap_or_else(|| Path::new("."));
+    let src_dir = main_cache_path.parent().unwrap_or_else(|| Path::new("."));
 
     // Copy main cache to out_dir and parse header/mappings/subcaches/images
     let out_main_path = out_dir.join(&main_name);

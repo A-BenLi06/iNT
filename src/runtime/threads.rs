@@ -5,9 +5,12 @@ use crate::vm::align_up_16k;
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
+#[path = "psynch.rs"]
+mod psynch;
+
 const EAGAIN: i32 = 35;
 const ETIMEDOUT: i32 = 60;
-const MAX_THREADS: usize = 128;
+pub(super) const MAX_THREADS: usize = 128;
 const WORKER_STACK: u64 = 512 * 1024;
 const CUSTOM: u64 = 0x0100_0000;
 const TSD_BASE_SET: u64 = 0x1000_0000;
@@ -41,6 +44,7 @@ struct Thread {
     pending_signals: u32,
     signal_mask: u32,
     polling: bool,
+    suspend_count: u32,
     event_queue: Option<u64>,
     started: bool,
 }
@@ -60,27 +64,59 @@ struct Waiter {
 }
 
 enum WaitKind {
+    Suspended,
+    Identity,
     Ulock(u64),
+    Mutex(u64, u32),
+    Cond(u64, u32),
     Signal(u32),
     Workloop { id: u64, ident: u64 },
 }
 
 #[derive(Default)]
 pub(super) struct Threads {
+    resolver: bool,
     registration: Option<Registration>,
     workq_open: bool,
+    next_workq_scan: Option<Instant>,
     last_id: u64,
     current: Thread,
     ready: VecDeque<(Thread, ThreadContext)>,
     parked: Vec<Thread>,
     waiting: VecDeque<Waiter>,
+    preposts: Vec<psynch::Prepost>,
     // Park or retire the current context before choosing the next one.
     discard: bool,
 }
 
 impl DarwinProcess {
+    pub(super) fn sample_stacks(&mut self) {
+        let image = self.loaded.canonical_exe_path.rsplit('/').next().unwrap();
+        let t = &self.threads;
+        for (thread,c) in std::iter::once((&t.current,&self.ctx)).chain(t.ready.iter().map(|(a,b)|(a,b))).chain(t.waiting.iter().map(|w|(&w.thread,&w.context))) {
+            let mut fp = c.x[29];
+            let mut stack = vec![c.pc,c.x[30]];
+            for _ in 0..22 {
+                let Some(lr) = self.vm.read_u64(fp.wrapping_add(8)) else {break};
+                stack.push(lr);
+                let Some(next) = self.vm.read_u64(fp) else {break};
+                if next <= fp {break}
+                fp = next;
+            }
+            eprintln!("traceback {image} {} svc={:x} stack={:x?}",thread.id,c.x[16],stack);
+        }
+    }
+
     pub(super) fn thread_id(&self) -> u64 {
         self.threads.current.id + 1
+    }
+
+    pub(super) fn current_thread_name(&self) -> u32 {
+        if self.threads.current.id == 0 {
+            MACH_PORT_THREAD_SELF
+        } else {
+            self.threads.current.port
+        }
     }
 
     pub(super) fn thread_self_port(&mut self) -> u32 {
@@ -106,6 +142,30 @@ impl DarwinProcess {
     }
 
     pub(super) fn schedule_threads(&mut self, cpu: &mut DynarmicCpu) {
+        // Finish the trap and copy out its MIG reply before saving the
+        // suspended context. A normal wait can complete under a suspend hold.
+        let t = &mut self.threads;
+        if !t.discard && t.current.suspend_count != 0 {
+            t.ready.push_back((
+                std::mem::take(&mut t.current),
+                std::mem::take(&mut self.ctx),
+            ));
+            t.discard = true;
+        }
+        while let Some(i) = t
+            .ready
+            .iter()
+            .position(|(thread, _)| thread.suspend_count != 0)
+        {
+            let (thread, context) = t.ready.remove(i).unwrap();
+            t.waiting.push_back(Waiter {
+                kind: WaitKind::Suspended,
+                deadline: None,
+                no_errno: false,
+                thread,
+                context,
+            });
+        }
         self.dispatch_workq_event();
         while self.threads.discard
             && self.threads.ready.is_empty()
@@ -133,7 +193,13 @@ impl DarwinProcess {
                             w.context.x[0] = ETIMEDOUT as u64;
                             w.context.nzcv |= 1 << 29;
                         }
-                        t.ready.push_back((w.thread, w.context));
+                        if w.thread.suspend_count != 0 {
+                            w.kind = WaitKind::Suspended;
+                            w.deadline = None;
+                            t.waiting.push_back(w);
+                        } else {
+                            t.ready.push_back((w.thread, w.context));
+                        }
                         continue;
                     }
                     earliest = Some(until.min(earliest.unwrap_or(until)));
@@ -253,6 +319,43 @@ impl DarwinProcess {
                 self.suspend_for_signal(a as u32);
                 return None;
             }
+            // identitysvc: registration is currently local to the resolver.
+            // WSM issues no kernel membership requests. Keep its idle workers
+            // asleep while userspace continues processing requests over XPC.
+            293 => match a {
+                0 => {
+                    self.threads.resolver = true;
+                    Ok(0)
+                }
+                2 if self.threads.resolver => {
+                    let t = &mut self.threads;
+                    t.waiting.push_back(Waiter {
+                        kind: WaitKind::Identity,
+                        deadline: None,
+                        no_errno: false,
+                        thread: std::mem::take(&mut t.current),
+                        context: std::mem::take(&mut self.ctx),
+                    });
+                    t.discard = true;
+                    return None;
+                }
+                4 if self.threads.resolver => {
+                    self.threads.resolver = false;
+                    let t = &mut self.threads;
+                    for _ in 0..t.waiting.len() {
+                        let mut w = t.waiting.pop_front().unwrap();
+                        if matches!(w.kind, WaitKind::Identity) {
+                            w.context.x[0] = 4;
+                            w.context.nzcv |= 1 << 29;
+                            t.ready.push_back((w.thread, w.context));
+                        } else {
+                            t.waiting.push_back(w);
+                        }
+                    }
+                    Ok(0)
+                }
+                _ => Err(EINVAL),
+            },
             328 => self.pthread_kill(a as u32, b as u32),
             329 => self.pthread_sigmask(a as u32, b, c),
             334 | 423 => {
@@ -390,6 +493,44 @@ impl DarwinProcess {
             context: std::mem::take(&mut self.ctx),
         });
         t.discard = true;
+    }
+
+    fn lookup_thread(&mut self, port: u32) -> Option<&mut Thread> {
+        let t = &mut self.threads;
+        std::iter::once(&mut t.current)
+            .chain(t.ready.iter_mut().map(|(thread, _)| thread))
+            .chain(t.parked.iter_mut())
+            .chain(t.waiting.iter_mut().map(|w| &mut w.thread))
+            .find(|thread| {
+                port == if thread.id == 0 {
+                    MACH_PORT_THREAD_SELF
+                } else {
+                    thread.port
+                }
+            })
+    }
+    pub(super) fn thread_priority(&mut self, port: u32) -> Option<&mut u32> {
+        self.lookup_thread(port).map(|thread| &mut thread.priority)
+    }
+    pub(super) fn hold_thread(&mut self, port: u32, suspend: bool) -> Result<(), u32> {
+        let thread = self.lookup_thread(port).ok_or(4u32)?;
+        if suspend {
+            thread.suspend_count = thread.suspend_count.checked_add(1).ok_or(6u32)?;
+        } else {
+            thread.suspend_count = thread.suspend_count.checked_sub(1).ok_or(5u32)?;
+            let id = thread.id;
+            if thread.suspend_count == 0
+                && let Some(i) = self
+                    .threads
+                    .waiting
+                    .iter()
+                    .position(|w| w.thread.id == id && matches!(w.kind, WaitKind::Suspended))
+            {
+                let w = self.threads.waiting.remove(i).unwrap();
+                self.threads.ready.push_back((w.thread, w.context));
+            }
+        }
+        Ok(())
     }
 
     fn pthread_kill(&mut self, port: u32, signal: u32) -> Result<u64, i32> {
@@ -630,6 +771,17 @@ impl DarwinProcess {
     }
 
     fn dispatch_workq_event(&mut self) {
+        // Each Mach-port readiness check can require a round trip to sessiond.
+        // Bound scans during bursts of nonblocking syscalls. Always service a
+        // yielding or retiring thread immediately so a waiter can make progress.
+        let t = &self.threads;
+        if !t.discard
+            && !t.current.polling
+            && t.next_workq_scan
+                .is_some_and(|deadline| Instant::now() < deadline)
+        {
+            return;
+        }
         if !self.watch_workq() {
             return;
         }
@@ -645,8 +797,10 @@ impl DarwinProcess {
         let sp = event - 16 - 32768;
         let Some(id) = self.take_workq_event(event, sp, 32768) else {
             self.threads.parked.push(t);
+            self.threads.next_workq_scan = Some(Instant::now() + Duration::from_millis(1));
             return;
         };
+        self.threads.next_workq_scan = None;
         let mut flags = WQ_NEWSPI | WQ_TSD_BASE_SET | WQ_PRIO_QOS | WQ_KEVENT | 4;
         if id != 0 {
             self.vm.write_u64(event - 8, id);
@@ -661,8 +815,13 @@ impl DarwinProcess {
     }
 
     fn worker_thread(&mut self, reg: Registration) -> Result<Thread, i32> {
-        if let Some(t) = self.threads.parked.pop() {
-            return Ok(t);
+        if let Some(i) = self
+            .threads
+            .parked
+            .iter()
+            .rposition(|t| t.suspend_count == 0)
+        {
+            return Ok(self.threads.parked.swap_remove(i));
         }
         let mut t = self.new_thread()?;
         match self.allocate_stack(WORKER_STACK, reg.size) {
@@ -817,11 +976,20 @@ impl DarwinProcess {
             let mut woke = false;
             let t = &mut self.threads;
             for _ in 0..t.waiting.len() {
-                let w = t.waiting.pop_front().unwrap();
+                let mut w = t.waiting.pop_front().unwrap();
                 if matches!(w.kind, WaitKind::Ulock(address) if address == addr)
                     && (!woke || op & 0x100 != 0)
                     && (op & 0x200 == 0 || w.thread.port == value as u32)
                 {
+                    // os_unfair_lock uses a positive return from ulock_wait
+                    // to retain the waiters bit in the newly acquired lock.
+                    if op & 0xff == 2 && op & 0x100 == 0 {
+                        w.context.x[0] = t
+                            .waiting
+                            .iter()
+                            .filter(|other| matches!(other.kind, WaitKind::Ulock(a) if a == addr))
+                            .count() as u64;
+                    }
                     t.ready.push_back((w.thread, w.context));
                     woke = true;
                 } else {

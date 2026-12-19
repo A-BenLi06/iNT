@@ -265,6 +265,86 @@ fn guest_files_preserve_offsets_flags_and_object_identity() {
 }
 
 #[test]
+fn volume_enumeration_matches_statfs_and_directory_attributes() {
+    use wsm::vfs::{GUEST_DEV_DEVFS, GUEST_DEV_PREBOOT};
+    let fixture = Fixture::new();
+    fs::create_dir_all(fixture.0.join("rootfs/System/Volumes/Preboot")).unwrap();
+    let mut p = fixture.spawn("/").unwrap();
+    let path = p.loaded.initial_sp - 2048;
+    let list = path + 128;
+    let out = path - 12288;
+    let stride = 2168;
+    assert_eq!(call(&mut p, 347, &[0, 0, 2]), Ok(4));
+    assert_eq!(call(&mut p, 347, &[out, stride - 1, 2]), Ok(0));
+    assert_eq!(call(&mut p, 347, &[out, stride + 100, 2]), Ok(1));
+    assert_eq!(call(&mut p, 347, &[1, stride, 2]), Err(14));
+    assert_eq!(call(&mut p, 347, &[out, u64::MAX, 2]), Err(22));
+    assert_eq!(call(&mut p, 347, &[out, 4 * stride, 2]), Ok(4));
+    for (index, dev) in [
+        GUEST_DEV_ROOTFS,
+        GUEST_DEV_DEVFS,
+        GUEST_DEV_DATA,
+        GUEST_DEV_PREBOOT,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let entry = out + index as u64 * stride;
+        assert_eq!(p.vm.read_u32(entry + 48), Some(dev));
+        assert_eq!(
+            p.vm.read_u32(entry + 2136),
+            Some(u32::from(dev == GUEST_DEV_DATA))
+        );
+    }
+    assert!(p.vm.guest_write_bytes(list, &[0; 24]));
+    assert!(p.vm.write_u32(list, 5));
+    assert!(p.vm.write_u32(list + 12, 4));
+    for (name, expected) in [
+        ("/\0", 1),
+        ("/System\0", 0),
+        ("/System/Volumes/Preboot\0", 1),
+        ("/dev\0", 1),
+    ] {
+        assert!(p.vm.guest_write_bytes(path, name.as_bytes()));
+        assert_eq!(call(&mut p, 220, &[path, list, out, 8, 0]), Ok(0));
+        assert_eq!(p.vm.read_u32(out + 4), Some(expected));
+    }
+    assert!(p.vm.guest_write_bytes(path, b"/\0"));
+    assert!(p.vm.write_u32(list + 12, 0));
+    assert!(p.vm.write_u32(list + 8, 0xc000_0000));
+    assert_eq!(call(&mut p, 220, &[path, list, out, 44, 0x20]), Ok(0));
+    assert_eq!(p.vm.read_u32(out), Some(44));
+    assert_ne!(p.vm.read_u32(out + 8).unwrap() & 0x20000, 0);
+    assert!(p.vm.write_u32(list + 8, 0x8002_4000));
+    assert_eq!(call(&mut p, 220, &[path, list, out, 40, 0]), Ok(0));
+    assert_eq!(p.vm.read_u32(out), Some(40));
+    assert_eq!(p.vm.read_u32(out + 4), Some(0x5001));
+    assert_eq!(p.vm.read_u32(out + 12), Some(2));
+    assert_eq!(p.vm.read_u32(out + 28), Some(2));
+}
+
+#[test]
+fn preboot_has_a_separate_read_only_volume_identity() {
+    use wsm::vfs::GUEST_DEV_PREBOOT;
+    let fixture = Fixture::new();
+    fs::create_dir_all(fixture.0.join("rootfs/System/Volumes/Preboot")).unwrap();
+    let mut p = fixture.spawn("/").unwrap();
+    let path = p.loaded.initial_sp - 2048;
+    let out = path - 4096;
+    assert!(p.vm.guest_write_bytes(path, b"/System/Volumes/Preboot/\0"));
+    assert_eq!(call(&mut p, 345, &[path, out]), Ok(0));
+    assert_eq!(p.vm.read_u32(out + 48), Some(GUEST_DEV_PREBOOT));
+    assert_eq!(p.vm.read_u32(out + 64), Some(0x1001));
+    assert_eq!(
+        p.vm.read_cstring(out + 88, 1024).unwrap(),
+        "/System/Volumes/Preboot"
+    );
+    assert_eq!(call(&mut p, 338, &[path, out]), Ok(0));
+    assert_eq!(p.vm.read_u32(out), Some(GUEST_DEV_PREBOOT));
+    assert_eq!(call(&mut p, 33, &[path, 2]), Err(30));
+}
+
+#[test]
 fn data_is_writable_and_system_stays_read_only() {
     let fixture = Fixture::new();
     fs::create_dir_all(fixture.0.join("Data/Users")).unwrap();
@@ -287,18 +367,19 @@ fn data_is_writable_and_system_stays_read_only() {
     assert_eq!(call(&mut p, 346, &[999, out]), Err(9));
     assert_eq!(call(&mut p, 5, &[path, 0x401, 0]), Err(30));
     let fd = call(&mut p, 5, &[path, 0, 0]).unwrap();
-    let write_check = |p: &mut DarwinProcess, fd: u64| {
+    let write_check = |p: &mut DarwinProcess, filter: u64, arg: u64| {
         p.vm.guest_write_bytes(out + 128, b"Sandbox\0");
         p.vm.guest_write_bytes(out + 144, b"file-write-data\0");
         p.vm.write_u64(out, out + 80);
         p.vm.write_u64(out + 16, out + 144);
-        p.vm.write_u64(out + 24, 0xf0);
-        p.vm.write_u64(out + 32, fd);
+        p.vm.write_u64(out + 24, filter);
+        p.vm.write_u64(out + 32, arg);
         p.vm.write_u64(out + 80, u64::MAX);
         assert_eq!(call(p, 381, &[out + 128, 2, out]), Ok(0));
         p.vm.read_u64(out + 80)
     };
-    assert_eq!(write_check(&mut p, fd), Some(1));
+    assert_eq!(write_check(&mut p, 0xf0, fd), Some(1));
+    assert_eq!(write_check(&mut p, 1, path), Some(1));
     assert_eq!(call(&mut p, 92, &[fd, 4, 2]), Ok(0));
     assert_eq!(call(&mut p, 4, &[fd, path, 1]), Err(9));
     assert_eq!(call(&mut p, 10, &[path]), Err(30));
@@ -310,7 +391,8 @@ fn data_is_writable_and_system_stays_read_only() {
         assert!(p.vm.guest_write_bytes(path + 256, b"file\0"));
         let file = call(&mut p, 463, &[dir, path + 256, 0x201, 0o644]).unwrap();
         assert_eq!(call(&mut p, 466, &[dir, path + 256, 2, 0]), Ok(0));
-        assert_eq!(write_check(&mut p, file), Some(0));
+        assert_eq!(write_check(&mut p, 0xf0, file), Some(0));
+        assert_eq!(write_check(&mut p, 1, path), Some(0));
         assert_eq!(call(&mut p, 346, &[file, out]), Ok(0));
         assert_eq!(p.vm.read_u32(out + 48), Some(GUEST_DEV_DATA));
         assert_eq!(p.vm.read_u32(out + 64), Some(0x1000));

@@ -6,16 +6,18 @@ mod darwin;
 #[cfg(all(windows, target_arch = "x86_64"))]
 pub mod dynarmic;
 #[cfg(all(windows, target_arch = "x86_64"))]
+pub mod ipc;
+#[cfg(all(windows, target_arch = "x86_64"))]
 mod jit;
 pub mod loader;
 #[cfg(all(windows, target_arch = "x86_64"))]
 pub mod runtime;
 #[cfg(all(windows, target_arch = "x86_64"))]
-pub mod ipc;
-#[cfg(all(windows, target_arch = "x86_64"))]
 pub mod session;
 #[cfg(all(windows, target_arch = "x86_64"))]
 pub mod shared;
+#[cfg(all(windows, target_arch = "x86_64"))]
+pub mod surface;
 pub mod vfs;
 pub mod vm;
 
@@ -178,7 +180,10 @@ impl Machine {
         }
         if self.entry + (self.text.len() * 4) as u64 > vm::GUEST_VA_MAX
             || (!self.memory.data.is_empty()
-                && self.memory.base.checked_add(self.memory.data.len() as u64)
+                && self
+                    .memory
+                    .base
+                    .checked_add(self.memory.data.len() as u64)
                     .is_none_or(|end| end > vm::GUEST_VA_MAX))
         {
             return Err("Machine image exceeds Dynarmic address space".into());

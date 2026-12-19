@@ -1,5 +1,6 @@
 //! Darwin event queues. Duplicated descriptors share the registration list.
 use super::*;
+use crate::ipc::{MAX_POLL, Poll, Readiness};
 use std::cell::RefCell;
 use std::io::Seek;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
@@ -15,8 +16,13 @@ const PROC: i16 = -5;
 const TIMER: i16 = -7;
 const MACHPORT: i16 = -8;
 const WORKLOOP_FILTER: i16 = -17;
+const THREAD_REQUEST: u32 = 1;
 const SYNC_WAIT: u32 = 4;
 const SYNC_WAKE: u32 = 8;
+const END_OWNERSHIP: u32 = 0x20;
+const DISCOVER_OWNER: u32 = 0x80;
+const IGNORE_ESTALE: u32 = 0x100;
+const MACH_RCV_INVALID_NAME: u32 = 0x1000_4002;
 const USER: i16 = -10;
 const ADD: u16 = 1;
 const DELETE: u16 = 2;
@@ -190,6 +196,53 @@ struct Registration {
     last_data: Option<i64>,
 }
 
+// Match the enabled Mach/PROC registrations in the exact order in which
+// ready() visits them. Each scan gets a fresh snapshot. In particular, never
+// reuse the previous scan after sleeping or yielding to another guest thread.
+#[derive(Default)]
+struct Scan {
+    queries: Vec<Poll>,
+    offset: usize,
+    results: std::vec::IntoIter<Readiness>,
+}
+
+impl Scan {
+    fn include<'a>(&mut self, notes: impl Iterator<Item = &'a Registration>) {
+        self.queries
+            .extend(notes.filter(|n| !n.disabled).filter_map(|n| {
+                let id = n.event.id as u32;
+                match n.event.filter {
+                    MACHPORT => Some(Poll::Port(id)),
+                    PROC => Some(Poll::Process(id)),
+                    _ => None,
+                }
+            }));
+    }
+
+    // Delay IPC until the first relevant note. A local event may already
+    // fill the caller's output buffer, especially on a workloop.
+    fn next(&mut self, ipc: &mut Client) -> Option<Readiness> {
+        if self.results.len() == 0 && self.offset < self.queries.len() {
+            let end = (self.offset + MAX_POLL).min(self.queries.len());
+            if end - self.offset == 1 {
+                self.offset = end;
+                return None;
+            }
+            let batch = if self.offset == 0 && end == self.queries.len() {
+                std::mem::take(&mut self.queries)
+            } else {
+                self.queries[self.offset..end].to_vec()
+            };
+            self.offset = end;
+            self.results = ipc.poll(batch).into_iter();
+            if self.results.len() == 0 {
+                self.queries.clear();
+            }
+        }
+        self.results.next()
+    }
+}
+
 type Key = (u64, i16, Option<u64>);
 #[derive(Default, Debug, Clone)]
 pub(super) struct Queue(Rc<RefCell<BTreeMap<Key, Registration>>>);
@@ -198,6 +251,8 @@ pub(super) struct Queue(Rc<RefCell<BTreeMap<Key, Registration>>>);
 pub(super) struct Queues {
     workq: Queue,
     workloops: BTreeMap<u64, Queue>,
+    // A synchronous owner services the loop instead of a workqueue thread.
+    owners: BTreeMap<u64, u32>,
     wait_timer: Option<OwnedHandle>,
     pending: BTreeMap<u64, (Instant, Option<Duration>)>,
 }
@@ -235,7 +290,8 @@ impl DarwinProcess {
         std::iter::once((0, &self.events.workq))
             .chain(self.events.workloops.iter().map(|(&id, q)| (id, q)))
             .any(|(id, q)| {
-                !self.workq_busy(id)
+                !self.events.owners.contains_key(&id)
+                    && !self.workq_busy(id)
                     && q.0
                         .borrow()
                         .values()
@@ -276,11 +332,13 @@ impl DarwinProcess {
     pub(super) fn take_workq_event(&mut self, buffer: u64, data: u64, size: u64) -> Option<u64> {
         let queues = std::iter::once((0, self.events.workq.clone()))
             .chain(self.events.workloops.iter().map(|(&id, q)| (id, q.clone())))
+            .filter(|(id, _)| !self.events.owners.contains_key(id) && !self.workq_busy(*id))
             .collect::<Vec<_>>();
+        let mut scan = Scan::default();
+        for (_, queue) in &queues {
+            scan.include(queue.0.borrow().values());
+        }
         for (id, queue) in queues {
-            if self.workq_busy(id) {
-                continue;
-            }
             let mut notes = queue.0.borrow_mut();
             let mut payload = DataBuffer {
                 base: data,
@@ -291,7 +349,7 @@ impl DarwinProcess {
                 if note.disabled {
                     continue;
                 }
-                if let Some(ev) = self.ready(note, &mut payload) {
+                if let Some(ev) = self.ready(note, &mut payload, &mut scan) {
                     Abi::Qos.write(&mut self.vm, buffer, ev).ok()?;
                     if remove_after_delivery(ev.flags) {
                         notes.remove(&key);
@@ -355,6 +413,7 @@ impl DarwinProcess {
             }
             2 => {
                 self.events.workloops.remove(&id).ok_or(ENOENT)?;
+                self.events.owners.remove(&id);
                 self.wake_workloop(id, None);
                 Ok(())
             }
@@ -481,13 +540,18 @@ impl DarwinProcess {
             let mut sleep = Duration::MAX;
             // One pass per call delivers level-triggered notes at most once.
             let mut notes = queue.0.borrow_mut();
+            let mut scan = Scan::default();
+            scan.include(notes.values());
             let mut remove = vec![];
             for (&key, note) in notes.iter_mut() {
-                if note.disabled {
+                if note.disabled
+                    || (note.event.filter == WORKLOOP_FILTER
+                        && self.events.owners.contains_key(&a[0]))
+                {
                     continue;
                 }
                 let mut updated = note.clone();
-                if let Some(ev) = self.ready(&mut updated, &mut data) {
+                if let Some(ev) = self.ready(&mut updated, &mut data, &mut scan) {
                     abi.write(&mut self.vm, at(a[3], received)?, ev)?;
                     *note = updated;
                     if remove_after_delivery(ev.flags) {
@@ -538,7 +602,12 @@ impl DarwinProcess {
         }
     }
 
-    fn ready(&mut self, note: &mut Registration, data: &mut DataBuffer) -> Option<Event> {
+    fn ready(
+        &mut self,
+        note: &mut Registration,
+        data: &mut DataBuffer,
+        scan: &mut Scan,
+    ) -> Option<Event> {
         let mut ev = note.event;
         // EV_VANISHED on input requests notification on teardown. Echoing
         // this flag on readiness makes libdispatch treat a live port as dead.
@@ -548,8 +617,17 @@ impl DarwinProcess {
                 if !note.triggered {
                     return None;
                 }
+                // A synchronous drainer may have taken this request after
+                // registration. libdispatch debounces the enqueued bit at
+                // ext[1]. Leave the note pending until requeued or deleted.
+                if ev.ext[1] != 0
+                    && ev.ext[2] & ev.ext[3] & 1 != 0
+                    && self.vm.read_u64(ev.ext[1])? & 1 == 0
+                {
+                    return None;
+                }
                 note.triggered = false;
-                ev.fflags = 1;
+                ev.fflags = THREAD_REQUEST;
                 ev.ext = [0; 4];
             }
             USER => {
@@ -565,7 +643,11 @@ impl DarwinProcess {
                 ev.fflags = 0;
             }
             PROC => {
-                match self.ipc.process_generation(ev.id as u32) {
+                let generation = match scan.next(&mut self.ipc) {
+                    Some(Readiness::Process(generation)) => generation,
+                    _ => self.ipc.process_generation(ev.id as u32),
+                };
+                match generation {
                     Some(generation)
                         if generation != note.exec_generation && ev.fflags & NOTE_EXEC != 0 =>
                     {
@@ -622,42 +704,50 @@ impl DarwinProcess {
                 ev.data = available;
                 ev.fflags = 0;
             }
-            MACHPORT => match self.ipc.ready_port(ev.id as u32) {
-                Ok(0) => return None,
-                Err(_) => {
-                    ev.flags |= ONESHOT
-                        | if note.event.flags & VANISHED != 0 {
-                            VANISHED
-                        } else {
-                            EOF
-                        };
-                    ev.fflags = 0;
-                    ev.data = 0;
-                }
-                Ok(member) => {
-                    if ev.fflags & 2 != 0 {
-                        self.receive_event(&mut ev, data);
-                    } else {
-                        ev.data = member as i64;
+            MACHPORT => {
+                let head = match scan.next(&mut self.ipc) {
+                    Some(Readiness::Port(head)) => head,
+                    _ => self.ipc.peek_port(ev.id as u32),
+                };
+                match head {
+                    Ok(None) => return None,
+                    // A disconnected session is not a destroyed receive right.
+                    Err(MACH_RCV_INVALID_NAME) => {
+                        ev.flags |= ONESHOT
+                            | if note.event.flags & VANISHED != 0 {
+                                VANISHED
+                            } else {
+                                EOF
+                            };
                         ev.fflags = 0;
+                        ev.data = 0;
+                    }
+                    Err(_) => return None,
+                    Ok(Some((member, len))) => {
+                        if ev.fflags & 2 != 0 {
+                            self.receive_event(&mut ev, data, len);
+                            // This member can also be watched directly, through
+                            // another set or with different EV_UDATA_SPECIFIC.
+                            // Subsequent notes must see the new head and length.
+                            *scan = Scan::default();
+                        } else {
+                            ev.data = member as i64;
+                            ev.fflags = 0;
+                        }
                     }
                 }
-            },
+            }
             _ => return None,
         }
         Some(ev)
     }
 
-    fn receive_event(&mut self, ev: &mut Event, data: &mut DataBuffer) {
+    fn receive_event(&mut self, ev: &mut Event, data: &mut DataBuffer, len: u32) {
         let inline = ev.ext[1] == 0;
         let (mut addr, available) = if inline {
             (data.base, data.left)
         } else {
             (ev.ext[0], ev.ext[1])
-        };
-        let Some(len) = self.ipc.queued_size(ev.id as u32) else {
-            ev.fflags = 0x1000_4003; // MACH_RCV_TIMED_OUT
-            return;
         };
         let used = u64::from(len + crate::ipc::trailer_size(ev.fflags));
         if used > available && ev.fflags & 4 != 0 {
@@ -722,47 +812,67 @@ impl DarwinProcess {
             (ev.flags & UDATA_SPECIFIC != 0).then_some(ev.udata),
         );
         let mut notes = queue.0.borrow_mut();
-        if ev.filter == WORKLOOP_FILTER && ev.ext[1] != 0 {
-            let state = self.vm.read_u64(ev.ext[1]).ok_or(EFAULT)?;
-            if (state ^ ev.ext[3]) & ev.ext[2] != 0 {
-                return if ev.fflags & 0x100 != 0 {
-                    Ok(())
-                } else {
-                    Err(70)
-                };
-            }
-        }
-        if ev.filter == WORKLOOP_FILTER && ev.fflags & (SYNC_WAIT | SYNC_WAKE) != 0 {
+        if ev.filter == WORKLOOP_FILTER {
             let id = self
                 .events
                 .workloops
                 .iter()
                 .find_map(|(&id, q)| Rc::ptr_eq(&q.0, &queue.0).then_some(id))
                 .ok_or(EINVAL)?;
-            let previous = notes.get(&key).map_or(0, |n| n.event.fflags);
-            if ev.flags & ADD == 0 && !notes.contains_key(&key) {
-                return Err(ENOENT);
+            if ev.fflags & THREAD_REQUEST != 0 && ev.id != id {
+                return Err(EINVAL);
             }
-            // XNU filt_wlupdate merges command bits on touch. libdispatch
-            // may refresh a speculative wake with DISCOVER_OWNER before
-            // the waiter runs. The wake stays latched until EV_DELETE.
-            if ev.fflags & SYNC_WAKE != 0 || ev.flags & DELETE != 0 {
-                self.wake_workloop(id, Some(ev.id));
+            let mut stale = false;
+            if ev.ext[1] != 0 {
+                let state = self.vm.read_u64(ev.ext[1]).ok_or(EFAULT)?;
+                stale = (state ^ ev.ext[3]) & ev.ext[2] != 0;
+                if !stale && ev.fflags & DISCOVER_OWNER != 0 {
+                    // The low two bits of the Mach thread name hold queue flags.
+                    let owner = state as u32 & !3;
+                    if owner != 0 {
+                        self.events.owners.insert(id, owner);
+                    }
+                }
             }
-            if ev.flags & DELETE != 0 {
-                notes.remove(&key);
-            } else {
-                ev.fflags |= previous & (SYNC_WAIT | SYNC_WAKE);
-                notes.insert(
-                    key,
-                    Registration {
-                        event: ev,
-                        disabled: true,
-                        ..Registration::default()
-                    },
-                );
+            // XNU applies END_OWNERSHIP even on an ignored stale update.
+            if ev.fflags & END_OWNERSHIP != 0
+                && self.events.owners.get(&id) == Some(&(self.current_thread_name() & !3))
+            {
+                self.events.owners.remove(&id);
             }
-            return Ok(());
+            if stale {
+                return if ev.fflags & IGNORE_ESTALE != 0 {
+                    Ok(())
+                } else {
+                    Err(70)
+                };
+            }
+            if ev.fflags & (SYNC_WAIT | SYNC_WAKE) != 0 {
+                let previous = notes.get(&key).map_or(0, |n| n.event.fflags);
+                if ev.flags & ADD == 0 && !notes.contains_key(&key) {
+                    return Err(ENOENT);
+                }
+                // XNU filt_wlupdate merges command bits on touch. libdispatch
+                // may refresh a speculative wake with DISCOVER_OWNER before
+                // the waiter runs. The wake stays latched until EV_DELETE.
+                if ev.fflags & SYNC_WAKE != 0 || ev.flags & DELETE != 0 {
+                    self.wake_workloop(id, Some(ev.id));
+                }
+                if ev.flags & DELETE != 0 {
+                    notes.remove(&key);
+                } else {
+                    ev.fflags |= previous & (SYNC_WAIT | SYNC_WAKE);
+                    notes.insert(
+                        key,
+                        Registration {
+                            event: ev,
+                            disabled: true,
+                            ..Registration::default()
+                        },
+                    );
+                }
+                return Ok(());
+            }
         }
         if ev.flags & DELETE != 0 {
             let removed = notes.remove(&key);
@@ -794,15 +904,7 @@ impl DarwinProcess {
                         .map_err(|_| ENOENT)?;
                 }
                 WORKLOOP_FILTER => {
-                    note.triggered = ev.fflags & 1 != 0;
-                    if !self
-                        .events
-                        .workloops
-                        .values()
-                        .any(|q| Rc::ptr_eq(&q.0, &queue.0))
-                    {
-                        return Err(EINVAL);
-                    }
+                    note.triggered = ev.fflags & THREAD_REQUEST != 0;
                 }
                 TIMER => note.timer = Some(Timer::new(&mut ev, &self.clock)?),
                 USER => {
@@ -841,4 +943,54 @@ struct DataBuffer {
     base: u64,
     left: u64,
     stack: bool,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn poll_batches_only_enabled_session_notes_and_refreshes_at_the_chunk_boundary() {
+        let mut ipc = Client::default();
+        let pid = ipc.pid();
+        ipc.claim_init().unwrap();
+        let port = ipc.allocate(1).unwrap();
+        let note = |id: u32, filter, disabled| Registration {
+            event: Event {
+                id: id.into(),
+                filter,
+                ..Default::default()
+            },
+            disabled,
+            ..Default::default()
+        };
+        let mut scan = Scan::default();
+        scan.include(
+            [
+                note(port, MACHPORT, true),
+                note(1, PROC, false),
+                note(0, USER, false),
+                note(pid, PROC, false),
+            ]
+            .iter(),
+        );
+        let watches = vec![note(port, MACHPORT, false); MAX_POLL];
+        scan.include(watches.iter());
+        assert_eq!(scan.next(&mut ipc), Some(Readiness::Process(Some(0))));
+        // The original task ID is hidden after adopting PID 1.
+        assert_eq!(scan.next(&mut ipc), Some(Readiness::Process(None)));
+        assert_eq!(ipc.destroy(port), 0);
+        // The remaining results from the first call are a single snapshot.
+        for _ in 2..MAX_POLL {
+            assert_eq!(scan.next(&mut ipc), Some(Readiness::Port(Ok(None))));
+        }
+        // The following chunk is polled lazily and observes the lost right.
+        for _ in 0..2 {
+            assert_eq!(
+                scan.next(&mut ipc),
+                Some(Readiness::Port(Err(MACH_RCV_INVALID_NAME)))
+            );
+        }
+        assert_eq!(scan.next(&mut ipc), None);
+    }
 }

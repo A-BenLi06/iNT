@@ -58,6 +58,8 @@ pub struct PrepManifest {
     pub fs: Option<ManifestFsSummary>,
     pub cache: Option<ManifestCacheSummary>,
     pub registry: Option<ManifestRegistrySummary>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub static_trust_cache_sha256: Option<String>,
     pub data_initialized: bool,
 }
 
@@ -76,6 +78,7 @@ impl PrepManifest {
 
 #[derive(Debug, Clone)]
 pub struct VerifyReport {
+    pub verified_trust_cache_entries: usize,
     pub verified_subcaches: usize,
     pub verified_fsmeta_entries: usize,
     pub verified_registry_nodes: usize,
@@ -83,18 +86,25 @@ pub struct VerifyReport {
 }
 
 /// Offline integrity verification of a prepared runtime directory (`manifest.json`, `fsmeta.bin`,
-/// `registry.bin`, `cache/`, `cache_patches.bin`, and `Data/`).
+/// `registry.bin`, `StaticTrustCache.bin`, `cache/`, `cache_patches.bin`, and `Data/`).
 pub fn verify_prepared_dir(dir: impl AsRef<Path>) -> Result<VerifyReport> {
     let dir = dir.as_ref();
     let manifest_path = dir.join("manifest.json");
     let manifest = PrepManifest::read_from_file(&manifest_path)?;
 
     let mut report = VerifyReport {
+        verified_trust_cache_entries: 0,
         verified_subcaches: 0,
         verified_fsmeta_entries: 0,
         verified_registry_nodes: 0,
         verified_patches: 0,
     };
+
+    if let Some(expected) = &manifest.static_trust_cache_sha256 {
+        let payload = fs::read(dir.join(crate::trust_cache::FILENAME))?;
+        report.verified_trust_cache_entries =
+            crate::trust_cache::verify_payload(&payload, expected)?;
+    }
 
     if let Some(fs_sum) = &manifest.fs {
         let fsmeta_path = dir.join("fsmeta.bin");
@@ -180,7 +190,8 @@ pub fn verify_prepared_dir(dir: impl AsRef<Path>) -> Result<VerifyReport> {
     }
 
     if manifest.data_initialized {
-        let overrides_path = dir.join("Data/private/var/db/launchd.db/com.apple.launchd/overrides.plist");
+        let overrides_path =
+            dir.join("Data/private/var/db/launchd.db/com.apple.launchd/overrides.plist");
         if !overrides_path.exists() {
             return Err(FwprepError::NotFound(format!(
                 "missing expected launchd overrides.plist at {}",

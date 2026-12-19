@@ -301,7 +301,10 @@ const S_ATTR_SOME_INSTRUCTIONS: u32 = 0x0000_0400;
 /// (`S_ATTR_PURE_INSTRUCTIONS` | `S_ATTR_SOME_INSTRUCTIONS`).
 pub fn find_macho64_code_sections(image_bytes: &[u8]) -> Result<Vec<MachoCodeSection>> {
     if image_bytes.len() < 32 {
-        return Err(FwprepError::invalid("macho", "buffer shorter than mach_header_64"));
+        return Err(FwprepError::invalid(
+            "macho",
+            "buffer shorter than mach_header_64",
+        ));
     }
     let magic = u32::from_le_bytes(image_bytes[0..4].try_into().unwrap());
     if magic != MH_MAGIC_64 {
@@ -321,22 +324,30 @@ pub fn find_macho64_code_sections(image_bytes: &[u8]) -> Result<Vec<MachoCodeSec
             break;
         }
         let cmd = u32::from_le_bytes(image_bytes[pos..pos + 4].try_into().unwrap());
-        let cmdsize = u32::from_le_bytes(image_bytes[pos + 4..pos + 8].try_into().unwrap()) as usize;
+        let cmdsize =
+            u32::from_le_bytes(image_bytes[pos + 4..pos + 8].try_into().unwrap()) as usize;
         if cmdsize < 8 || pos + cmdsize > end {
             break;
         }
         if cmd == LC_SEGMENT_64 && cmdsize >= 72 {
-            let nsects = u32::from_le_bytes(image_bytes[pos + 64..pos + 68].try_into().unwrap()) as usize;
+            let nsects =
+                u32::from_le_bytes(image_bytes[pos + 64..pos + 68].try_into().unwrap()) as usize;
             let mut s_pos = pos + 72;
             for _ in 0..nsects {
                 if s_pos + 80 > pos + cmdsize {
                     break;
                 }
-                let addr = u64::from_le_bytes(image_bytes[s_pos + 32..s_pos + 40].try_into().unwrap());
-                let size = u64::from_le_bytes(image_bytes[s_pos + 40..s_pos + 48].try_into().unwrap());
-                let offset = u32::from_le_bytes(image_bytes[s_pos + 48..s_pos + 52].try_into().unwrap()) as u64;
-                let flags = u32::from_le_bytes(image_bytes[s_pos + 64..s_pos + 68].try_into().unwrap());
-                if (flags & (S_ATTR_PURE_INSTRUCTIONS | S_ATTR_SOME_INSTRUCTIONS)) != 0 && size > 0 {
+                let addr =
+                    u64::from_le_bytes(image_bytes[s_pos + 32..s_pos + 40].try_into().unwrap());
+                let size =
+                    u64::from_le_bytes(image_bytes[s_pos + 40..s_pos + 48].try_into().unwrap());
+                let offset =
+                    u32::from_le_bytes(image_bytes[s_pos + 48..s_pos + 52].try_into().unwrap())
+                        as u64;
+                let flags =
+                    u32::from_le_bytes(image_bytes[s_pos + 64..s_pos + 68].try_into().unwrap());
+                if (flags & (S_ATTR_PURE_INSTRUCTIONS | S_ATTR_SOME_INSTRUCTIONS)) != 0 && size > 0
+                {
                     sections.push(MachoCodeSection {
                         vm_addr: addr,
                         file_offset: offset,
@@ -384,10 +395,13 @@ pub fn rewrite_standalone_macho_bytes(
                 break;
             }
             let cputype = u32::from_be_bytes(bytes[off..off + 4].try_into().unwrap());
-            let slice_off = u32::from_be_bytes(bytes[off + 8..off + 12].try_into().unwrap()) as usize;
-            let slice_size = u32::from_be_bytes(bytes[off + 12..off + 16].try_into().unwrap()) as usize;
+            let slice_off =
+                u32::from_be_bytes(bytes[off + 8..off + 12].try_into().unwrap()) as usize;
+            let slice_size =
+                u32::from_be_bytes(bytes[off + 12..off + 16].try_into().unwrap()) as usize;
             if cputype == CPU_TYPE_ARM64 && slice_off + slice_size <= bytes.len() {
-                let sections = find_macho64_code_sections(&bytes[slice_off..slice_off + slice_size])?;
+                let sections =
+                    find_macho64_code_sections(&bytes[slice_off..slice_off + slice_size])?;
                 for sec in sections {
                     let s_off = slice_off + sec.file_offset as usize;
                     let s_end = s_off + sec.size as usize;
@@ -474,7 +488,10 @@ pub fn read_cache_patches(path: impl AsRef<Path>) -> Result<Vec<InstructionPatch
         let original_insn = u32::from_le_bytes(data[off + 8..off + 12].try_into().unwrap());
         let patched_insn = u32::from_le_bytes(data[off + 12..off + 16].try_into().unwrap());
         let kind = PatchKind::from_u8(data[off + 16]).ok_or_else(|| {
-            FwprepError::invalid("cache_patches", format!("unknown patch kind {}", data[off + 16]))
+            FwprepError::invalid(
+                "cache_patches",
+                format!("unknown patch kind {}", data[off + 16]),
+            )
         })?;
         out.push(InstructionPatch {
             vm_addr,

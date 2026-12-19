@@ -105,7 +105,24 @@ enum Commands {
         board: String,
     },
 
-    /// Verify manifest.json, fsmeta.bin, registry.bin, shared caches, and Data/ integrity
+    /// Add the matching StaticTrustCache from an IPSW to an existing runtime
+    TrustCache {
+        #[arg(long)]
+        ipsw: PathBuf,
+        /// Runtime containing manifest.json, which supplies the board and build
+        #[arg(long)]
+        dir: PathBuf,
+    },
+
+    /// Inspect old decmpfs type 9 extraction errors. Only replace zero-filled copies with --apply.
+    RepairInline {
+        #[arg(long)]
+        dir: PathBuf,
+        #[arg(long)]
+        apply: bool,
+    },
+
+    /// Verify manifest.json, fsmeta.bin, registry.bin, trust cache, shared caches, and Data/
     Verify {
         /// Prepared runtime output directory containing manifest.json
         #[arg(long)]
@@ -256,15 +273,33 @@ fn run(cli: Cli) -> wsm_fwprep::error::Result<()> {
                 out.display()
             );
         }
+        Commands::TrustCache { ipsw, dir } => {
+            let count = wsm_fwprep::trust_cache::add_to_runtime(&ipsw, &dir)?;
+            println!(
+                "Prepared {} ({count} entries)",
+                dir.join(wsm_fwprep::trust_cache::FILENAME).display()
+            );
+        }
+        Commands::RepairInline { dir, apply } => {
+            let report = wsm_fwprep::fsmeta::repair_inline(&dir, apply)?;
+            println!(
+                "{} files {}. {} already correct, {} mismatches left untouched",
+                report.recoverable,
+                if apply { "restored" } else { "recoverable" },
+                report.correct,
+                report.conflicts
+            );
+        }
         Commands::Verify { dir } => {
             let rep = verify_prepared_dir(&dir)?;
             println!(
-                "Verified {}: {} subcaches, {} fsmeta entries, {} registry nodes, {} instruction patches OK",
+                "Verified {}: {} subcaches, {} fsmeta entries, {} registry nodes, {} instruction patches, {} trust cache entries OK",
                 dir.display(),
                 rep.verified_subcaches,
                 rep.verified_fsmeta_entries,
                 rep.verified_registry_nodes,
-                rep.verified_patches
+                rep.verified_patches,
+                rep.verified_trust_cache_entries
             );
         }
     }

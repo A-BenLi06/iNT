@@ -1,6 +1,7 @@
 //! Darwin open files, descriptor inheritance and writable Data operations.
 use super::*;
-use crate::vfs::{GUEST_DEV_DATA, GUEST_DEV_DEVFS, GUEST_DEV_ROOTFS, S_IFLNK};
+use crate::vfs::{GUEST_DEV_DATA, GUEST_DEV_DEVFS, GUEST_DEV_PREBOOT, GUEST_DEV_ROOTFS, S_IFLNK};
+use crate::vfs::{UF_DATAVAULT, vault_root};
 use serde::{Deserialize, Serialize};
 use std::fs;
 
@@ -95,6 +96,24 @@ pub(crate) struct FdSnapshot {
 }
 
 impl FdEntry {
+    pub(super) fn protects_storage(&self) -> bool {
+        match &self.kind {
+            FdKind::File { guest_path, .. } => vault_root(guest_path).is_some(),
+            FdKind::Dir {
+                guest_path,
+                entries,
+                ..
+            } => {
+                vault_root(guest_path).is_some()
+                    || entries.iter().any(|e| {
+                        e.name.ends_with(".dv")
+                            && vault_root(&format!("{guest_path}/{}", e.name)).is_some()
+                    })
+            }
+            _ => false,
+        }
+    }
+
     pub(super) fn current_path(&self, vfs: &GuestVfs) -> Option<String> {
         match &self.kind {
             FdKind::Console(st) => Some(st.canonical_path.clone()),
@@ -121,7 +140,9 @@ impl FdEntry {
             FdKind::DevNull => FdKind::DevNull,
             FdKind::DevZero => FdKind::DevZero,
             FdKind::DevRandom => FdKind::DevRandom,
+            FdKind::FsEvents(st, watch) => FdKind::FsEvents(st.clone(), *watch),
             FdKind::Kqueue(q) => FdKind::Kqueue(q.clone()),
+            FdKind::KernelEvent(socket) => FdKind::KernelEvent(socket.clone()),
             FdKind::Shm { file, stat } => FdKind::Shm {
                 file: file.try_clone().map_err(errno)?,
                 stat: stat.clone(),
@@ -155,6 +176,9 @@ impl FdEntry {
     }
 
     pub(super) fn snapshot(&self) -> Result<FdSnapshot, i32> {
+        if self.protects_storage() {
+            return Err(EACCES);
+        }
         let (path, offset) = match &self.kind {
             FdKind::Stdin => ("stdin", 0),
             FdKind::Stdout => ("stdout", 0),
@@ -163,6 +187,8 @@ impl FdEntry {
             FdKind::DevNull => ("/dev/null", 0),
             FdKind::DevZero => ("/dev/zero", 0),
             FdKind::DevRandom => ("/dev/random", 0),
+            FdKind::FsEvents(_, None) => ("/dev/fsevents", 0),
+            FdKind::FsEvents(_, Some(_)) => return Err(ENOTSUP),
             FdKind::File {
                 guest_path, file, ..
             } => (
@@ -172,7 +198,7 @@ impl FdEntry {
             FdKind::Dir {
                 guest_path, offset, ..
             } => (guest_path.as_str(), *offset as u64),
-            FdKind::Kqueue(_) | FdKind::Shm { .. } => return Err(ENOTSUP),
+            FdKind::Kqueue(_) | FdKind::Shm { .. } | FdKind::KernelEvent(_) => return Err(ENOTSUP),
         };
         Ok(FdSnapshot {
             path: path.into(),
@@ -188,13 +214,64 @@ impl FdEntry {
                 st.size = file.metadata().map_err(errno)?.len();
                 Ok(st)
             }
-            FdKind::Dir { stat, .. } | FdKind::Console(stat) => Ok(stat.clone()),
+            FdKind::Dir { stat, .. } | FdKind::Console(stat) | FdKind::FsEvents(stat, _) => {
+                Ok(stat.clone())
+            }
             _ => Err(EBADF),
         }
     }
 }
 
 impl DarwinProcess {
+    fn vault_directory(&self, fd: i32) -> Result<&str, i32> {
+        match &self.fds.get(&fd).ok_or(EBADF)?.kind {
+            FdKind::Dir {
+                guest_path, stat, ..
+            } if stat.dev == GUEST_DEV_DATA => Ok(guest_path),
+            _ => Err(EPERM),
+        }
+    }
+
+    pub(super) fn sys_storage_class(&mut self, args: u64) {
+        let result = (|| {
+            let fd = self.vm.read_u32(args).ok_or(EFAULT)? as i32;
+            let ptr = self
+                .vm
+                .read_u64(args.checked_add(8).ok_or(EFAULT)?)
+                .ok_or(EFAULT)?;
+            let class = self.vm.read_cstring(ptr, 256).ok_or(EFAULT)?;
+            self.vfs
+                .set_storage_class(self.vault_directory(fd)?, &class)
+        })();
+        match result {
+            Ok(()) => self.set_bsd_ok(0),
+            Err(e) => self.set_bsd_err(e),
+        }
+    }
+
+    pub(super) fn sys_vault_flags(&mut self, fd: i32, flags: u32) {
+        if flags != UF_DATAVAULT {
+            return self.set_bsd_err(ENOTSUP);
+        }
+        let path = match self.vault_directory(fd) {
+            Ok(path) => path.to_owned(),
+            Err(e) => return self.set_bsd_err(e),
+        };
+        if let Err(e) = self.vfs.enable_vault(&path) {
+            return self.set_bsd_err(e);
+        }
+        for entry in self.fds.values_mut() {
+            if let FdKind::Dir {
+                guest_path, stat, ..
+            } = &mut entry.kind
+                && guest_path == &path
+            {
+                stat.bsd_flags |= UF_DATAVAULT;
+            }
+        }
+        self.set_bsd_ok(0);
+    }
+
     pub(super) fn sys_accessat(&mut self, fd: i32, ptr: u64, mode: u32, flags: u32) {
         if mode & !7 != 0 || flags & !0x30 != 0 {
             return self.set_bsd_err(EINVAL);
@@ -204,7 +281,7 @@ impl DarwinProcess {
             .and_then(|(base, path)| self.vfs.stat(&base, &path, flags & 0x20 == 0));
         match stat {
             Err(e) => self.set_bsd_err(e),
-            Ok(st) if mode & 2 != 0 && st.dev == GUEST_DEV_ROOTFS => self.set_bsd_err(EROFS),
+            Ok(st) if mode & 2 != 0 && volume_flags(st.dev) & 1 != 0 => self.set_bsd_err(EROFS),
             Ok(st) if mode & 1 != 0 && st.mode & 0o111 == 0 => self.set_bsd_err(EACCES),
             Ok(_) => self.set_bsd_ok(0),
         }
@@ -220,14 +297,32 @@ impl DarwinProcess {
             .vm
             .read_u64(args + 16)
             .and_then(|ptr| self.vm.read_cstring(ptr, 128));
-        if op.as_deref() == Some("file-write-data") && self.vm.read_u64(args + 24) == Some(0xf0) {
-            let fd = self.vm.read_u32(args + 32).unwrap_or(u32::MAX) as i32;
-            let denied = match self.fds.get(&fd).map(|e| &e.kind) {
-                Some(FdKind::File { stat, .. } | FdKind::Dir { stat, .. }) => {
-                    stat.dev == GUEST_DEV_ROOTFS
+        if op.as_deref() == Some("file-write-data") {
+            let denied = match self.vm.read_u64(args + 24) {
+                Some(1) => {
+                    let path = self
+                        .vm
+                        .read_u64(args + 32)
+                        .and_then(|ptr| self.vm.read_cstring(ptr, 4096));
+                    let Some(path) = path else {
+                        return self.set_bsd_err(EFAULT);
+                    };
+                    match self.vfs.stat(&self.cwd, &path, true) {
+                        Ok(st) => volume_flags(st.dev) & 1 != 0,
+                        Err(e) => return self.set_bsd_err(e),
+                    }
                 }
-                None => return self.set_bsd_err(EBADF),
-                _ => false,
+                Some(0xf0) => {
+                    let fd = self.vm.read_u32(args + 32).unwrap_or(u32::MAX) as i32;
+                    match self.fds.get(&fd).map(|e| &e.kind) {
+                        Some(FdKind::File { stat, .. } | FdKind::Dir { stat, .. }) => {
+                            volume_flags(stat.dev) & 1 != 0
+                        }
+                        None => return self.set_bsd_err(EBADF),
+                        _ => false,
+                    }
+                }
+                _ => return self.set_bsd_ok(0),
             };
             let out = self.vm.read_u64(args).unwrap_or(0);
             if !self.vm.write_u64(out, denied as u64) {
@@ -242,7 +337,11 @@ impl DarwinProcess {
             match self.fds.get(&(arg as i32)).map(|entry| &entry.kind) {
                 Some(FdKind::File { stat, .. } | FdKind::Dir { stat, .. }) => stat.dev,
                 Some(
-                    FdKind::DevNull | FdKind::DevZero | FdKind::DevRandom | FdKind::Console(_),
+                    FdKind::DevNull
+                    | FdKind::DevZero
+                    | FdKind::DevRandom
+                    | FdKind::Console(_)
+                    | FdKind::FsEvents(..),
                 ) => GUEST_DEV_DEVFS,
                 _ => return self.set_bsd_err(EBADF),
             }
@@ -255,6 +354,36 @@ impl DarwinProcess {
                 Err(e) => return self.set_bsd_err(e),
             }
         };
+        if self.vm.guest_write_bytes(out, &Self::statfs64(dev)) {
+            self.set_bsd_ok(0);
+        } else {
+            self.set_bsd_err(EFAULT);
+        }
+    }
+
+    pub(super) fn sys_getfsstat64(&mut self, out: u64, size: i32, flags: u32) {
+        // MNT_WAIT, MNT_NOWAIT and MNT_DWAIT all see the same mount snapshot.
+        if size < 0 || !matches!(flags, 0 | 1 | 2 | 4) {
+            return self.set_bsd_err(EINVAL);
+        }
+        let mut mounts = vec![GUEST_DEV_ROOTFS, GUEST_DEV_DEVFS, GUEST_DEV_DATA];
+        if self.vfs.stat_canonical("/System/Volumes/Preboot").is_ok() {
+            mounts.push(GUEST_DEV_PREBOOT);
+        }
+        if out != 0 {
+            mounts.truncate(size as usize / 2168);
+            let records = mounts
+                .iter()
+                .flat_map(|&dev| Self::statfs64(dev))
+                .collect::<Vec<_>>();
+            if !records.is_empty() && !self.vm.guest_write_bytes(out, &records) {
+                return self.set_bsd_err(EFAULT);
+            }
+        }
+        self.set_bsd_ok(mounts.len() as u64);
+    }
+
+    fn statfs64(dev: u32) -> [u8; 2168] {
         let (fs, mount, source) = volume_names(dev);
         // Darwin struct statfs64. Capacity is synthetic, f_fsid matches stat
         // and ATTR_CMN_FSID so fsgetpath works with any of these identifiers.
@@ -265,17 +394,15 @@ impl DarwinProcess {
         buf[16..24].copy_from_slice(&500_000u64.to_le_bytes());
         buf[24..32].copy_from_slice(&500_000u64.to_le_bytes());
         buf[48..52].copy_from_slice(&dev.to_le_bytes());
-        // MNT_LOCAL on all volumes, MNT_ROOTFS | MNT_RDONLY only on System.
+        buf[60..64].copy_from_slice(&volume_type(dev).to_le_bytes());
+        // MNT_LOCAL on all volumes, MNT_ROOTFS only on System.
         let flags = volume_flags(dev);
         buf[64..68].copy_from_slice(&flags.to_le_bytes());
         for (start, text) in [(72, fs), (88, mount), (1112, source)] {
             buf[start..start + text.len()].copy_from_slice(text.as_bytes());
         }
-        if self.vm.guest_write_bytes(out, &buf) {
-            self.set_bsd_ok(0);
-        } else {
-            self.set_bsd_err(EFAULT);
-        }
+        buf[2136..2140].copy_from_slice(&u32::from(dev == GUEST_DEV_DATA).to_le_bytes());
+        buf
     }
 
     fn data_path(&self, fd: i32, ptr: u64) -> Result<(String, std::path::PathBuf), i32> {
@@ -297,6 +424,17 @@ impl DarwinProcess {
             _ => (DARWIN_AT_FDCWD, a0),
         };
         let (from, host) = self.data_path(dir, ptr)?;
+        if !matches!(num, 136 | 292 | 475) && crate::vfs::vault_ancestor(&from) {
+            return Err(16);
+        }
+        let domain = vault_root(&from);
+        if domain == Some(&from) {
+            if matches!(num, 136 | 292 | 475) {
+                self.vfs.mkdir_vault(&from)?;
+                return Ok(0);
+            }
+            return Err(EPERM);
+        }
         match num {
             57 | 474 => {
                 let target = self.vm.read_cstring(a0, 1024).ok_or(EFAULT)?;
@@ -304,6 +442,11 @@ impl DarwinProcess {
             }
             136 | 292 | 475 => fs::create_dir(host).map_err(errno)?,
             10 | 137 | 472 => {
+                let source = self
+                    .ipc
+                    .fs_interested(1)
+                    .then(|| self.vfs.stat_canonical(&from).ok())
+                    .flatten();
                 if num == 137 || num == 472 && a2 & 0x80 != 0 {
                     fs::remove_dir(host).map_err(errno)?;
                 } else {
@@ -313,6 +456,9 @@ impl DarwinProcess {
                     fs::remove_file(host).map_err(errno)?;
                 }
                 self.vfs.move_data_node(&from, None);
+                if domain.is_none() {
+                    self.notify_fs_change(source, None);
+                }
             }
             128 | 465 => {
                 let (to, dst) = if num == 128 {
@@ -320,11 +466,28 @@ impl DarwinProcess {
                 } else {
                     self.data_path(a2 as i32, a3)?
                 };
+                if domain != vault_root(&to)
+                    || domain == Some(&to)
+                    || crate::vfs::vault_ancestor(&to)
+                {
+                    return Err(EPERM);
+                }
+                let source = self
+                    .ipc
+                    .fs_interested(3)
+                    .then(|| self.vfs.stat_canonical(&from).ok())
+                    .flatten();
+                let replaced = source
+                    .as_ref()
+                    .and_then(|_| self.vfs.stat_canonical(&to).ok());
                 fs::rename(&host, &dst).map_err(errno)?;
                 if from == to {
                     return Ok(0);
                 }
                 self.vfs.move_data_node(&from, Some(&to));
+                if domain.is_none() {
+                    self.notify_fs_change(source, Some((&to, replaced)));
+                }
                 for entry in self.fds.values_mut() {
                     if let FdKind::File {
                         guest_path, stat, ..
@@ -423,11 +586,17 @@ impl DarwinProcess {
         snap: FdSnapshot,
         file: Option<File>,
     ) -> Result<FdEntry, i32> {
+        if vault_root(&snap.path).is_some() {
+            return Err(EACCES);
+        }
         let Some(file) = file else {
             return self.import_fd(&snap);
         };
         // A fileport still names the same open file after unlink or rename.
         let guest_path = current_data_path(&self.vfs, &file).unwrap_or(snap.path);
+        if vault_root(&guest_path).is_some() {
+            return Err(EACCES);
+        }
         let mut stat = self.vfs.stat_canonical(&guest_path).unwrap_or_else(|_| {
             let (dev, ino) = self.vfs.intern_ino(GUEST_DEV_DATA, &guest_path);
             GuestStat {
@@ -533,9 +702,14 @@ impl DarwinProcess {
             Err(ENOENT) if create && !directory => None,
             Err(e) => return Err(e),
         };
+        if stat.is_none() && vault_root(&guest_path) == Some(&guest_path) {
+            return Err(EPERM);
+        }
         let profile = boot::Profile::for_process(self.ipc.pid(), &self.loaded.canonical_exe_path);
         let kind = match guest_path.as_str() {
             "/dev/null" => FdKind::DevNull,
+            "/dev/fsevents" if self.credentials.user[1] != 0 => return Err(EPERM),
+            "/dev/fsevents" => FdKind::FsEvents(stat.ok_or(ENOENT)?, None),
             "/dev/console" | "/dev/tty" => FdKind::Console(stat.ok_or(ENOENT)?),
             "/dev/zero" => FdKind::DevZero,
             "/dev/urandom" | "/dev/random" => FdKind::DevRandom,
@@ -592,6 +766,9 @@ impl DarwinProcess {
 
     pub(super) fn at_path(&self, dirfd: i32, path_va: u64) -> Result<(String, String), i32> {
         let path = self.vm.read_cstring(path_va, 4096).ok_or(EFAULT)?;
+        if self.trace_syscalls {
+            eprintln!("[wsm] path fd={dirfd} {path:?}");
+        }
         let cwd = if path.starts_with('/') || dirfd == DARWIN_AT_FDCWD {
             &self.cwd
         } else {
@@ -675,7 +852,8 @@ impl DarwinProcess {
             Err(e) => return self.set_bsd_err(e),
         };
         let target = if let Some(n) = newfd {
-            if self.fds.insert(n, cloned).is_some() {
+            if let Some(old) = self.fds.insert(n, cloned) {
+                self.release_watch(&old);
                 self.forget_fd(n);
             }
             n
@@ -686,14 +864,23 @@ impl DarwinProcess {
     }
 }
 
+fn volume_type(dev: u32) -> u32 {
+    if dev == GUEST_DEV_DEVFS { 19 } else { 26 }
+}
+
 fn volume_flags(dev: u32) -> u32 {
-    0x1000u32 | if dev == GUEST_DEV_ROOTFS { 0x4001 } else { 0 }
+    match dev {
+        GUEST_DEV_ROOTFS => 0x5001,
+        GUEST_DEV_PREBOOT => 0x1001,
+        _ => 0x1000,
+    }
 }
 
 fn volume_names(dev: u32) -> (&'static str, &'static str, &'static str) {
     match dev {
         GUEST_DEV_DEVFS => ("devfs", "/dev", "devfs"),
         GUEST_DEV_DATA => ("apfs", "/System/Volumes/Data", "/dev/disk1"),
+        GUEST_DEV_PREBOOT => ("apfs", "/System/Volumes/Preboot", "/dev/disk2"),
         _ => ("apfs", "/", "/dev/disk0"),
     }
 }

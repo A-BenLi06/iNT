@@ -141,10 +141,23 @@ impl State {
     }
 
     pub(super) fn collect_fileports(&mut self) {
-        if self.fileports.is_empty() {
+        if self.fileports.is_empty()
+            && self.audit_ports.is_empty()
+            && self.memory_entries.is_empty()
+            && self.io_ports.is_empty()
+            && self.display.port_ids().next().is_none()
+        {
             return;
         }
-        let mut dead: BTreeSet<_> = self.fileports.keys().copied().collect();
+        let mut dead: BTreeSet<_> = self
+            .fileports
+            .keys()
+            .chain(self.audit_ports.keys())
+            .chain(self.memory_entries.keys())
+            .chain(self.io_ports.iter())
+            .chain(self.display.port_ids())
+            .copied()
+            .collect();
         for task in self.tasks.values() {
             for id in task.stashed() {
                 dead.remove(id);

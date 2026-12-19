@@ -9,6 +9,7 @@ pub mod fsmeta;
 pub mod ipsw;
 pub mod manifest;
 pub mod registry;
+pub mod trust_cache;
 
 use std::fs::{self, File};
 use std::io::{Read, Seek, SeekFrom};
@@ -118,15 +119,21 @@ fn resolve_aea_key_for_reader<R: Read + Seek>(
     }
     if let Some(pem_path) = &opts.fcs_key_pem {
         let pem = fs::read_to_string(pem_path)?;
-        return Ok(AeaKeySource::FcsPrivateKey(parse_fcs_pem_private_key(&pem)?));
+        return Ok(AeaKeySource::FcsPrivateKey(parse_fcs_pem_private_key(
+            &pem,
+        )?));
     }
 
     let prologue = parse_aea_prologue_from_reader(reader, base_offset)?;
-    let url_bytes = prologue.auth_kv.get("com.apple.wkms.fcs-key-url").ok_or_else(|| {
-        FwprepError::NotFound(
-            "AEA image has no com.apple.wkms.fcs-key-url; pass --aea-key or --fcs-key-pem".into(),
-        )
-    })?;
+    let url_bytes = prologue
+        .auth_kv
+        .get("com.apple.wkms.fcs-key-url")
+        .ok_or_else(|| {
+            FwprepError::NotFound(
+                "AEA image has no com.apple.wkms.fcs-key-url; pass --aea-key or --fcs-key-pem"
+                    .into(),
+            )
+        })?;
     let url = std::str::from_utf8(url_bytes)
         .map_err(|_| FwprepError::invalid("aea", "non-UTF-8 fcs-key-url"))?
         .trim_end_matches('\0')
@@ -287,6 +294,21 @@ pub fn run_install(opts: &InstallOptions) -> Result<PrepManifest> {
 
     let mut archive = IpswArchive::open(&opts.ipsw_path)?;
     let ipsw_manifest = archive.parse_manifest(&opts.board)?;
+    if opts.skip_system_os && opts.out_dir.join("manifest.json").exists() {
+        let prepared = PrepManifest::read_from_file(opts.out_dir.join("manifest.json"))?;
+        trust_cache::check_identity(&prepared, &ipsw_manifest)?;
+    }
+    let trust_payload = ipsw_manifest
+        .static_trust_cache
+        .as_ref()
+        .map(|asset| trust_cache::extract(&mut archive, asset))
+        .transpose()?;
+    if trust_payload.is_none() && opts.out_dir.join(trust_cache::FILENAME).exists() {
+        return Err(FwprepError::invalid(
+            "install",
+            "refusing to reuse a stale StaticTrustCache.bin",
+        ));
+    }
 
     // 1 & 2 & 3. Stream System OS + Cryptex1,SystemOS directly into rootfs/ + fsmeta.bin
     let rootfs_dir = opts.out_dir.join("rootfs");
@@ -398,6 +420,10 @@ pub fn run_install(opts: &InstallOptions) -> Result<PrepManifest> {
         fs: Some(fs_summary),
         cache: cache_summary,
         registry: registry_summary,
+        static_trust_cache_sha256: trust_payload
+            .as_deref()
+            .map(|payload| trust_cache::install(&opts.out_dir, payload))
+            .transpose()?,
         data_initialized: true,
     };
     manifest.write_to_file(opts.out_dir.join("manifest.json"))?;

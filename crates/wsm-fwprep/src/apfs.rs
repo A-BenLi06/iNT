@@ -180,7 +180,10 @@ impl<'a, B: BlockReader> ApfsContainer<'a, B> {
     pub fn open(reader: &'a mut B) -> Result<Self> {
         let sb0 = reader.read_vec(0, 4096)?;
         if &sb0[32..36] != NX_MAGIC {
-            return Err(FwprepError::invalid("apfs", "missing NXSB magic at block 0"));
+            return Err(FwprepError::invalid(
+                "apfs",
+                "missing NXSB magic at block 0",
+            ));
         }
         let block_size = u32::from_le_bytes(sb0[36..40].try_into().unwrap());
         if block_size < 4096 || !block_size.is_power_of_two() {
@@ -205,7 +208,11 @@ impl<'a, B: BlockReader> ApfsContainer<'a, B> {
         let mut best_xid = u64::from_le_bytes(sb[16..24].try_into().unwrap());
         let xp_desc_blocks = u32::from_le_bytes(sb[104..108].try_into().unwrap());
         let xp_desc_base = u64::from_le_bytes(sb[112..120].try_into().unwrap());
-        if (xp_desc_blocks & 0x8000_0000) == 0 && xp_desc_blocks > 0 && xp_desc_blocks <= 4096 && xp_desc_base > 0 {
+        if (xp_desc_blocks & 0x8000_0000) == 0
+            && xp_desc_blocks > 0
+            && xp_desc_blocks <= 4096
+            && xp_desc_base > 0
+        {
             let mut candidate = vec![0u8; block_size as usize];
             for i in 0..xp_desc_blocks as u64 {
                 let off = (xp_desc_base + i) * block_size as u64;
@@ -261,20 +268,20 @@ impl<'a, B: BlockReader> ApfsContainer<'a, B> {
             return Ok(block);
         }
         if !verify_fletcher64(&block) {
-                let stored = u64::from_le_bytes(block[0..8].try_into().unwrap());
-                let computed = fletcher64_checksum(&block);
-                let o_oid = u64::from_le_bytes(block[8..16].try_into().unwrap());
-                let o_xid = u64::from_le_bytes(block[16..24].try_into().unwrap());
-                let o_type = u32::from_le_bytes(block[24..28].try_into().unwrap());
-                return Err(FwprepError::integrity(
-                    "apfs",
-                    format!(
-                        "Fletcher-64 checksum mismatch at physical block {paddr} (bs={}): stored=0x{stored:016x} computed=0x{computed:016x} oid=0x{o_oid:x} xid=0x{o_xid:x} type=0x{o_type:x} non_zero_bytes={}",
-                        self.block_size,
-                        block.iter().filter(|&&b| b != 0).count()
-                    ),
-                ));
-            }
+            let stored = u64::from_le_bytes(block[0..8].try_into().unwrap());
+            let computed = fletcher64_checksum(&block);
+            let o_oid = u64::from_le_bytes(block[8..16].try_into().unwrap());
+            let o_xid = u64::from_le_bytes(block[16..24].try_into().unwrap());
+            let o_type = u32::from_le_bytes(block[24..28].try_into().unwrap());
+            return Err(FwprepError::integrity(
+                "apfs",
+                format!(
+                    "Fletcher-64 checksum mismatch at physical block {paddr} (bs={}): stored=0x{stored:016x} computed=0x{computed:016x} oid=0x{o_oid:x} xid=0x{o_xid:x} type=0x{o_type:x} non_zero_bytes={}",
+                    self.block_size,
+                    block.iter().filter(|&&b| b != 0).count()
+                ),
+            ));
+        }
         Ok(block)
     }
 
@@ -313,13 +320,15 @@ impl<'a, B: BlockReader> ApfsContainer<'a, B> {
         for i in 0..nkeys {
             let (k_off, v_off) = if is_fixed {
                 let entry_pos = 56 + toc_off + i * 4;
-                let k = u16::from_le_bytes(blk[entry_pos..entry_pos + 2].try_into().unwrap()) as usize;
+                let k =
+                    u16::from_le_bytes(blk[entry_pos..entry_pos + 2].try_into().unwrap()) as usize;
                 let v = u16::from_le_bytes(blk[entry_pos + 2..entry_pos + 4].try_into().unwrap())
                     as usize;
                 (k, v)
             } else {
                 let entry_pos = 56 + toc_off + i * 8;
-                let k = u16::from_le_bytes(blk[entry_pos..entry_pos + 2].try_into().unwrap()) as usize;
+                let k =
+                    u16::from_le_bytes(blk[entry_pos..entry_pos + 2].try_into().unwrap()) as usize;
                 let v = u16::from_le_bytes(blk[entry_pos + 4..entry_pos + 6].try_into().unwrap())
                     as usize;
                 (k, v)
@@ -362,11 +371,7 @@ impl<'a, B: BlockReader> ApfsContainer<'a, B> {
     /// `guest_prefix` is prepended to each path (e.g. `""` for SystemOS or `"/System/Cryptexes/OS"`
     /// for Cryptex1,SystemOS). Returns the `FsMetaEntry` metadata list (contents already written to disk).
     #[allow(clippy::too_many_arguments)]
-    pub fn stream_volume_to_rootfs<F>(
-        &mut self,
-        index: usize,
-        mut on_node: F,
-    ) -> Result<String>
+    pub fn stream_volume_to_rootfs<F>(&mut self, index: usize, mut on_node: F) -> Result<String>
     where
         F: FnMut(ApfsNodeMeta, Option<&mut dyn FnMut(&mut dyn Write) -> Result<u64>>) -> Result<()>,
     {
@@ -381,7 +386,10 @@ impl<'a, B: BlockReader> ApfsContainer<'a, B> {
 
         let sb = self.read_block(vol_paddr)?;
         if &sb[32..36] != APFS_MAGIC {
-            return Err(FwprepError::invalid("apfs", "missing APSB magic in volume superblock"));
+            return Err(FwprepError::invalid(
+                "apfs",
+                "missing APSB magic in volume superblock",
+            ));
         }
 
         let vol_omap_oid = u64::from_le_bytes(sb[128..136].try_into().unwrap());
@@ -433,7 +441,10 @@ impl<'a, B: BlockReader> ApfsContainer<'a, B> {
         if sb.len() >= 1044 {
             let fext_tree_oid = u64::from_le_bytes(sb[1032..1040].try_into().unwrap());
             if fext_tree_oid != 0 {
-                let fext_paddr = vol_omap.get(&fext_tree_oid).copied().unwrap_or(fext_tree_oid);
+                let fext_paddr = vol_omap
+                    .get(&fext_tree_oid)
+                    .copied()
+                    .unwrap_or(fext_tree_oid);
                 self.walk_fext_btree(fext_paddr, &mut extents)?;
             }
         }
@@ -506,9 +517,7 @@ impl<'a, B: BlockReader> ApfsContainer<'a, B> {
 
         if is_lnk {
             if let Some(sym_bytes) = xattrs.get("com.apple.fs.symlink") {
-                let trimmed = sym_bytes
-                    .strip_suffix(&[0])
-                    .unwrap_or(sym_bytes.as_slice());
+                let trimmed = sym_bytes.strip_suffix(&[0]).unwrap_or(sym_bytes.as_slice());
                 symlink_target = Some(String::from_utf8_lossy(trimmed).to_string());
             }
         }
@@ -594,7 +603,10 @@ impl<'a, B: BlockReader> ApfsContainer<'a, B> {
 
         let sb = self.read_block(vol_paddr)?;
         if &sb[32..36] != APFS_MAGIC {
-            return Err(FwprepError::invalid("apfs", "missing APSB magic in volume superblock"));
+            return Err(FwprepError::invalid(
+                "apfs",
+                "missing APSB magic in volume superblock",
+            ));
         }
 
         // apfs_omap_oid at offset 128, apfs_root_tree_oid at offset 136
@@ -638,7 +650,10 @@ impl<'a, B: BlockReader> ApfsContainer<'a, B> {
         if sb.len() >= 1044 {
             let fext_tree_oid = u64::from_le_bytes(sb[1032..1040].try_into().unwrap());
             if fext_tree_oid != 0 {
-                let fext_paddr = vol_omap.get(&fext_tree_oid).copied().unwrap_or(fext_tree_oid);
+                let fext_paddr = vol_omap
+                    .get(&fext_tree_oid)
+                    .copied()
+                    .unwrap_or(fext_tree_oid);
                 self.walk_fext_btree(fext_paddr, &mut extents)?;
             }
         }
@@ -703,7 +718,8 @@ impl<'a, B: BlockReader> ApfsContainer<'a, B> {
             let val_pos = val_area_end - v_off;
             if is_leaf {
                 if key_pos + 16 <= blk.len() && val_pos + 16 <= blk.len() {
-                    let private_id = u64::from_le_bytes(blk[key_pos..key_pos + 8].try_into().unwrap());
+                    let private_id =
+                        u64::from_le_bytes(blk[key_pos..key_pos + 8].try_into().unwrap());
                     let logical_addr =
                         u64::from_le_bytes(blk[key_pos + 8..key_pos + 16].try_into().unwrap());
                     let len_and_flags =
@@ -892,9 +908,7 @@ impl<'a, B: BlockReader> ApfsContainer<'a, B> {
 
         if (inode.mode & S_IFMT) == S_IFLNK {
             if let Some(sym_bytes) = xattrs.get("com.apple.fs.symlink") {
-                let trimmed = sym_bytes
-                    .strip_suffix(&[0])
-                    .unwrap_or(sym_bytes.as_slice());
+                let trimmed = sym_bytes.strip_suffix(&[0]).unwrap_or(sym_bytes.as_slice());
                 symlink_target = Some(String::from_utf8_lossy(trimmed).to_string());
             }
         } else if (inode.mode & S_IFMT) == S_IFREG {
@@ -905,11 +919,8 @@ impl<'a, B: BlockReader> ApfsContainer<'a, B> {
                 data = decompress_decmpfs(decmpfs_hdr, rsrc_fork)?;
                 final_size = data.len() as u64;
             } else {
-                data = self.read_extents(
-                    inode.private_id,
-                    inode.uncompressed_size as usize,
-                    extents,
-                )?;
+                data =
+                    self.read_extents(inode.private_id, inode.uncompressed_size as usize, extents)?;
                 final_size = data.len() as u64;
             }
         }
@@ -1132,7 +1143,8 @@ fn parse_inode(val: &[u8]) -> Option<RawInode> {
                 break;
             }
             let x_type = val[hdr_pos];
-            let x_size = u16::from_le_bytes(val[hdr_pos + 2..hdr_pos + 4].try_into().unwrap()) as usize;
+            let x_size =
+                u16::from_le_bytes(val[hdr_pos + 2..hdr_pos + 4].try_into().unwrap()) as usize;
             hdr_pos += 4;
             if x_type == 8 && data_pos + 8 <= val.len() {
                 final_size = u64::from_le_bytes(val[data_pos..data_pos + 8].try_into().unwrap());
@@ -1162,9 +1174,7 @@ fn parse_drec(parent_ino: u64, key: &[u8], val: &[u8]) -> Option<RawDrec> {
     } else {
         &key[12..]
     };
-    let trimmed = name_bytes
-        .strip_suffix(&[0])
-        .unwrap_or(name_bytes);
+    let trimmed = name_bytes.strip_suffix(&[0]).unwrap_or(name_bytes);
     let name = String::from_utf8_lossy(trimmed).to_string();
     let child_ino = u64::from_le_bytes(val[0..8].try_into().unwrap());
 
@@ -1223,7 +1233,8 @@ fn parse_xattr(key: &[u8], val: &[u8]) -> Option<RawXattr> {
 }
 
 /// Decompress Apple `com.apple.decmpfs` transparent compressed files.
-/// Supports types 3/4 (Zlib), 7/8 (LZVN), and 11/12 (LZFSE).
+/// Supports types 3/4 (Zlib), 7/8 (LZVN), 9/10 (stored), 11/12 (LZFSE),
+/// and 13/14 (LZBITMAP).
 pub fn decompress_decmpfs(header: &[u8], resource_fork: Option<&[u8]>) -> Result<Vec<u8>> {
     if header.len() < 16 || &header[0..4] != b"fpmc" {
         return Err(FwprepError::invalid(
@@ -1232,7 +1243,8 @@ pub fn decompress_decmpfs(header: &[u8], resource_fork: Option<&[u8]>) -> Result
         ));
     }
     let comp_type = u32::from_le_bytes(header[4..8].try_into().unwrap());
-    let uncompressed_size = u64::from_le_bytes(header[8..16].try_into().unwrap()) as usize;
+    let uncompressed_size = usize::try_from(u64::from_le_bytes(header[8..16].try_into().unwrap()))
+        .map_err(|_| FwprepError::invalid("decmpfs", "file size exceeds address space"))?;
     let inline_data = &header[16..];
 
     match comp_type {
@@ -1278,11 +1290,30 @@ pub fn decompress_decmpfs(header: &[u8], resource_fork: Option<&[u8]>) -> Result
             })?;
             decompress_lzvn_rsrc_fork(rf, uncompressed_size)
         }
-        // Type 1 / 5 / 9: Uncompressed or LZVN/LZFSE inline in decmpfs xattr
-        1 | 5 | 9 => {
+        // Type 9 has a mandatory storage marker outside the declared length.
+        // Validate it before any raw-size shortcut. A one-byte truncation
+        // would otherwise silently shift the entire file by one byte.
+        9 => {
+            let data = inline_data.strip_prefix(&[0xcc]).ok_or_else(|| {
+                FwprepError::invalid("decmpfs", "type 9 missing 0xcc storage marker")
+            })?;
+            if data.len() != uncompressed_size {
+                return Err(FwprepError::invalid(
+                    "decmpfs",
+                    format!(
+                        "type 9 expected {uncompressed_size} bytes after marker, got {}",
+                        data.len()
+                    ),
+                ));
+            }
+            Ok(data.to_vec())
+        }
+        1 | 5 => {
             if inline_data.len() == uncompressed_size {
                 Ok(inline_data.to_vec())
-            } else if inline_data.first() == Some(&0xFF) && inline_data.len() >= 1 + uncompressed_size {
+            } else if inline_data.first() == Some(&0xFF)
+                && inline_data.len() >= 1 + uncompressed_size
+            {
                 Ok(inline_data[1..1 + uncompressed_size].to_vec())
             } else if inline_data.len() >= 4
                 && (&inline_data[0..4] == b"bvx2"
@@ -1301,23 +1332,28 @@ pub fn decompress_decmpfs(header: &[u8], resource_fork: Option<&[u8]>) -> Result
                 Ok(vec![0u8; uncompressed_size])
             }
         }
-        // Type 10: Uncompressed in ResourceFork
+        // Type 10: stored blocks in the resource fork. As in linux-apfs-rw's
+        // APFS_COMPRESS_PLAIN_RSRC, the storage byte belongs to each block.
         10 => {
-            if let Some(rf) = resource_fork {
-                if looks_like_u32_chunk_table(rf, uncompressed_size) {
-                    decompress_u32_offset_rsrc_fork(rf, uncompressed_size, |chunk, _| {
-                        if chunk.first() == Some(&0xFF) || chunk.first() == Some(&0x06) {
-                            Ok(chunk[1..].to_vec())
-                        } else {
-                            Ok(chunk.to_vec())
-                        }
-                    })
-                } else {
-                    Ok(rf[..rf.len().min(uncompressed_size)].to_vec())
-                }
-            } else {
-                Ok(vec![0u8; uncompressed_size])
+            let rf = resource_fork.ok_or_else(|| {
+                FwprepError::NotFound("decmpfs type 10 requires com.apple.ResourceFork".into())
+            })?;
+            if rf.len() < uncompressed_size {
+                return Err(FwprepError::invalid(
+                    "decmpfs",
+                    "truncated type 10 resource fork",
+                ));
             }
+            // Preserve exact-size flat forks, even when the file itself
+            // begins with a marker or a word resembling a table offset.
+            if rf.len() == uncompressed_size || !looks_like_u32_chunk_table(rf, uncompressed_size) {
+                return stored_fork_block(rf, uncompressed_size);
+            }
+            let out = decompress_u32_offset_rsrc_fork(rf, uncompressed_size, stored_fork_block)?;
+            if out.len() != uncompressed_size {
+                return Err(FwprepError::invalid("decmpfs", "missing type 10 blocks"));
+            }
+            Ok(out)
         }
         // Type 11: LZFSE inline
         11 => {
@@ -1377,6 +1413,17 @@ pub fn decompress_decmpfs(header: &[u8], resource_fork: Option<&[u8]>) -> Result
     }
 }
 
+fn stored_fork_block(block: &[u8], expected: usize) -> Result<Vec<u8>> {
+    match block {
+        [0xcc | 0xff | 0x06, data @ ..] if data.len() == expected => Ok(data.to_vec()),
+        data if data.len() == expected => Ok(data.to_vec()),
+        _ => Err(FwprepError::invalid(
+            "decmpfs",
+            "type 10 block length mismatch",
+        )),
+    }
+}
+
 fn decompress_resource_fork_chunks<F>(
     rf: &[u8],
     uncompressed_size: usize,
@@ -1386,28 +1433,44 @@ where
     F: Fn(&[u8], usize) -> Result<Vec<u8>>,
 {
     if rf.len() < 16 {
-        return Err(FwprepError::invalid("decmpfs", "truncated resource fork header"));
+        return Err(FwprepError::invalid(
+            "decmpfs",
+            "truncated resource fork header",
+        ));
     }
     let data_off = u32::from_be_bytes(rf[0..4].try_into().unwrap()) as usize;
     if data_off + 8 > rf.len() {
-        return Err(FwprepError::invalid("decmpfs", "resource fork data_off out of bounds"));
+        return Err(FwprepError::invalid(
+            "decmpfs",
+            "resource fork data_off out of bounds",
+        ));
     }
     // At data_off: 4-byte BE resource length, then 4-byte LE chunk count, then (offset_le, size_le) pairs
     let table_start = data_off + 4;
-    let num_chunks = u32::from_le_bytes(rf[table_start..table_start + 4].try_into().unwrap()) as usize;
+    let num_chunks =
+        u32::from_le_bytes(rf[table_start..table_start + 4].try_into().unwrap()) as usize;
     let mut out = Vec::with_capacity(uncompressed_size);
     for i in 0..num_chunks {
         let entry = table_start + 4 + i * 8;
         if entry + 8 > rf.len() {
-            return Err(FwprepError::invalid("decmpfs", "truncated resource fork chunk table"));
+            return Err(FwprepError::invalid(
+                "decmpfs",
+                "truncated resource fork chunk table",
+            ));
         }
         let c_off = u32::from_le_bytes(rf[entry..entry + 4].try_into().unwrap()) as usize;
         let c_len = u32::from_le_bytes(rf[entry + 4..entry + 8].try_into().unwrap()) as usize;
         let abs_start = table_start + c_off;
         if abs_start + c_len > rf.len() {
-            return Err(FwprepError::invalid("decmpfs", "resource fork chunk out of bounds"));
+            return Err(FwprepError::invalid(
+                "decmpfs",
+                "resource fork chunk out of bounds",
+            ));
         }
-        let dec = decode_chunk(&rf[abs_start..abs_start + c_len], uncompressed_size - out.len())?;
+        let dec = decode_chunk(
+            &rf[abs_start..abs_start + c_len],
+            uncompressed_size - out.len(),
+        )?;
         out.extend_from_slice(&dec);
     }
     Ok(out)
@@ -1510,4 +1573,66 @@ fn decompress_lzbitmap_rsrc_fork(rf: &[u8], uncompressed_size: usize) -> Result<
             decompress_lzbitmap(chunk, Some(remaining))
         }
     })
+}
+
+#[cfg(test)]
+mod decmpfs_tests {
+    use super::decompress_decmpfs;
+
+    fn stored_header(kind: u32, size: u64, inline: &[u8]) -> Vec<u8> {
+        let mut header = b"fpmc".to_vec();
+        header.extend(kind.to_le_bytes());
+        header.extend(size.to_le_bytes());
+        header.extend(inline);
+        header
+    }
+
+    #[test]
+    fn inline_stored_bytes_exclude_only_the_marker() {
+        for data in [b"bplist00\0\xcc\xff".as_slice(), b"\xcc\0", b""] {
+            let mut header = stored_header(9, data.len() as u64, &[0xcc]);
+            header.extend(data);
+            assert_eq!(decompress_decmpfs(&header, None).unwrap(), data);
+        }
+    }
+
+    #[test]
+    fn malformed_inline_storage_cannot_fall_back_to_raw_bytes_or_resource_fork() {
+        let header = stored_header(9, 3, b"\xccabc");
+        for end in 0..header.len() {
+            assert!(decompress_decmpfs(&header[..end], Some(b"abc")).is_err());
+        }
+        for malformed in [
+            stored_header(9, 0, b""),
+            stored_header(9, 3, b"abc"),
+            stored_header(9, 3, b"\xffabc"),
+            stored_header(9, 3, b"\xccabcd"),
+            stored_header(9, u64::MAX, b"\xcc"),
+        ] {
+            assert!(decompress_decmpfs(&malformed, Some(b"abc")).is_err());
+        }
+    }
+
+    #[test]
+    fn stored_chunks_strip_one_marker_per_block_including_the_short_tail() {
+        let header = stored_header(10, 65539, b"");
+        let mut fork: Vec<_> = [12u32, 12 + 65537, 12 + 65537 + 4]
+            .into_iter()
+            .flat_map(u32::to_le_bytes)
+            .collect();
+        fork.push(0xcc);
+        fork.resize(12 + 65537, 0xab);
+        fork.extend(b"\xccend");
+        let data = decompress_decmpfs(&header, Some(&fork)).unwrap();
+        assert_eq!(&data[..65536], &[0xab; 65536]);
+        assert_eq!(&data[65536..], b"end");
+        fork.pop();
+        assert!(decompress_decmpfs(&header, Some(&fork)).is_err());
+        assert!(decompress_decmpfs(&header, None).is_err());
+        let flat = stored_header(10, 3, b"");
+        assert_eq!(
+            decompress_decmpfs(&flat, Some(b"\xccab")).unwrap(),
+            b"\xccab"
+        );
+    }
 }

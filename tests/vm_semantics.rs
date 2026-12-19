@@ -9,6 +9,152 @@ const ALL: u32 = RW | PROT_EXEC;
 const ALIAS: u64 = BASE + 128 * PAGE;
 
 #[test]
+fn high_xzm_reservation_splits_on_replace_and_unmap() {
+    let mut vm = VmSpace::new();
+    let base = 0x71_8000_0000;
+    let size = 0x6_0000_0000;
+    vm.map_anon_fixed(base, size, PROT_NONE, PROT_NONE).unwrap();
+    assert_eq!(vm.query_region(base - PAGE), Some((base, size, 0, 0)));
+    let mid = base + size / 2;
+    assert!(!vm.is_range_free(mid, PAGE));
+    assert_eq!(vm.protect_with_maximum(mid, PAGE, RW, false), Err(2));
+    assert!(!vm.write_u32(mid, 42));
+    vm.map_anon_fixed(mid, PAGE, RW, RW).unwrap();
+    assert!(vm.write_u32(mid, 42));
+    assert_eq!(vm.read_u32(mid), Some(42));
+    assert_eq!(vm.query_region(mid - PAGE), Some((base, size / 2, 0, 0)));
+    assert_eq!(vm.query_region(mid), Some((mid, PAGE, RW, RW)));
+    vm.unmap(mid + PAGE, PAGE);
+    assert!(vm.is_range_free(mid + PAGE, PAGE));
+    assert_eq!(
+        vm.query_region(mid + PAGE),
+        Some((mid + 2 * PAGE, size / 2 - 2 * PAGE, 0, 0))
+    );
+    assert!(!vm.is_range_free(base + size - PAGE, PAGE));
+    assert!(vm.is_range_free(base + size, PAGE));
+    assert!(vm.map_anon_fixed(1 << 39, PAGE, RW, RW).is_err());
+}
+
+#[test]
+fn device_subrange_preserves_aliases_and_lifetime() {
+    use std::sync::Arc;
+    let mut ram = vec![0u8; (3 * PAGE) as usize];
+    let ptr = ram.as_mut_ptr();
+    let len = ram.len();
+    let device = Arc::new(ram);
+    let weak = Arc::downgrade(&device);
+    let mut vm = VmSpace::new();
+    vm.map_anon_fixed(BASE, 2 * PAGE, PROT_NONE, RW).unwrap();
+    vm.take_icache_invalidations();
+    // SAFETY: the Vec allocation stays in the Arc, with all accesses serialized.
+    unsafe {
+        vm.map_device_fixed(device, ptr, len, BASE, PAGE * 2, PAGE)
+            .unwrap();
+    }
+    assert_eq!(vm.take_icache_invalidations(), [(BASE, 2 * PAGE)]);
+    assert_eq!(vm.query_region(BASE), Some((BASE, 2 * PAGE, RW, RW)));
+    assert!(vm.protect(BASE, PAGE, RX).is_err());
+    assert!(vm.fetch_code_u32(BASE).is_none());
+    assert!(vm.write_u32(BASE + PAGE - 2, 0x12345678));
+    // SAFETY: two complete mapped pages are live at the host offset PAGE.
+    unsafe {
+        assert_eq!(*ptr, 0);
+        assert_eq!(*ptr.add((2 * PAGE - 2) as usize), 0x78);
+        assert_eq!(*ptr.add((2 * PAGE + 1) as usize), 0x12);
+        *ptr.add(PAGE as usize) = 42;
+        assert_eq!(
+            *vm.page_table_ptr().add((BASE / PAGE) as usize),
+            ptr.add(PAGE as usize).cast()
+        );
+    }
+    assert_eq!(vm.read_u32(BASE), Some(42));
+    vm.map_shared_alias(BASE, ALIAS, PAGE, RW).unwrap();
+    vm.remap(BASE, ALIAS + PAGE, PAGE, true).unwrap();
+    vm.protect(BASE, PAGE, PROT_READ).unwrap();
+    assert!(!vm.write_u32(BASE, 13));
+    assert!(vm.write_u32(ALIAS, 17));
+    assert_eq!(vm.read_u32(BASE), Some(17));
+    assert_eq!(vm.read_u32(ALIAS + PAGE), Some(42));
+    vm.unmap(BASE, PAGE * 2);
+    assert!(weak.upgrade().is_some());
+    vm.unmap(ALIAS, PAGE);
+    assert!(weak.upgrade().is_none());
+    assert_eq!(vm.read_u32(ALIAS + PAGE), Some(42));
+}
+
+#[test]
+fn device_mapping_requires_complete_reserved_pages() {
+    use wsm::vm::AlignedPage16K;
+    let owner = AlignedPage16K::new_zeroed();
+    let mut vm = VmSpace::new();
+    vm.map_anon_fixed(BASE, PAGE, PROT_NONE, RW).unwrap();
+    vm.map_anon_fixed(BASE + PAGE, PAGE, RW, RW).unwrap();
+    vm.take_icache_invalidations();
+    for (base, size, offset) in [
+        (BASE, 0, 0),
+        (BASE, 1, 0),
+        (BASE + 1, PAGE, 0),
+        (BASE, PAGE, 1),
+        (BASE, PAGE, PAGE),
+        (BASE, PAGE, u64::MAX - PAGE + 1),
+        (BASE + PAGE, PAGE, 0),
+        (ALIAS, PAGE, 0),
+    ] {
+        // SAFETY: this test owns a complete page for the duration of the mapping.
+        let result = unsafe {
+            vm.map_device_fixed(
+                owner.clone(),
+                owner.as_mut_ptr(),
+                PAGE as usize,
+                base,
+                size,
+                offset,
+            )
+        };
+        assert!(result.is_err());
+    }
+    let mut ram = vec![0u8; (PAGE * 2) as usize];
+    let ptr = ram.as_mut_ptr();
+    let len = ram.len();
+    // SAFETY: the Arc owns both pages and no other user accesses this allocation.
+    let result =
+        unsafe { vm.map_device_fixed(std::sync::Arc::new(ram), ptr, len, BASE, 2 * PAGE, 0) };
+    assert!(result.is_err());
+    assert_eq!(vm.query_region(BASE), Some((BASE, PAGE, PROT_NONE, RW)));
+    assert!(vm.take_icache_invalidations().is_empty());
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+#[test]
+fn exporting_device_memory_copies_without_detaching_the_device() {
+    use std::sync::Arc;
+    use wsm::{shared::SharedMapping, vm::AlignedPage16K};
+    let owner = AlignedPage16K::new_zeroed();
+    let mut vm = VmSpace::new();
+    vm.map_anon_fixed(BASE, PAGE, PROT_NONE, RW).unwrap();
+    // SAFETY: all accesses to the retained allocation are serialized here.
+    unsafe {
+        vm.map_device_fixed(
+            owner.clone(),
+            owner.as_mut_ptr(),
+            PAGE as usize,
+            BASE,
+            PAGE,
+            0,
+        )
+        .unwrap();
+    }
+    assert!(vm.write_u32(BASE, 7));
+    let shared = Arc::new(SharedMapping::create(PAGE as usize).unwrap());
+    vm.export_shared(BASE, PAGE as usize, shared.clone(), true)
+        .unwrap();
+    let snapshot = vm.import_shared(shared).unwrap();
+    assert!(vm.write_u32(BASE, 9));
+    assert_eq!(owner.as_slice()[0], 9);
+    assert_eq!(vm.read_u32(snapshot), Some(7));
+}
+
+#[test]
 fn protect_rejects_holes_overflow_and_excess_rights_atomically() {
     let mut vm = VmSpace::new();
     vm.map_anon_fixed(BASE, PAGE, PROT_READ, RW).unwrap();

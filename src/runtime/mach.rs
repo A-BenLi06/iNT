@@ -1,14 +1,22 @@
 //! ARM64 Mach traps and MIG request/reply layouts. The fast traps and the
 //! corresponding MIG routines always operate on the same session objects.
 use super::*;
+mod iokit;
+pub(super) use iokit::IoKit;
 
 const MACH_NOTIFY_SEND_POSSIBLE: u32 = 66;
 const MACH_NOTIFY_PORT_DESTROYED: u32 = 69;
+const MACH_NOTIFY_NO_SENDERS: u32 = 70;
 const MACH_NOTIFY_DEAD_NAME: u32 = 72;
 const MACH_SEND_INVALID_DEST: u32 = 0x1000_0003;
 const MACH_SEND_INVALID_RIGHT: u32 = 0x1000_000a;
 const MACH_PORT_RECEIVE_STATUS: u32 = 2;
 const MACH_PORT_LIMITS_INFO: u32 = 1;
+const MAP_MEM_VM_SHARE: u32 = 0x400000;
+const MAP_MEM_VM_COPY: u32 = 0x200000;
+const MAP_MEM_NAMED_CREATE: u32 = 0x20000;
+const MAP_MEM_PURGABLE: u32 = 0x40000;
+const VM_PROT_IS_MASK: u32 = 0x40;
 
 fn word(buf: &[u8], n: usize) -> u32 {
     u32::from_le_bytes(buf[n..n + 4].try_into().unwrap())
@@ -35,6 +43,7 @@ impl DarwinProcess {
         limit: u32,
         context: u64,
         ptr: u64,
+        service: Option<u32>,
     ) -> Result<u32, u32> {
         let port = self.ipc.allocate(right)?;
         let mut kr = 0;
@@ -47,9 +56,15 @@ impl DarwinProcess {
             kr = self.ipc.insert(port, port, 20);
         }
         // MPO_CONTEXT_AS_GUARD | MPO_STRICT
-        let strict = flags & 0x21 == 0x21;
-        if kr == 0 && (context != 0 || strict) {
-            kr = self.ipc.set_context(port, context, strict);
+        if kr == 0 && flags & 1 != 0 {
+            kr = self.ipc.guard_port(port, context, flags & 0x20 != 0);
+        } else if kr == 0 && context != 0 {
+            kr = self.ipc.set_context(port, context);
+        }
+        if kr == 0
+            && let Some(service) = service
+        {
+            kr = self.ipc.bind_service(port, service);
         }
         if kr == 0 && !self.vm.write_u32(ptr, port) {
             kr = KERN_INVALID_ADDRESS as u32;
@@ -67,13 +82,13 @@ impl DarwinProcess {
         let invalid_addr = KERN_INVALID_ADDRESS as u32;
         if trap == -70 {
             // host_create_mach_voucher still has no voucher payload.
-            return self.new_port(1, 0x10, 0, 0, x[3]);
+            return self.new_port(1, 0x10, 0, 0, x[3], None);
         }
         if x[0] as u32 != MACH_PORT_TASK_SELF || self.ipc.refs(MACH_PORT_TASK_SELF, 0)? == 0 {
             return Err(KERN_INVALID_ARGUMENT as u32);
         }
         match trap {
-            -16 => self.new_port(name, 0, 0, 0, x[2]),
+            -16 => self.new_port(name, 0, 0, 0, x[2], None),
             -18 => Ok(self.ipc.deallocate(name)),
             -19 => Ok(self.ipc.modify(name, arg, x[3] as i32)),
             -20 | -22 | -23 => Ok(self.ipc.member(name, arg, trap)),
@@ -83,7 +98,15 @@ impl DarwinProcess {
                 if !self.vm.guest_read_bytes(x[1], &mut opts) {
                     return Err(invalid_addr);
                 }
-                self.new_port(1, word(&opts, 0), word(&opts, 4), x[2], x[3])
+                let flags = word(&opts, 0);
+                // MPO_CONNECTION_PORT carries a service send right at +8.
+                let service = if flags & 0x1dc00 == 0x800 {
+                    let name = self.vm.read_u32(x[1] + 8).ok_or(invalid_addr)?;
+                    (name != u32::MAX - 1).then_some(name) // MPO_ANONYMOUS_SERVICE
+                } else {
+                    None
+                };
+                self.new_port(1, flags, word(&opts, 4), x[2], x[3], service)
             }
             -25 => {
                 let delta = arg as i32;
@@ -112,6 +135,8 @@ impl DarwinProcess {
                 }
                 Ok(0)
             }
+            -41 => Ok(self.ipc.guard_port(name, x[2], x[3] as u32 != 0)),
+            -42 => Ok(self.ipc.unguard_port(name, x[2])),
             -76 => {
                 let kind = self.ipc.port_type(name)?;
                 self.vm
@@ -148,6 +173,7 @@ impl DarwinProcess {
                 self.ipc
                     .notify_port_destroyed(name, notify, disposition, sync)
             }
+            MACH_NOTIFY_NO_SENDERS => self.ipc.notify_no_senders(name, notify, disposition, sync),
             MACH_NOTIFY_DEAD_NAME => {
                 self.ipc
                     .notify_dead_name(name, notify, disposition, sync != 0)
@@ -215,7 +241,10 @@ impl DarwinProcess {
                     | MACH_PORT_HOST_SELF
                     | MACH_PORT_CLOCK_REALTIME
                     | MACH_PORT_CLOCK_CALENDAR
-            ) || (id == 3405 && self.ipc.task_pid(port).is_ok())
+            ) || self.iokit.contains(port)
+                || (matches!(id, 3605 | 3606 | 3616) && self.thread_priority(port).is_some())
+                || (matches!(id, 3405 | 4811) && self.ipc.task_pid(port).is_ok())
+                || (id == 3458 && self.ipc.identity_pid(port).is_ok())
                 || (matches!(id, 617200..=617206) && self.ipc.is_semaphore(port))
             {
                 if self.ipc.refs(port, 0).unwrap_or(0) == 0 {
@@ -249,6 +278,12 @@ impl DarwinProcess {
                 x[3] as u32
             );
         }
+        if self.trace_exec && (self.loaded.canonical_exe_path.ends_with("/SecurityAgent") || self.loaded.canonical_exe_path.ends_with("/loginwindow")) && (options & 1 != 0 || (result != 0 && result != 0x10004003)) {
+            let code = x[4] >> 32;
+            if result != 0x10000004 {
+                eprintln!("gui-msg pid={} tid={} id={code} dest={:x} bytes={send_size} -> {result:x}", self.ipc.pid(), self.thread_id(), x[3] as u32);
+            }
+        }
         if poll {
             let timeout_flag = match result {
                 0x10000004 => 0x10,
@@ -273,14 +308,16 @@ impl DarwinProcess {
 // Every accepted request must include all fields used by its handler.
 fn request_size(id: u32) -> usize {
     match id {
-        206 | 415 | 3201 | 3204..=3206 | 3409 => 36,
-        200 | 3207 | 3212 | 3226 | 3227 | 3405 | 3418 | 3419 | 617203..=617205 => 40,
-        3208 | 3217 => 44,
-        3218 | 3802 | 4801 => 48,
+        3458 => 36,
+        206 | 415 | 3201 | 3204..=3206 | 3228 | 3409 => 36,
+        200 | 3207 | 3212 | 3226 | 3227 | 3240 | 3405 | 3418 | 3419 | 617203..=617205 => 40,
+        3208 | 3217 | 3229 => 44,
+        3218 | 3616 | 3802 | 4801 => 48,
         3410 | 3214 | 3242 | 3801 | 4800 => 52,
         3803 | 4802 | 617206 => 56,
         3213 => 60,
         3403 => 64,
+        4817 => 68,
         3812 | 3826 | 4811 => 100,
         3814 | 4813 => 92,
         _ => 24,
@@ -288,12 +325,17 @@ fn request_size(id: u32) -> usize {
 }
 
 enum Reply {
+    WaitForGpu,
+    Data(Vec<u8>),
+    Open(u32),
+    Properties(u64, u32, Option<u64>),
     Code(u32),
     Value(u32),
     Time(u32, u32),
     Info(Vec<u32>),
     Address(u64),
     Remap(u64, u32, u32),
+    MemoryEntry(u32, u64),
     Port(u32, u8),
     Ports([u32; 3]),
     NoExceptionHandlers,
@@ -305,14 +347,35 @@ impl Reply {
         let mut bits = 18 << 8; // received send-once reply, local disposition
         if matches!(
             self,
-            Reply::Port(..) | Reply::Ports(_) | Reply::NoExceptionHandlers
+            Reply::Port(..)
+                | Reply::Ports(_)
+                | Reply::NoExceptionHandlers
+                | Reply::MemoryEntry(..)
+                | Reply::Open(_)
+                | Reply::Properties(..)
         ) {
             bits |= MACH_MSGH_BITS_COMPLEX;
         }
         for w in [bits, 0, 0, local, 0, id.wrapping_add(100)] {
             data.extend_from_slice(&w.to_le_bytes());
         }
-        if let Self::NoExceptionHandlers = self {
+        if let Self::Properties(addr, len, written) = self {
+            data.extend(1u32.to_le_bytes());
+            data.extend(addr.to_le_bytes());
+            data.extend([1, 1, 0, 1]);
+            data.extend(len.to_le_bytes());
+            data.extend([0, 0, 0, 0, 1, 0, 0, 0]);
+            if let Some(size) = written {
+                data.extend(size.to_le_bytes());
+            }
+            data.extend(len.to_le_bytes());
+        } else if let Self::Open(name) = self {
+            data.extend_from_slice(&1u32.to_le_bytes());
+            data.extend_from_slice(&name.to_le_bytes());
+            data.extend_from_slice(&[0, 0, 0, 0, 0, 0, 17, 0]);
+            data.extend_from_slice(&[0, 0, 0, 0, 1, 0, 0, 0]);
+            data.extend_from_slice(&0u32.to_le_bytes());
+        } else if let Self::NoExceptionHandlers = self {
             // MIG uses a fixed array of 32 exception-handler descriptors even
             // when no mask is installed. The three inline arrays share a count.
             data.extend_from_slice(&32u32.to_le_bytes());
@@ -321,6 +384,21 @@ impl Reply {
             }
             data.extend_from_slice(&[0, 0, 0, 0, 1, 0, 0, 0]);
             data.extend_from_slice(&0u32.to_le_bytes());
+        } else if let Self::MemoryEntry(port, size) = self {
+            data.extend_from_slice(&1u32.to_le_bytes());
+            data.extend_from_slice(&port.to_le_bytes());
+            data.extend_from_slice(&[
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                MACH_MSG_TYPE_MOVE_SEND,
+                MACH_MSG_PORT_DESCRIPTOR,
+            ]);
+            data.extend_from_slice(&[0, 0, 0, 0, 1, 0, 0, 0]);
+            data.extend_from_slice(&size.to_le_bytes());
         } else if let Self::Ports(ports) = self {
             data.extend_from_slice(&3u32.to_le_bytes());
             for name in ports {
@@ -337,6 +415,7 @@ impl Reply {
             let kr = if let Self::Code(kr) = self { kr } else { 0 };
             data.extend_from_slice(&kr.to_le_bytes());
             match self {
+                Self::Data(v) => data.extend_from_slice(&v),
                 Self::Value(v) => data.extend_from_slice(&v.to_le_bytes()),
                 Self::Time(sec, nsec) => {
                     data.extend_from_slice(&sec.to_le_bytes());
@@ -397,7 +476,25 @@ impl DarwinProcess {
             );
         }
 
-        let reply = match self.mig_call(&request, id) {
+        let result = if self.iokit.contains(word(&request, 8)) {
+            if send_size > 8192 {
+                return MACH_SEND_INVALID_DATA;
+            }
+            let mut bytes = vec![0; send_size as usize];
+            if !self.vm.guest_read_bytes(send_addr, &mut bytes) {
+                return MACH_SEND_INVALID_DATA;
+            }
+            self.io_call(&bytes, id)
+        } else {
+            self.mig_call(&request, id)
+        };
+        let reply = match result {
+            // Leave the request in place. The current virtual CPU retries
+            // this SVC once a sibling or the GPU can have made progress.
+            Ok(Reply::WaitForGpu) => {
+                self.yield_wait();
+                return 0;
+            }
             // A bad transferred send right fails during message copyin, before
             // the MIG server sees the request (notably repeated sem_destroy).
             Err(MACH_SEND_INVALID_RIGHT) | Ok(Reply::Code(MACH_SEND_INVALID_RIGHT)) => {
@@ -438,7 +535,10 @@ impl DarwinProcess {
                 200..=299 | 400..=499 => port == MACH_PORT_HOST_SELF,
                 1000 => matches!(port, MACH_PORT_CLOCK_REALTIME | MACH_PORT_CLOCK_CALENDAR),
                 617200..=617206 => self.ipc.is_semaphore(port),
+                3605 | 3606 | 3616 => self.thread_priority(port).is_some(),
                 3405 if w(32) == 15 => self.ipc.task_pid(port).is_ok(),
+                4811 => self.ipc.task_pid(port).is_ok(),
+                3458 => self.ipc.identity_pid(port).is_ok(),
                 _ => port == MACH_PORT_TASK_SELF,
             };
             if !valid {
@@ -446,7 +546,17 @@ impl DarwinProcess {
             }
             if matches!(
                 id,
-                3213 | 3214 | 3419 | 3812 | 3814 | 3826 | 4811 | 4813 | 617203 | 617205 | 617206
+                3213 | 3214
+                    | 3419
+                    | 3812
+                    | 3814
+                    | 3826
+                    | 4811
+                    | 4813
+                    | 4817
+                    | 617203
+                    | 617205
+                    | 617206
             ) && (w(0) & MACH_MSGH_BITS_COMPLEX == 0
                 || w(24) != 1
                 || request[39] != MACH_MSG_PORT_DESCRIPTOR)
@@ -482,6 +592,7 @@ impl DarwinProcess {
             200 if w(32) == 5 => counted(vec![80, 80, 64, 31, 0, 0, 0, 79]),
             200 => Err(invalid),
             202 => Ok(Value(GUEST_PAGE_SIZE as u32)),
+            205 if self.iokit.enabled => self.io_main(),
             206 => {
                 let clock = match w(32) {
                     0 => MACH_PORT_CLOCK_REALTIME,
@@ -520,7 +631,14 @@ impl DarwinProcess {
                 .request_notification(w(48), w(52), w(56), w(28), request[38] as u32)
                 .map(|p| Port(p, 18)),
             3214 => Ok(Code(self.ipc.insert(w(48), w(28), request[38] as u32))),
+            3228 => self.ipc.port_context(w(32)).map(Address),
+            3229 => Ok(Code(self.ipc.set_context(w(32), d(36)))),
             3217 => self.port_attributes(w(32), w(36), w(40)).map(Info),
+            // mach_port_is_connection_for_service returns a 64-bit filter policy.
+            3240 => self
+                .ipc
+                .check_service(w(32), w(36))
+                .map(|policy| Address(policy as u64)),
             // mach_port_assert_attributes(MACH_PORT_GUARD_INFO)
             3242 if w(36) == 8 && w(40) == 2 => Ok(Code(self.ipc.assert_guard(w(32), d(44)))),
             3242 => Err(invalid),
@@ -545,7 +663,14 @@ impl DarwinProcess {
                     } else {
                         self.ipc.task_pid(port)?
                     };
-                    counted(crate::ipc::audit_token(pid).to_vec())
+                    counted(
+                        if pid == self.ipc.pid() {
+                            self.credentials.token(pid)
+                        } else {
+                            self.ipc.task_audit(port)?
+                        }
+                        .to_vec(),
+                    )
                 }
                 _ => Err(invalid),
             },
@@ -556,6 +681,30 @@ impl DarwinProcess {
                 .semaphore_create(w(32) as i32, w(36) as i32)
                 .map(|sem| Port(sem, MACH_MSG_TYPE_MOVE_SEND)),
             3419 => Ok(Code(self.ipc.semaphore_destroy(w(28)))),
+            // Tokens identify a live task across IPC, independently of its
+            // numeric PID. A name right never grants control over that task.
+            3457 => Ok(Port(self.ipc.create_identity()?, MACH_MSG_TYPE_MOVE_SEND)),
+            3458 => {
+                let pid = self.ipc.identity_pid(port)?;
+                let task = match w(32) {
+                    3 => self.ipc.task_name(pid)?,
+                    0 if pid == self.ipc.pid() || self.can_resolve_control_token() => {
+                        self.ipc.resolve_identity(port)?
+                    }
+                    0..=2 => return Err(8),
+                    _ => return Err(invalid),
+                };
+                Ok(Port(task, MACH_MSG_TYPE_MOVE_SEND))
+            }
+            3605 | 3606 => self.hold_thread(port, id == 3605).map(|_| Code(0)),
+            // thread_policy: one priority word for timeshare, FIFO or RR.
+            // The cooperative scheduler records the guest priority without
+            // changing the Windows worker's scheduling class.
+            3616 if matches!(w(32), 1 | 2 | 4) && w(36) == 1 && w(44) <= 1 => {
+                *self.thread_priority(port).ok_or(invalid)? = w(40);
+                Ok(Code(0))
+            }
+            3616 => Err(invalid),
             617200..=617206 => {
                 let trap = [-33, -34, -36, -35, -38, -37, -39][(id - 617200) as usize];
                 let args = match id {
@@ -581,10 +730,209 @@ impl DarwinProcess {
                 .protect_with_maximum(d(32), d(40), w(52), w(48) != 0)
                 .map(|_| Code(0))
                 .map_err(|kr| kr as u32),
+            4817 => {
+                // mach_make_memory_entry_64 returns the actual page span.
+                // SkyLight shares small control structures with display clients.
+                let size = d(48)
+                    .checked_next_multiple_of(GUEST_PAGE_SIZE)
+                    .ok_or(invalid)?;
+                let addr = d(56);
+                let named = w(64) & MAP_MEM_NAMED_CREATE != 0;
+                let snapshot = w(64) & MAP_MEM_VM_COPY != 0;
+                let flags = if named {
+                    MAP_MEM_NAMED_CREATE | MAP_MEM_PURGABLE
+                } else if snapshot {
+                    MAP_MEM_VM_COPY
+                } else {
+                    MAP_MEM_VM_SHARE
+                };
+                let prot = w(64) & !(flags | VM_PROT_IS_MASK);
+                if self.trace_syscalls {
+                    eprintln!(
+                        "[wsm] memory entry addr={addr:x} size={size:x} prot={prot:x} raw={:x} parent={:x}",
+                        w(64),
+                        w(28)
+                    );
+                }
+                if w(28) != MACH_PORT_NULL
+                    || size == 0
+                    || (size | addr) & (GUEST_PAGE_SIZE - 1) != 0
+                    || prot == 0
+                    || prot & !(PROT_READ | PROT_WRITE) != 0
+                {
+                    return Err(invalid);
+                }
+                let len = size as usize;
+                if named {
+                    if addr != 0 {
+                        return Err(invalid);
+                    }
+                    // Purgeable objects stay resident until the last reference
+                    // disappears. No memory pressure eviction is advertised.
+                    let mapping = crate::shared::SharedMapping::create(len)
+                        .map_err(|_| KERN_NO_SPACE as u32)?;
+                    return Ok(MemoryEntry(
+                        self.ipc.make_memory_entry(&mapping, prot)?,
+                        size,
+                    ));
+                }
+                if snapshot {
+                    // A VM_COPY entry is detached even when both sides are
+                    // writable. VM_PROT_IS_MASK limits the requested rights to
+                    // those common to every page in the source range.
+                    let available = self
+                        .vm
+                        .entry_protection(addr, size)
+                        .ok_or(KERN_INVALID_ADDRESS as u32)?;
+                    let prot = if w(64) & VM_PROT_IS_MASK != 0 {
+                        prot & available
+                    } else {
+                        prot
+                    };
+                    if prot & PROT_READ == 0 || prot & !available != 0 {
+                        return Err(KERN_PROTECTION_FAILURE as u32);
+                    }
+                    let mapping = std::sync::Arc::new(
+                        crate::shared::SharedMapping::create(len)
+                            .map_err(|_| KERN_NO_SPACE as u32)?,
+                    );
+                    self.vm
+                        .export_shared(addr, len, mapping.clone(), false)
+                        .map_err(|_| KERN_INVALID_ADDRESS as u32)?;
+                    return Ok(MemoryEntry(
+                        self.ipc.make_memory_entry(&mapping, prot)?,
+                        size,
+                    ));
+                }
+                let mapping = if let Some(mapping) = self.vm.shared_mapping(addr, len) {
+                    mapping
+                } else {
+                    let mapping = crate::shared::SharedMapping::create(len)
+                        .map_err(|_| KERN_NO_SPACE as u32)?;
+                    self.vm
+                        .export_shared(addr, len, mapping.into(), true)
+                        .map_err(|_| KERN_INVALID_ADDRESS as u32)?;
+                    // OOL descriptors may degrade to a snapshot. A memory
+                    // entry must retain a live alias or fail the request.
+                    self.vm
+                        .shared_mapping(addr, len)
+                        .ok_or(KERN_PROTECTION_FAILURE as u32)?
+                };
+                Ok(MemoryEntry(
+                    self.ipc.make_memory_entry(&mapping, prot)?,
+                    size,
+                ))
+            }
             3812 | 3826 | 4811 => {
+                if port != 0 && port != MACH_PORT_TASK_SELF {
+                    // Only live shared objects at fresh addresses. Fixed
+                    // overwrites and private copies require other VM operations.
+                    if w(28) == 0
+                        || request[38] != 19
+                        || d(48) != 0
+                        || d(64) != 0
+                        || w(72) != VM_FLAGS_ANYWHERE
+                        || w(84) != 0
+                        || w(96) != 2
+                    {
+                        return Err(invalid);
+                    }
+                    let range = crate::ipc::MapRange {
+                        size: d(56)
+                            .checked_next_multiple_of(GUEST_PAGE_SIZE)
+                            .ok_or(invalid)?,
+                        offset: d(76),
+                        prot: w(88),
+                        max: w(92),
+                    };
+                    let result = self.ipc.map_into(port, w(28), range);
+                    if self.trace_syscalls {
+                        eprintln!(
+                            "[wsm] remote mach_vm_map task={port:x} size={:x} -> {result:x?}",
+                            range.size
+                        );
+                    }
+                    return result.map(Address);
+                }
                 // A null memory object requests an anonymous mapping.
                 if w(28) != MACH_PORT_NULL {
-                    return Err(invalid);
+                    let (mapping, allowed) = self.ipc.open_memory_entry(w(28))?;
+                    let (hint, size, mask, flags) = (
+                        d(48),
+                        d(56)
+                            .checked_next_multiple_of(GUEST_PAGE_SIZE)
+                            .ok_or(invalid)?,
+                        d(64),
+                        w(72),
+                    );
+                    let protection = |p| {
+                        if p & VM_PROT_IS_MASK != 0 {
+                            p & allowed
+                        } else {
+                            p
+                        }
+                    };
+                    let (offset, copy, prot, max) =
+                        (d(76), w(84), protection(w(88)), protection(w(92)));
+                    if self.trace_syscalls {
+                        eprintln!(
+                            "[wsm] map memory entry size={size:x} offset={offset:x} copy={copy} prot={prot:x} max={max:x}"
+                        );
+                    }
+                    if size == 0
+                        || copy > 1
+                        || offset & (GUEST_PAGE_SIZE - 1) != 0
+                        || prot & !max != 0
+                        || max & !VM_PROT_ALL != 0
+                        || offset
+                            .checked_add(size)
+                            .is_none_or(|end| end > mapping.len() as u64)
+                    {
+                        return Err(invalid);
+                    }
+                    if max & !allowed != 0 {
+                        return Err(KERN_PROTECTION_FAILURE as u32);
+                    }
+                    let base = if flags & VM_FLAGS_ANYWHERE != 0 {
+                        self.vm
+                            .find_free_range_aligned(size, hint, mask, false)
+                            .ok_or(KERN_NO_SPACE as u32)?
+                    } else {
+                        let base = align_down_16k(hint);
+                        if base & mask != 0
+                            || (flags & VM_FLAGS_OVERWRITE == 0
+                                && !self.vm.is_range_free(base, size))
+                        {
+                            return Err(KERN_NO_SPACE as u32);
+                        }
+                        base
+                    };
+                    // A private mapping of a memory entry must not share
+                    // writes with its producer or any other consumer. Take
+                    // the requested page range now instead of faulting it in.
+                    let (mapping, offset) = if copy == 1 {
+                        if allowed & PROT_READ == 0 {
+                            return Err(KERN_PROTECTION_FAILURE as u32);
+                        }
+                        let private = crate::shared::SharedMapping::create(size as usize)
+                            .map_err(|_| KERN_NO_SPACE as u32)?;
+                        // Both sections are live, disjoint and range checked.
+                        unsafe {
+                            std::ptr::copy_nonoverlapping(
+                                mapping.page_ptr(offset as usize),
+                                private.page_ptr(0),
+                                size as usize,
+                            );
+                        }
+                        (private, 0)
+                    } else {
+                        (mapping, offset)
+                    };
+                    return self
+                        .vm
+                        .map_shared_fixed(mapping.into(), base, size, offset, prot, max)
+                        .map(Address)
+                        .map_err(|_| invalid);
                 }
                 self.mach_vm_map(d(48), d(56), d(64), w(72), w(88), w(92))
                     .map(Address)

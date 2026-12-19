@@ -3,6 +3,7 @@ use std::fs::{self, File};
 use std::io::Write;
 
 use plist::{Dictionary, Value};
+use sha2::{Digest, Sha384};
 use zip::ZipWriter;
 use zip::write::SimpleFileOptions;
 
@@ -42,12 +43,24 @@ fn im4p_devicetree_registry_and_data_init() {
 
     let decoded = deserialize_registry_bin(&fs::read(&reg_bin).unwrap()).unwrap();
     let disp = decoded.find_by_name("display0").expect("display0 injected");
-    assert_eq!(disp.properties.get("width").unwrap().as_slice(), &1920u32.to_le_bytes());
-    assert_eq!(disp.properties.get("height").unwrap().as_slice(), &1080u32.to_le_bytes());
-    assert_eq!(disp.properties.get("pixel-format").unwrap().as_slice(), b"BGRA\0");
+    assert_eq!(
+        disp.properties.get("width").unwrap().as_slice(),
+        &1920u32.to_le_bytes()
+    );
+    assert_eq!(
+        disp.properties.get("height").unwrap().as_slice(),
+        &1080u32.to_le_bytes()
+    );
+    assert_eq!(
+        disp.properties.get("pixel-format").unwrap().as_slice(),
+        b"BGRA\0"
+    );
 
     let hid = decoded.find_by_name("wsm-hid").expect("wsm-hid injected");
-    assert_eq!(hid.properties.get("IONameMatch").unwrap().as_slice(), b"IOHIDDevice\0");
+    assert_eq!(
+        hid.properties.get("IONameMatch").unwrap().as_slice(),
+        b"IOHIDDevice\0"
+    );
     assert!(reg_json.exists());
 
     // Data volume initialization
@@ -80,17 +93,32 @@ fn end_to_end_synthetic_ipsw_install_and_verify() {
     let sym_key = [0x77u8; 32];
     let cry_apfs = make_single_file_apfs("cryptex_marker", b"cryptex-ok");
     let cry_dmg = build_synthetic_dmg(&cry_apfs).unwrap();
-    let cry_aea =
-        encrypt_aea_profile1(&cry_dmg, &sym_key, &BTreeMap::new(), AEA_COMP_LZFSE, 4096, 4)
-            .unwrap();
+    let cry_aea = encrypt_aea_profile1(
+        &cry_dmg,
+        &sym_key,
+        &BTreeMap::new(),
+        AEA_COMP_LZFSE,
+        4096,
+        4,
+    )
+    .unwrap();
 
     // 3. Synthetic DeviceTree IM4P
     let mut dt = DeviceTreeNode::new("device-tree");
     dt.children.push(DeviceTreeNode::new("arm-io"));
-    let im4p = build_im4p_der("dtre", "j313ap", &encode_lzfse_lzvn(&serialize_apple_devicetree(&dt)));
+    let im4p = build_im4p_der(
+        "dtre",
+        "j313ap",
+        &encode_lzfse_lzvn(&serialize_apple_devicetree(&dt)),
+    );
 
     // 4. BuildManifest.plist
-    let manifest_plist = build_synthetic_manifest_plist();
+    let mut payload = vec![0; 48];
+    payload[0] = 2;
+    payload[20] = 1;
+    payload[44] = 2;
+    let cache = build_im4p_der("trst", "1", &payload);
+    let manifest_plist = build_synthetic_manifest_plist(&cache);
 
     // 5. Pack into .ipsw ZIP
     {
@@ -103,8 +131,11 @@ fn end_to_end_synthetic_ipsw_install_and_verify() {
         zip.write_all(&sys_dmg).unwrap();
         zip.start_file("000-00002.dmg.aea", opts).unwrap();
         zip.write_all(&cry_aea).unwrap();
-        zip.start_file("Firmware/all_flash/DeviceTree.j313ap.im4p", opts).unwrap();
+        zip.start_file("Firmware/all_flash/DeviceTree.j313ap.im4p", opts)
+            .unwrap();
         zip.write_all(&im4p).unwrap();
+        zip.start_file("Firmware/Static.trustcache", opts).unwrap();
+        zip.write_all(&cache).unwrap();
         zip.finish().unwrap();
     }
 
@@ -127,14 +158,20 @@ fn end_to_end_synthetic_ipsw_install_and_verify() {
     assert!(manifest.data_initialized);
     assert!(manifest.fs.is_some());
     assert!(manifest.registry.is_some());
+    let trust_path = out_dir.join(wsm_fwprep::trust_cache::FILENAME);
+    assert_eq!(fs::read(&trust_path).unwrap(), payload);
 
     // 7. Run offline verify
     let vrep = verify_prepared_dir(&out_dir).expect("verify_prepared_dir");
     assert!(vrep.verified_fsmeta_entries >= 3);
     assert!(vrep.verified_registry_nodes >= 4);
+    assert_eq!(vrep.verified_trust_cache_entries, 1);
+    payload[24] ^= 1;
+    fs::write(trust_path, payload).unwrap();
+    assert!(verify_prepared_dir(&out_dir).is_err());
 }
 
-fn build_synthetic_manifest_plist() -> Vec<u8> {
+fn build_synthetic_manifest_plist(cache: &[u8]) -> Vec<u8> {
     let make_entry = |path: &str| {
         let mut info = Dictionary::new();
         info.insert("Path".into(), Value::String(path.into()));
@@ -143,6 +180,12 @@ fn build_synthetic_manifest_plist() -> Vec<u8> {
         Value::Dictionary(d)
     };
     let mut manifest = Dictionary::new();
+    let mut trust_cache = make_entry("Firmware/Static.trustcache");
+    trust_cache
+        .as_dictionary_mut()
+        .unwrap()
+        .insert("Digest".into(), Value::Data(Sha384::digest(cache).to_vec()));
+    manifest.insert("StaticTrustCache".into(), trust_cache);
     manifest.insert("OS".into(), make_entry("000-00001.dmg"));
     manifest.insert("Cryptex1,SystemOS".into(), make_entry("000-00002.dmg.aea"));
     manifest.insert(
@@ -204,7 +247,9 @@ fn make_single_file_apfs(filename: &str, data: &[u8]) -> Vec<u8> {
     root_in[8..16].copy_from_slice(&ROOT_DIR_INO_NUM.to_le_bytes());
     root_in[72..74].copy_from_slice(&(S_IFDIR | 0o755).to_le_bytes());
     recs.push((
-        (((APFS_TYPE_INODE as u64) << 60) | ROOT_DIR_INO_NUM).to_le_bytes().to_vec(),
+        (((APFS_TYPE_INODE as u64) << 60) | ROOT_DIR_INO_NUM)
+            .to_le_bytes()
+            .to_vec(),
         root_in,
     ));
 
@@ -212,10 +257,16 @@ fn make_single_file_apfs(filename: &str, data: &[u8]) -> Vec<u8> {
     f_in[8..16].copy_from_slice(&10u64.to_le_bytes());
     f_in[72..74].copy_from_slice(&(S_IFREG | 0o755).to_le_bytes());
     f_in[84..92].copy_from_slice(&(data.len() as u64).to_le_bytes());
-    recs.push(((((APFS_TYPE_INODE as u64) << 60) | 10).to_le_bytes().to_vec(), f_in));
+    recs.push((
+        (((APFS_TYPE_INODE as u64) << 60) | 10)
+            .to_le_bytes()
+            .to_vec(),
+        f_in,
+    ));
 
     let mut drec_k = Vec::new();
-    drec_k.extend_from_slice(&(((APFS_TYPE_DIR_REC as u64) << 60) | ROOT_DIR_INO_NUM).to_le_bytes());
+    drec_k
+        .extend_from_slice(&(((APFS_TYPE_DIR_REC as u64) << 60) | ROOT_DIR_INO_NUM).to_le_bytes());
     drec_k.extend_from_slice(&((filename.len() + 1) as u32).to_le_bytes());
     drec_k.extend_from_slice(filename.as_bytes());
     drec_k.push(0);

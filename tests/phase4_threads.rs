@@ -430,6 +430,77 @@ fn combined_mach_send_and_receive_retries_only_the_receive() {
 }
 
 #[test]
+fn mach_self_suspend_requires_a_resume_for_each_hold() {
+    let f = Fixture::new();
+    let mut p = f.spawn("/").unwrap();
+    let buf = p.ctx.sp - 1024;
+    // The child suspends itself. The parent adds a second hold, releases
+    // both in turn, then tries an extra resume during an unrelated wait.
+    let ids = [3605, 3605, 3606, 3606, 3606];
+    for (i, id) in ids.into_iter().enumerate() {
+        let msg = buf + 64 * i as u64;
+        for (j, word) in [0x1513, 24, 0, 0x9003, 0, id].into_iter().enumerate() {
+            assert!(p.vm.write_u32(msg + 4 * j as u64, word));
+        }
+    }
+    // x8 holds the shared buffer, x9 the child's actual Mach thread port.
+    let rpc = |i: u32| {
+        [
+            0x91000100 | ((64 * i) << 10), // add x0,x8,#offset
+            0xb9000809,                    // str w9,[x0,#8]
+            mov(1, 0x113),                 // send + receive, bounded on error
+            mov(2, 24),
+            mov(3, 64),
+            mov(4, 0x9003),
+            mov(5, 0),
+            0x928003d0, // mov x16,#-31 (mach_msg)
+            SVC,
+        ]
+    };
+    assert!(p.vm.write_u64(buf + 320, u64::MAX));
+    let mut child = vec![
+        0xaa0303e8, // mov x8,x3
+        0xaa0103e9, // mov x9,x1
+    ];
+    child.extend(rpc(0));
+    child.extend([
+        0xf900a100, // str x0,[x8,#320] only after the final resume
+        mov(0, 0),
+        mov(16, 410), // sigsuspend keeps the thread alive for the extra resume
+        SVC,
+        BRK,
+    ]);
+    let start = code(&mut p, &child);
+    register(&mut p, start);
+    let mut parent = vec![
+        SVC,        // bsdthread_create runs the child first
+        0xf9408c09, // ldr x9,[x0,#280] (TSD thread port)
+        mov(16, 372),
+        SVC, // give the child a chance to run if its self-suspend failed
+    ];
+    for i in 1..=4 {
+        parent.push(0xf940a10a); // ldr x10,[x8,#320]
+        parent.push(0xf900a10a | (i << 10)); // str x10,[x8,#320 + 8*i]
+        parent.extend(rpc(i));
+    }
+    parent.extend([mov(16, 1), SVC]);
+    p.ctx.pc = code(&mut p, &parent);
+    p.ctx.x[8] = buf;
+    p.ctx.x[16] = 360;
+    p.ctx.x[..5].copy_from_slice(&[0x1234, buf, GUEST_PAGE_SIZE, 0, 0]);
+    assert_eq!(p.run().unwrap(), 0);
+    for (i, id) in ids.into_iter().enumerate() {
+        let msg = buf + 64 * i as u64;
+        assert_eq!(p.vm.read_u32(msg + 20), Some(id + 100));
+        let expected = if i == 4 { 5 } else { 0 }; // KERN_FAILURE on underflow
+        assert_eq!(p.vm.read_u32(msg + 32), Some(expected));
+    }
+    for (i, observed) in [u64::MAX, u64::MAX, u64::MAX, 0].into_iter().enumerate() {
+        assert_eq!(p.vm.read_u64(buf + 328 + 8 * i as u64), Some(observed));
+    }
+}
+
+#[test]
 fn suspended_thread_resumes_on_targeted_signal() {
     let f = Fixture::new();
     let mut p = f.spawn("/").unwrap();
@@ -490,4 +561,23 @@ fn ulock_timeout_and_mismatched_values() {
     assert_eq!(trap(&mut p, 515, &[1, word, 1, 0]), 0);
     assert_eq!(trap(&mut p, 515, &[1, word, 0, 500]), 60);
     assert_eq!(trap(&mut p, 544, &[0x0100_0004, word, 0, 1000]), -60);
+}
+
+#[test]
+fn psynch_cvwait_direct_and_indirect_timeout() {
+    let f = Fixture::new();
+    let mut p = f.spawn("/").unwrap();
+    let cv = p.ctx.sp - 256;
+    assert_eq!(
+        trap(&mut p, 305, &[cv, 0x1_00000100, 0, 0, 0, 0xa0, 0, 500_000]),
+        60
+    );
+    assert_eq!(
+        trap(
+            &mut p,
+            0,
+            &[305, cv, 0x100_00000200, 0, 0, 0, 0xa0, 0, 500_000]
+        ),
+        60
+    );
 }

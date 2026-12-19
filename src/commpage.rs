@@ -42,14 +42,24 @@ impl HostClock {
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_micros() as u64)
             .unwrap_or(1_700_000_000_000_000);
-        // Guest tick zero and the wall-clock boot epoch both refer to process startup.
+        Self::from_epoch(freq, start_qpc, now_usec)
+    }
+
+    // QPC has the same origin and frequency across processes on the host.
+    // Only the epoch is shared. The quiescent counter belongs to each VM.
+    pub(crate) fn from_epoch(freq: u64, start_qpc: u64, boot_usec: u64) -> Self {
         Self {
             freq: freq.max(1),
             start_qpc,
-            boot_usec: now_usec,
+            boot_usec,
             last_quiescent_tick: 0,
             quiescent_counter: 1,
         }
+    }
+
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    pub(crate) fn epoch(&self) -> (u64, u64, u64) {
+        (self.freq, self.start_qpc, self.boot_usec)
     }
 
     /// Return current 24 MHz monotonic ticks (shared by `CNTVCT_EL0`, `CNTPCT_EL0`, `w16 = -3/-4`).
@@ -76,7 +86,9 @@ impl HostClock {
     pub fn tick_quiescent(&mut self) -> (u64, u64) {
         let now = self.now_ticks_24mhz();
         const FOUR_MS_TICKS: u64 = APPLE_TIMEBASE_HZ / 250; // 96_000 ticks
-        if now.saturating_sub(self.last_quiescent_tick) >= FOUR_MS_TICKS || self.quiescent_counter == 1 {
+        if now.saturating_sub(self.last_quiescent_tick) >= FOUR_MS_TICKS
+            || self.quiescent_counter == 1
+        {
             self.last_quiescent_tick = now;
             self.quiescent_counter = self.quiescent_counter.wrapping_add(1);
         }

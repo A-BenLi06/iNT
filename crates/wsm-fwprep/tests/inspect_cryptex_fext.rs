@@ -9,7 +9,9 @@ use wsm_fwprep::ipsw::IpswArchive;
 #[ignore]
 fn inspect_cryptex_fext() {
     let ipsw_path = Path::new(r"E:\wsm\firmware\UniversalMac_27.3_26C62_Restore.ipsw");
-    let pem = std::fs::read_to_string(r"E:\wsm\firmware\UniversalMac_27.3_26C62_Restore.ipsw.fcs.pem").unwrap();
+    let pem =
+        std::fs::read_to_string(r"E:\wsm\firmware\UniversalMac_27.3_26C62_Restore.ipsw.fcs.pem")
+            .unwrap();
     let priv_key = parse_fcs_pem_private_key(&pem).unwrap();
 
     let mut arch = IpswArchive::open(ipsw_path).unwrap();
@@ -17,7 +19,8 @@ fn inspect_cryptex_fext() {
     let cryptex_name = m.cryptex_system_os_path.unwrap();
     let (start, len) = arch.stored_entry_range(&cryptex_name).unwrap().unwrap();
     let f = File::open(ipsw_path).unwrap();
-    let mut aea = AeaRandomReader::open_range(f, start, len, &AeaKeySource::FcsPrivateKey(priv_key)).unwrap();
+    let mut aea =
+        AeaRandomReader::open_range(f, start, len, &AeaKeySource::FcsPrivateKey(priv_key)).unwrap();
 
     let sb = aea.read_vec(107661 * 4096, 4096).unwrap();
     for off in (960..1120).step_by(8) {

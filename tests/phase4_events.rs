@@ -13,6 +13,36 @@ const TRIGGER: u32 = 0x01000000;
 const EXIT: u32 = 0x80000000;
 
 #[test]
+fn mach_guard_context_round_trips_through_mig() {
+    let fixture = Fixture::new();
+    let mut p = fixture.spawn("/").unwrap();
+    let msg = p.ctx.sp - 4096;
+    let name = p.ipc.allocate(1).unwrap();
+    let guard = 0x501137470;
+    let args = [0x103, u64::from(name), guard, 0];
+    let context = |p: &mut DarwinProcess| {
+        p.vm.guest_write_bytes(msg, &[0; 64]);
+        p.vm.write_u32(msg + 20, 3228);
+        p.vm.write_u32(msg + 32, name);
+        assert_eq!(p.dispatch_mig_rpc(msg, 36, msg, 52, 3), 0);
+        assert_eq!(p.vm.read_u32(msg + 32), Some(0));
+        p.vm.read_u64(msg + 36).unwrap()
+    };
+
+    assert_eq!(trap(&mut p, -41, &args), 0);
+    assert_eq!(trap(&mut p, -41, &args), 4);
+    assert_eq!(trap(&mut p, -42, &[0x103, args[1], guard + 1]), 4);
+    assert_eq!(context(&mut p), guard);
+    assert_eq!(trap(&mut p, -42, &args), 0);
+    assert_eq!(context(&mut p), 0);
+    assert_eq!(trap(&mut p, -42, &args), 4);
+
+    assert_eq!(trap(&mut p, -41, &[0x103, args[1], guard, 1]), 0);
+    assert_eq!(context(&mut p), 0);
+    assert_eq!(trap(&mut p, -42, &args), 0);
+}
+
+#[test]
 fn backup_returns_service_receiver_and_queued_requests_on_exit() {
     let fixture = Fixture::new();
     let session = Session::start(env!("CARGO_BIN_EXE_wsm-sessiond")).unwrap();
@@ -49,6 +79,14 @@ fn backup_returns_service_receiver_and_queued_requests_on_exit() {
         0
     );
     assert_eq!(p.ipc.refs(service, 1), Ok(0));
+    // The worker gets an unguarded receive right and sets a local context.
+    let received = p.vm.read_u32(msg + 28).unwrap();
+    std::mem::swap(&mut p.ipc, &mut worker);
+    assert_eq!(
+        trap(&mut p, -41, &[0x103, u64::from(received), 0x1234, 0]),
+        0
+    );
+    std::mem::swap(&mut p.ipc, &mut worker);
 
     p.vm.guest_write_bytes(msg, &[0; 64]);
     p.vm.write_u32(msg, 19);
@@ -119,6 +157,123 @@ fn dynamic_workloop_queue_lifecycle() {
     assert_eq!(trap(&mut p, 530, &destroy), 0);
     assert_eq!(trap(&mut p, 375, &poll), 2);
     assert_eq!(trap(&mut p, 530, &destroy), 2);
+}
+
+#[test]
+fn workloop_defers_requests_taken_by_a_synchronous_owner() {
+    let f = Fixture::new();
+    let mut p = f.spawn("/").unwrap();
+    let ch = p.ctx.sp - 4096;
+    let out = ch + 128;
+    let state = ch + 256;
+    let id = 0x5_0023_4320;
+    let change = [id, ch, 1, 0, 0, 0, 0, 0x403];
+    let poll = [id, 0, 0, out, 1, 0, 0, 0x401];
+    assert!(p.vm.guest_write_bytes(ch, &[0; 264]));
+    header(&mut p, ch, id, -17, ADD | 4);
+    p.vm.write_u32(ch + 12, 0x8ff);
+    p.vm.write_u32(ch + 24, 0x111);
+    p.vm.write_u64(ch + 48, state);
+    p.vm.write_u64(ch + 56, 1);
+    p.vm.write_u64(ch + 64, 1);
+    p.vm.write_u64(state, 1);
+    assert_eq!(trap(&mut p, 375, &change), 0);
+    p.vm.write_u64(state, 0x60002000000200);
+    assert_eq!(trap(&mut p, 375, &poll), 0);
+    // NOTE_WL_DISCOVER_OWNER on a sync-wake knote discovers the main thread.
+    header(&mut p, ch, 0x1703, -17, ADD | 8);
+    p.vm.write_u32(ch + 24, 0x88);
+    p.vm.write_u64(ch + 56, 0);
+    assert_eq!(trap(&mut p, 375, &change), 0);
+    p.vm.write_u64(state, 1);
+    assert_eq!(trap(&mut p, 375, &poll), 0);
+    // NOTE_WL_END_OWNERSHIP takes effect even with NOTE_WL_IGNORE_ESTALE.
+    header(&mut p, ch, 0x1703, -17, 6);
+    p.vm.write_u32(ch + 24, 0x128);
+    p.vm.write_u64(ch + 56, 1);
+    p.vm.write_u64(ch + 64, 0);
+    assert_eq!(trap(&mut p, 375, &change), 0);
+    assert_eq!(trap(&mut p, 375, &poll), 1);
+    assert_eq!(p.vm.read_u64(out), Some(id));
+    assert_eq!(trap(&mut p, 375, &poll), 0);
+}
+
+#[test]
+fn mach_port_vanishes_only_when_the_receive_right_is_lost() {
+    let f = Fixture::new();
+    let mut p = f.spawn("/").unwrap();
+    let session = Session::start(env!("CARGO_BIN_EXE_wsm-sessiond")).unwrap();
+    p.ipc = Client::connect(session.connect().unwrap()).unwrap();
+    let q = trap(&mut p, 362, &[]) as u64;
+    let ch = p.ctx.sp - 4096;
+    let out = ch + 256;
+    let poll = [q, 0, 0, out, 1, 0, 0, 1];
+    assert!(p.vm.guest_write_bytes(ch, &[0; 512]));
+    let gone = p.ipc.allocate(1).unwrap();
+    let live = p.ipc.allocate(1).unwrap();
+    header(&mut p, ch, gone as u64, -8, ADD | 0x380);
+    header(&mut p, ch + 72, live as u64, -8, ADD | 0x380);
+    assert_eq!(trap(&mut p, 374, &[q, ch, 2, out, 2, 0, 0, 1]), 0);
+    assert_eq!(p.ipc.modify(gone, 1, -1), 0);
+    assert_eq!(trap(&mut p, 374, &poll), 1);
+    assert_eq!(p.vm.read_u64(out), Some(gone as u64));
+    assert_ne!(p.vm.read_u32(out + 8).unwrap() >> 16 & 0x200, 0);
+    drop(session);
+    assert_eq!(trap(&mut p, 374, &poll), 0);
+}
+
+#[test]
+fn mixed_poll_rechecks_overlapping_mach_receives_and_keeps_disabled_notes_out() {
+    let fixture = Fixture::new();
+    let session = Session::start(env!("CARGO_BIN_EXE_wsm-sessiond")).unwrap();
+    let mut p = fixture.spawn("/").unwrap();
+    p.ipc = Client::connect(session.connect().unwrap()).unwrap();
+    let q = trap(&mut p, 362, &[]) as u64;
+    let ch = p.ctx.sp - 4096;
+    let out = ch + 512;
+    let msg = ch + 1024;
+    let data = ch + 1536;
+    let available = ch + 2048;
+    assert!(p.vm.guest_write_bytes(ch, &[0; 2056]));
+    let disabled = p.ipc.allocate(1).unwrap();
+    let recv = p.ipc.allocate(1).unwrap();
+    let set = p.ipc.allocate(3).unwrap();
+    assert_eq!(p.ipc.member(recv, set, -22), 0);
+    let pid = p.ipc.pid();
+    header(&mut p, ch, pid.into(), -5, ADD);
+    assert!(p.vm.write_u32(ch + 24, EXIT));
+    header(&mut p, ch + 72, disabled.into(), -8, ADD | 8);
+    // A direct receive and two EV_UDATA_SPECIFIC watches on a set containing
+    // that same port must see successive message sizes, then an empty queue.
+    for (i, name) in [recv, set, set].into_iter().enumerate() {
+        let at = ch + 72 * (i as u64 + 2);
+        header(&mut p, at, name.into(), -8, ADD | 0x100);
+        assert!(p.vm.write_u64(at + 16, i as u64 + 1));
+        assert!(p.vm.write_u32(at + 24, 6)); // MACH_RCV_MSG | MACH_RCV_LARGE
+    }
+    assert_eq!(trap(&mut p, 374, &[q, ch, 5, out, 5, 0, 0, 1]), 0);
+    for (dest, len, id) in [(disabled, 24, 99), (recv, 24, 100), (recv, 40, 101)] {
+        assert!(p.vm.write_u32(msg, 20)); // MAKE_SEND
+        assert!(p.vm.write_u32(msg + 4, len));
+        assert!(p.vm.write_u32(msg + 8, dest));
+        assert!(p.vm.write_u32(msg + 20, id));
+        assert_eq!(p.ipc.mach_msg(&mut p.vm, msg, len, 0, 0, 0, 1, 0), 0);
+    }
+    assert!(p.vm.write_u64(available, 256));
+    let poll = [q, 0, 0, out, 5, data, available, 1];
+    assert_eq!(trap(&mut p, 374, &poll), 2);
+    for (at, tag, address, size, id) in [(out, 1, data, 32, 100), (out + 72, 2, data + 32, 48, 101)]
+    {
+        assert_eq!(p.vm.read_u64(at + 16), Some(tag));
+        assert_eq!(p.vm.read_u32(at + 24), Some(0));
+        assert_eq!(p.vm.read_u64(at + 40), Some(address));
+        assert_eq!(p.vm.read_u64(at + 48), Some(size));
+        assert_eq!(p.vm.read_u32(address + 20), Some(id));
+    }
+    assert_eq!(p.vm.read_u64(available), Some(176));
+    assert_eq!(trap(&mut p, 374, &poll), 0);
+    assert_eq!(p.ipc.peek_port(set), Ok(None));
+    assert_eq!(p.ipc.peek_port(disabled), Ok(Some((disabled, 24))));
 }
 
 #[test]
@@ -248,6 +403,10 @@ fn audit_trailer_survives_sender_exit_and_short_receive() {
     assert_eq!(p.vm.read_u32(trailer + 4), Some(52));
     assert_eq!(p.vm.read_u32(trailer + 8), Some(0));
     assert_eq!(p.vm.read_u32(trailer + 40), Some(1)); // guest PID of sender
+    assert_eq!(trap(&mut p, 357, &[base, 48]), 0);
+    let asid = p.vm.read_u32(base + 36).unwrap();
+    assert_ne!(asid, 0);
+    assert_eq!(p.vm.read_u32(trailer + 44), Some(asid));
     assert_eq!(trap(&mut p, -31, &[msg, 0x04000106, 0, 84, recv, 0, 0]), 0);
     assert_eq!(p.vm.read_u32(trailer + 4), Some(60));
     assert_eq!(p.vm.read_u32(trailer + 8), Some(1));

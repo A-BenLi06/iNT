@@ -3,16 +3,19 @@
 mod boot;
 mod mach;
 mod mktimer;
+mod signature;
 mod spawn;
 pub use spawn::run_child;
 mod events;
 pub(crate) mod files;
+mod fsevents;
+mod kernel_event;
 mod threads;
 use crate::ipc::Client;
 
 use std::collections::BTreeMap;
 use std::fs::{File, OpenOptions};
-use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::io::{self, IsTerminal, Read, Seek, SeekFrom, Write};
 
 use crate::commpage::{
     COMM_PAGE_APPROX_TIME_OFF, COMM_PAGE_CPU_QUIESCENT_COUNTER_OFF, COMMPAGE_RW_BASE, HostClock,
@@ -96,6 +99,8 @@ enum FdKind {
         offset: usize,
     },
     Kqueue(events::Queue),
+    KernelEvent(kernel_event::Socket),
+    FsEvents(GuestStat, Option<u32>),
 }
 
 #[derive(Debug)]
@@ -122,10 +127,16 @@ pub struct DarwinProcess {
     events: events::Queues,
     threads: threads::Threads,
     pub ipc: Client,
+    static_trust: std::cell::OnceCell<Option<Vec<u8>>>,
+    iokit: mach::IoKit,
+    credentials: crate::ipc::Credentials,
+    supplementary_groups: Vec<u32>,
     coalitions: BTreeMap<u64, (u32, bool, i64)>,
     next_coalition: u64,
     rlimit_control: BTreeMap<u32, u32>,
-    audit: [u8; 48],
+    // Per-process Darwin scheduling hints, independent of host scheduling.
+    nice: i32,
+    io_policy: BTreeMap<u32, u32>,
     login: String,
     umask: u32,
     sid: u32,
@@ -172,7 +183,6 @@ impl DarwinProcess {
     ) -> Result<Self, String> {
         let mut vm = VmSpace::new();
         let mut vfs = GuestVfs::open(runtime_dir)?;
-        let clock = HostClock::new();
         let stat = vfs
             .stat("/", cwd, true)
             .map_err(|errno| format!("invalid guest cwd {cwd:?} (errno {errno})"))?;
@@ -182,6 +192,10 @@ impl DarwinProcess {
             ));
         }
         let canonical_cwd = stat.canonical_path;
+        // Time stamps in HID events and absolute deadlines in Mach messages
+        // must refer to one boot epoch even when workers start minutes apart.
+        let mut ipc = Client::from_env()?;
+        let clock = ipc.clock()?;
         let loaded = load_guest_process(
             &mut vm,
             &mut vfs,
@@ -191,6 +205,7 @@ impl DarwinProcess {
             argv,
             envp,
         )?;
+        vfs.storage_classes = signature::storage_classes(&mut vfs, &loaded);
         let mut ctx = ThreadContext::default();
         ctx.pc = loaded.entry_pc;
         ctx.sp = loaded.initial_sp;
@@ -221,7 +236,6 @@ impl DarwinProcess {
             },
         );
 
-        let mut ipc = Client::from_env()?;
         if loaded.canonical_exe_path == "/sbin/launchd" && ipc.pid() == 100 {
             ipc.claim_init().map_err(|_| "session already started")?;
             boot::prepare_data(&vfs).map_err(|e| format!("prepare Data: {e}"))?;
@@ -246,11 +260,16 @@ impl DarwinProcess {
             fds,
             events: Default::default(),
             threads: Default::default(),
+            iokit: Default::default(),
+            credentials: Default::default(),
+            supplementary_groups: Vec::new(),
+            static_trust: Default::default(),
             ipc,
             coalitions: Default::default(),
             next_coalition: 2,
             rlimit_control: Default::default(),
-            audit: [0; 48],
+            nice: 0,
+            io_policy: Default::default(),
             login: "root".into(),
             umask: 0o022,
             sid: 0,
@@ -266,7 +285,14 @@ impl DarwinProcess {
     /// Execute the loaded macOS binary on `x86sim/dynarmic` until it exits or faults.
     pub fn run(&mut self) -> Result<i32, String> {
         let mut cpu = DynarmicCpu::new(&mut self.vm, &self.clock, 0)?;
+        let mut sample_at = std::time::Instant::now();
+        let sample_images = std::env::var("WSM_SAMPLE_IMAGES").ok();
         loop {
+            if let Some(images) = &sample_images && std::time::Instant::now() >= sample_at {
+                sample_at = std::time::Instant::now() + std::time::Duration::from_secs(36);
+                let image = self.loaded.canonical_exe_path.rsplit('/').next().unwrap();
+                if images.split(',').any(|s| s == image) { self.sample_stacks(); }
+            }
             match cpu.run_slice(&mut self.vm, &self.clock, &mut self.ctx) {
                 StepExit::Svc(imm) => {
                     self.begin_syscall();
@@ -400,6 +426,9 @@ impl DarwinProcess {
     }
 
     fn set_bsd_err(&mut self, errno: i32) {
+        if self.trace_syscalls {
+            eprintln!("[wsm] BSD errno={errno}");
+        }
         self.ctx.x[0] = errno as u64;
         self.ctx.nzcv |= 1u32 << 29; // set C flag
     }
@@ -542,6 +571,16 @@ impl DarwinProcess {
             return Ok(());
         }
         match trap {
+            // _exclaves_ctl_trap must not report a successful RPC without
+            // a reply. WSM does not expose Apple Secure Exclaves.
+            -88 => self.ctx.x[0] = 46, // KERN_NOT_SUPPORTED
+            -100 => {
+                let pc = self.ctx.pc;
+                let result = self.io_trap().unwrap_or_else(|e| e);
+                if self.ctx.pc == pc {
+                    self.ctx.x[0] = result.into();
+                }
+            }
             // _kernelrpc_mach_vm_allocate_trap(target, addr_inout_ptr, size, flags)
             // _kernelrpc_mach_vm_map_trap(target, addr_inout, size, mask, flags, cur_prot)
             -10 | -15 => {
@@ -591,7 +630,7 @@ impl DarwinProcess {
                     .err()
                     .unwrap_or(0) as u64;
             }
-            -25..=-18 | -16 | -40 | -77 | -76 | -70 => {
+            -25..=-18 | -16 | -42..=-40 | -77 | -76 | -70 => {
                 self.ctx.x[0] = self.port_trap(trap).unwrap_or_else(|kr| kr) as u64;
             }
             // mach_reply_port / thread_get_special_reply_port
@@ -688,6 +727,7 @@ impl DarwinProcess {
         }
 
         match num {
+            35 => self.sys_vault_flags(a0 as i32, a1 as u32),
             59 | 244 => self.sys_spawn(num, [a0, a1, a2, a3, a4]),
             7 | 400 => self.sys_wait4(a0 as i32, a1, a2 as u32, a3),
             // exit(status)
@@ -700,7 +740,8 @@ impl DarwinProcess {
             5 | 398 => self.sys_openat(DARWIN_AT_FDCWD, a0, a1 as u32, a2 as u32),
             // close(fd) / close_nocancel
             6 | 399 | 442 => {
-                if self.fds.remove(&(a0 as i32)).is_some() {
+                if let Some(old) = self.fds.remove(&(a0 as i32)) {
+                    self.release_watch(&old);
                     self.forget_fd(a0 as i32);
                     self.set_bsd_ok(0);
                 } else {
@@ -742,8 +783,61 @@ impl DarwinProcess {
             }
             // getpid
             20 => self.set_bsd_ok(self.ipc.pid() as u64),
+            // PT_DENY_ATTACH acts on the calling guest. PT_ATTACH and
+            // PT_ATTACHEXC cannot grant access to a guest or host debugger.
+            26 if matches!(a0, 31 | 10 | 14) => {
+                let result = if a0 == 31 {
+                    self.ipc.deny_attach()
+                } else {
+                    self.ipc.debug_attach(a1 as u32)
+                };
+                match result {
+                    Ok(v) => self.set_bsd_ok(v.into()),
+                    Err(errno) => self.set_bsd_err(errno as i32),
+                }
+            }
+            // PRIO_PROCESS. Do not change the priority of Windows workers.
+            96 | 100 if a0 == 0 && (a1 == 0 || a1 == self.ipc.pid() as u64) => {
+                if num == 100 {
+                    self.set_bsd_ok(self.nice as u64);
+                } else {
+                    let nice = (a2 as i32).clamp(-20, 20);
+                    if nice < self.nice && self.credentials.user[1] != 0 {
+                        self.set_bsd_err(EACCES);
+                    } else {
+                        self.nice = nice;
+                        self.set_bsd_ok(0);
+                    }
+                }
+            }
+            322 => self.sys_io_policy(a0, a1),
             // getuid / geteuid / getgid / getegid
-            24 | 25 | 43 | 47 => self.set_bsd_ok(0),
+            24 => self.set_bsd_ok(self.credentials.user[0].into()),
+            25 => self.set_bsd_ok(self.credentials.user[1].into()),
+            43 => self.set_bsd_ok(self.credentials.group[1].into()),
+            47 => self.set_bsd_ok(self.credentials.group[0].into()),
+            79 | 80 | 243 => self.sys_groups(num, a0 as u32, a1),
+            23 | 181..=183 => {
+                let mut next = self.credentials;
+                match next.change(num as u32, a0 as u32) {
+                    Err(e) => self.set_bsd_err(e),
+                    Ok(()) if self.ipc.credentials(next).is_ok() => {
+                        if self.iokit.enabled
+                            && next.user[1] != self.credentials.user[1]
+                            && let Err(err) = boot::prepare_user(&self.vfs, next.user[1])
+                            && self.trace_exec
+                        {
+                            eprintln!(
+                                "[wsm] preparing directories for uid {}: {err}",
+                                next.user[1]
+                            );
+                        }
+                        self.credentials = next;
+                        self.set_bsd_ok(0)
+                    }
+                    Ok(()) => self.set_bsd_err(EPERM),
+                }
+            }
             // access(path, amode)
             33 => self.sys_accessat(DARWIN_AT_FDCWD, a0, a1 as u32, 0),
             147 if self.pgid == self.ipc.pid() => self.set_bsd_err(EPERM),
@@ -778,23 +872,10 @@ impl DarwinProcess {
                 self.set_bsd_ok(old as u64);
             }
             89 => self.set_bsd_ok(10240),
-            353 | 354 | 357 | 358 => {
-                let len = if num < 357 { 4 } else { 48 };
-                if num >= 357 && a1 < len as u64 {
-                    self.set_bsd_err(EINVAL);
-                } else {
-                    let ok = if num & 1 != 0 {
-                        self.vm.guest_write_bytes(a0, &self.audit[..len])
-                    } else {
-                        self.vm.guest_read_bytes(a0, &mut self.audit[..len])
-                    };
-                    if ok {
-                        self.set_bsd_ok(0)
-                    } else {
-                        self.set_bsd_err(EFAULT)
-                    }
-                }
-            }
+            351 | 353 | 354 | 357 | 358 => match self.sys_audit(num, a0, a1, a2) {
+                Ok(()) => self.set_bsd_ok(0),
+                Err(errno) => self.set_bsd_err(errno),
+            },
             // getppid
             39 => self.set_bsd_ok(if self.ipc.pid() == 1 {
                 0
@@ -806,8 +887,15 @@ impl DarwinProcess {
             90 => self.sys_dup(a0 as i32, Some(a1 as i32)),
             // sigaction / sigprocmask / sigaltstack / __disable_threadsignal
             46 | 48 | 53 | 331 => self.set_bsd_ok(0),
-            // ioctl(fd, req, arg) -> ENOTTY for non-TTY
-            54 => self.set_bsd_err(ENOTTY),
+            // ioctl, socket, getsockopt, setsockopt
+            54 if matches!(
+                self.fds.get(&(a0 as i32)).map(|e| &e.kind),
+                Some(FdKind::FsEvents(..))
+            ) =>
+            {
+                self.fs_ioctl(a0 as i32, a1 as u32, a2)
+            }
+            54 | 97 | 105 | 118 => self.kernel_event_syscall(num, [a0, a1, a2, a3, a4]),
             // readlink(path, buf, bufsize)
             58 => self.sys_readlinkat(DARWIN_AT_FDCWD, a0, a1, a2 as usize),
             // munmap(addr, len)
@@ -860,16 +948,19 @@ impl DarwinProcess {
             // pread / pread_nocancel
             153 | 414 => self.sys_pread(a0 as i32, a1, a2 as usize, a3 as i64),
             // csops / csops_audittoken
-            169 | 170 => {
-                let ops = a1 as u32;
-                let useraddr = a2;
-                let usersize = a3 as usize;
-                if ops == 0 && useraddr != 0 && usersize >= 4 {
-                    // CS_OPS_STATUS: CS_VALID | CS_ADHOC | CS_SIGNED
-                    self.vm.write_u32(useraddr, 0x0000_0001);
+            169 | 170 if matches!(a1, 0 | 5 | 6 | 10 | 11 | 14 | 17 | 18) => {
+                match self.copy_signature_info(a0 as u32, a1 as u32, a2, a3 as usize) {
+                    Ok(()) => self.set_bsd_ok(0),
+                    Err(e) => self.set_bsd_err(e),
                 }
-                self.set_bsd_ok(0);
             }
+            169 | 170 if matches!(a1, 7 | 16) => {
+                match self.copy_entitlements(a0 as u32, a1 == 16, a2, a3 as usize) {
+                    Ok(()) => self.set_bsd_ok(0),
+                    Err(e) => self.set_bsd_err(e),
+                }
+            }
+            169 | 170 => self.set_bsd_ok(0),
             446 if a0 as u32 == self.ipc.pid() => {
                 if let Some(value) = self.vm.read_u32(a2) {
                     self.rlimit_control.insert(a1 as u32, value);
@@ -1001,6 +1092,7 @@ impl DarwinProcess {
             344 => self.sys_getdirentries64(a0 as i32, a1, a2 as usize, a3),
             // statfs64 / fstatfs64
             345 | 346 => self.sys_statfs64(num == 346, a0, a1),
+            347 => self.sys_getfsstat64(a0, a1 as i32, a2 as u32),
             // kqueue / guarded_kqueue_np
             362 | 443 => {
                 let fd = self.alloc_fd(FdEntry {
@@ -1011,6 +1103,7 @@ impl DarwinProcess {
                 self.set_bsd_ok(fd as u64);
             }
             363 | 369 | 374 | 375 => self.sys_kevent(num, raw_num == 0),
+            301..=305 | 312 => self.sys_psynch(num, raw_num == 0),
             // Thread lifecycle, workqueue, thread_selfid, bsdthread_ctl and ulocks
             111
             | 328
@@ -1018,6 +1111,7 @@ impl DarwinProcess {
             | 334
             | 360
             | 361
+            | 293
             | 366..=368
             | 372
             | 410
@@ -1035,6 +1129,8 @@ impl DarwinProcess {
                 let call = a1 as i32;
                 if policy == "Sandbox" && call == 2 {
                     self.sandbox_check(a2);
+                } else if policy == "Sandbox" && call == 0x105 {
+                    self.sys_storage_class(a2);
                 } else if policy == "AMFI" && call == 90 {
                     // AMFI_SYSCALL_GET_PROCESS_FLAGS -> permissive flags
                     if a2 != 0 {
@@ -1046,8 +1142,28 @@ impl DarwinProcess {
                 }
             }
             430 | 431 => self.sys_fileport(num, a0 as u32, a1),
-            // audit_session_self
-            428 => self.set_bsd_ok(0x503),
+            // audit_session_self / audit_session_port
+            428 | 432 => {
+                let asid = if num == 428 { u32::MAX } else { a0 as u32 };
+                match self.ipc.audit_port(asid) {
+                    Ok(port) if num == 428 => self.set_bsd_ok(port.into()),
+                    Ok(port) if self.vm.guest_write_bytes(a1, &port.to_le_bytes()) => {
+                        self.set_bsd_ok(0)
+                    }
+                    Ok(port) => {
+                        self.ipc.deallocate(port);
+                        self.set_bsd_err(EFAULT);
+                    }
+                    Err(errno) => self.set_bsd_err(errno),
+                }
+            }
+            429 => match self.ipc.audit(crate::ipc::AuditRequest::Join(a0 as u32)) {
+                Ok(info) => {
+                    self.credentials.audit = info;
+                    self.set_bsd_ok(info.asid.into());
+                }
+                Err(errno) => self.set_bsd_err(errno),
+            },
             // memorystatus_available_memory
             440 => self.set_bsd_ok(4u64 * 1024 * 1024 * 1024),
             // guarded_open_np(path, guard, guardflags, flags, mode)
@@ -1131,13 +1247,172 @@ impl DarwinProcess {
         Ok(None)
     }
 
+    fn sys_audit(&mut self, num: u32, a0: u64, a1: u64, a2: u64) -> Result<(), i32> {
+        use crate::ipc::{AuditInfo, AuditRequest as Op};
+        const GETPINFO_ADDR: u32 = 28;
+        const GETSINFO_ADDR: u32 = 32;
+        const GETSFLAGS: u32 = 39;
+        const SETSFLAGS: u32 = 40;
+        let (cmd, ptr, size) = match num {
+            351 => (a0 as u32, a1, a2 as u32 as usize),
+            353 | 354 => (0, a0, 4),
+            _ => (0, a0, (a1 as u32 as usize).min(48)),
+        };
+        let mut data = [0u8; 56];
+        if num == 351
+            && !matches!(
+                (cmd, size),
+                (GETPINFO_ADDR, 56) | (GETSINFO_ADDR, 48) | (GETSFLAGS | SETSFLAGS, 8)
+            )
+        {
+            return Err(EINVAL);
+        }
+        if matches!(num, 351 | 354 | 358) && !self.vm.guest_read_bytes(ptr, &mut data[..size]) {
+            return Err(EFAULT);
+        }
+        let word = |at: usize| u32::from_le_bytes(data[at..at + 4].try_into().unwrap());
+        let request = match (num, cmd) {
+            (351, GETPINFO_ADDR) => Op::Process(word(0)),
+            (351, GETSINFO_ADDR) => Op::Session(word(36)),
+            (351, SETSFLAGS) => Op::SetFlags(u64::from_le_bytes(data[..8].try_into().unwrap())),
+            (354, _) => Op::SetId(word(0)),
+            (358, _) => Op::Set(AuditInfo {
+                auid: word(0),
+                mask: [word(4), word(8)],
+                terminal: std::array::from_fn(|i| word(12 + i * 4)),
+                asid: word(36),
+                flags: u64::from_le_bytes(data[40..48].try_into().unwrap()),
+            }),
+            _ => Op::Current,
+        };
+        let info = self.ipc.audit(request)?;
+        if !matches!(cmd, GETPINFO_ADDR | GETSINFO_ADDR) {
+            self.credentials.audit = info;
+        }
+        if matches!(num, 354) || cmd == SETSFLAGS || num == 358 && !matches!(word(36), 0 | u32::MAX)
+        {
+            return Ok(());
+        }
+        if cmd == GETSFLAGS {
+            data[..8].copy_from_slice(&info.flags.to_le_bytes());
+        } else {
+            // auditpinfo_addr_t adds a pid prefix and four bytes of
+            // alignment before ap_flags. auditinfo_addr_t has neither.
+            let off = if cmd == GETPINFO_ADDR { 4 } else { 0 };
+            let words = [info.auid, info.mask[0], info.mask[1]]
+                .into_iter()
+                .chain(info.terminal)
+                .chain([info.asid]);
+            for (dst, value) in data[off..off + 40].chunks_exact_mut(4).zip(words) {
+                dst.copy_from_slice(&value.to_le_bytes());
+            }
+            let flags = if off == 0 { 40 } else { 48 };
+            data[flags..flags + 8].copy_from_slice(&info.flags.to_le_bytes());
+        }
+        self.vm
+            .guest_write_bytes(ptr, &data[..size])
+            .then_some(())
+            .ok_or(EFAULT)
+    }
+
+    fn sys_groups(&mut self, num: u32, count: u32, ptr: u64) {
+        // Darwin includes the effective gid at index zero. Keep the other
+        // entries across setgid, exec and spawn, separately from audit IDs.
+        if num == 79 {
+            let len = 1 + self.supplementary_groups.len();
+            if count == 0 {
+                return self.set_bsd_ok(len as u64);
+            }
+            if (count as i32) < len as i32 {
+                return self.set_bsd_err(EINVAL);
+            }
+            let bytes: Vec<_> = std::iter::once(&self.credentials.group[1])
+                .chain(&self.supplementary_groups)
+                .flat_map(|gid| gid.to_le_bytes())
+                .collect();
+            if !self.vm.guest_write_bytes(ptr, &bytes) {
+                return self.set_bsd_err(EFAULT);
+            }
+            return self.set_bsd_ok(len as u64);
+        }
+        if self.credentials.user[1] != 0 {
+            return self.set_bsd_err(EPERM);
+        }
+        if count > 16 {
+            return self.set_bsd_err(EINVAL);
+        }
+        let mut bytes = [0; 64];
+        let data = &mut bytes[..count as usize * 4];
+        if count > 0 && !self.vm.guest_read_bytes(ptr, data) {
+            return self.set_bsd_err(EFAULT);
+        }
+        let mut groups = data
+            .chunks_exact(4)
+            .map(|b| u32::from_le_bytes(b.try_into().unwrap()));
+        if let Some(first) = groups.next() {
+            let mut next = self.credentials;
+            next.group[1] = first;
+            if self.ipc.credentials(next).is_err() {
+                return self.set_bsd_err(EPERM);
+            }
+            self.credentials = next;
+        }
+        self.supplementary_groups = groups.collect();
+        self.set_bsd_ok(0);
+    }
+
+    // Darwin _iopol_param_t { scope, iotype, policy }. No host permission or
+    // disk reservation changes are implied by these guest scheduling hints.
+    fn sys_io_policy(&mut self, cmd: u64, param: u64) {
+        let mut data = [0; 12];
+        if !self.vm.guest_read_bytes(param, &mut data) {
+            return self.set_bsd_err(EFAULT);
+        }
+        let scope = u32::from_le_bytes(data[0..4].try_into().unwrap());
+        let kind = u32::from_le_bytes(data[4..8].try_into().unwrap());
+        let value = u32::from_le_bytes(data[8..12].try_into().unwrap());
+        let max = match (scope, kind) {
+            (0 | 2, 0) => 5, // IOPOL_TYPE_DISK, process or Darwin background
+            (0, 9) => 1,     // IOPOL_TYPE_VFS_ALLOW_LOW_SPACE_WRITES
+            _ => return self.set_bsd_err(ENOTSUP),
+        };
+        let key = (scope << 16) | kind;
+        match cmd {
+            1 => {
+                let policy = self.io_policy.get(&key).copied().unwrap_or(0);
+                if !self.vm.write_u32(param + 8, policy) {
+                    return self.set_bsd_err(EFAULT);
+                }
+            }
+            2 if value <= max => {
+                self.io_policy.insert(key, value);
+            }
+            _ => return self.set_bsd_err(EINVAL),
+        }
+        self.set_bsd_ok(0);
+    }
+
     fn sys_read(&mut self, fd: i32, buf_va: u64, count: usize) {
+        if let Some(FdEntry {
+            kind: FdKind::FsEvents(_, watch),
+            flags,
+            ..
+        }) = self.fds.get(&fd)
+        {
+            return self.read_fs_events(*watch, *flags, buf_va, count);
+        }
         let mut tmp = vec![0u8; count.min(16 * 1024 * 1024)];
         let res = match self.fds.get_mut(&fd) {
             None => Err(EBADF),
             Some(entry) if entry.flags & 3 == 1 => Err(EBADF),
             Some(entry) => match &mut entry.kind {
+                // Command-line tools such as scutil accept scripts on stdin.
+                // Do not consume the host terminal in headless guests.
+                FdKind::Stdin if !self.capture_stdio && !io::stdin().is_terminal() => {
+                    io::stdin().read(&mut tmp).map_err(files::errno)
+                }
                 FdKind::DevNull | FdKind::Stdin | FdKind::Console(_) => Ok(0),
+                FdKind::KernelEvent(_) => Err(35), // EAGAIN, no events pending
                 FdKind::DevZero => Ok(tmp.len()),
                 FdKind::DevRandom => {
                     for chunk in tmp.chunks_mut(8) {
@@ -1318,6 +1593,31 @@ impl DarwinProcess {
 
     fn sys_fcntl(&mut self, fd: i32, cmd: u32, arg: u64) {
         match cmd {
+            // F_GETLK / F_OFD_GETLK. The current VFS does not maintain
+            // advisory locks. Always return the no-conflict result explicitly
+            // so SQLite does not interpret its own request as a conflicting lock.
+            7 | 66 | 92 => {
+                let Some(entry) = self.fds.get(&fd) else {
+                    return self.set_bsd_err(EBADF);
+                };
+                if !matches!(entry.kind, FdKind::File { .. } | FdKind::Shm { .. }) {
+                    return self.set_bsd_err(EBADF);
+                }
+                let mut flock = [0u8; 24];
+                if !self.vm.guest_read_bytes(arg, &mut flock) {
+                    return self.set_bsd_err(EFAULT);
+                }
+                if !matches!(u16::from_le_bytes([flock[20], flock[21]]), 1 | 3)
+                    || u16::from_le_bytes([flock[22], flock[23]]) > 2
+                {
+                    return self.set_bsd_err(EINVAL);
+                }
+                flock[20..22].copy_from_slice(&2u16.to_le_bytes());
+                if !self.vm.guest_write_bytes(arg, &flock) {
+                    return self.set_bsd_err(EFAULT);
+                }
+                self.set_bsd_ok(0);
+            }
             // F_DUPFD / F_DUPFD_CLOEXEC
             0 | 67 => {
                 let min_fd = arg as i32;
@@ -1459,6 +1759,7 @@ impl DarwinProcess {
                 FdKind::File { .. }
                 | FdKind::Shm { .. }
                 | FdKind::Dir { .. }
+                | FdKind::FsEvents(..)
                 | FdKind::Console(_) => match entry.stat() {
                     Ok(st) => st,
                     Err(e) => return self.set_bsd_err(e),
@@ -1734,6 +2035,7 @@ impl DarwinProcess {
                 Some(b.to_vec())
             }
             [1, 65] => Some(b"26C62\0".to_vec()), // kern.osversion
+            [99, 20] => Some((threads::MAX_THREADS as u32).to_le_bytes().to_vec()),
             // CTL_HW (6)
             [6, 1] => Some(b"arm64\0".to_vec()), // hw.machine
             [6, 2] => Some(b"MacBookAir10,1\0".to_vec()), // hw.model
@@ -1743,6 +2045,10 @@ impl DarwinProcess {
             [6, 108] => Some(64u32.to_le_bytes().to_vec()), // hw.cachelinesize
             // Synthetic OIDs for named queries
             [1, 38] => Some(b"\0".to_vec()), // kern.bootargs
+            [99, 9] => self
+                .ipc
+                .boot_uuid()
+                .map(|uuid| format!("{uuid}\0").into_bytes()),
             [1, 6] => Some(2048u32.to_le_bytes().to_vec()),
             [1, 7] => Some(10240u32.to_le_bytes().to_vec()),
             [6, 4] => Some(1234u32.to_le_bytes().to_vec()),
@@ -1932,6 +2238,7 @@ fn sysctl_name_to_oid(name: &str) -> Option<Vec<i32>> {
         "security.mac.lockdown_mode_state_public" => Some(vec![99, 8]),
         "hw.mempath" => Some(vec![99, 7]),
         "kern.bootargs" => Some(vec![1, 38]),
+        "kern.bootsessionuuid" => Some(vec![99, 9]),
         "kern.maxproc" => Some(vec![1, 6]),
         "kern.maxfiles" => Some(vec![1, 7]),
         "kern.osproductversion" => Some(vec![99, 4]),
@@ -1956,6 +2263,7 @@ fn sysctl_name_to_oid(name: &str) -> Option<Vec<i32>> {
         "hw.pagesize" | "vm.pagesize" => Some(vec![6, 7]),
         "hw.memsize" => Some(vec![6, 24]),
         "hw.activecpu" => Some(vec![6, 25]),
+        "kern.wq_max_threads" => Some(vec![99, 20]),
         "hw.cachelinesize" => Some(vec![6, 108]),
         "vm.malloc_ranges" => Some(vec![99, 1]),
         "security.mac.amfi.developer_mode_status" => Some(vec![99, 2]),

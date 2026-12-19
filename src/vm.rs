@@ -1,7 +1,7 @@
 //! Unified 16 KiB guest virtual memory manager for WSM.
 //!
 //! Decouples Apple Silicon's 16 KiB (`0x4000`) guest page granularity from Windows' 64 KiB
-//! allocation granularity and maintains a sparse 128 MiB reserved `page_table` (on-demand
+//! allocation granularity and maintains a sparse 16 MiB reserved `page_table` (on-demand
 //! `MEM_COMMIT` per 4 KiB host page) for `x86sim/dynarmic` inline fast-path accesses.
 
 use std::collections::HashMap;
@@ -17,12 +17,16 @@ pub const GUEST_PAGE_SHIFT: usize = 14;
 pub const GUEST_PAGE_SIZE: u64 = 1 << GUEST_PAGE_SHIFT; // 16 KiB (0x4000)
 pub const GUEST_PAGE_MASK: u64 = GUEST_PAGE_SIZE - 1;
 
-pub const PAGE_TABLE_ADDR_BITS: usize = 38; // 256 GiB virtual address space
-pub const PAGE_TABLE_ENTRIES: usize = 1 << (PAGE_TABLE_ADDR_BITS - GUEST_PAGE_SHIFT); // 16M entries
-pub const PAGE_TABLE_BYTES: usize = PAGE_TABLE_ENTRIES * std::mem::size_of::<*mut c_void>(); // 128 MiB
+// Keep the hot executable, dyld, stack and heap ranges in the inline lookup.
+// Dynarmic checks this bound before indexing (silently_mirror_page_table=false).
+// Higher VAs, including the commpage, use the regular checked memory callbacks.
+pub const PAGE_TABLE_ADDR_BITS: usize = 35; // 32 GiB fast path
+pub const PAGE_TABLE_ENTRIES: usize = 1 << (PAGE_TABLE_ADDR_BITS - GUEST_PAGE_SHIFT); // 2M entries
+pub const PAGE_TABLE_BYTES: usize = PAGE_TABLE_ENTRIES * std::mem::size_of::<*mut c_void>(); // 16 MiB
 
 pub const GUEST_VA_MIN: u64 = 0x1_0000_0000; // Above __PAGEZERO (4 GiB)
-pub const GUEST_VA_MAX: u64 = 0x30_0000_0000; // 192 GiB limit
+pub const GUEST_VA_MAX: u64 = 1 << 39; // arm64 macOS user VA, including XZM reservations
+const HIGH_ALLOC_END: u64 = 0x30_0000_0000;
 
 pub const DEFAULT_ALLOC_START: u64 = 0x3_1000_0000;
 pub const DEFAULT_ALLOC_END: u64 = 0x4_0000_0000;
@@ -49,7 +53,9 @@ const KERN_PROTECTION_FAILURE: i32 = 2;
 
 fn check_protection(prot: u32, max_prot: u32) -> Result<(), String> {
     if prot & !max_prot != 0 || max_prot & !PROT_ALL != 0 {
-        return Err(format!("invalid VM protections {prot:#x} (maximum {max_prot:#x})"));
+        return Err(format!(
+            "invalid VM protections {prot:#x} (maximum {max_prot:#x})"
+        ));
     }
     Ok(())
 }
@@ -121,12 +127,22 @@ impl MappedFile {
             .map_err(|e| format!("metadata '{}': {e}", path.as_ref().display()))?
             .len() as usize;
         if len == 0 {
-            return Err(format!("cannot mmap empty file '{}'", path.as_ref().display()));
+            return Err(format!(
+                "cannot mmap empty file '{}'",
+                path.as_ref().display()
+            ));
         }
 
         let raw_handle = file.as_raw_handle() as windows_sys::Win32::Foundation::HANDLE;
         let mapping = unsafe {
-            CreateFileMappingW(raw_handle, std::ptr::null(), PAGE_READONLY, 0, 0, std::ptr::null())
+            CreateFileMappingW(
+                raw_handle,
+                std::ptr::null(),
+                PAGE_READONLY,
+                0,
+                0,
+                std::ptr::null(),
+            )
         };
         if mapping.is_null() || mapping == INVALID_HANDLE_VALUE {
             return Err(format!(
@@ -154,7 +170,10 @@ impl MappedFile {
 
     #[cfg(not(windows))]
     pub fn open_readonly(path: impl AsRef<Path>) -> Result<Arc<Self>, String> {
-        Err(format!("MappedFile requires Windows: {}", path.as_ref().display()))
+        Err(format!(
+            "MappedFile requires Windows: {}",
+            path.as_ref().display()
+        ))
     }
 
     pub fn as_slice(&self) -> &[u8] {
@@ -192,6 +211,8 @@ pub enum PageBacking {
     LazyZero,
     /// Owned private/shared mutable 16 KiB heap-aligned page (may be shared across aliases via `Arc`).
     Anon(Arc<AlignedPage16K>),
+    /// Worker-local RAM owned by the device, including aliases of its BAR.
+    Device(DevicePage),
     /// A page in a cross-process OOL section. Retain it until the last alias is gone.
     #[cfg(all(windows, target_arch = "x86_64"))]
     Shared {
@@ -204,6 +225,14 @@ pub enum PageBacking {
         file_offset: usize,
         valid_len: usize,
     },
+}
+
+/// Only VmSpace can construct a page from the device's validated RAM range.
+/// A worker-bound DLL need not be Send or Sync. Keep it alive in every view.
+#[derive(Clone)]
+pub struct DevicePage {
+    ptr: std::ptr::NonNull<u8>,
+    _owner: Arc<dyn std::any::Any>,
 }
 
 /// 16 KiB aligned mutable page buffer.
@@ -274,6 +303,7 @@ impl PageEntry {
         match &self.backing {
             PageBacking::LazyZero => None,
             PageBacking::Anon(p) => Some((p.as_ptr(), GUEST_PAGE_SIZE as usize)),
+            PageBacking::Device(p) => Some((p.ptr.as_ptr(), GUEST_PAGE_SIZE as usize)),
             #[cfg(all(windows, target_arch = "x86_64"))]
             PageBacking::Shared { mapping, offset } => {
                 Some((mapping.page_ptr(*offset), GUEST_PAGE_SIZE as usize))
@@ -296,6 +326,7 @@ impl PageEntry {
     fn writable_ptr(&self) -> *mut u8 {
         match &self.backing {
             PageBacking::Anon(p) => p.as_mut_ptr(),
+            PageBacking::Device(p) => p.ptr.as_ptr(),
             #[cfg(all(windows, target_arch = "x86_64"))]
             PageBacking::Shared { mapping, offset } => mapping.page_ptr(*offset),
             _ => unreachable!("page has no writable backing"),
@@ -307,7 +338,10 @@ impl PageEntry {
     pub fn fast_rw_ptr(&self) -> *mut c_void {
         if (self.prot & (PROT_READ | PROT_WRITE)) == (PROT_READ | PROT_WRITE)
             && !self.cow
-            && !matches!(self.backing, PageBacking::LazyZero | PageBacking::FileView { .. })
+            && !matches!(
+                self.backing,
+                PageBacking::LazyZero | PageBacking::FileView { .. }
+            )
         {
             return self.writable_ptr().cast();
         }
@@ -315,7 +349,7 @@ impl PageEntry {
     }
 }
 
-/// Sparse 128 MiB reserved host page table (`void* page_table[1 << 24]`).
+/// Sparse 16 MiB reserved host page table (`void* page_table[1 << 21]`).
 /// Host 4 KiB pages within the table are committed on demand via `VirtualAlloc(MEM_COMMIT)`.
 struct SparsePageTable {
     base: *mut *mut c_void,
@@ -329,9 +363,17 @@ impl SparsePageTable {
     fn new() -> Self {
         use windows_sys::Win32::System::Memory::{MEM_RESERVE, PAGE_NOACCESS, VirtualAlloc};
         let ptr = unsafe {
-            VirtualAlloc(std::ptr::null(), PAGE_TABLE_BYTES, MEM_RESERVE, PAGE_NOACCESS)
+            VirtualAlloc(
+                std::ptr::null(),
+                PAGE_TABLE_BYTES,
+                MEM_RESERVE,
+                PAGE_NOACCESS,
+            )
         };
-        assert!(!ptr.is_null(), "VirtualAlloc(MEM_RESERVE, 128 MiB) failed for guest page_table");
+        assert!(
+            !ptr.is_null(),
+            "VirtualAlloc(MEM_RESERVE, 16 MiB) failed for guest page_table"
+        );
         Self {
             base: ptr as *mut *mut c_void,
             committed_pages: HashMap::new(),
@@ -380,23 +422,34 @@ impl SparsePageTable {
         use windows_sys::Win32::System::Memory::{MEM_COMMIT, PAGE_READWRITE, VirtualAlloc};
         let addr = (self.base as usize + (host_page_idx << 12)) as *const c_void;
         let p = unsafe { VirtualAlloc(addr, 4096, MEM_COMMIT, PAGE_READWRITE) };
-        assert!(!p.is_null(), "VirtualAlloc(MEM_COMMIT) failed for page_table page");
+        assert!(
+            !p.is_null(),
+            "VirtualAlloc(MEM_COMMIT) failed for page_table page"
+        );
         self.committed_pages.insert(host_page_idx, ());
     }
 
     #[cfg(not(windows))]
     fn commit_host_page(&mut self, _host_page_idx: usize) {}
 
-    /// Commit the entire 128 MiB page table virtual range as zero-initialized demand-paged memory
+    /// Commit the entire 16 MiB page table virtual range as zero-initialized demand-paged memory
     /// (Windows only allocates physical RAM for 4 KiB pages that are actually written; untouched
     /// committed zero pages share the OS zero page with 0 private bytes!).
     #[cfg(windows)]
     fn commit_all_demand_zero(&mut self) {
         use windows_sys::Win32::System::Memory::{MEM_COMMIT, PAGE_READWRITE, VirtualAlloc};
         let p = unsafe {
-            VirtualAlloc(self.base as *const c_void, PAGE_TABLE_BYTES, MEM_COMMIT, PAGE_READWRITE)
+            VirtualAlloc(
+                self.base as *const c_void,
+                PAGE_TABLE_BYTES,
+                MEM_COMMIT,
+                PAGE_READWRITE,
+            )
         };
-        assert!(!p.is_null(), "VirtualAlloc(MEM_COMMIT, 128 MiB) failed for guest page_table");
+        assert!(
+            !p.is_null(),
+            "VirtualAlloc(MEM_COMMIT, 16 MiB) failed for guest page_table"
+        );
     }
 
     #[cfg(not(windows))]
@@ -416,6 +469,9 @@ impl Drop for SparsePageTable {
 /// Unified 16 KiB guest virtual memory space.
 pub struct VmSpace {
     pages: HashMap<u64, PageEntry>,
+    // XZM reserves tens of GiB per process with current and maximum
+    // protection NONE. Only subsequent fixed replacements need PTEs.
+    guards: Vec<std::ops::Range<u64>>,
     page_table: SparsePageTable,
     page_table_fully_committed: bool,
     /// Optional dirty-code invalidation ranges accumulated for Dynarmic `InvalidateCacheRange`.
@@ -435,12 +491,13 @@ impl Default for VmSpace {
 impl VmSpace {
     pub fn new() -> Self {
         let mut page_table = SparsePageTable::new();
-        // Demand-zero commit the 128 MiB page table so Dynarmic can safely probe ANY guest VA
-        // in [0, 256 GiB) without causing a host access violation on uncommitted table pages.
+        // Demand-zero commit the 16 MiB page table so Dynarmic can safely probe any guest VA
+        // in [0, 32 GiB) without causing a host access violation on uncommitted table pages.
         // Windows backs untouched committed zero pages with the shared OS zero page (~0 physical RAM).
         page_table.commit_all_demand_zero();
         Self {
             pages: HashMap::new(),
+            guards: Vec::new(),
             page_table,
             page_table_fully_committed: true,
             pending_icache_invalidations: Vec::new(),
@@ -473,6 +530,26 @@ impl VmSpace {
         }
     }
 
+    fn remove_guards(&mut self, start: u64, end: u64) {
+        let mut tail = None;
+        self.guards.retain_mut(|range| {
+            if start >= range.end || end <= range.start {
+                return true;
+            }
+            if start > range.start {
+                if end < range.end {
+                    tail = Some(end..range.end);
+                }
+                range.end = start;
+                true
+            } else {
+                range.start = end;
+                end < range.end
+            }
+        });
+        self.guards.extend(tail);
+    }
+
     /// Check if `[base, base + size)` is completely unmapped (and above `__PAGEZERO`).
     pub fn is_range_free(&self, base: u64, size: u64) -> bool {
         if base < GUEST_VA_MIN || base.checked_add(size).is_none_or(|e| e > GUEST_VA_MAX) {
@@ -485,6 +562,12 @@ impl VmSpace {
         }
         let start_vpn = base >> GUEST_PAGE_SHIFT;
         let end_vpn = align_up_16k(end) >> GUEST_PAGE_SHIFT;
+        if self.guards.iter().any(|r| base < r.end && end > r.start) {
+            return false;
+        }
+        if end_vpn - start_vpn > 65536 {
+            return !self.pages.keys().any(|v| (start_vpn..end_vpn).contains(v));
+        }
         for vpn in start_vpn..end_vpn {
             if self.pages.contains_key(&vpn) {
                 return false;
@@ -531,13 +614,13 @@ impl VmSpace {
 
         // Fallback to high overflow arena [64 GiB, 192 GiB)
         if let Some(addr) =
-            self.scan_free_window_aligned(self.next_high_hint, GUEST_VA_MAX, size, align_mask)
+            self.scan_free_window_aligned(self.next_high_hint, HIGH_ALLOC_END, size, align_mask)
         {
             self.next_high_hint = addr + size;
             return Some(addr);
         }
         // Full wraparound scan in high arena
-        self.scan_free_window_aligned(HIGH_ALLOC_START, GUEST_VA_MAX, size, align_mask)
+        self.scan_free_window_aligned(HIGH_ALLOC_START, HIGH_ALLOC_END, size, align_mask)
     }
 
     fn scan_free_window_aligned(
@@ -553,6 +636,14 @@ impl VmSpace {
             // Skip Commpage reserved window if overlapping
             if cur < COMMPAGE_WINDOW_END && cur + size > COMMPAGE_WINDOW_START {
                 cur = align_up(COMMPAGE_WINDOW_END)?;
+                continue;
+            }
+            if let Some(guard) = self
+                .guards
+                .iter()
+                .find(|r| cur < r.end && cur + size > r.start)
+            {
+                cur = align_up(guard.end)?;
                 continue;
             }
             let start_vpn = cur >> GUEST_PAGE_SHIFT;
@@ -573,15 +664,28 @@ impl VmSpace {
     }
 
     /// Map anonymous zeroed 16 KiB-aligned memory at exact `base` (replacing any existing mappings).
-    pub fn map_anon_fixed(&mut self, base: u64, size: u64, prot: u32, max_prot: u32) -> Result<u64, String> {
+    pub fn map_anon_fixed(
+        &mut self,
+        base: u64,
+        size: u64,
+        prot: u32,
+        max_prot: u32,
+    ) -> Result<u64, String> {
         check_protection(prot, max_prot)?;
         let base = align_down_16k(base);
         let size = mapping_size(size).ok_or("mapping exceeds guest address space")?;
         if base < GUEST_VA_MIN || base.checked_add(size).is_none_or(|e| e > GUEST_VA_MAX) {
-            return Err(format!("map_anon_fixed out of guest range: {base:#x} +{size:#x}"));
+            return Err(format!(
+                "map_anon_fixed out of guest range: {base:#x} +{size:#x}"
+            ));
         }
         let start_vpn = base >> GUEST_PAGE_SHIFT;
         let count = size >> GUEST_PAGE_SHIFT;
+        if max_prot == PROT_NONE && count > 65536 && self.is_range_free(base, size) {
+            self.guards.push(base..base + size);
+            return Ok(base);
+        }
+        self.remove_guards(base, base + size);
         let lazy = prot == PROT_NONE || count > 64;
         for i in 0..count {
             let vpn = start_vpn + i;
@@ -605,8 +709,21 @@ impl VmSpace {
     }
 
     /// Map anonymous zeroed memory at any free address (or near `hint`).
-    pub fn map_anon(&mut self, hint: u64, size: u64, prot: u32, is_heap: bool) -> Result<u64, String> {
-        self.map_anon_aligned(hint, size, 0, prot, PROT_READ | PROT_WRITE | PROT_EXEC, is_heap)
+    pub fn map_anon(
+        &mut self,
+        hint: u64,
+        size: u64,
+        prot: u32,
+        is_heap: bool,
+    ) -> Result<u64, String> {
+        self.map_anon_aligned(
+            hint,
+            size,
+            0,
+            prot,
+            PROT_READ | PROT_WRITE | PROT_EXEC,
+            is_heap,
+        )
     }
 
     /// Map anonymous zeroed memory with an explicit alignment `mask` and `max_prot`.
@@ -627,6 +744,70 @@ impl VmSpace {
         self.map_anon_fixed(base, size, prot, max_prot)
     }
 
+    /// Install a page-aligned slice of worker-local device RAM into a
+    /// PROT_NONE anonymous reservation. No partial page may expose adjacent
+    /// device data. Validate all destination pages before modifying any PTE.
+    ///
+    /// # Safety
+    /// The caller must supply a stable allocation of `len` initialized bytes
+    /// at `ptr`, valid for ordinary reads and writes as long as `owner` lives.
+    /// Synchronize host/device uses with all guest accesses, including aliases.
+    /// Register MMIO with read/write side effects cannot use this interface.
+    pub unsafe fn map_device_fixed<T: 'static>(
+        &mut self,
+        owner: Arc<T>,
+        ptr: *mut u8,
+        len: usize,
+        base: u64,
+        size: u64,
+        offset: u64,
+    ) -> Result<u64, String> {
+        const RW: u32 = PROT_READ | PROT_WRITE;
+        if size == 0
+            || (base | size | offset) & GUEST_PAGE_MASK != 0
+            || base < GUEST_VA_MIN
+            || base.checked_add(size).is_none_or(|end| end > GUEST_VA_MAX)
+            || (base < COMMPAGE_WINDOW_END && base + size > COMMPAGE_WINDOW_START)
+            || ptr.is_null()
+            || len > isize::MAX as usize
+            || ptr.addr().checked_add(len).is_none()
+            || offset.checked_add(size).is_none_or(|end| end > len as u64)
+        {
+            return Err("invalid device mapping range".into());
+        }
+        let start = base >> GUEST_PAGE_SHIFT;
+        let end = start + (size >> GUEST_PAGE_SHIFT);
+        for vpn in start..end {
+            if !self.pages.get(&vpn).is_some_and(|entry| {
+                entry.prot == PROT_NONE
+                    && entry.max_prot & RW == RW
+                    && matches!(entry.backing, PageBacking::LazyZero)
+            }) {
+                return Err("device mapping requires a PROT_NONE anonymous reservation".into());
+            }
+        }
+        let owner: Arc<dyn std::any::Any> = owner;
+        for vpn in start..end {
+            let index = offset + ((vpn - start) << GUEST_PAGE_SHIFT);
+            // SAFETY: every complete page is in the caller's allocation.
+            let ptr = unsafe { std::ptr::NonNull::new_unchecked(ptr.add(index as usize)) };
+            let entry = PageEntry {
+                prot: RW,
+                max_prot: RW,
+                cow: false,
+                backing: PageBacking::Device(DevicePage {
+                    ptr,
+                    _owner: owner.clone(),
+                }),
+            };
+            let fast_ptr = entry.fast_rw_ptr();
+            self.pages.insert(vpn, entry);
+            self.update_page_table_entry(vpn, fast_ptr);
+        }
+        self.pending_icache_invalidations.push((base, size));
+        Ok(base)
+    }
+
     /// Map a read-only or COW slice of a `MappedFile` at exact 16 KiB-aligned `base`.
     pub fn map_file_fixed(
         &mut self,
@@ -642,9 +823,14 @@ impl VmSpace {
         let base = align_down_16k(base);
         let size = mapping_size(size).ok_or("mapping exceeds guest address space")?;
         if base < GUEST_VA_MIN || base.checked_add(size).is_none_or(|e| e > GUEST_VA_MAX) {
-            return Err(format!("map_file_fixed out of guest range: {base:#x} +{size:#x}"));
+            return Err(format!(
+                "map_file_fixed out of guest range: {base:#x} +{size:#x}"
+            ));
         }
-        file_offset.checked_add(size).ok_or("file mapping offset overflow")?;
+        file_offset
+            .checked_add(size)
+            .ok_or("file mapping offset overflow")?;
+        self.remove_guards(base, base + size);
         let start_vpn = base >> GUEST_PAGE_SHIFT;
         let count = size >> GUEST_PAGE_SHIFT;
         for i in 0..count {
@@ -694,8 +880,11 @@ impl VmSpace {
         let base = align_down_16k(base);
         let size = mapping_size(size).ok_or("mapping exceeds guest address space")?;
         if base < GUEST_VA_MIN || base.checked_add(size).is_none_or(|e| e > GUEST_VA_MAX) {
-            return Err(format!("map_bytes_fixed out of guest range: {base:#x} +{size:#x}"));
+            return Err(format!(
+                "map_bytes_fixed out of guest range: {base:#x} +{size:#x}"
+            ));
         }
+        self.remove_guards(base, base + size);
         let start_vpn = base >> GUEST_PAGE_SHIFT;
         let count = size >> GUEST_PAGE_SHIFT;
         for i in 0..count {
@@ -744,13 +933,7 @@ impl VmSpace {
 
     /// Remap a page-aligned range. The caller selects the destination in accordance
     /// with the allocation flags. Report the intersection of the pages' protections.
-    pub fn remap(
-        &mut self,
-        src: u64,
-        dst: u64,
-        size: u64,
-        copy: bool,
-    ) -> Result<(u32, u32), i32> {
+    pub fn remap(&mut self, src: u64, dst: u64, size: u64, copy: bool) -> Result<(u32, u32), i32> {
         self.remap_pages(src, dst, size, copy, None)
     }
 
@@ -806,6 +989,7 @@ impl VmSpace {
             }
             aliases.push(alias);
         }
+        self.remove_guards(dst_base, dst_base + size);
         for (i, aliased) in aliases.into_iter().enumerate() {
             let dst_vpn = (dst_base >> GUEST_PAGE_SHIFT) + i as u64;
             let fast_ptr = aliased.fast_rw_ptr();
@@ -826,6 +1010,7 @@ impl VmSpace {
         if start >= end {
             return;
         }
+        self.remove_guards(start, end);
         let start_vpn = start >> GUEST_PAGE_SHIFT;
         let end_vpn = end >> GUEST_PAGE_SHIFT;
         for vpn in start_vpn..end_vpn {
@@ -861,13 +1046,25 @@ impl VmSpace {
         let start_vpn = start >> GUEST_PAGE_SHIFT;
         let end_vpn = end >> GUEST_PAGE_SHIFT;
         for vpn in start_vpn..end_vpn {
-            let entry = self.pages.get(&vpn).ok_or(KERN_INVALID_ADDRESS)?;
-            if new_prot & !entry.max_prot != 0 {
+            let max = if let Some(entry) = self.pages.get(&vpn) {
+                entry.max_prot
+            } else if self
+                .guards
+                .iter()
+                .any(|g| g.contains(&(vpn << GUEST_PAGE_SHIFT)))
+            {
+                PROT_NONE
+            } else {
+                return Err(KERN_INVALID_ADDRESS);
+            };
+            if new_prot & !max != 0 {
                 return Err(KERN_PROTECTION_FAILURE);
             }
         }
         for vpn in start_vpn..end_vpn {
-            let entry = self.pages.get_mut(&vpn).unwrap();
+            let Some(entry) = self.pages.get_mut(&vpn) else {
+                continue;
+            };
             if set_maximum {
                 entry.max_prot = new_prot;
                 entry.prot &= new_prot;
@@ -887,6 +1084,7 @@ impl VmSpace {
         let new_page = match &entry.backing {
             PageBacking::LazyZero => AlignedPage16K::new_zeroed(),
             PageBacking::Anon(_) if !entry.cow => return,
+            PageBacking::Device(_) => return,
             #[cfg(all(windows, target_arch = "x86_64"))]
             PageBacking::Shared { .. } => return,
             PageBacking::Anon(p) => AlignedPage16K::from_slice(p.as_slice()),
@@ -960,7 +1158,11 @@ impl VmSpace {
                 if off < valid_len {
                     let avail = (valid_len - off).min(step);
                     unsafe {
-                        std::ptr::copy_nonoverlapping(ptr.add(off), dst.as_mut_ptr().add(pos), avail);
+                        std::ptr::copy_nonoverlapping(
+                            ptr.add(off),
+                            dst.as_mut_ptr().add(pos),
+                            avail,
+                        );
                     }
                     if avail < step {
                         dst[pos + avail..pos + step].fill(0);
@@ -1004,7 +1206,11 @@ impl VmSpace {
                     return false;
                 }
                 Some(e) => {
-                    e.cow || matches!(e.backing, PageBacking::FileView { .. } | PageBacking::LazyZero)
+                    e.cow
+                        || matches!(
+                            e.backing,
+                            PageBacking::FileView { .. } | PageBacking::LazyZero
+                        )
                 }
             };
 
@@ -1037,7 +1243,11 @@ impl VmSpace {
                 if off < valid_len {
                     let avail = (valid_len - off).min(step);
                     unsafe {
-                        std::ptr::copy_nonoverlapping(ptr.add(off), dst.as_mut_ptr().add(pos), avail);
+                        std::ptr::copy_nonoverlapping(
+                            ptr.add(off),
+                            dst.as_mut_ptr().add(pos),
+                            avail,
+                        );
                     }
                     if avail < step {
                         dst[pos + avail..pos + step].fill(0);
@@ -1079,12 +1289,14 @@ impl VmSpace {
 
     pub fn read_u32(&self, vaddr: u64) -> Option<u32> {
         let mut b = [0u8; 4];
-        self.read_bytes(vaddr, &mut b).then(|| u32::from_le_bytes(b))
+        self.read_bytes(vaddr, &mut b)
+            .then(|| u32::from_le_bytes(b))
     }
 
     pub fn read_u64(&self, vaddr: u64) -> Option<u64> {
         let mut b = [0u8; 8];
-        self.read_bytes(vaddr, &mut b).then(|| u64::from_le_bytes(b))
+        self.read_bytes(vaddr, &mut b)
+            .then(|| u64::from_le_bytes(b))
     }
 
     pub fn write_u32(&mut self, vaddr: u64, val: u32) -> bool {
@@ -1112,6 +1324,9 @@ impl VmSpace {
 
     /// Query protection & region bounds for a guest address (for `mach_vm_region`).
     pub fn query_region(&self, addr: u64) -> Option<(u64, u64, u32, u32)> {
+        if let Some(g) = self.guards.iter().find(|g| g.contains(&addr)) {
+            return Some((g.start, g.end - g.start, PROT_NONE, PROT_NONE));
+        }
         let vpn = addr >> GUEST_PAGE_SHIFT;
         if let Some(entry) = self.pages.get(&vpn) {
             let prot = entry.prot;
@@ -1141,13 +1356,32 @@ impl VmSpace {
             ));
         }
         // Use live pages for holes as well, including aliases and split mappings.
-        let next_vpn = self.pages.keys().copied().filter(|&page| page > vpn).min()?;
+        let next_vpn = self
+            .pages
+            .keys()
+            .copied()
+            .chain(self.guards.iter().map(|g| g.start >> GUEST_PAGE_SHIFT))
+            .filter(|&page| page > vpn)
+            .min()?;
         self.query_region(next_vpn << GUEST_PAGE_SHIFT)
     }
 }
 
 #[cfg(all(windows, target_arch = "x86_64"))]
 impl VmSpace {
+    /// Intersect current permissions across a page-aligned memory entry.
+    /// Unlike a region query, a hole must not advance to the next mapping.
+    pub(crate) fn entry_protection(&self, addr: u64, size: u64) -> Option<u32> {
+        let end = addr.checked_add(size)?;
+        if size == 0 || end > GUEST_VA_MAX || (addr | size) & GUEST_PAGE_MASK != 0 {
+            return None;
+        }
+        ((addr >> GUEST_PAGE_SHIFT)..(end >> GUEST_PAGE_SHIFT))
+            .try_fold(PROT_READ | PROT_WRITE, |mask, vpn| {
+                Some(mask & self.pages.get(&vpn)?.prot)
+            })
+    }
+
     /// Reuse a previous export only when the entire section still matches.
     /// In particular, do not expose pages outside a requested subrange.
     pub fn shared_mapping(&self, addr: u64, size: usize) -> Option<Arc<SharedMapping>> {
@@ -1162,7 +1396,9 @@ impl VmSpace {
             return None;
         }
         for offset in (0..size).step_by(GUEST_PAGE_SIZE as usize) {
-            let entry = self.pages.get(&(start + (offset >> GUEST_PAGE_SHIFT) as u64))?;
+            let entry = self
+                .pages
+                .get(&(start + (offset >> GUEST_PAGE_SHIFT) as u64))?;
             if entry.prot & (PROT_READ | PROT_WRITE) != (PROT_READ | PROT_WRITE)
                 || !matches!(&entry.backing, PageBacking::Shared { mapping: m, offset: o }
                     if Arc::ptr_eq(m, mapping) && *o == offset)
@@ -1184,7 +1420,9 @@ impl VmSpace {
     ) -> Result<(), String> {
         if size != mapping.len()
             || addr < GUEST_VA_MIN
-            || addr.checked_add(size as u64).is_none_or(|end| end > GUEST_VA_MAX)
+            || addr
+                .checked_add(size as u64)
+                .is_none_or(|end| end > GUEST_VA_MAX)
         {
             return Err("invalid OOL range".into());
         }
@@ -1198,7 +1436,12 @@ impl VmSpace {
                 return Err("unreadable OOL source".into());
             }
             // Never detach an existing remote alias or grant writes to a read-only page.
-            if entry.prot & PROT_WRITE == 0 || matches!(entry.backing, PageBacking::Shared { .. }) {
+            if entry.prot & PROT_WRITE == 0
+                || matches!(
+                    entry.backing,
+                    PageBacking::Shared { .. } | PageBacking::Device(_)
+                )
+            {
                 promote = false;
             }
             if promote
@@ -1220,7 +1463,11 @@ impl VmSpace {
             }
             buffer[len..].fill(0);
             unsafe {
-                std::ptr::copy_nonoverlapping(buffer.as_ptr(), mapping.page_ptr(offset), buffer.len());
+                std::ptr::copy_nonoverlapping(
+                    buffer.as_ptr(),
+                    mapping.page_ptr(offset),
+                    buffer.len(),
+                );
             }
         }
         if promote {
@@ -1264,7 +1511,14 @@ impl VmSpace {
         let base = self
             .find_free_range(size, 0, false)
             .ok_or("no space for OOL mapping")?;
-        self.map_shared_fixed(mapping, base, size, 0, PROT_READ | PROT_WRITE, PROT_READ | PROT_WRITE)
+        self.map_shared_fixed(
+            mapping,
+            base,
+            size,
+            0,
+            PROT_READ | PROT_WRITE,
+            PROT_READ | PROT_WRITE,
+        )
     }
 
     pub(crate) fn map_shared_fixed(
@@ -1281,10 +1535,13 @@ impl VmSpace {
         if (base | offset) & GUEST_PAGE_MASK != 0
             || base < GUEST_VA_MIN
             || base.checked_add(size).is_none_or(|end| end > GUEST_VA_MAX)
-            || offset.checked_add(size).is_none_or(|end| end > align_up_16k(mapping.len() as u64))
+            || offset
+                .checked_add(size)
+                .is_none_or(|end| end > align_up_16k(mapping.len() as u64))
         {
             return Err("invalid shared mapping range".into());
         }
+        self.remove_guards(base, base + size);
         let start = base >> GUEST_PAGE_SHIFT;
         for index in 0..(size >> GUEST_PAGE_SHIFT) {
             let entry = PageEntry {
