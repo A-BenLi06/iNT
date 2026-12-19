@@ -245,6 +245,7 @@ class Process {
         if (flags & suspended) return {ENOTSUP_, true};
         if (!accessible(a[2] - 16, 16, 3) ||
             !accessible(a[3], uint64_t(thread.tsdOffset) + thread.portOffset + 8, 3)) return {EFAULT_, true};
+        if (atThreadLimit()) return {EAGAIN_, true};
         size_t index = firstPthread;
         while (index < threads.size() && threads[index].tsd) ++index;
         if (index == threads.size()) return {EAGAIN_, true};
@@ -613,6 +614,7 @@ class Process {
         abi::Attributes attr;
         std::memcpy(&attr, input.data(), sizeof attr);
         policy = abi::readPolicy(input);
+        policy.replace = (attr.flags & abi::setExec) != 0;
         if (attr.flags & abi::resetIds) {
             // XNU resets to the parent's real IDs before applying explicit
             // credentials, dropping the inherited supplementary groups.
@@ -672,7 +674,10 @@ class Process {
         if (policy.launchType && !policy.systemService()) unsupported = "launch-type";
         else if (policy.taskSecurity) unsupported = "task-security";
         else if (policy.systemService()) {
-            if (!processSigning || !processSigning->verifiedInitParent || application)
+            if (policy.replace) {
+                if (!processSigning || !processSigning->serviceProxy || ports.kernel.parentPid != 1)
+                    unsupported = "service-proxy";
+            } else if (!processSigning || !processSigning->verifiedInitParent || application)
                 unsupported = "launch-type-caller";
             else if (!processSigning->systemServiceLauncher)
                 unsupported = "launch-type-firmware";
@@ -680,7 +685,11 @@ class Process {
         if (!unsupported && policy.crashBehavior &&
             (!processSigning || !processSigning->panicCrashEntitled)) unsupported = "crash-entitlement";
         if (!unsupported && !policy.systemService()) unsupported = policy.unsupportedBehavior();
-        if (!unsupported && (attr.flags & ~supported)) unsupported = "flags";
+        if (!unsupported && policy.replace && (!replaceImage || application || !policy.systemService() ||
+            policy.processType || policy.crashBehavior ||
+            (attr.flags & ~(abi::setExec | abi::closeUnlisted | abi::setSignalMask | abi::setSignalDefault))))
+            unsupported = "setexec";
+        if (!unsupported && (attr.flags & ~(supported | abi::setExec))) unsupported = "flags";
         if (!unsupported && policy.systemService()) {
             auto& limits = state.membership;
             auto take = [&](size_t offset) {
@@ -689,7 +698,9 @@ class Process {
                 return value;
             };
             auto flags = field<uint16_t>(input.data() + 0x40);
-            if (flags == abi::jetsamSet || flags == (abi::jetsamSet | abi::useEffectivePriority)) {
+            constexpr uint16_t inactiveFatal = 8;
+            if (flags == abi::jetsamSet || flags == (abi::jetsamSet | abi::useEffectivePriority) ||
+                (policy.replace && flags == (abi::jetsamSet | inactiveFatal))) {
                 std::ranges::fill(input.subspan(0x40, 2), 0);
                 limits.jetsamPriority = int32_t(take(0x44));
                 auto active = int32_t(take(0x48)), inactive = int32_t(take(0x4c));
@@ -699,10 +710,15 @@ class Process {
                 if (ports.trace) std::fprintf(stderr, " jetsam-priority=%d limit-mb=%d",
                                               limits.jetsamPriority, active);
             }
-            if (policy.processType == abi::appDefault) {
+            if (policy.replace && field<uint64_t>(input.data() + 0x28) == 0xfe &&
+                !field<uint64_t>(input.data() + 0x30)) {
+                // No CPU monitor interval. Retain the worker's execution budget.
+                take(0x28);
+            }
+            if (policy.processType == abi::appDefault || policy.replace) {
                 limits.role = take(0x58);
                 limits.threadLimit = take(0x5c);
-                if (limits.role > 1 || (limits.threadLimit && limits.threadLimit < threads.size()))
+                if (limits.role > 1)
                     return {ENOTSUP_, true};
             }
             if (input.size() == abi::ios27AttributeBytes) {
@@ -916,7 +932,8 @@ class Process {
             }
         }
         std::vector<BootDescriptor> descriptors;
-        if (auto result = spawnFiles(desc.actions, closeUnlisted, descriptors, Files::Transfer::spawn); result.error)
+        if (auto result = spawnFiles(desc.actions, closeUnlisted, descriptors,
+                                     policy.replace ? Files::Transfer::exec : Files::Transfer::spawn); result.error)
             return result;
         std::vector<std::string> args, env;
         size_t remaining = system_process::maxText - path.size() - 1;
@@ -932,6 +949,30 @@ class Process {
         }
         // A port action supplying registered memory replaces that slot only.
         auto bootstrap = special.value_or(ports.kernel.bootstrapPort);
+        if (policy.replace) {
+            if (registered || !watchPorts.empty() || ports.kernel.registered[1] || ports.kernel.registered[2] ||
+                desc.extensions[2].size || desc.extensions[4].size) return {ENOTSUP_, true};
+            Mounts::Exec next{};
+            next.bootstrap = ports.inheritedSend(bootstrap);
+            next.registered = ports.inheritedSend(ports.kernel.registered[0]);
+            if ((bootstrap && !next.bootstrap) || (ports.kernel.registered[0] && !next.registered))
+                return {ENOTSUP_, true};
+            next.systemService = policy.systemService();
+            next.path = std::move(path);
+            next.args = std::move(args);
+            next.env = std::move(env);
+            next.files = std::move(descriptors);
+            next.signalMask = state.signalMask;
+            next.group = groupId;
+            next.session = sessionId;
+            next.login = login;
+            next.credentials = credentials;
+            next.membership = state.membership;
+            next.membership.roles = membership.roles;
+            auto result = replaceImage(std::move(next));
+            if (!result.error) exited = true;
+            return result;
+        }
         if (!application && !registered) {
             if (ports.kernel.registered[1] || ports.kernel.registered[2]) return {ENOTSUP_, true};
             state.registeredBootstrap = ports.kernel.registered[0] != 0;
@@ -967,6 +1008,7 @@ class Process {
         next.session = sessionId;
         next.login = login;
         next.credentials = credentials;
+        next.membership = membership;
         auto result = replaceImage(std::move(next));
         if (!result.error) exited = true;
         return result;
@@ -1928,9 +1970,19 @@ public:
     bool pthreadExited() { return std::exchange(retired, false); }
     uint64_t synchronization() const { return ports.kernel.synchronization; }
     uint64_t restartPC(uint64_t pc) const { return ports.kernel.restartPC(pc); }
-    bool workPending() { return work.pending(*this); }
+    bool atThreadLimit() const {
+        return membership.threadLimit &&
+            1u + std::count_if(threads.begin() + 1, threads.end(),
+                [](const auto& t) { return t.tsd != 0; }) >= membership.threadLimit;
+    }
+    bool workPending() { return (!atThreadLimit() || idleWorkers) && work.pending(*this); }
     auto nextTimer() const { return std::min(work.nextTimer(), ports.nextTimer()); }
-    bool workerReturned() { return work.takeReturn(); }
+    size_t idleWorkers = 0;
+    bool workerReturned() {
+        if (!work.takeReturn()) return false;
+        ++idleWorkers;
+        return true;
+    }
     void switchThread(size_t index) {
         threads[current].port = ports.currentThread();
         current = index;
@@ -1950,6 +2002,7 @@ public:
         auto request = work.take(current, *this);
         if (!current || !request) throw std::runtime_error("missing workqueue request");
         bool reuse = state.stack != 0;
+        if (reuse) --idleWorkers;
         if (!reuse) {
             auto size = round_up(kPage + stackSize + pthreadOffset + thread.size);
             auto base = freeRange(size, 0, kPage, false);

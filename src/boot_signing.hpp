@@ -104,6 +104,8 @@ inline BootSigning bootSigning(const Image& image, Bytes file, const BootTrust* 
     if (entry) flags |= bootStatusPlatform | bootStatusValid;
     Mounts::Signing identity{flags, std::move(code->identifier),
         bool(entry) && verifiedBooleanEntitlement(*code, panicCrashEntitlement)};
+    identity.serviceProxy = entry && cache->matchesSystemLaunchProfile() &&
+        verifiedBooleanEntitlement(*code, "com.apple.private.xpc.is.xpcproxy");
     for (auto slot : {SpecialSlot::launchResponsible, SpecialSlot::libraryConstraint}) {
         auto policy = verifiedSpecialSlot(*code, slot);
         if (!policy || !policy->empty()) return {std::move(identity), EmbeddedLaunchPolicy::unsupported, entry};

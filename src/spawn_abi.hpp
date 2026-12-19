@@ -28,7 +28,7 @@ constexpr uint16_t jetsamSet = 0x8000, useEffectivePriority = 1;
 
 enum Flag : uint16_t {
     resetIds = 0x1, setGroup = 0x2, setSignalDefault = 0x4, setSignalMask = 0x8,
-    startSuspended = 0x80, nanoAllocator = 0x200, setSession = 0x400, closeUnlisted = 0x4000,
+    setExec = 0x40, startSuspended = 0x80, nanoAllocator = 0x200, setSession = 0x400, closeUnlisted = 0x4000,
 };
 struct Attributes {
     uint16_t flags, padding;
@@ -55,6 +55,7 @@ constexpr uint32_t appDefault = 0x100;
 struct Policy {
     uint32_t processType = 0, crashBehavior = 0, taskSecurity = 0;
     uint8_t launchType = 0;
+    bool replace = false;
 
     bool systemService() const { return launchType == systemServiceLaunch; }
 

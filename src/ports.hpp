@@ -1674,6 +1674,12 @@ public:
             checkSenders(port);
         }
     }
+    uint32_t inheritedSend(uint32_t name) const {
+        auto it = ports.find(name);
+        if (it == ports.end() || it->second.transit != UINT32_MAX ||
+            (!it->second.sends && !it->second.inFlight)) return 0;
+        return it->second.shared;
+    }
     bool hasBootstrapSend(uint32_t name) const {
         auto it = ports.find(name);
         return it != ports.end() && it->second.sends && !it->second.specialReply &&

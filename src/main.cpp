@@ -90,17 +90,23 @@ static int runSystemProcess(Mounts& paths, bool trace, std::span<const std::stri
             next.image = parse(next.bytes, LoadMode::dynamic);
             next.image.trace = trace;
             auto checked = codesign::bootSigning(next.image, next.bytes, paths.bootTrust.get());
+            if (request.systemService) {
+                if (trace) std::fprintf(stderr, " setexec-category=%u embedded=%u",
+                    checked.member ? unsigned(checked.member->constraintCategory) : 0, unsigned(checked.embedded));
+                if (!paths.signing.serviceProxy || paths.systemParent != 1 ||
+                    !checked.allowsSystemService(paths.systemParent)) return {ENOTSUP_, true};
+            }
             target.signing = std::move(checked.identity);
             if (next.image.hasCodeSignature && !(target.signing.flags & codesign::bootStatusSigned))
                 return {8, true};
-            if (checked.embedded != codesign::EmbeddedLaunchPolicy::none) return {ENOTSUP_, true};
+            if (!request.systemService && checked.embedded != codesign::EmbeddedLaunchPolicy::none) return {ENOTSUP_, true};
             if (paths.signing.flags & codesign::bootStatusPlatform) {
                 if (!(target.signing.flags & codesign::bootStatusPlatform)) return {EACCES_, true};
             }
             // Category 2 is qualified by the same firmware policy as launch type 1.
             // A differently sourced cache can identify platform code without
             // establishing what its constraint categories require at exec.
-            if (checked.hasImplicitConstraint() && (!checked.matchesSystemCategory(2) ||
+            if (!request.systemService && checked.hasImplicitConstraint() && (!checked.matchesSystemCategory(2) ||
                 !paths.bootTrust || !paths.bootTrust->matchesSystemLaunchProfile()))
                 return {ENOTSUP_, true};
             target.interpreter.clear();
@@ -115,6 +121,19 @@ static int runSystemProcess(Mounts& paths, bool trace, std::span<const std::stri
         target.systemSession = request.session;
         target.systemLogin = request.login;
         target.credentials = request.credentials;
+        target.membership = request.membership;
+        if (request.systemService && paths.systemBootstrap) {
+            // Reattach to the same WSM task after all checks succeed. The
+            // proxy can install a new launchd-supplied bootstrap send right.
+            auto endpoint = std::make_shared<BootstrapEndpoint>();
+            endpoint->attached = paths.systemBootstrap->attached;
+            endpoint->peer = paths.systemBootstrap->peer;
+            target.registeredBootstrap = request.registered != 0;
+            endpoint->name = target.registeredBootstrap ? request.registered : request.bootstrap;
+            endpoint->second = target.registeredBootstrap ? request.bootstrap : 0;
+            if (!endpoint->name) return {ENOTSUP_, true};
+            target.systemBootstrap = std::move(endpoint);
+        }
         next.request = std::move(request);
         pending.emplace(std::move(next));
         return {0};

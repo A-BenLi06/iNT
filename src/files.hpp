@@ -77,6 +77,9 @@ struct Mounts {
     Credentials credentials{};
     std::vector<BootDescriptor> systemFiles;
     struct Exec {
+        Membership membership;
+        bool systemService = false;
+        uint32_t bootstrap = 0, registered = 0;
         Credentials credentials;
         std::string path;
         std::vector<std::string> args, env;
@@ -99,6 +102,7 @@ struct Mounts {
         bool panicCrashEntitled = false;
         bool verifiedInitParent = false;
         bool systemServiceLauncher = false;
+        bool serviceProxy = false;
     };
     Signing signing;
     std::shared_ptr<const codesign::BootTrust> bootTrust;

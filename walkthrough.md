@@ -2176,3 +2176,7 @@ Add the Home resource list for use alongside the existing boot and UIKit inputs.
 ## 2026-12-19T12:00:28+08:00 Preserve guest credentials through exec and boot IPC
 
 Implement guest UID, GID and group changes in system mode only. Carry real and effective GIDs across image replacement and snapshot credentials for Mach audit trailers at send time. The private boot transport reserves 20 bytes of its 1024-byte auxiliary vector. All 25 SystemRoot tests passed, including privilege drop, audit and exec checks. The original runningboardd proxy reached its SETEXEC request with flags 0x4040.
+
+## 2026-12-19T12:27:53+08:00 Replace verified service proxies in their existing boot tasks
+
+Implement the system-service SETEXEC path for a verified firmware proxy with an init parent and signed proxy entitlement. Validate the replacement image against the system launch policy. Preserve the WSM task, guest PID, credentials and worker budget, adopt the selected bootstrap alias and enforce thread and private allocation limits. The original runningboardd reached its low-space I/O policy call. The SystemRoot suite passed on the first build, with final eligibility checks tightened afterwards.
