@@ -19,6 +19,7 @@ struct UnmapOnExit {
 using View = std::unique_ptr<const void, UnmapOnExit>;
 
 struct Startup {
+    Display display{};
     Mounts::Credentials credentials{};
     Mounts::Login login{};
     Mounts::Membership membership{};

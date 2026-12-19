@@ -1106,6 +1106,18 @@ class Ports {
                 ((m.bits >> 16) & 0xff) != copySend) return 0x10000005; // MACH_SEND_INVALID_VOUCHER
             m.bits &= ~0xff0000u;
         }
+        bool localDisplay = false;
+        if (kernel.display.available() && m.remote == kernel.bootstrapPort &&
+            (m.id == 0x400000cf || m.id == 0x40000324) &&
+            ports.contains(m.remote) && ports.at(m.remote).shared && ports.at(m.remote).sends) {
+            std::vector<uint8_t> body(m.send_size - sizeof(Header));
+            if (!guest.copyIn(m.buf + sizeof(Header), body.data(), body.size())) return MACH_SEND_INVALID_DATA;
+            auto name = ioswine::xpc::lookupName(body);
+            if (name && kernel.displayService(*name)) {
+                localDisplay = true;
+                m.remote = kernel.bootstrap;
+            }
+        }
         if (sessionOnce.contains(m.remote) ||
             (ports.contains(m.remote) && ports.at(m.remote).shared && ports.at(m.remote).transit == UINT32_MAX)) {
             auto kr = sendShared(guest, m, count, aux);
@@ -1124,7 +1136,7 @@ class Ports {
             return dispatchService(m, request, it->second);
         }
         if (memoryEntries.contains(m.remote)) return MACH_SEND_INVALID_DEST;
-        if (kernelSends.contains(m.remote)) {
+        if (localDisplay || kernelSends.contains(m.remote)) {
             constexpr uint32_t makeSendOnce = 21;
             uint32_t expected = copySend | (makeSendOnce << 8);
             if (m.id == idroid::gen::MIG_mach_ports_register ||
@@ -1141,7 +1153,7 @@ class Ports {
             if (reply->second.full(true)) return MACH_SEND_TIMED_OUT;
             std::vector<uint8_t> request(m.send_size);
             if (!guest.copyIn(m.buf, request.data(), request.size())) return MACH_SEND_INVALID_DATA;
-            if (m.remote == kernel.bootstrap) {
+            if (!localDisplay && m.remote == kernel.bootstrap) {
                 auto body = Bytes(request).subspan(sizeof(Header));
                 if (trustServer) {
                     if (m.id == 0x40000325 || m.id == 0x40000388) return checkInService(m, body);

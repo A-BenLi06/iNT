@@ -833,6 +833,7 @@ class Process {
         system_process::Startup state{};
         state.parent = ports.selfPid;
         state.credentials = credentials;
+        if (!application) state.display = ports.kernel.display;
         state.login = login;
         state.membership.ids = membership.ids;
         state.group = groupId;

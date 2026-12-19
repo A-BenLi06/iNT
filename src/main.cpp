@@ -245,6 +245,7 @@ static int runSystemChild(int argc, wchar_t** argv) {
             paths.systemLogin = state.login;
         }
         paths.membership = state.membership;
+        if (!paths.applicationChild) paths.display = state.display;
         paths.registeredBootstrap = state.registeredBootstrap;
         paths.nanoAllocator = state.nanoAllocator;
         if (state.trustMapping)
@@ -646,7 +647,7 @@ int wmain(int argc, wchar_t** argv) {
         return 125;
     }
     if (boot && (!sysroot || !*sysroot || first != argc || dyld || cache || home || runtime || !spawnHelpers.empty() ||
-                 !bundleIdentifier.empty() || window || reuse || display.available() || framePath ||
+                 !bundleIdentifier.empty() || window || reuse || framePath ||
                  localPasteboard || !steps.empty() || !pickedFiles.empty() || cancelPicker || closeAfterFrame)) {
         std::fprintf(stderr, "usage: iuwp --boot --sysroot <dir> [--trace] [--timeout-ms N] [--instruction-limit N] [--network off|loopback|client] [--guest-env NAME=VALUE]...\n");
         return 125;

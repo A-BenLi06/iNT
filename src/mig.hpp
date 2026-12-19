@@ -29,9 +29,7 @@ class KernelMessages {
     // Inline lookup replies follow ioswine libsystem_kernel/src/launchd.c.
     std::vector<uint8_t> lookup(const idroid::ipc::MsgArgs& m, Bytes request) const {
         auto name = ioswine::xpc::lookupName(request.subspan(24));
-        uint32_t port = 0;
-        if (name && *name == "com.apple.backboard.display.services") port = displayPort;
-        if (name && *name == "com.apple.CARenderServer") port = renderPort;
+        uint32_t port = name ? displayService(*name) : 0;
         if (name && *name == "com.apple.frontboard.systemappservices") port = frontBoardPort;
         if (name && *name == "com.apple.backboard.hid-services.xpc") port = hidPort;
         if (name && *name == "com.apple.trustd") port = trustPort;
@@ -330,6 +328,11 @@ public:
         return response(m, 0);
     }
     Display display;
+    uint32_t displayService(std::string_view name) const {
+        if (name == "com.apple.backboard.display.services") return displayPort;
+        if (name == "com.apple.CARenderServer") return renderPort;
+        return 0;
+    }
     Image::Code allImages{};
     bool arm64e = false;
     // The iOS mobile account inside the guest. No Windows privileges are

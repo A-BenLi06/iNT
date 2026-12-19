@@ -2156,3 +2156,7 @@ Keep the registered port and the spawn-selected task bootstrap port distinct. Ca
 ## 2026-12-19T10:51:37+08:00 Release launch watches after successful Mach receive transfers
 
 Permit an otherwise transferable receive right with a single launch watch. Drop the watch only after WSM confirms the move. All 25 SystemRoot tests passed. Original firmware now reaches FrontBoardServices+0x97ac0. The startup trace ends with a launchd exception and no Home frame.
+
+## 2026-12-19T10:56:19+08:00 Propagate boot display geometry and route display service lookups
+
+Pass --display through the system worker startup record and reuse the existing display and render service endpoints for their own bootstrap queries. The 390x844@2 run reached CARenderServer calls 40232 and 40233 after the prior empty display assertion. The child later faulted during exception handling at 0x2cf404b98. This enables display discovery only. All 25 SystemRoot tests passed.
