@@ -2648,3 +2648,9 @@ Windows 10 22H2 x64 本机使用 iOS 27.3 24C69、现有微软拼音及临时 UI
 ## 2026-12-19 11:10:32 UTC+08:00 合入当前本机的微软拼音验收
 
 合入 203a751。复核本机真实窗口、微软拼音的预编辑、候选更新及原版 UIKit 一次中文编辑回调。测试文本的六个 UTF-8 字节匹配，宿主正常退出，语言与键盘布局配置前后一致。状态表持续跟踪候选窗位置、应用内标记文本和触摸输入。
+
+## 2026-12-19 11:16:30 UTC+08:00 将原版启动检查接入统一 SystemBoot 入口
+
+SystemBoot 可选用 BootSysroot 执行原版 launchd 的早期启动检查。复用现有固件标识和事件顺序检查，在每次报告目录创建独立 /var，禁用来宾网络并保留原始输出。boot.json 分别记录实际执行文件摘要、检查点、宿主退出、预算和超时。无固件参数的 SystemBoot 保留原有定向夹具。
+
+在本机 Windows 10 x64 的隔离工作树运行正常入口，五项受控用例和原版 24C69 启动检查均通过。原版启动报告标记早期检查点成功，宿主按指令预算退出 125。总报告 build/int-original-boot-runner-d2aa1f5abe954459850a355f7187ec55/build/test-results/deb841dc-90de-4bbf-bcce-406ff6012e5b/results.json 的 SHA-256 为 cbcd02f3b5a575ae0ad7cb565da2665374a753024022fb7b9b4046ebb4e22f68，original-boot/boot.json 为 ab5dca2d5b9e5274cf404d612fbb22829e2c123efde179bb4c2e6ba04693b268。另确认缺少固件的调用返回 2，报告不记录运行或检查点成功。上一轮替换权限改动后，Windows ARM64 的翻译宿主和实验原生宿主已在本机交叉链接并核对 PE 0xaa64。

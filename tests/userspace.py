@@ -1,5 +1,7 @@
 """Check iOS userspace startup through launchd importing the SpringBoard service."""
 import argparse
+from hashlib import file_digest
+import json
 from pathlib import Path
 import re
 import struct
@@ -86,6 +88,14 @@ def check_startup(trace, identifiers):
         print("The guest skipped the OS container check.")
 
 
+def record_boot(folder, result, stdout=b"", stderr=b""):
+    if folder is None:
+        return
+    (folder / "startup.stdout.log").write_bytes(stdout)
+    (folder / "startup.stderr.log").write_bytes(stderr)
+    (folder / "boot.json").write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
+
+
 def main():
     # Interleaved worker diagnostics can contain undecodable bytes. Keep
     # reporting the boot outcome even on a legacy Windows console code page.
@@ -96,6 +106,8 @@ def main():
     parser.add_argument("sysroot", type=Path)
     parser.add_argument("--host", type=Path, default=default_host())
     parser.add_argument("--system-data", type=Path)
+    parser.add_argument("--evidence-dir", type=Path,
+                        help="save raw logs and outcome in a new directory with its own /var by default")
     parser.add_argument("--timeout-ms", type=int, default=30000)
     parser.add_argument("--instruction-limit", type=int, default=2_000_000_000)
     parser.add_argument("--require-clean-exit", action="store_true",
@@ -105,22 +117,52 @@ def main():
         parser.error("--timeout-ms must be positive")
     if args.instruction_limit <= 0:
         parser.error("--instruction-limit must be positive")
+    evidence = args.evidence_dir
+    result = {"earlyStartupCheckpoint": False, "runtimeExitCode": None, "timedOut": False,
+              "cleanExitRequired": args.require_clean_exit, "network": "off",
+              "timeoutMs": args.timeout_ms, "instructionLimit": args.instruction_limit,
+              "systemRoot": str(args.sysroot.resolve()), "host": str(args.host.resolve())}
+    if evidence:
+        try:
+            evidence.mkdir(parents=True)
+            if args.system_data is None:
+                args.system_data = evidence / "var"
+                args.system_data.mkdir()
+        except OSError as error:
+            parser.error(str(error))
+    result["systemData"] = str(args.system_data.resolve()) if args.system_data else None
     try:
         identifiers = executable_uuids(args.sysroot / "sbin/launchd")
+        result["launchdUUIDs"] = [str(value) for value in identifiers]
+        if evidence:
+            with args.host.open("rb") as executable:
+                result["hostSha256"] = file_digest(executable, "sha256").hexdigest()
         data = ["--system-data", args.system_data] if args.system_data else []
-        run = subprocess.run([args.host, "--boot", "--sysroot", args.sysroot, *data, "--trace",
-                              "--timeout-ms", str(args.timeout_ms), "--instruction-limit", str(args.instruction_limit)], capture_output=True,
+        run = subprocess.run([args.host, "--boot", "--sysroot", args.sysroot, *data, "--network", "off", "--trace",
+                              "--timeout-ms", str(args.timeout_ms), "--instruction-limit", str(args.instruction_limit)],
+                             capture_output=True,
                              timeout=args.timeout_ms / 1000 + 10)
-    except (OSError, ValueError, subprocess.TimeoutExpired) as error:
+    except subprocess.TimeoutExpired as error:
+        result.update(timedOut=True, error=str(error))
+        record_boot(evidence, result, error.stdout or b"", error.stderr or b"")
+        parser.error(str(error))
+    except (OSError, ValueError) as error:
+        result["error"] = str(error)
+        record_boot(evidence, result)
         parser.error(str(error))
     trace = run.stderr.decode("utf-8", errors="replace")
+    result["runtimeExitCode"] = run.returncode
     print(f"Runtime exit code {run.returncode}")
     try:
         check_startup(trace, identifiers)
     except ValueError as error:
+        result["error"] = str(error)
+        record_boot(evidence, result, run.stdout, run.stderr)
         print(trace[-1500:], file=sys.stderr)
         print(error, file=sys.stderr)
         return 1
+    result["earlyStartupCheckpoint"] = True
+    record_boot(evidence, result, run.stdout, run.stderr)
     print("Early startup checkpoint reached.")
     for line in trace.splitlines():
         if "<Emergency>" in line:

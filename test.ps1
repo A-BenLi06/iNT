@@ -9,12 +9,13 @@ param(
     [string]$CalculatorIpa,
     [string]$TrustSysroot,
     [string]$TrustChain,
+    [string]$BootSysroot,
     [string]$PortableZip,
     [ValidateRange(1, 20)][int]$Repeat = 3
 )
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $false
-foreach ($parameter in 'Sysroot', 'AidokuIpa', 'UtmIpa', 'CalculatorIpa', 'TrustSysroot', 'TrustChain', 'PortableZip') {
+foreach ($parameter in 'Sysroot', 'AidokuIpa', 'UtmIpa', 'CalculatorIpa', 'TrustSysroot', 'TrustChain', 'BootSysroot', 'PortableZip') {
     $value = Get-Variable -Name $parameter -ValueOnly
     if ($value) { Set-Variable -Name $parameter -Value ([IO.Path]::GetFullPath($value, $PWD.Path)) }
 }
@@ -98,6 +99,13 @@ try {
     Invoke-RegressionCase SystemBoot boot-app-policy $bootAppPolicy @($hostFile, 'build/linker-probe', 'build/bootipc.o') $bootMissing
     $bootPorts = @('tests/cache.py', '-k', 'boot_applies_port_hard_limit')
     Invoke-RegressionCase SystemBoot boot-port-space $bootPorts @($hostFile, 'build/linker-probe', 'build/bootipc.o') $bootMissing
+    if ($BootSysroot) {
+        $originalBoot = @('tests/userspace.py', $BootSysroot, '--host', $hostFile,
+                          '--evidence-dir', (Join-Path $report.FullName 'original-boot'),
+                          '--timeout-ms', '180000', '--instruction-limit', '1500000000')
+        Invoke-RegressionCase SystemBoot original-boot-checkpoint $originalBoot `
+            @($hostFile, 'build/iuwp_phase3.dll', "$BootSysroot/sbin/launchd", "$BootSysroot/usr/lib/dyld") $bootIpcMissing
+    }
     $platformName = if ($architecture -eq 'Arm64') { 'arm64-runtime' } else { 'pe-headers-and-x64-runtime' }
     Invoke-RegressionCase Platform $platformName @('tests/arm64.py') @('build/iuwp.exe', 'build/iuwp-arm64.exe', 'build/iuwp-native-arm64.exe')
     if ($PortableZip) {
