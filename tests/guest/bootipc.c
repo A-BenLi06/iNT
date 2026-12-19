@@ -69,6 +69,15 @@ int main(int argc, char **args, char **env) {
         if (call(-31, (word)request, receive_audit | 0x103, 28, sizeof request, reply, 3000) ||
             request[5] != 781 || request[6] != pid + 80) return 3;
         if (!boot_sender(request, 1)) return 18;
+        word base = 0;
+        if (call(-10, task, (word)&base, 16384, 3, 0, 0)) return 21;
+        unsigned make[32] = {0x80001513,68,task,reply,0,4817,1,0,0,19u<<16,0,1,
+                             16384,0,(unsigned)base,(unsigned)(base >> 32),0x400001};
+        if (call(-31, (word)make, 3, 68, sizeof make, reply, 0) || make[1] != 56) return 22;
+        unsigned send[32] = {0x80001513,40,current,reply,0,782,1,make[7],0,19u<<16};
+        if (call(-31, (word)send, 0x103, 40, sizeof send, reply, 3000) || send[5] != 783) return 23;
+        // Publish only after the parent has mapped the entry.
+        *(volatile unsigned*)base = pid;
         if (call(-18, task, current, 0, 0, 0, 0)) return 4;
         if (via_slot) {
             if (!set_registered(task, reply, 0) || registered(task, reply)) return 14;
@@ -99,8 +108,17 @@ int main(int argc, char **args, char **env) {
         unsigned response[] = {18, 28, request[2], 0, 0, 781, child + 80};
         if (call(-31, (word)response, 1, 28, 0, 0, 0) ||
             !call(-31, (word)response, 1, 28, 0, 0, 0)) return 8;
+        if (call(-31, (word)request, 0x102, 0, sizeof request, receive, 3000) ||
+            request[5] != 782 || request[1] != 40) return 24;
+        unsigned map[32] = {0x80001513,100,task,reply,0,4811,1,request[7],0,19u<<16,0,1,
+                            0,0,16384,0,0,0,1,0,0,0,1,1,1};
+        if (call(-31, (word)map, 3, 100, sizeof map, reply, 0) || map[1] != 44 || map[8]) return 25;
+        word alias = map[9] | ((word)map[10] << 32);
+        unsigned ready[] = {18,24,request[2],0,0,783};
+        if (*(volatile unsigned*)alias || call(-31, (word)ready, 1, 24, 0, 0, 0)) return 26;
         if (call(7, child, (word)&status, 0, 0, 0, 0) != child ||
             status != (37 << 8) || call(7, child, (word)&status, 1, 0, 0, 0) != -10) return 9;
+        if (*(volatile unsigned*)alias != child) return 27;
     }
     if (use_registered) {
         if (!set_registered(task, reply, 0) || registered(task, reply) || bootstrap(task, reply) ||

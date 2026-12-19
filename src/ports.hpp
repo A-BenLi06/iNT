@@ -130,11 +130,13 @@ class Ports {
     std::map<uint32_t, uint32_t> kernelSends;
     // kernelSends counts visible names only. Queued messages (including the
     // creation reply) hold separate references to the backing pages.
+    SessionIpc session; // Outlives the outgoing mappings in memoryEntries.
     struct MemoryEntry {
         std::vector<uint8_t> bytes;
         uint32_t protection, inFlight;
         std::vector<std::shared_ptr<void>> shared{};
         std::shared_ptr<SharedEntry> section{};
+        uint64_t sessionAddress = 0;
         size_t size() const { return shared.empty() ? bytes.size() : shared.size() * kPage; }
     };
     std::map<uint32_t, MemoryEntry> memoryEntries;
@@ -227,7 +229,7 @@ class Ports {
         if (mode == vmShare) {
             if (source % kPage || length % kPage) return invalidArgument;
             if (auto error = guest.capturePages(source, length, entry.shared, entry.protection, permission & isMask,
-                                                &entry.section))
+                                                &entry.section, bootPeers.empty() ? nullptr : &entry.sessionAddress))
                 return error;
         } else {
             entry.bytes.resize(round_up(length));
@@ -1517,6 +1519,9 @@ class Ports {
     }
 
 public:
+    std::shared_ptr<void> readerMapping(uint64_t& address, uint32_t length) {
+        return length <= maxSessionPayload ? session.mapping(address, length) : nullptr;
+    }
     bool blocking = false;
     bool awaitingService() const { return !pendingTrust.empty(); }
     void waitForService(Clock::time_point when) { trustClient->waitUntil(when); }

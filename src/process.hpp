@@ -1553,7 +1553,8 @@ class Process {
     // pointer-backed mappings used for MAP_SHARED, once per source page.
     using SharedPages = std::vector<std::shared_ptr<void>>;
     uint32_t capturePages(uint64_t source, uint64_t size, SharedPages& backing,
-                          uint32_t& access, bool masked, std::shared_ptr<SharedEntry>* section = nullptr) {
+                          uint32_t& access, bool masked, std::shared_ptr<SharedEntry>* section = nullptr,
+                          uint64_t* sessionAddress = nullptr) {
         if (!memory.supportsSharedFiles()) return krUnsupported;
         if (!range_in_guest(source, size)) return krAddress;
         bool fresh = true;
@@ -1569,7 +1570,11 @@ class Process {
                 return krUnsupported;
             if (page.view) fresh = false;
         }
-        if (section && fresh) {
+        std::shared_ptr<void> transport;
+        if (fresh && sessionAddress && pages.at(source).purgeState) {
+            transport = ports.readerMapping(*sessionAddress, uint32_t(size));
+            if (!transport) return krSpace;
+        } else if (section && fresh) {
             IpcHandle handle(CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0, DWORD(size), nullptr));
             *section = SharedEntry::map(std::move(handle), uint32_t(size), 3);
             if (!*section) return krSpace;
@@ -1580,8 +1585,8 @@ class Process {
         for (auto p = source; p < source + size; p += kPage) {
             const auto& page = pages.at(p);
             if (page.view) backing.push_back(page.view);
-            else if (section && *section) {
-                auto& view = (*section)->view;
+            else if (transport || (section && *section)) {
+                auto& view = transport ? transport : (*section)->view;
                 auto data = static_cast<uint8_t*>(view.get()) + (p - source);
                 memory.read(p, data, kPage);
                 backing.emplace_back(view, data);

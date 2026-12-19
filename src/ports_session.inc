@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Private Ports operations. WSM names belong to one session task. Only the
 // corresponding local Port name is ever put in a guest header or descriptor.
-SessionIpc session;
 std::map<uint32_t, BootPeer> bootPeers;
 static constexpr size_t maxSessionPayload = 16u << 20;
 static constexpr size_t maxSessionSections = 64;
 // In the private WSM transport only, the OOL pad byte distinguishes
-// VM_COPY memory entries. Regular guest OOL padding is cleared on send.
+// snapshots and live readers. Regular guest OOL padding is cleared on send.
 static constexpr uint8_t entrySnapshot = 0x80;
+static constexpr uint8_t entryReader = 0x41;
 size_t pendingSessionBytes = 0;
 std::map<uint32_t, uint32_t> sessionOnce;
 Clock::time_point sessionPoll = Clock::time_point::max();
@@ -149,15 +149,19 @@ uint32_t sendShared(Guest& guest, idroid::ipc::MsgArgs m, std::optional<uint32_t
                 const auto& entry = it->second;
                 // Transporting a live alias requires a shared section at
                 // both endpoints. A copied payload would lose coherence.
-                if (!entry.shared.empty()) return sendInvalidMemory;
-                auto length = uint32_t(entry.bytes.size());
+                if (!entry.shared.empty() && !entry.sessionAddress) return sendInvalidMemory;
+                auto length = uint32_t(entry.size());
                 if (bytes.size() > 65536 - 4 || length > maxSessionPayload - total ||
                     snapshots.size() >= maxSessionSections) return sendTooLarge;
-                uint64_t temporary = 0;
-                auto view = session.mapping(temporary, length);
-                if (!view) return sendInvalidMemory;
-                std::memcpy(view.get(), entry.bytes.data(), length);
-                snapshots.push_back(std::move(view));
+                uint64_t temporary = entry.sessionAddress;
+                if (temporary) {
+                    snapshots.push_back(entry.shared.front());
+                } else {
+                    auto view = session.mapping(temporary, length);
+                    if (!view) return sendInvalidMemory;
+                    std::memcpy(view.get(), entry.bytes.data(), length);
+                    snapshots.push_back(std::move(view));
+                }
                 total += length;
                 auto offset = size_t(d - bytes.data());
                 bytes.insert(bytes.begin() + offset + 12, 4, 0);
@@ -166,7 +170,7 @@ uint32_t sendShared(Guest& guest, idroid::ipc::MsgArgs m, std::optional<uint32_t
                 std::memcpy(d, &temporary, 8);
                 d[8] = 0;
                 d[9] = 1;
-                d[10] = uint8_t(entrySnapshot | entry.protection);
+                d[10] = entry.sessionAddress ? entryReader : uint8_t(entrySnapshot | entry.protection);
                 d[11] = 1;
                 std::memcpy(d + 12, &length, 4);
                 continue;
@@ -346,7 +350,7 @@ void pollShared() {
                     auto addr = field<uint64_t>(d);
                     auto length = field<uint32_t>(d + 12);
                     if (d[10] && (d[11] != 1 || (d[10] != (entrySnapshot | 1) &&
-                        d[10] != (entrySnapshot | 3)) || !length || length % kPage))
+                        d[10] != (entrySnapshot | 3) && d[10] != entryReader) || !length || length % kPage))
                         throw std::runtime_error("invalid shared memory entry");
                     if (length) {
                         if (!addr || length > maxSessionPayload - total || ++sections > maxSessionSections)
@@ -359,9 +363,15 @@ void pollShared() {
                                 throw std::runtime_error("shared memory entry quota exceeded");
                             auto alias = newName();
                             if (!alias) throw std::runtime_error("shared memory entry name quota exceeded");
-                            std::vector<uint8_t> data(length);
-                            std::memcpy(data.data(), view.get(), length);
-                            memoryEntries.emplace(alias, MemoryEntry{std::move(data), d[10] & 3u, 1});
+                            MemoryEntry imported{{}, d[10] & 3u, 1};
+                            if (d[10] == entryReader) {
+                                for (size_t p = 0; p < length; p += kPage)
+                                    imported.shared.emplace_back(view, static_cast<uint8_t*>(view.get()) + p);
+                            } else {
+                                imported.bytes.resize(length);
+                                std::memcpy(imported.bytes.data(), view.get(), length);
+                            }
+                            memoryEntries.emplace(alias, std::move(imported));
                             entryBytes += length;
                             // Restore the original port descriptor before Mach copyout.
                             auto offset = size_t(d - e.bytes.data());

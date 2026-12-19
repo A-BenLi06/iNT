@@ -2216,3 +2216,7 @@ Handle the Mach service filter in the isolated boot namespace. Only verified ini
 ## 2026-12-19T14:24:13+08:00 Support read-only Mach entries over purgeable buffers
 
 Keep purge control with the original mapping while sharing its backing with read-only consumers. Runtime memory-entry and Mach port tests passed including write denial, visibility and explicit purge. Original libdispatch now creates its 256 KiB entry successfully. Sending that live entry to the session still returns MACH_SEND_INVALID_MEMORY.
+
+## 2026-12-19T14:37:04+08:00 Transport live read-only purgeable entries between boot workers
+
+Use the WSM section as the primary backing for fresh purgeable readers. Preserve the original read-only maximum when importing the port. Both bootstrap variants verified a write made after the receiving parent mapped the buffer and retained after child exit. All 25 SystemRoot tests and both Mach regressions passed. Original SpringBoard now sends the libdispatch message and waits on the notification service.
