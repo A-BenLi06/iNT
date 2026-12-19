@@ -2164,3 +2164,7 @@ Pass --display through the system worker startup record and reuse the existing d
 ## 2026-12-19T11:12:32+08:00 Return scaled pixel dimensions in 24C69 CAS display information
 
 Implement the six-descriptor reply and inline strings for the main display. The firmware CAS test passed for 393x852 at 3x and 360x780 at 1x. The original Home process now issues one 40233 query but still reports invalid configuration bounds. Current and preferred mode data remain unresolved.
+
+## 2026-12-19T11:22:18+08:00 Populate QuartzCore display bounds from the configured pixel extent
+
+Set the rectangle extents independently of the leading display parameters. A direct original QuartzCore probe returned CADisplay.bounds of 780 by 1688 for 390x844 at 2x. The CAS test passed. Current and preferred modes remain zero-sized. The original boot progressed past the invalid bounds assertion but stopped on an unmapped read at 0x180608984 before presenting Home.

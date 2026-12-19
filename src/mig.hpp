@@ -487,6 +487,12 @@ public:
                     std::memcpy(bytes.data() + cursor + 8, mainDisplayName, sizeof(mainDisplayName));
                     cursor += 8 + padded;
                 }
+                // CADisplay.bounds and its native rectangle have separate
+                // integer origins and extents following the variable strings.
+                for (size_t rect : {cursor + 0x30, cursor + 0x40}) {
+                    put(rect + 8, uint32_t(width));
+                    put(rect + 12, uint32_t(height));
+                }
                 return bytes;
             }
             // CASGetDisplays. QuartzCore needs the same display identity as
