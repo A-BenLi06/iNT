@@ -2311,3 +2311,9 @@ Windows 10 22H2 x64、原版 iOS 27.3（24C69），使用 a0920ef 自包含 x64 
 在 Windows 10 x64 真实 24C69 启动中，562473c 记录 SpringBoard 请求 flags f0000、UID/GID 501/501、4 个附组和 gmuid 4294967195。此前误把 UINT32_MAX 当解析哨兵。358de38 候选把实际请求推进到 additional-attributes 校验，资源与 conclave 属性仍需兼容，SpringBoard 工作进程未启动。既有启动检查通过至直接 SpringBoard 请求，宿主预算耗尽退出 125。复测日志为 build/official-24c69-credentials-358de38/startup.stderr.log，SHA-256 为 c4589c7ee0a21794d37671e453d3039f3d098cbbdf17a5e06010bd8003ea50c3。
 
 主线合并树使用已经通过构建和真实 Aidoku 对照的 Unicorn，重新编译宿主及 bootipc。标准 SystemBoot 通过 15 项 ABI、2 项引导 IPC 和 1 项凭据测试，后者覆盖两个结构布局与拒绝场景。独立应用助手回归通过。报告 build/test-results/ab8b80f0-8609-4b8d-b49a-4d02414cb0c6/results.json。Windows ARM64 交叉构建的凭据候选通过 PE 核对，真机待验收。
+
+## 2026-12-19 08:24:22 UTC+08:00 · 分别统计 Aidoku 滚轮提交与宿主预览
+
+在同一 Windows x64 宿主和 iOS 27.3 24C69 上，交替运行原版 UIKit 桥与共用滚轮修正和绘制布局的候选。原版 Aidoku 反向滚轮从客体取出输入至首帧分别为 461、435 毫秒，候选为 453、450 毫秒。提前的偏移标记主要把耗时移入绘制前布局，首帧没有可重复的收益。四轮各方向完整 RGB 一致，均退出 0。撤回候选，保留本地原始日志和差异摘要。
+
+扩展已有滚轮基准，分别记录客体提交跨度、稳定画面摘要和成功的 DirectComposition 预览事务。用原版 Aidoku 的标准入口冒烟通过。向下和向上均有 2 次客体提交，分别有 8、9 次成功的宿主预览事务，两方向稳定画面与四轮对照一致。向下另有 6 个预览坐标日志，验证该日志数无法直接替代实际事务数。冒烟时长受并行任务影响，客体持续帧率目标仍待验收。原始记录和摘要见 docs/PERFORMANCE.md。
