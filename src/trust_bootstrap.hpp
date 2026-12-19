@@ -103,9 +103,12 @@ inline bool validateReply(std::span<const uint8_t> body, int64_t* result = nullp
 } // namespace iuwp::trust
 
 namespace iuwp::launchd {
-// Inline XPC_CHECKIN, as in ioswine launchd.c ld_listener_request. The
-// returned name borrows the request. The caller validates the Mach rights.
-inline std::optional<std::string_view> checkInName(std::span<const uint8_t> body) {
+// Inline modern XPC_CHECKIN and the bootstrap_check_in request used by
+// original libxpc. The name borrows the request.
+enum class CheckIn : uint64_t { listener = 6, bootstrap = 7 };
+inline constexpr uint32_t bootstrapCheckIn = 0x400000ce;
+inline std::optional<std::string_view> checkInName(std::span<const uint8_t> body,
+                                                  CheckIn kind = CheckIn::listener) {
     namespace wire = ioswine::xpc::detail;
     using namespace ioswine::trust::detail;
     xw_value root;
@@ -125,8 +128,9 @@ inline std::optional<std::string_view> checkInName(std::span<const uint8_t> body
         if (field == 0) {
             if (value.type != wire::string || value.len < 2 || value.len > 128) return {};
             service = {reinterpret_cast<const char*>(value.ptr), value.len - 1};
-        } else if (value.type != wire::unsignedInt || (field == 1 && value.u64 != 6) ||
-                   (field == 2 && value.u64 != 0)) return {};
+        } else if (value.type != wire::unsignedInt || (field == 1 && value.u64 != uint64_t(kind)) ||
+                   (field == 2 && value.u64 != 0) ||
+                   (field == 3 && kind == CheckIn::bootstrap && value.u64 != 0)) return {};
     }
     return service;
 }

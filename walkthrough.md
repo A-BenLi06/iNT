@@ -2915,3 +2915,11 @@ Windows 10 x64 候选构建和现有 `tests/input.cpp` 定向验证通过。夹�
 合入 `6ebf52e` 及其关闭对照。保留 Manager 的共享会话窗口锁和正常 Win32 关闭路径。结合两份本机证据，Manager 共享窗口组能正常关闭，原版双应用帧捕获复验也能完成进入后台和退出。捕获复验的最终成功轮没有重现原最长场景延迟，定向测试覆盖跨阶段延迟和真实超时。
 
 Windows 10 22H2 x64 上重新链接主线宿主并运行 `tests/input.cpp`，捕获关闭与输入定向检查通过。合并宿主 SHA-256 为 `93d68dfa6bdb8f9f0e59cc320c0df8b8f5c43725ca4ded53d69b1e9173d2560b`，构建日志保存在 `build/int-capture-phase-merge/host-build.log`。
+
+## 2026-12-19 15:41:39 UTC+08:00
+
+为已明确配置在 WSM 会话中的私有服务别名补齐原版 `bootstrap_check_in`。iOS 27.3 24C69 的 notifyd 以 `0x400000ce` 发送 `type=7`、`handle=0`、`flags=0` 的原版 XPC 字典。复用现有 Mach MOVE_RECEIVE 回复构造和 WSM 假名登记。WSM listener 授权仍决定谁可取得接收权，没有显式路由时保留原拒绝路径。旧式请求的未实现标志、现代请求中错用的类型及保留名称继续拒绝。没有对外开放 Apple 名称的登记。
+
+Windows 10 x64、PowerShell 7。未经修改的原版 `/usr/sbin/notifyd`（24C69，SHA-256 `207b93ed3522f5ca281896af529d2df1f51f0835c18e18ebb68e0ea931d3b95f`）以自身的 `-service org.iuwp.notifyd -shm_pages 0` 选项启动，固件只读，使用临时专用数据目录和禁网宿主。修改前原版返回 bootstrap check-in 错误 5，退出 1。修改后 Windows PID 35888 / WSM 任务 102 通过原版请求获得接收权 `0x1203`，原版 `mach_port_move_member` 成功。WSM 桥收到客户 WSM 任务 101 已排队的 36 B 例行 MIG 请求 `0x3ea`，其后未收到原版服务回复。目录拒绝未授权查找、未授权登记及客户冒用监听角色，退出后回收工作进程。已有 `tests/trust_ports.cpp` 定向回归通过，覆盖准确的类型、标志及未配置时不授予接收权。
+
+WSM Phase 4 固定 `cb2cbbded26cdb9eba9f19594ba439d95cacecbd` 的真实往返使用 macOS 26C62 原版 launchd 与 notifyutil；可复用其受控作业、bootstrap 槽继承及持续持有通知注册的验收思路。隔离 iOS worker 已登记端口，但启动还需要原版 launchd 事件发布器的初始屏障，Apple Libnotify 固定 `715d461778f6b93c821d99390a0078bd6f6d8c04` `notifyd/notifyd.c` 的初始化回调证明这一依赖。实测 worker 出现原版 XPC 管理请求 `0x40000193` 与 `0x40000196`，未收到有效的初始化序列。没有伪造屏障或通知结果。正在推进原版 launchd 监督下的 Hybrid 服务入口，iOS 原版状态与通知往返仍待验证。目录日志 `build/notifyd-catalog/727b272b2e8b490a8058489baade5dc8/daemon.log` SHA-256 `ef4dbf4b815175fd38b8b680aa4191022038c46583de0aa6945d6fd22c21db54`，报告 SHA-256 `637ce7c3e4c52320807de4528d2d2bf6b016130c9bd7810d2fe49fa7fc517cde`。
