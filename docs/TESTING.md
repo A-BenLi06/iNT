@@ -36,6 +36,8 @@
 
 默认 System Mode 进程预算为 9，包含 PID 1。测试较大进程树时可给统一入口传入 `-BootProcessLimit 16`，或给原版启动探针和宿主传入 `--boot-process-limit 16`。有效范围为 2 到 64。预算减去 PID 1 后成为 Windows Job 的并发进程上限，客体父子进程通过 `kern.maxproc` 读取同一会话预算。报告的 `bootProcessLimit` 记录是否显式给了上限。[Windows Job 进程上限](https://learn.microsoft.com/windows/win32/api/winnt/ns-winnt-jobobject_basic_limit_information)
 
+使用 `--evidence-dir` 时，`boot.json` 的 `observedMilestones` 按实际检查顺序保留已完成检查点。`spawnDiagnostics` 按已记录的拒绝原因、扩展编号和子进程表饱和比例列出计数，可随原始日志比较不同引导设置。每个计数对应一次日志事件，常驻服务的就绪状态需另有客体验收证据。
+
 构建剪贴板探针后，运行 `./build/clipboard.exe --isolated-logon` 可在标准权限下要求通过真实 Win32 剪贴板往返。该模式使用新的临时登录会话和非交互窗口站，校验这些对象后才访问其剪贴板。创建失败时返回错误。它覆盖 Unicode 文本、换行转换、数据大小限制和剪贴板版本变化。应用前台焦点和键盘快捷键需要独立的交互桌面验收。[Windows 窗口站](https://learn.microsoft.com/windows/win32/winstation/window-station-and-desktop-creation)
 
 查看真实窗口交互时，将下列基准跑在测试脚本创建的独立 Windows 桌面上，保留每轮数据，并分别看客体提交和宿主重绘。不同运行时、应用版本、显示尺寸或缓存条件的样本应分别报告。

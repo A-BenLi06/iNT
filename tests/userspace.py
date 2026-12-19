@@ -1,5 +1,6 @@
 """Check iOS userspace startup through launchd importing the SpringBoard service."""
 import argparse
+from collections import Counter
 from hashlib import file_digest
 import json
 from pathlib import Path
@@ -32,7 +33,7 @@ def executable_uuids(path):
     return identifiers
 
 
-def check_startup(trace, identifiers):
+def check_startup(trace, identifiers, observed):
     milestones = [
         ("guest PID 1", r"getpid\[20\] -> 1\b"),
         ("dyld image info registered by PID 1", r"proc_info\[336\] f 1 .* dyld-images-registered -> 0\b"),
@@ -84,16 +85,33 @@ def check_startup(trace, identifiers):
         line = next((line for line in lines if match.search(line)), None)
         if line is None:
             raise ValueError(f"Missing startup evidence for {label}")
+        observed.append(label)
         print(f"Observed {label}")
     if "Skipping fsck on OS container" in trace:
         print("The guest skipped the OS container check.")
 
 
-def record_boot(folder, result, stdout=b"", stderr=b""):
+def spawn_diagnostics(trace):
+    # Worker stderr can interleave two diagnostic lines. Count complete markers
+    # independently without assigning a marker to an executable by proximity.
+    def counts(pattern):
+        return dict(sorted(Counter(re.findall(pattern, trace)).items()))
+
+    return {
+        "unsupportedPolicy": counts(r"\bunsupported-spawn-policy=([a-z-]+)(?=\s|$)"),
+        "unsupportedExtension": counts(r"\bunsupported-spawn-extension=(\d+/\d+)(?=\s|$)"),
+        "childTableFull": counts(r"\bchild-table-full=(\d+/\d+)(?=\s|$)"),
+    }
+
+
+def record_boot(folder, result, stdout=b"", stderr=b"", trace=None):
     if folder is None:
         return
     (folder / "startup.stdout.log").write_bytes(stdout)
     (folder / "startup.stderr.log").write_bytes(stderr)
+    if trace is None:
+        trace = stderr.decode("utf-8", errors="replace")
+    result["spawnDiagnostics"] = spawn_diagnostics(trace)
     (folder / "boot.json").write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
 
 
@@ -121,7 +139,7 @@ def main():
     if args.instruction_limit <= 0:
         parser.error("--instruction-limit must be positive")
     evidence = args.evidence_dir
-    result = {"earlyStartupCheckpoint": False, "runtimeExitCode": None, "timedOut": False,
+    result = {"earlyStartupCheckpoint": False, "observedMilestones": [], "runtimeExitCode": None, "timedOut": False,
               "cleanExitRequired": args.require_clean_exit, "network": "off",
               "timeoutMs": args.timeout_ms, "instructionLimit": args.instruction_limit,
               "bootProcessLimit": args.boot_process_limit,
@@ -148,8 +166,16 @@ def main():
                              capture_output=True,
                              timeout=args.timeout_ms / 1000 + 10)
     except subprocess.TimeoutExpired as error:
+        stderr = error.stderr or b""
+        trace = stderr.decode("utf-8", errors="replace")
         result.update(timedOut=True, error=str(error))
-        record_boot(evidence, result, error.stdout or b"", error.stderr or b"")
+        try:
+            check_startup(trace, identifiers, result["observedMilestones"])
+        except ValueError as missing:
+            result["checkpointError"] = str(missing)
+        else:
+            result["earlyStartupCheckpoint"] = True
+        record_boot(evidence, result, error.stdout or b"", stderr, trace)
         parser.error(str(error))
     except (OSError, ValueError) as error:
         result["error"] = str(error)
@@ -159,15 +185,15 @@ def main():
     result["runtimeExitCode"] = run.returncode
     print(f"Runtime exit code {run.returncode}")
     try:
-        check_startup(trace, identifiers)
+        check_startup(trace, identifiers, result["observedMilestones"])
     except ValueError as error:
         result["error"] = str(error)
-        record_boot(evidence, result, run.stdout, run.stderr)
+        record_boot(evidence, result, run.stdout, run.stderr, trace)
         print(trace[-1500:], file=sys.stderr)
         print(error, file=sys.stderr)
         return 1
     result["earlyStartupCheckpoint"] = True
-    record_boot(evidence, result, run.stdout, run.stderr)
+    record_boot(evidence, result, run.stdout, run.stderr, trace)
     print("Early startup checkpoint reached.")
     for line in trace.splitlines():
         if "<Emergency>" in line:
