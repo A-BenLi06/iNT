@@ -2654,3 +2654,21 @@ Windows 10 22H2 x64 本机使用 iOS 27.3 24C69、现有微软拼音及临时 UI
 SystemBoot 可选用 BootSysroot 执行原版 launchd 的早期启动检查。复用现有固件标识和事件顺序检查，在每次报告目录创建独立 /var，禁用来宾网络并保留原始输出。boot.json 分别记录实际执行文件摘要、检查点、宿主退出、预算和超时。无固件参数的 SystemBoot 保留原有定向夹具。
 
 在本机 Windows 10 x64 的隔离工作树运行正常入口，五项受控用例和原版 24C69 启动检查均通过。原版启动报告标记早期检查点成功，宿主按指令预算退出 125。总报告 build/int-original-boot-runner-d2aa1f5abe954459850a355f7187ec55/build/test-results/deb841dc-90de-4bbf-bcce-406ff6012e5b/results.json 的 SHA-256 为 cbcd02f3b5a575ae0ad7cb565da2665374a753024022fb7b9b4046ebb4e22f68，original-boot/boot.json 为 ab5dca2d5b9e5274cf404d612fbb22829e2c123efde179bb4c2e6ba04693b268。另确认缺少固件的调用返回 2，报告不记录运行或检查点成功。上一轮替换权限改动后，Windows ARM64 的翻译宿主和实验原生宿主已在本机交叉链接并核对 PE 0xaa64。
+
+## 2026-12-19 11:15:15 UTC+08:00 · 成组启动复用 WSM 目录并单独撤销剪贴板服务
+
+安装库的 `run-pasteboard-group` 使用同一 `managed.rs --catalog` 监督器处理 2–16 个原版应用的已保存授权。当前安装版本须各自选择「独立进程」。启动器为每个版本生成独立名称、WSM 客户端授权和 worker 数据目录，宿主将 Pasteboard.framework 的查找与既有 pasted worker 的登记映射到该版本的同一个私有名称。NSXPC 单持有者检查和原服务协议仍负责来宾数据隔离。协调器不从外部环境接受 WSM 会话凭据。
+
+目录支持可信启动器通过私有标准输入撤销一个名字。WSM 回收该名字和在途权利，停止对应 worker，其他服务继续运行。客户端退出、当前版本变更或保存的授权撤销时，启动器撤销相应服务。原位更新后重新授权也不会恢复旧版本的入口。目录模式与普通私有会话均按需启动，目录内的应用和 worker 禁网。组内单个应用启动失败时只撤销该应用的服务。Ctrl+C 由组启动器接收，通过 Win32 窗口关闭流程给应用保存时间，再关闭目录和存活的服务进程。
+
+Windows 10 x64 重链默认宿主及 WSM，七项 Rust 定向通过。复用原版 Foundation 的 `tests/named_session.py --catalog`，初始未授权查询和撤销后的旧授权查询均返回 113，另一服务使用同一 worker 返回真实请求。传统单服务 `tests/pasted.py --isolated` 已复测 Unicode 和 192/256 KiB。安装库版本、目录响应校验、单应用启动失败、主动取消及现有启动器定向回归通过。另在独立 Win32 桌面核对真实窗口收到 WM_CLOSE 后正常退出，取消也回收了无窗口的测试宿主。
+
+Windows 10 x64、Unicorn、原版 24C69 固件提取目录。FileManager 1.3.3 (27) 和 OpenNotes 0.1.0 prototype.36 的请求通过同一个 Windows 目录进程 24684。FileManager 的应用和 worker PID 为 33176/17540，WSM 任务为 100/101。OpenNotes 对应 PID 34632/8836，WSM 任务为 102/103。原版客户端分别查找、登记并通过真实 Foundation XPC 读写自己的通用剪贴板。使用保存授权的同一入口撤销 FileManager 后，其 worker 在两个应用仍运行时退出，重新启动该组返回 125，未创建新目录。随后强退 FileManager 返回 23。OpenNotes 在原 worker 上继续收到 912 字节和 196 字节回复，保存准确的 `independent OpenNotes body restored`，原有笔记也保持准确。FileManager 先前写回的文本独立核对为 `copied text from isolated FileManager restored`。完成后目录和两个应用的相关五个进程句柄全部退出。
+
+实测报告位于独立工作树 `build/real-catalog/fa0bc55c48e04f7891b6d8193c37e6e0/verification.json`，SHA-256 为 `349e1985c7dd85bd0153f900287ca318d89833c82d3b3910ffefad361ae4a7e1`。本轮覆盖一个目录监督器承载多项已授权私有服务。共享同一个原版服务进程、跨 Windows 用户隔离和 ARM64 仍待验收。
+
+## 2026-12-19 11:23:19 UTC+08:00 合入按版本授权的 WSM 受管应用目录
+
+合入 8b5211b。Windows 10 x64 主线重链宿主，配套 WSM 桥通过两个 Foundation 服务的定向实跑。撤销服务后，原已授权查找被拒绝，另一项服务的原 worker 继续回复。build/int-shared-catalog-merge/catalog-qa.log SHA-256 为 9696aabe94005c3b8125431af0777a1f8d09de601c2dda8cdfff4dee1b127c4d。四项剪贴板授权与组退出定向回归通过。
+
+复核本机双原版实测。FileManager 和 OpenNotes 使用同一个目录监督器，各自持有不同的 WSM 客户端任务和服务进程。撤销 FileManager 的授权后，它的 worker 回收，旧授权再次启动被拒。OpenNotes 的原 worker 继续返回实际 XPC 回复，正文保存与重读通过。双原版报告 SHA-256 为 349e1985c7dd85bd0153f900287ca318d89833c82d3b3910ffefad361ae4a7e1。共享同一份原版服务状态、跨 Windows 用户访问控制和 ARM64 仍待验证。

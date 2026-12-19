@@ -87,6 +87,12 @@ class Ports {
     std::map<uint32_t, Port> ports;
     std::map<std::string, uint32_t, std::less<>> services;
     static constexpr std::string_view pasteboardName = "com.apple.pasteboard.pasted";
+    static constexpr std::string_view privatePasteboard = "org.iuwp.private-pasted";
+    static bool catalogPasteboard(std::string_view name) {
+        constexpr std::string_view prefix = "org.iuwp.private-pasted.";
+        return name.starts_with(prefix) && name.size() == prefix.size() + 32 &&
+               name.substr(prefix.size()).find_first_not_of("0123456789abcdef") == std::string_view::npos;
+    }
     bool isolatedPasteboard = false;
     uint32_t pasteboardListener(bool requireLive) {
         if (isolatedPasteboard) {
@@ -996,6 +1002,10 @@ class Ports {
         // lookup. Only its non-system alias may be registered by the worker.
         if (!checkIn && isolatedPasteboard && *key == pasteboardName)
             return sharedService(m, false, session.service);
+        // The same worker can run under a version-specific catalog name.
+        // Check-in still goes through its WSM listener role.
+        if (*key == privatePasteboard && catalogPasteboard(session.service))
+            return sharedService(m, checkIn, session.service);
         if (session.routes(*key) && *key != IUWP_DISPLAY_SERVICE)
             return sharedService(m, checkIn, *key);
         auto entry = services.find(*key);
@@ -1754,7 +1764,7 @@ public:
     }
 
     void configurePasteboard(bool local, bool isolated) {
-        if (isolated && (local || session.service != "org.iuwp.private-pasted"))
+        if (isolated && (local || (session.service != privatePasteboard && !catalogPasteboard(session.service))))
             throw std::runtime_error("isolated pasteboard requires a private pasteboard session");
         localPasteboard = local;
         isolatedPasteboard = isolated;

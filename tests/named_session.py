@@ -469,8 +469,8 @@ def catalog_run(host, daemon, sysroot, program, folder):
         assert set(endpoints) == {"both", "restricted"} and endpoints["both"] != endpoints["restricted"]
         assert all(re.fullmatch(r"\d{1,5}:[0-9a-f]{32}", e) for e in endpoints.values())
 
-        def client(grant, role, name):
-            label = f"{grant}-{role}-{name}"
+        def client(grant, role, name, *, suffix=""):
+            label = f"{grant}-{role}-{name}{suffix}"
             env = dict(clean, WSM_SESSION=endpoints[grant], IUWP_IPC_SERVICES=SERVICE + "," + secondary)
             out = cleanup.enter_context((folder / (label + ".out")).open("wb"))
             err = folder / (label + ".log")
@@ -495,9 +495,11 @@ def catalog_run(host, daemon, sysroot, program, folder):
         while b"XPC verified reply nonce=" not in first_trace.read_bytes():
             assert first.poll() is None and time.monotonic() < deadline, first_trace.read_bytes()[-1800:]
             time.sleep(.025)
-        second, second_out, second_trace = client("both", "client", "b")
-        assert second.wait(timeout=60) == 0 and first.poll() is None, second_trace.read_bytes()[-1800:]
-        assert b"PASS code=0" in second_out.read_bytes()
+        second, _, second_trace = client("both", "hold", "b")
+        deadline = time.monotonic() + 55
+        while b"XPC verified reply nonce=" not in second_trace.read_bytes():
+            assert first.poll() is None and second.poll() is None and time.monotonic() < deadline
+            time.sleep(.025)
         shared, shared_out, shared_trace = client("restricted", "client", "a")
         assert shared.wait(timeout=60) == 0, shared_trace.read_bytes()[-1800:]
         assert b"PASS code=0" in shared_out.read_bytes()
@@ -509,8 +511,23 @@ def catalog_run(host, daemon, sysroot, program, folder):
         assert set(scope) == {SERVICE, secondary}
         tasks = re.findall(rb"ipc=checkin name=([^ ]+) port=[0-9a-f]+ kr=0 task=(\d+)", record)
         assert len(set(tasks)) == 2, tasks
+        server.stdin.write(f"retire {SERVICE}\n".encode("ascii"))
+        server.stdin.flush()
+        retired = f"service-exit pid={scope[SERVICE]} ".encode("ascii")
+        deadline = time.monotonic() + 10
+        while retired not in Path(diagnostics.name).read_bytes():
+            assert server.poll() is None and time.monotonic() < deadline
+            time.sleep(.025)
+        stale, _, denied_after = client("both", "no", "a")
+        assert stale.wait(timeout=35) == 0, denied_after.read_bytes()[-1800:]
+        assert b" name=" + SERVICE.encode() + b" port=0 kr=71" in denied_after.read_bytes()
+        surviving, survivor_out, survivor_trace = client("both", "client", "b", suffix="-after-retire")
+        assert surviving.wait(timeout=60) == 0, survivor_trace.read_bytes()[-1800:]
+        assert b"PASS code=0" in survivor_out.read_bytes()
+        assert re.findall(rb"service-start pid=(\d+) name=([^\r\n]+)", Path(diagnostics.name).read_bytes()) == starts
         print(f"catalog PID={server.pid}, services={scope}, WSM service tasks={tasks}")
         print(f"restricted denied secondary (113), clients {first.pid}/{shared.pid} used the same first service")
+        print("Retired the first service, denied a formerly authorized lookup and reused the surviving worker.")
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
