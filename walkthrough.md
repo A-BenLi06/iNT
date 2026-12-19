@@ -2704,3 +2704,13 @@ Windows 10 x64、Unicorn、原版 24C69 固件提取目录。FileManager 1.3.3 (
 Windows 10 x64 构建通过。默认及显式 2、3 上限的嵌套夹具通过，在 2 时实际 Job 返回 EAGAIN，在 3 时原客体孙进程的 PID 3、PPID 2 落盘。普通启动、身份和保留 WSM bootstrap 的 exec 回归均通过，CLI 另验证四种错误输入。首次 WSM 回归用了旧版夹具，只找到两次 adopt。换用上一轮已核对的现行夹具后完整的四次 adopt 检查通过。build/int-boot-process-budget/boot-abi.log SHA-256 为 9aa293219e4247538029df54f13b960f3bb02c93f4ea6924ae13e76c29e28801。
 
 原版 24C69 以 16 个进程预算、禁网、单独 /var 和 15 亿指令重跑，41 个早期检查点通过，未触发外层超时。日志显示 15 个子进程记录占满，仍遇到附加启动属性和进程类型限制，宿主以 125 结束。实际报告在 build/int-boot-process-budget/24C69-16-49ba11dea6dc4a1c8d93753391ef7c60/boot.json，原始启动日志 SHA-256 为 80db9443152a2bb033722e3ed2e581bbbcc3e42fdcbfcab4e2fd7784d0aa5a41。原版常驻服务和 SpringBoard 仍待运行验收。ARM64 这一改动未在真机运行。
+
+## 2026-12-19 11:38:00 UTC+08:00 · 本机独立窗口站验收 UIKit 剪贴板与失焦取消
+
+基于 `e71a6ae` 宿主，复用 `tests/clipboard.cpp --isolated-logon` 的新登录会话、窗口站和现有 EditProbe 夹具，在 Windows 10 22H2 x64 本机以原版 iOS 27.3（24C69）UIKit 跑通 ASCII、中文及表情的 Ctrl+V/Ctrl+C 和真实 Win32 `CF_UNICODETEXT` 往返。诊断宿主仅在不可见私有站用测试线程的活动窗口替代系统前台判定，并允许暂停客体输入出队。Ctrl+X 入队后切换到另一个实际 Win32 窗口，再回到原窗口才放行，日志确认原窗口已活动、焦点代次已失效。剪贴板所有者、内容和版本不变，新的 Ctrl+C 读回客体原文本。真正选中 UIKit 安全文本字段后 Ctrl+C 同样保留预置剪贴板和版本。原版应用正常退出，既有独立窗口站 C++ 转换和往返定向回归也通过。
+
+物理交互站原剪贴板已有八种格式，Windows 剪贴板历史也已启用。本轮仅统计格式数，没有读取内容或写入，不需要恢复，也未调整系统设置。Windows 10 物理前台键盘及系统前台判定待验。本轮仅记录验收。独立工作树 `build/clipboard-qa/run-cccf3fcc9ec5412ba70563c1f6f31b6b/verification.json` SHA-256 为 `cea4f048e24d587184b39197ee4b5e0ca570eb1712d679fca3457b4725a6d62a`，同目录来宾日志 `guest.out` 为 `1ffe28e4628414c786556f499710da801d88577d413a1ee34fe51185a05d3898`，宿主跟踪 `guest.trace` 为 `e4936f60be1a69ed39381eee81e4c35fccae0ababa0cfb9bbad8ec99d666032d`。
+
+## 2026-12-19 11:39:31 UTC+08:00 合入本机私有窗口站剪贴板证据
+
+核对 13bde04 的原版 EditProbe 报告和 SHA-256 cea4f048e24d587184b39197ee4b5e0ca570eb1712d679fca3457b4725a6d62a。真实剪贴板完成两种文本往返。测试线程的真实焦点在两个 Win32 窗口间切换，已排队的 Ctrl+X 被取消，安全字段的 Ctrl+C 保留剪贴板序号。原版客体退出 0。诊断宿主使用私有窗口站的线程活动窗判断，物理前台资格仍待实测。仅合入证据和实施状态。
