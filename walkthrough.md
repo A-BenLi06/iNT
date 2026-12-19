@@ -2443,3 +2443,9 @@ Windows x64 的 WSM bridge 通过 7 项定向测试，覆盖旧消息在代数�
 让原运行环境检查复用启动时的 `Files::identity` 检查，不改变运行时的文件身份和路径策略。同一虚拟机、同一份原版 24C69 目录验证 光盘卷与 NTFS 对照。旧版检查光盘退出 0，新版检查光盘退出 125 并报告无法取得 loader identity，检查 NTFS 退出 0。Windows 10 上现有有效、坏缓存和缺少 dyld 的定向回归通过。Windows 11 证据 build/win11-ltsc-qa/runtime-identity-verification.json，SHA-256 为 `dad92c3af9c91d60903745da5482fe2efe9d6176d22253b58cb0680c93884960`。[Windows 11 官方评估镜像](https://www.microsoft.com/en-us/evalcenter/download-windows-11-enterprise)
 
 在并入审计代数和 x64 译码优化的同一源码树重建 x64 宿主和 WSM 桥，7 项 WSM 回归通过。禁网使用原版 24C69 只读系统根和新客体数据目录，原版启动再次通过 SpringBoard 提交启动请求的检查点。原版 PID 1 审计查询仍返回 ESRCH，SpringBoard 仍拒绝附加属性，本次预算耗尽退出 125。日志在 build/int-audit-merged/system-boot-95c58693bd00411cb5319db7f0075260/startup.stderr.log，SHA-256 为 `a39c1c582f62fceb68a7040944015a59be56f06efe7217d984c01393f8eaaba8`。合并宿主的 ARM64 翻译版已链接并核对 PE 0xaa64，真机待测。
+
+## 2026-12-19 09:45:30 UTC+08:00 验收 Windows 11 交互桌面的系统剪贴板
+
+在断网 Hyper-V 的 Windows 11 24H2 x64 验收机中，用 45ccf4c 自包含包和原版 iOS 27.3 24C69 运行时打开原版 UIKit 下的 EditProbe。Manager 在 System32-only PATH 下打开图形窗口，导入探针并正常关闭。Guest 测试使用自己的 WinSta0、NTFS 运行目录和 Windows 前台窗口。点击目标字段后，通过真实 Ctrl+V 粘贴测试文字，再设置不同的 Win32 剪贴板占位内容，按 Ctrl+A、Ctrl+C 后从实体 `CF_UNICODETEXT` 读回完全相同的 ASCII 文本和中文、表情。原版 UIKit 日志确认输入框焦点、编辑与选区。
+
+另选中安全字段中的 8 个 UTF-16 单元并按 Ctrl+C，Windows 剪贴板仍保持先前测试值，序号未变化。客体和 Manager 均正常退出。VM 首次登录显示的开始菜单曾拦住测试点击，关闭后使用同一产品焦点检查完成实跑。验收文件位于 build/win11-ltsc-qa/run-2efb1ef4f6964ca780e92df6adfe5001，clipboard-proof.json SHA-256 为 `348db7a964ac6c710d48856eb0692278ef68cc8aad103825895ccc3184062667`，原版 edit.stdout.log 为 `1ffe28e4628414c786556f499710da801d88577d413a1ee34fe51185a05d3898`。测试访问的是虚拟机剪贴板。排队后失焦、独立进程剪贴板模式和 ARM64 真机仍待验收。
