@@ -2738,3 +2738,15 @@ Windows 10 x64、PowerShell 7。修补现有 trust_ports 测试客体以满足�
 ## 2026-12-19 11:46:48 UTC+08:00 合入原版 trustd 的审计身份快照
 
 合入 c1b564b，主线重新链接本机 Windows 10 x64 宿主。握手与请求进入 Mach 队列时保存已绑定的客户端 PID，避免后续通道身份变化影响已排队的审计尾部。现有 Mach 夹具、原版 24C69 离线并发评估和缺中间证书检查均通过。build/int-trust-audit-merge/trust-ports.log SHA-256 为 061e448c2d176668ae326d63c6249b47a04d72f43cbe5598518a23e8203afa8f，public-trust.log 为 84344fca52fa55be30b7ed0e2743a5b27a9dfa545365538268f9b4549a1b258d。受信共享原版 worker 与按客户端撤销仍待集成。
+
+## 2026-12-19 11:47:00 UTC+08:00 · 验收本机资源管理器拖入应用私有 Inbox
+
+在 Windows 10 22H2 x64 本机以主线 `8bab106` 链接生产宿主，复用原版 iOS 27.3（24C69）和固定的上游 DocumentPickerProbe。先通过 `WindowPicker.test_drop`，覆盖私有桌面的原生 Shell 数据对象、仅复制及整组拒绝目录。实际桌面验收使用专用临时安装和资源管理器窗口，在空闲输入会话内由 Windows UI Automation 核对临时文件和两端窗口，通过系统鼠标输入队列将 `拖入 文档.txt` 从 Explorer PID 31392 拖入 UIKit 窗口 PID 33460。生产窗口确认文件已复制。
+
+`/Data/Documents/Inbox/r06b0311a5ed6b5ef/拖入 文档.txt` 保留文件名和 53 个原始字节。临时源文件继续只读，副本可编辑并与源文件独立。文件选择器的 `tmp/Inbox` 未建立，旁边的独立临时数据目录也未产生副本。关闭并以 PID 3304 重新启动同一安装后，Inbox 副本仍在且字节一致，两次宿主退出均为 0。没有操作用户文件或剪贴板。本轮范围是系统文件入站复制，UIKit 放置及自动打开回调、应用拖出和 Windows ARM64 仍待验收。
+
+独立工作树报告 `build/qa-explorer/run-feb406fe8f364d7fa48cc31ac77dc651/verification.json` 的 SHA-256 为 `8c516d237d5dcd2a68784aced83c45e4b5ba2f8a26aa1f8bc33b51f99c4c88ab`。同目录的鼠标及窗口证据 `gesture.out` SHA-256 为 `9572ded50b56ae6c878c58ce180bae2838ccd70fca7714663c55968e5fe5f17c`。
+
+## 2026-12-19 11:48:02 UTC+08:00 合入真实 Explorer 的应用拖放验收
+
+核对 b1c93cb 的 Windows 10 本机数据。真实 Explorer 将 Unicode 名称、53 字节的文件拖向原版 UIKit 测试窗口，生产宿主确认复制到 Documents/Inbox。副本字节一致且可写，原件只读状态及另一应用容器保留。两个进程均退出 0，第二个进程打开同一份应用数据时副本仍在。报告 SHA-256 为 8c516d237d5dcd2a68784aced83c45e4b5ba2f8a26aa1f8bc33b51f99c4c88ab。证据覆盖入站复制，UIKit 放置回调、自动打开和拖出分别待验收。
