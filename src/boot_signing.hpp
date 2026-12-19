@@ -104,6 +104,10 @@ inline BootSigning bootSigning(const Image& image, Bytes file, const BootTrust* 
     if (entry) flags |= bootStatusPlatform | bootStatusValid;
     Mounts::Signing identity{flags, std::move(code->identifier),
         bool(entry) && verifiedBooleanEntitlement(*code, panicCrashEntitlement)};
+    identity.serviceProxy = entry && cache->matchesSystemLaunchProfile() &&
+        verifiedBooleanEntitlement(*code, "com.apple.private.xpc.is.xpcproxy");
+    identity.lowSpaceWritesEntitled = entry &&
+        verifiedBooleanEntitlement(*code, "com.apple.private.vfs.allow-low-space-writes");
     if (entry) {
         auto der = verifiedSpecialBlob(*code, SpecialSlot::derEntitlements);
         if (!der) {

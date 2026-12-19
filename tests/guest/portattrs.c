@@ -43,6 +43,13 @@ static int has_value(word expected) {
 static long guard(word value, int strict) {
     return call(-41, task, port, value, strict, 0, 0);
 }
+static long assert_guard(word value) {
+    message[9] = 8;
+    message[10] = 2;
+    message[11] = (u32)value;
+    message[12] = (u32)(value >> 32);
+    return rpc(3242, port, 52);
+}
 static long unguard(word value) {
     return call(-42, task, port, value, 0, 0, 0);
 }
@@ -104,13 +111,14 @@ int main(void) {
         !has_value(first) || set_value(0)) return 24;
 
     // A non-strict guard follows updates to the receive right's context.
-    if (guard(first, 0) || !has_value(first) || attrs(port, status, info, &count) ||
+    if (guard(first, 0) || assert_guard(first) != 4 || !has_value(first) || attrs(port, status, info, &count) ||
         info[9] != guarded) return 25;
     if (set_value(second) || !has_value(second) || unguard(first) != 4 ||
         !has_value(second) || unguard(second) || !has_value(0)) return 26;
 
     // Strict guards hide their value and reject both writes and incorrect keys.
-    if (guard(first, 1) || !has_value(0) || set_value(second) != 4 ||
+    if (guard(first, 1) || assert_guard(first) || assert_guard(second) != 4 ||
+        !has_value(0) || set_value(second) != 4 ||
         unguard(second) != 4 || !has_value(0)) return 27;
     if (attrs(port, status, info, &count) || info[9] != (guarded | strict_guard)) return 28;
     if (unguard(first) || !has_value(0) || attrs(port, status, info, &count) ||

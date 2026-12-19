@@ -34,9 +34,7 @@ class KernelMessages {
     // Inline lookup replies follow ioswine libsystem_kernel/src/launchd.c.
     std::vector<uint8_t> lookup(const idroid::ipc::MsgArgs& m, Bytes request) const {
         auto name = ioswine::xpc::lookupName(request.subspan(24));
-        uint32_t port = 0;
-        if (name && *name == "com.apple.backboard.display.services") port = displayPort;
-        if (name && *name == "com.apple.CARenderServer") port = renderPort;
+        uint32_t port = name ? displayService(*name) : 0;
         if (name && *name == "com.apple.frontboard.systemappservices") port = frontBoardPort;
         if (name && *name == "com.apple.backboard.hid-services.xpc") port = hidPort;
         if (name && *name == "com.apple.trustd") port = trustPort;
@@ -358,6 +356,11 @@ public:
         return response(m, 0);
     }
     Display display;
+    uint32_t displayService(std::string_view name) const {
+        if (name == "com.apple.backboard.display.services") return displayPort;
+        if (name == "com.apple.CARenderServer") return renderPort;
+        return 0;
+    }
     bool arm64e = false;
     // The iOS mobile account inside the guest. No Windows privileges are
     // inferred from these virtual credentials.
@@ -462,6 +465,16 @@ public:
             uint32_t words[] = {uint32_t(value), uint32_t(value >> 32)};
             return response(m, 0, words);
         }
+        if (m.remote == kTaskName && m.id == MIG_mach_port_assert_attributes) {
+            if (request.size() < 44 || request[28] != 1) return response(m, badArguments);
+            auto count = field<uint32_t>(request.data() + 40);
+            if (count > std::tuple_size_v<PortInfo> || request.size() != 44 + count * 4)
+                return response(m, badArguments);
+            if (field<uint32_t>(request.data() + 36) != 8) return response(m, invalidArgument);
+            if (count < 2) return response(m, 5);
+            return response(m, attributes(field<uint32_t>(request.data() + 32),
+                                          field<uint64_t>(request.data() + 44)));
+        }
         if (m.remote == kTaskName && (m.id == MIG_mach_port_get_attributes_from_user ||
                                      m.id == MIG_mach_port_set_attributes)) {
             if (request.size() < 44 || request[28] != 1) return response(m, badArguments);
@@ -491,6 +504,43 @@ public:
             return response(m, 0, payload);
         }
         if (renderPort && m.remote == renderPort) {
+            if (m.id == 40233) {
+                using namespace ioswine::scene;
+                if (request.size() != 36 || (m.bits & 0x80000000u)) return response(m, badArguments);
+                if (field<uint32_t>(request.data() + 32) != mainDisplayID) return response(m, invalidArgument);
+                double width = std::round(double(display.width) * display.scale);
+                double height = std::round(double(display.height) * display.scale);
+                if (width < 1 || height < 1 || width > INT32_MAX || height > INT32_MAX)
+                    return response(m, invalidArgument);
+                // QuartzCore 24C69 display info. Five empty OOL regions and
+                // a null port precede the inline NDR, dimensions and strings.
+                constexpr size_t padded = (sizeof(mainDisplayName) + 3) & ~size_t(3);
+                std::vector<uint8_t> bytes(0x208 + 3 * padded);
+                auto put = [&](size_t offset, uint32_t v) { std::memcpy(bytes.data() + offset, &v, 4); };
+                put(0, 0x80001200);
+                put(4, uint32_t(bytes.size()));
+                put(12, m.local);
+                put(20, m.id + 100);
+                put(24, 6);
+                for (auto offset : {28, 44, 60, 76, 104}) bytes[offset + 11] = 1;
+                bytes[102] = 17;
+                put(124, 1);
+                put(128, uint32_t(width));
+                put(132, uint32_t(height));
+                size_t cursor = 136;
+                for (unsigned i = 0; i < 3; ++i) {
+                    put(cursor + 4, sizeof(mainDisplayName));
+                    std::memcpy(bytes.data() + cursor + 8, mainDisplayName, sizeof(mainDisplayName));
+                    cursor += 8 + padded;
+                }
+                // CADisplay.bounds and its native rectangle have separate
+                // integer origins and extents following the variable strings.
+                for (size_t rect : {cursor + 0x30, cursor + 0x40}) {
+                    put(rect + 8, uint32_t(width));
+                    put(rect + 12, uint32_t(height));
+                }
+                return bytes;
+            }
             // CASGetDisplays. QuartzCore needs the same display identity as
             // FrontBoard when it creates a display link for the active scene.
             if (m.id != 40232) return response(m, badId);

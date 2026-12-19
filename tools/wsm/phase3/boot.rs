@@ -20,10 +20,10 @@ impl Drop for ServiceLease {
     }
 }
 
-fn serve_child(root: &mut Task, name: u32, pipe: Pipe, audit: BootAudit,
-               revoked: Option<Arc<AtomicBool>>) -> Option<(Arc<Kernel>, u64, u32)> {
+fn serve_child(root: &mut Task, name: u32, second: u32, pipe: Pipe, audit: BootAudit,
+               revoked: Option<Arc<AtomicBool>>) -> Option<(Arc<Kernel>, u64, u32, u32)> {
     let (kernel, parent) = root.0.local_task()?;
-    let (child, granted) = kernel.bootstrap_child(parent, name, audit).ok()?;
+    let (child, granted, extra) = kernel.bootstrap_child(parent, name, second, audit).ok()?;
     let server = kernel.clone();
     if std::thread::Builder::new().spawn(move || {
         pipe.serve_task(&server, child, || revoked.as_ref().is_some_and(|state| state.load(Ordering::Acquire)));
@@ -31,7 +31,7 @@ fn serve_child(root: &mut Task, name: u32, pipe: Pipe, audit: BootAudit,
         kernel.detach(child);
         return None;
     }
-    Some((kernel, child, granted))
+    Some((kernel, child, granted, extra))
 }
 
 #[unsafe(no_mangle)]
@@ -62,8 +62,40 @@ pub unsafe extern "C" fn phase3_boot_copy_send_v3(
     version: u32,
 ) -> u32 {
     let pipe = unsafe { Pipe::from_handles(input, output) };
-    serve_child(root, name, pipe, BootAudit { pid, uid, gid, version }, None)
-        .map_or(0, |(_, _, granted)| granted)
+    serve_child(root, name, 0, pipe, BootAudit { pid, uid, gid, version }, None)
+        .map_or(0, |(_, _, granted, _)| granted)
+}
+
+/// Copy the registered port and a distinct bootstrap send right to the same
+/// authenticated task. Publish neither alias if either grant fails.
+///
+/// # Safety
+/// Same handle ownership as phase3_boot_copy_send_v3. The supervisor
+/// supplies writable storage for the secondary alias.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn phase3_boot_copy_send_v4(
+    root: &mut Task,
+    name: u32,
+    input: RawHandle,
+    output: RawHandle,
+    pid: u32,
+    uid: u32,
+    gid: u32,
+    version: u32,
+    second_name: u32,
+    second_alias: &mut u32,
+) -> u32 {
+    let pipe = unsafe { Pipe::from_handles(input, output) };
+    *second_alias = 0;
+    if second_name == 0 || second_name == name {
+        return 0;
+    }
+    let audit = BootAudit { pid, uid, gid, version };
+    let Some((_, _, granted, extra)) = serve_child(root, name, second_name, pipe, audit, None) else {
+        return 0;
+    };
+    *second_alias = extra;
+    granted
 }
 
 /// # Safety
@@ -84,8 +116,8 @@ pub unsafe extern "C" fn phase3_boot_grant_service_v1(
     let pipe = unsafe { Pipe::from_handles(input, output) };
     *lease = std::ptr::null_mut();
     let revoked = Arc::new(AtomicBool::new(false));
-    let Some((kernel, task, granted)) =
-        serve_child(root, name, pipe, BootAudit { pid, uid, gid, version }, Some(revoked.clone()))
+    let Some((kernel, task, granted, _)) =
+        serve_child(root, name, 0, pipe, BootAudit { pid, uid, gid, version }, Some(revoked.clone()))
     else {
         return 0;
     };
@@ -141,6 +173,59 @@ mod tests {
     use crate::BUF;
     use std::os::windows::io::IntoRawHandle;
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn boot_bootstrap_grants_two_rights_to_one_audited_task() {
+        let mut root = unsafe { Box::from_raw(phase3_boot_root_v3(1, 0, 0, 1)) };
+        let service = root.0.allocate(1).unwrap();
+        let second = root.0.allocate(1).unwrap();
+        assert_eq!(root.0.insert(service, service, 20), 0);
+        for live in [false, true] {
+            if live {
+                assert_eq!(root.0.insert(second, second, 20), 0);
+            }
+            let baseline = root.0.stats().unwrap();
+            let (parent_read, child_write) = std::io::pipe().unwrap();
+            let (child_read, parent_write) = std::io::pipe().unwrap();
+            let mut extra = u32::MAX;
+            let alias = unsafe {
+                phase3_boot_copy_send_v4(
+                    &mut root,
+                    service,
+                    parent_read.into_raw_handle(),
+                    parent_write.into_raw_handle(),
+                    2, 501, 20, 2,
+                    second,
+                    &mut extra,
+                )
+            };
+            if !live {
+                assert_eq!((alias, extra), (0, 0));
+                assert_eq!(root.0.stats().unwrap(), baseline);
+                continue;
+            }
+            assert_ne!(alias, 0);
+            assert_ne!(extra, 0);
+            assert_ne!(alias, extra);
+            let child = unsafe {
+                phase3_boot_attach(child_read.into_raw_handle(), child_write.into_raw_handle(), alias)
+            };
+            assert!(!child.is_null());
+            let mut child = unsafe { Box::from_raw(child) };
+            assert_ne!(root.0.pid(), child.0.pid());
+            assert_eq!(child.0.port_type(alias), Ok(1 << 16));
+            assert_eq!(child.0.port_type(extra), Ok(1 << 16));
+            for (destination, receive) in [(alias, service), (extra, second)] {
+                for (i, word) in [19, 24, destination, 0, 0, 0x4455].into_iter().enumerate() {
+                    assert!(child.1.guest_write_bytes(BUF + 4 * i as u64, &word.to_le_bytes()));
+                }
+                assert_eq!(child.0.mach_msg(&mut child.1, BUF, 24, 0, 0, 0, 0x11, 0), 0);
+                assert_eq!(root.0.mach_msg(&mut root.1, 0, 0, BUF, 64, receive, 0x102, 0), 0);
+                assert_eq!(root.0.last_sender(), child.0.pid());
+                assert_eq!(root.0.last_boot_audit(), Some(BootAudit { pid: 2, uid: 501, gid: 20, version: 2 }));
+            }
+        }
+    }
 
     #[test]
     fn boot_bootstrap_copies_only_a_live_send_right() {

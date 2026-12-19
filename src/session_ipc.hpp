@@ -45,6 +45,7 @@ struct BootstrapEndpoint {
     uint32_t name = 0;
     // The worker's Mach task outlives an individual guest address space.
     std::shared_ptr<void> attached{};
+    uint32_t second = 0;
 };
 
 struct NotificationEndpoint {
@@ -82,6 +83,8 @@ class SessionIpc {
                    std::string_view::npos;
     }
     uint32_t (*bootCopy)(void*, uint32_t, HANDLE, HANDLE, uint32_t, uint32_t, uint32_t, uint32_t) = nullptr;
+    uint32_t (*bootCopyPair)(void*, uint32_t, HANDLE, HANDLE, uint32_t, uint32_t,
+                             uint32_t, uint32_t, uint32_t, uint32_t*) = nullptr;
     void (*bootAudit)(const void*, BootAudit*) = nullptr;
 
     static BootstrapEndpoint copyInherited(auto grant) {
@@ -115,6 +118,7 @@ class SessionIpc {
         message = std::bit_cast<decltype(message)>(GetProcAddress(dll, "phase3_v3_message"));
         section = std::bit_cast<decltype(section)>(GetProcAddress(dll, "phase3_section"));
         releaseSection = std::bit_cast<decltype(releaseSection)>(GetProcAddress(dll, "phase3_release_section"));
+        bootCopyPair = std::bit_cast<decltype(bootCopyPair)>(GetProcAddress(dll, "phase3_boot_copy_send_v4"));
         return close && control && message && section && releaseSection;
     }
 public:
@@ -191,11 +195,18 @@ public:
         task = attached.get();
         return task != nullptr;
     }
-    BootstrapEndpoint copyBootstrap(uint32_t name, BootAudit identity) {
-        if (!bootCopy || !task) return {};
-        return copyInherited([&](HANDLE input, HANDLE output) {
+    BootstrapEndpoint copyBootstrap(uint32_t name, BootAudit identity, uint32_t second = 0) {
+        if (!bootCopy || !task || (second && !bootCopyPair)) return {};
+        uint32_t alias = 0;
+        auto child = copyInherited([&](HANDLE input, HANDLE output) {
+            if (second)
+                return bootCopyPair(task, name, input, output, identity.pid, identity.uid, identity.gid,
+                                    identity.version, second, &alias);
             return bootCopy(task, name, input, output, identity.pid, identity.uid, identity.gid, identity.version);
         });
+        if (second && !alias) return {};
+        child.second = alias;
+        return child;
     }
     NotificationGrant copyNotificationService(uint32_t sendRight, BootAudit identity) {
         if (!bootCopy || !task || !NotificationEndpoint::validIdentity(identity)) return {};
@@ -210,7 +221,10 @@ public:
         });
         return {{std::move(endpoint), identity}, {lease, revoke}};
     }
-    bool bootSession() const { return bootAudit != nullptr; }
+    bool bootSession() const { return task && bootAudit; }
+    // Only the bridge with the paired grant ABI exports the queue-depth
+    // operation. Older v3 bridges can continue to poll a single right.
+    bool queuedReceives() const { return bootSession() && bootCopyPair; }
     static bool bootExec(BootstrapEndpoint& endpoint, uint32_t version) {
         auto dll = bootBridge();
         if (!dll || !endpoint.attached) return false;
@@ -222,7 +236,7 @@ public:
         bootAudit(task, &audit);
         return audit;
     }
-    enum Action : uint32_t { allocate = 1, publish, lookup, destroy, insert, release, type, limit, pid, senders, sender, checkIn, disconnected, generation };
+    enum Action : uint32_t { allocate = 1, publish, lookup, destroy, insert, release, type, limit, pid, senders, sender, checkIn, disconnected, generation, queuedMessages };
     bool lost() { return task && call(disconnected) == 1; }
     uint32_t call(Action op, uint32_t port = 0, uint32_t arg = 0) {
         return control(task, op, port, arg);

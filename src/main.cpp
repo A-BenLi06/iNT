@@ -98,17 +98,23 @@ static int runSystemProcess(Mounts& paths, bool trace, std::span<const std::stri
             next.image = parse(next.bytes, LoadMode::dynamic);
             next.image.trace = trace;
             auto checked = codesign::bootSigning(next.image, next.bytes, paths.bootTrust.get());
+            if (request.systemService) {
+                if (trace) std::fprintf(stderr, " setexec-category=%u embedded=%u",
+                    checked.member ? unsigned(checked.member->constraintCategory) : 0, unsigned(checked.embedded));
+                if (!paths.signing.serviceProxy || paths.systemParent != 1 ||
+                    !checked.allowsSystemService(paths.systemParent)) return {ENOTSUP_, true};
+            }
             target.signing = std::move(checked.identity);
             if (next.image.hasCodeSignature && !(target.signing.flags & codesign::bootStatusSigned))
                 return {8, true};
-            if (checked.embedded != codesign::EmbeddedLaunchPolicy::none) return {ENOTSUP_, true};
+            if (!request.systemService && checked.embedded != codesign::EmbeddedLaunchPolicy::none) return {ENOTSUP_, true};
             if (paths.signing.flags & codesign::bootStatusPlatform) {
                 if (!(target.signing.flags & codesign::bootStatusPlatform)) return {EACCES_, true};
             }
             // Category 2 is qualified by the same firmware policy as launch type 1.
             // A differently sourced cache can identify platform code without
             // establishing what its constraint categories require at exec.
-            if (checked.hasImplicitConstraint() && (!checked.matchesSystemCategory(2) ||
+            if (!request.systemService && checked.hasImplicitConstraint() && (!checked.matchesSystemCategory(2) ||
                 !paths.bootTrust || !paths.bootTrust->matchesSystemLaunchProfile()))
                 return {ENOTSUP_, true};
             target.interpreter.clear();
@@ -122,6 +128,19 @@ static int runSystemProcess(Mounts& paths, bool trace, std::span<const std::stri
         target.systemGroup = request.group;
         target.systemSession = request.session;
         target.systemLogin = request.login;
+        target.credentials = request.credentials;
+        target.membership = request.membership;
+        if (request.systemService && paths.systemBootstrap) {
+            // Keep the WSM task and adopt only the service rights selected
+            // by the verified proxy after validating the replacement image.
+            auto endpoint = std::make_shared<BootstrapEndpoint>();
+            endpoint->attached = paths.systemBootstrap->attached;
+            target.registeredBootstrap = request.registered != 0;
+            endpoint->name = target.registeredBootstrap ? request.registered : request.bootstrap;
+            endpoint->second = target.registeredBootstrap ? request.bootstrap : 0;
+            if (!endpoint->name) return {ENOTSUP_, true};
+            target.systemBootstrap = std::move(endpoint);
+        }
         target.systemAuditVersion = paths.systemChildren->allocateAuditVersion();
         if (!target.systemAuditVersion) return {EAGAIN_, true};
         next.request = std::move(request);
@@ -142,7 +161,9 @@ static int runSystemProcess(Mounts& paths, bool trace, std::span<const std::stri
         pending.reset();
         if (paths.systemBootstrap && !SessionIpc::bootExec(*paths.systemBootstrap, paths.systemAuditVersion))
             throw std::runtime_error("cannot advance inherited bootstrap audit version");
-        if (identities) identities->publish(paths.signing, paths.systemAuditVersion);
+        if (identities) identities->publish(paths.signing, paths.systemAuditVersion,
+            system_process::shortInfo(paths.systemPid, paths.systemParent, paths.systemGroup,
+                                      paths.systemSession, paths.executableName, paths.credentials));
     }
 }
 
@@ -265,6 +286,7 @@ static int runSystemChild(int argc, wchar_t** argv) {
         paths.systemGroup = state.group;
         paths.systemSession = state.session;
         paths.systemSignalMask = state.signalMask;
+        if (!state.applicationChild) paths.display = state.display;
         paths.membership = state.membership;
         paths.credentials = state.credentials;
         paths.systemLogin = state.login;
@@ -285,7 +307,8 @@ static int runSystemChild(int argc, wchar_t** argv) {
                 return 125;
             paths.systemBootstrap = std::make_shared<BootstrapEndpoint>(
                 BootstrapEndpoint{std::move(input), std::move(output), state.bootstrapName});
-        } else if (state.bootstrapInput || state.bootstrapOutput) {
+            paths.systemBootstrap->second = state.secondaryBootstrap;
+        } else if (state.bootstrapInput || state.bootstrapOutput || state.secondaryBootstrap) {
             return 125;
         }
         paths.timeoutMs = state.timeout;
@@ -674,7 +697,7 @@ int wmain(int argc, wchar_t** argv) {
             systemData = argv[first++];
             continue;
         }
-        if (arg == L"--boot-process-limit") {
+        if (arg == L"--boot-process-limit" || arg == L"--process-limit") {
             wchar_t* end = nullptr;
             auto input = first + 1 < argc ? argv[first + 1] : L"";
             auto value = std::wcstoul(input, &end, 10);
@@ -705,9 +728,8 @@ int wmain(int argc, wchar_t** argv) {
     }
     if (boot && (!sysroot || !*sysroot || first != argc || dyld || cache || home || runtime || !spawnHelpers.empty() ||
                  !bundleIdentifier.empty() || window || desktopLaunch != iuwp::DesktopLaunch::direct ||
-                 display.available() || framePath ||
-                 localPasteboard || !steps.empty() || !pickedFiles.empty() || cancelPicker || closeAfterFrame)) {
-        std::fprintf(stderr, "usage: iuwp --boot --sysroot <dir> [--boot-process-limit N] [--trace] [--timeout-ms N] [--instruction-limit N] [--network off|loopback|client] [--guest-env NAME=VALUE]...\n");
+                 framePath || localPasteboard || !steps.empty() || !pickedFiles.empty() || cancelPicker || closeAfterFrame)) {
+        std::fprintf(stderr, "usage: iuwp --boot --sysroot <dir> [--display WIDTHxHEIGHT[@SCALE]] [--boot-process-limit N | --process-limit N] [--trace] [--timeout-ms N] [--instruction-limit N] [--network off|loopback|client] [--guest-env NAME=VALUE]...\n");
         return 125;
     }
     if (desktopLaunch != iuwp::DesktopLaunch::direct && (!window || !home || bundleIdentifier.empty())) {

@@ -1,0 +1,19 @@
+[package]
+name = "wsm-reims"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.98.1"
+publish = false
+license = "GPL-3.0-only"
+
+[workspace]
+
+[lib]
+crate-type = ["cdylib"]
+path = "lib.rs"
+
+[dependencies]
+reims-vgpu-vulkan = { path = "../../../target/reims-vgpu/crates/reims-vgpu-vulkan" }
+reims-vgpu-graphics = { path = "../../../target/reims-vgpu/crates/reims-vgpu-graphics" }
+reims-vgpu = { path = "../../../target/reims-vgpu/crates/reims-vgpu", default-features = false }
+zerocopy = "0.8"

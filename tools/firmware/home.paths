@@ -1,0 +1,9 @@
+System/Library/CoreServices/SpringBoard.app
+System/Library/Frameworks/CoreFoundation.framework
+System/Library/Frameworks/Foundation.framework
+usr/libexec/runningboardd
+usr/libexec/backboardd
+usr/sbin/notifyd
+usr/libexec/logd
+usr/libexec/logd_helper
+usr/sbin/cfprefsd

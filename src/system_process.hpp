@@ -42,6 +42,7 @@ struct BootString {
 };
 
 struct Startup {
+    Display display{};
     Mounts::Membership membership{};
     Mounts::Credentials credentials{};
     Mounts::Login login{};
@@ -52,6 +53,7 @@ struct Startup {
     uint64_t parentUniqueId = 0;
     uint32_t arguments, environment, textBytes, timeout, descriptorCount, signalMask;
     uint32_t bootstrapName = 0, trustBytes = 0;
+    uint32_t secondaryBootstrap = 0;
     uint32_t applicationChild = 0, networkMode = 0;
     uint64_t pidMapping = 0, identityMapping = 0;
     uint64_t entryMapping = 0;
@@ -106,12 +108,25 @@ inline Handle duplicate(HANDLE original) {
 
 enum class SigningQuery : uint32_t { status = 0, identifier = 11, derEntitlements = 16 };
 
+// Use the same ARM64 ABI for the process's own answer and the parent's
+// snapshot. The snapshot follows the executable across a successful exec.
+inline ProcShortInfo shortInfo(uint32_t pid, uint32_t parent, uint32_t group, uint32_t session,
+                               std::string_view path, const Mounts::Credentials& credentials) {
+    const auto uid = credentials.uid, gid = credentials.gid;
+    ProcShortInfo info{pid, parent, group, 2, {}, 0x10u | (session == pid ? 0x20u : 0u),
+                       {uid, gid, uid, gid, uid, gid}};
+    if (auto slash = path.find_last_of("/\\"); slash != path.npos) path.remove_prefix(slash + 1);
+    path.copy(info.command.data(), info.command.size() - 1);
+    return info;
+}
+
 struct QueryIdentity {
     uint32_t flags = 0, identifierBytes = 0;
     std::string identifier;
     uint32_t derEntitlementsError = idroid::darwin::EINVAL_;
     std::vector<uint8_t> derEntitlements{};
     uint32_t auditVersion = 0;
+    ProcShortInfo info{};
 
     static QueryIdentity from(const Mounts::Signing& signing, SigningQuery query, uint32_t version) {
         return {signing.flags, uint32_t(signing.identifier.size()),
@@ -129,6 +144,7 @@ struct IdentityUpdates {
 
     struct Slot {
         uint32_t flags, length, derError, derLength, auditVersion;
+        std::array<char, sizeof(ProcShortInfo)> info;
         std::array<char, maxIdentifier> identifier;
         std::array<uint8_t, Mounts::Signing::maxDerEntitlements> derEntitlements;
     };
@@ -151,11 +167,13 @@ struct IdentityUpdates {
         std::atomic_ref(exitReasonReady).store(1);
     }
 
-    void publish(const Mounts::Signing& signing, uint32_t version) {
+    void publish(const Mounts::Signing& signing, uint32_t version, const ProcShortInfo& info) {
         auto commit = std::atomic_ref(generation);
         const auto next = commit.load() + 1;
         auto& slot = slots[next % slots.size()];
         const auto size = signing.identifier.size();
+        for (size_t i = 0; i < sizeof info; ++i)
+            std::atomic_ref(slot.info[i]).store(reinterpret_cast<const char*>(&info)[i]);
         std::atomic_ref(slot.flags).store(signing.flags);
         std::atomic_ref(slot.auditVersion).store(version);
         std::atomic_ref(slot.length).store(uint32_t(size));
@@ -204,8 +222,11 @@ struct IdentityUpdates {
                         derEntitlements[i] = load(slot.derEntitlements[i]);
                 }
             }
+            ProcShortInfo info;
+            for (size_t i = 0; i < sizeof info; ++i)
+                reinterpret_cast<char*>(&info)[i] = load(slot.info[i]);
             if (load(generation) == current) {
-                output = {flags, size, std::move(identifier), derError, std::move(derEntitlements), version};
+                output = {flags, size, std::move(identifier), derError, std::move(derEntitlements), version, info};
                 return {1};
             }
         }
@@ -257,6 +278,7 @@ struct Child {
     bool foregroundApplication;
     Mounts::Signing signing;
     View identityView;
+    ProcShortInfo info;
     std::optional<DWORD> exitCode() const noexcept {
         DWORD code;
         if (WaitForSingleObject(process.get(), 0) != WAIT_OBJECT_0 || !GetExitCodeProcess(process.get(), &code))
@@ -288,15 +310,20 @@ class Table {
         uint32_t processLimit;
         BootString productVersion{}, releaseType{};
     };
+    // One inherited mapping per boot. File mappings may outlive the table,
+    // so sharedMemory() returns an alias owning the complete mapped view.
+    struct BootState {
+        IdentityCounters counters;
+        BootMemory memory;
+    };
     Handle job;
     Handle pidMapping;
-    View pidView;
+    std::shared_ptr<BootState> boot;
     std::vector<Child> children;
     uint32_t processLimit;
 
     uint32_t allocateIdentity(LONG IdentityCounters::* field) {
-        auto counters = static_cast<IdentityCounters*>(const_cast<void*>(pidView.get()));
-        auto last = &(counters->*field);
+        auto last = &(boot->counters.*field);
         LONG current = InterlockedCompareExchange(last, 0, 0);
         while (current > 0 && current < INT32_MAX) {
             auto previous = InterlockedCompareExchange(last, current + 1, current);
@@ -319,16 +346,16 @@ public:
         : pidMapping(std::move(inherited)), processLimit(limit) {
         const bool nested = bool(pidMapping);
         if (!nested)
-            pidMapping.reset(CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0, sizeof(IdentityCounters), nullptr));
-        pidView.reset(MapViewOfFile(pidMapping.get(), FILE_MAP_WRITE, 0, 0, sizeof(IdentityCounters)));
-        if (!pidView) throw std::runtime_error("cannot map guest process counter");
-        auto counters = static_cast<IdentityCounters*>(const_cast<void*>(pidView.get()));
-        if (nested) processLimit = counters->processLimit;
+            pidMapping.reset(CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0, sizeof(BootState), nullptr));
+        boot.reset(static_cast<BootState*>(MapViewOfFile(pidMapping.get(), FILE_MAP_WRITE, 0, 0,
+                                                        sizeof(BootState))), UnmapViewOfFile);
+        if (!boot) throw std::runtime_error("cannot map guest boot state");
+        if (nested) processLimit = boot->counters.processLimit;
         if (processLimit < 2 || processLimit > maximumProcessLimit)
             throw std::runtime_error("invalid guest process limit");
         children.reserve(processLimit - 1);
         if (nested) return;
-        *counters = {1, initAuditVersion, processLimit};
+        boot->counters = {1, initAuditVersion, processLimit};
         job.reset(CreateJobObjectW(nullptr, nullptr));
         JOBOBJECT_EXTENDED_LIMIT_INFORMATION config{};
         config.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_ACTIVE_PROCESS;
@@ -341,8 +368,13 @@ public:
     uint32_t allocateAuditVersion() { return allocateIdentity(&IdentityCounters::auditVersion); }
     uint32_t limit() const { return processLimit; }
     BootString& bootString(bool productVersion) {
-        auto boot = static_cast<IdentityCounters*>(const_cast<void*>(pidView.get()));
-        return productVersion ? boot->productVersion : boot->releaseType;
+        return productVersion ? boot->counters.productVersion : boot->counters.releaseType;
+    }
+    std::shared_ptr<BootMemory> sharedMemory() const { return {boot, &boot->memory}; }
+    bool full() const { return children.size() >= processLimit - 1; }
+    bool live(uint32_t pid) const {
+        auto it = std::ranges::find(children, pid, &Child::pid);
+        return it != children.end() && !it->exitCode();
     }
     bool has(uint32_t pid) { return child(pid) != nullptr; }
     Result exitReason(uint32_t pid, ExitReasonInfo& info, Bytes& data) {
@@ -385,6 +417,7 @@ public:
             if (result.error || result.value) return result;
         }
         output = QueryIdentity::from(record->signing, query, record->auditVersion);
+        output.info = record->info;
         return {0};
     }
     Result dirtyStatus(uint32_t pid) {
@@ -486,7 +519,7 @@ public:
                   bool suspended, bool wantsBootstrap, const spawn_abi::Policy& policy, bool trace,
                   const std::shared_ptr<SharedEntry>& entry) {
         using namespace idroid::darwin;
-        if (children.size() >= processLimit - 1) {
+        if (full()) {
             if (trace) std::fprintf(stderr, " child-table-full=%zu/%u", children.size(), processLimit - 1);
             return {EAGAIN_, true};
         }
@@ -543,7 +576,8 @@ public:
         } catch (const std::runtime_error&) {
             return {8, true}; // Darwin ENOEXEC.
         }
-        if (policy.processType == spawn_abi::daemonInteractive && wantsBootstrap && !state.registeredBootstrap)
+        if ((policy.processType == spawn_abi::daemonInteractive || policy.processType == spawn_abi::daemonAdaptive)
+            && wantsBootstrap && !state.registeredBootstrap)
             return {ENOTSUP_, true};
         if (auto unsupported = policy.unsupportedBehavior()) {
             if (trace) std::fprintf(stderr, " unsupported-spawn-policy=%s", unsupported);
@@ -620,6 +654,7 @@ public:
         auto bootstrapOutput = duplicate(endpoint.output.get());
         if (endpoint.name && (!bootstrapInput || !bootstrapOutput)) return {EAGAIN_, true};
         state.bootstrapName = endpoint.name;
+        state.secondaryBootstrap = endpoint.second;
         state.bootstrapInput = uintptr_t(bootstrapInput.get());
         state.bootstrapOutput = uintptr_t(bootstrapOutput.get());
         state.descriptorCount = uint32_t(descriptors.size());
@@ -637,6 +672,18 @@ public:
                              FILE_MAP_READ, TRUE, 0)) return {EAGAIN_, true};
         Handle shared(copy);
         auto out = duplicate(GetStdHandle(STD_OUTPUT_HANDLE)), err = duplicate(GetStdHandle(STD_ERROR_HANDLE));
+        if (trace && !application && state.parent == 1) {
+            std::wstring directory(32768, 0);
+            auto size = GetEnvironmentVariableW(L"IUWP_BOOT_TRACE_DIR", directory.data(), DWORD(directory.size()));
+            if (size && size < directory.size()) {
+                directory.resize(size);
+                auto log = std::filesystem::path(directory) / (std::to_wstring(state.pid) + L".stderr.log");
+                SECURITY_ATTRIBUTES security{sizeof(SECURITY_ATTRIBUTES), nullptr, TRUE};
+                Handle stream(CreateFileW(log.c_str(), GENERIC_WRITE, FILE_SHARE_READ, &security,
+                                          CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr));
+                if (stream) err = std::move(stream);
+            }
+        }
         std::vector<HANDLE> inherited{shared.get(), executableHandle.get()};
         if (counter) inherited.push_back(counter.get());
         if (identityWriter) inherited.push_back(identityWriter.get());
@@ -687,13 +734,17 @@ public:
         startup.lpAttributeList = attributes;
         PROCESS_INFORMATION process{};
         DWORD flags = EXTENDED_STARTUPINFO_PRESENT | CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT;
+        // Leave CPU priority boosts enabled for adaptive workers. Their
+        // scheduling remains local to Windows, independent of Mach importance.
+        if (policy.processType == spawn_abi::daemonAdaptive) flags |= NORMAL_PRIORITY_CLASS;
         if (suspended) flags |= CREATE_SUSPENDED;
         if (!CreateProcessW(host.c_str(), command.data(), nullptr, nullptr, TRUE, flags,
                             environment.data(), system, &startup.StartupInfo, &process)) return {EAGAIN_, true};
         Handle thread(process.hThread);
         children.push_back({state.membership, state.pid, state.group, state.session, state.auditVersion, Handle(process.hProcess),
                             suspended ? std::move(thread) : Handle{}, needsBootstrap, policy.crashBehavior,
-                            state.foregroundApplication != 0, std::move(signing), std::move(identityView)});
+                            state.foregroundApplication != 0, std::move(signing), std::move(identityView),
+                            shortInfo(state.pid, state.parent, state.group, state.session, guest, state.credentials)});
         if (trace) {
             std::fprintf(stderr, " pid=%u host-pid=%lu suspended=%d%s", state.pid, process.dwProcessId,
                          suspended, needsBootstrap ? " bootstrap-pending" : "");

@@ -49,6 +49,31 @@ struct Result {
 
 enum class PipeEnd { none, read, write };
 
+// Private to one boot tree. Names are guest bytes, never host object names.
+struct BootMemory {
+    static constexpr size_t capacity = 16u << 20;
+    struct Object {
+        char name[32];
+        uint32_t uid, gid, mode, offset;
+        LONG length;
+    };
+    LONG busy;
+    uint32_t used, count;
+    Object objects[128];
+    alignas(64) uint8_t data[capacity];
+
+    struct Lock {
+        BootMemory* owner = nullptr;
+        explicit Lock(BootMemory& pool) {
+            for (int i = 0; i < 100; ++i) {
+                if (!InterlockedCompareExchange(&pool.busy, 1, 0)) { owner = &pool; break; }
+                Sleep(1);
+            }
+        }
+        ~Lock() { if (owner) InterlockedExchange(&owner->busy, 0); }
+    };
+};
+
 // Boot children pass only synthetic descriptors. This table never grants a host handle.
 struct BootDescriptor {
     uint32_t fd, flags, console;
@@ -62,6 +87,9 @@ struct Mounts {
         std::array<uint64_t, 2> ids{};
         std::array<uint32_t, 2> roles{};
         int32_t jetsamPriority = -1;
+        uint32_t memoryLimitMB = 0, threadLimit = 0, role = 0;
+        uint32_t crashCount = 0, throttleSeconds = 0;
+        uint32_t portSoftLimit = 0, portHardLimit = 0;
     };
     Membership membership{};
     struct Credentials {
@@ -96,6 +124,10 @@ struct Mounts {
         uint32_t signalMask, group, session;
         Login login;
         bool keepBootstrap = false, registeredBootstrap = false, keepRegisteredMemory = false;
+        Membership membership{};
+        Credentials credentials{};
+        bool systemService = false;
+        uint32_t bootstrap = 0, registered = 0;
     };
     std::function<Result(Exec)> replaceImage;
     struct ExecutionBudget {
@@ -118,6 +150,8 @@ struct Mounts {
         bool verifiedInitParent = false;
         bool systemServiceLauncher = false;
         uint32_t derEntitlementsError = idroid::darwin::EINVAL_;
+        bool serviceProxy = false;
+        bool lowSpaceWritesEntitled = false;
         std::vector<uint8_t> derEntitlements{};
     };
     Signing signing;
@@ -198,6 +232,8 @@ class Files {
     // iteration state, virtual-file cursor and signed ranges. The close
     // flags are properties of each individual Darwin descriptor.
     struct Description {
+        std::shared_ptr<BootMemory> pool;
+        BootMemory::Object* object = nullptr;
         uint64_t signedStart = 0, signedLength = 0, cursor = 0;
         Directory directory{};
         std::shared_ptr<GuestSocket> socket;
@@ -348,7 +384,8 @@ public:
     }
     static constexpr uint32_t spawnDescriptorLimit() { return descriptorLimit; }
     bool hasHome() const { return !mounts.home.empty(); }
-    bool hasSystemData() const { return mounts.systemMode() && !mounts.systemData.empty(); }
+    bool systemMode() const { return mounts.systemMode(); }
+    bool hasSystemData() const { return systemMode() && !mounts.systemData.empty(); }
     bool standaloneApp() const {
         return mounts.bundle.empty() && !mounts.executable.empty() && mounts.executableName.starts_with(Mounts::app);
     }
@@ -492,6 +529,50 @@ public:
         return {0};
     }
 
+    Result sharedObject(std::shared_ptr<BootMemory> pool, const std::string& name, bool unlink,
+                        uint32_t flags, uint32_t mode, const Mounts::Credentials& creds) {
+        using namespace idroid::darwin;
+        if (name.empty() || name.size() >= sizeof(BootMemory::Object::name)) return {EINVAL_, true};
+        bool write = (flags & O_ACCMODE_) == O_RDWR_;
+        if (!unlink && ((flags & ~(O_RDWR_ | O_CREAT_ | O_EXCL_ | O_CLOEXEC_)) ||
+            ((flags & O_ACCMODE_) != O_RDONLY_ && !write))) return {EINVAL_, true};
+        if (!unlink && files.size() >= descriptorLimit) return {EMFILE_, true};
+        BootMemory::Lock lock(*pool);
+        if (!lock.owner) return {EAGAIN_, true};
+        auto end = pool->objects + pool->count;
+        auto object = std::find_if(pool->objects, end, [&](auto& item) { return name == item.name; });
+        if (object == end) {
+            if (unlink || !(flags & O_CREAT_)) return {ENOENT_, true};
+            if (pool->count == std::size(pool->objects)) return {ENOSPC_, true};
+            ++pool->count;
+            std::memcpy(object->name, name.c_str(), name.size() + 1);
+            object->uid = creds.uid;
+            object->gid = creds.groups[0];
+            object->mode = mode & 0777;
+        } else if (unlink) {
+            if (creds.uid && creds.uid != object->uid) return {EACCES_, true};
+            // Keep storage alive for descriptors and mappings until boot teardown.
+            object->name[0] = 0;
+            return {0};
+        } else {
+            if ((flags & O_CREAT_) && (flags & O_EXCL_)) return {EEXIST_, true};
+            auto last = creds.groups.begin() + creds.groupCount;
+            unsigned shift = creds.uid == object->uid ? 6 :
+                std::find(creds.groups.begin(), last, object->gid) != last ? 3 : 0;
+            auto required = write ? 6u : 4u;
+            if (creds.uid && ((object->mode >> shift) & required) != required) return {EACCES_, true};
+        }
+        uint64_t fd = 0;
+        while (files.contains(fd)) ++fd;
+        File file{nullptr, true, write, false, 0, {}, (flags & O_ACCMODE_) | O_CLOEXEC_};
+        file.description->pool = std::move(pool);
+        file.description->object = object;
+        files.emplace(fd, std::move(file));
+        return {fd};
+    }
+    bool sharedObject(uint64_t fd) const {
+        return files.contains(fd) && files.at(fd).description->object;
+    }
     Result open(std::string_view path, uint32_t flags, bool metadata = false,
                 int32_t dir = idroid::darwin::AT_FDCWD_) {
         using namespace idroid::darwin;
@@ -838,6 +919,15 @@ public:
                       std::shared_ptr<void>& out) const {
         using namespace idroid::darwin;
         const auto& file = files.at(fd);
+        if (auto object = file.description->object) {
+            auto pool = file.description->pool;
+            BootMemory::Lock lock(*pool);
+            if (!lock.owner) return {EAGAIN_, true};
+            if (writable && !file.writable) return {EACCES_, true};
+            if (offset > uint64_t(object->length) || size > object->length - offset) return {EINVAL_, true};
+            out = {pool, pool->data + object->offset + offset};
+            return {0};
+        }
         if (!file.handle || (file.flags & O_DIRECTORY_)) return {ENXIO_, true};
         if (writable && (!file.writable || file.readOnlyMount || (file.guardFlags & 16)))
             return {EACCES_, true};
@@ -980,7 +1070,12 @@ public:
         auto h = files.at(fd).handle;
         if (!h) {
             out = {};
-            if (pipeEnd(fd) != PipeEnd::none) {
+            if (auto object = files.at(fd).description->object) {
+                out.mode = uint16_t(object->mode);
+                out.uid = object->uid;
+                out.gid = object->gid;
+                out.size = InterlockedCompareExchange(&object->length, 0, 0);
+            } else if (pipeEnd(fd) != PipeEnd::none) {
                 out.mode = 0010660; // S_IFIFO
             } else if (files.at(fd).description->socket) {
                 out.mode = 0140666;
@@ -1256,6 +1351,18 @@ public:
         using namespace idroid::darwin;
         if (!allowed(fd, true)) return {EBADF_, true};
         auto& file = files.at(fd);
+        if (auto object = file.description->object) {
+            auto& pool = *file.description->pool;
+            BootMemory::Lock lock(pool);
+            if (!lock.owner) return {EAGAIN_, true};
+            if (object->length || !length) return {EINVAL_, true};
+            if (length > BootMemory::capacity - pool.used) return {ENOSPC_, true};
+            auto rounded = (length + idroid::vm::kPage - 1) & ~(idroid::vm::kPage - 1);
+            object->offset = pool.used;
+            pool.used += uint32_t(rounded);
+            InterlockedExchange(&object->length, LONG(rounded));
+            return {0};
+        }
         if (!file.handle || length > INT64_MAX) return {EINVAL_, true};
         FILE_END_OF_FILE_INFO end{};
         end.EndOfFile.QuadPart = int64_t(length);

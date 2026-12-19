@@ -38,6 +38,8 @@ python tools/ipa.py run-pasteboard-group --sysroot .cache/sysroot com.xsxs18.Fil
 
 `phase3_boot_root_v3` 创建独立的 System Mode WSM 内核。`phase3_boot_copy_send_v3` 把宿主已持有的普通发送权复制到新任务，随 Windows 进程启动传递专用管道和新任务自己的端口名。`phase3_boot_attach` 校验该任务确实持有发送权。Windows 启动器通过显式句柄列表传递管道，在客体 dyld 启动前安装 bootstrap 端口或继承登记槽。
 
+当登记槽和 bootstrap 指向两个不同的接收端口时，`phase3_boot_copy_send_v4` 在同一把锁下校验两个发送权和子进程的审计身份，再为同一个新任务分配两个独立别名。任一授权失败时，工作进程不取得任何新权利。该版桥提供队列长度查询，宿主可在接收权移交前检查就绪状态并保留待收消息。单端口仍可使用 v3 接口。
+
 宿主创建任务时绑定客体 PID、UID、GID 和审计代数。成功 exec 时，`phase3_boot_exec` 只更新该 worker 已绑定任务的代数。调用通过宿主继承的私有管道传递，TCP 接口拒绝此请求。Mach 审计尾部保留入队时的身份。`phase3_boot_received_audit_v2` 将快照传给宿主，System Mode 需配套更新宿主和 DLL。WSM 传输任务号继续用于连接与端口权利。审计登录会话待实现。
 
 x64 的 `tests/cache.py SystemRoot` 在独立 Windows 子进程验证标准 Mach 请求、一次性回复和退出。凭据夹具通过消息的审计尾部查询子进程签名，核对成功 exec 后旧令牌失效、新令牌可用。

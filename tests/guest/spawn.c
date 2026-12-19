@@ -101,6 +101,10 @@ static int suspended_child(char *const *args) {
     if (call(169, pid, 0, (word)&flags, sizeof flags, 0, 0) || flags ||
         call(169, pid, 0, 1, sizeof flags, 0, 0) != -14 ||
         call(169, pid, 0, (word)&flags, sizeof flags - 1, 0, 0) != -22) return 23;
+    // This unsigned caller must not get a trusted audit-token lookup.
+    unsigned token[8] = {~0u, 0, 0, 0, 0, pid, 0, pid};
+    flags = ~0u;
+    if (call(170, pid, 0, (word)&flags, sizeof flags, (word)token, 0) != -1 || flags != ~0u) return 25;
 
     if (register_worker() < 0) return 13;
     enum { add = 1, enable = 4, disable = 8, oneshot = 16, clear = 32, eof = 0x8000 };
@@ -361,7 +365,9 @@ static int exec_probe(long pid, int argc, char **argv, char **envp, char **apple
             return 84;
         return 0;
     }
-    if (pid != 2 || call(39, 0, 0, 0, 0, 0, 0) != 1) return 34;
+    // Both execve and SETEXEC must retain the launch credentials.
+    if (pid != 2 || call(39, 0, 0, 0, 0, 0, 0) != 1 ||
+        call(24, 0, 0, 0, 0, 0, 0) || call(47, 0, 0, 0, 0, 0, 0)) return 34;
     if (same(envp[0], "EXEC_PROBE=before")) {
         char *args[] = {"custom argv0", "new argument", 0};
         char *env[] = {"EXEC_PROBE=after", envp[1], 0};
@@ -517,13 +523,30 @@ static int exec_identity_probe(long pid, int argc, char **argv, char **envp) {
             word desc[18] = {sizeof attrs, (word)attrs};
             if (spawn(&child, "/sbin/identity-before", desc, args, envp) || child != i + 2 ||
                 !query_identity(child, identity_name(0), trusted) ||
-                (has_der && !query_der(child, trusted ? 0 : -22, 0)) ||
-                call(37, child, 19, 0, 0, 0, 0)) return 91;
+                (has_der && !query_der(child, trusted ? 0 : -22, 0))) return 91;
+            if (trusted && i == 0) {
+                // The first suspended child's audit generation is 2.
+                unsigned token[8] = {~0u, 0, 0, 0, 0, child, 0, 2}, flags = 0;
+                if (call(170, child, 0, (word)&flags, sizeof flags, (word)token, 0) ||
+                    flags != 0x24000003 || call(170, child, 0, (word)&flags, sizeof flags, 1, 0) != -14)
+                    return 102;
+                token[7]++;
+                if (call(170, child, 0, (word)&flags, sizeof flags, (word)token, 0) != -3) return 103;
+                token[7]--;
+                token[5]++;
+                if (call(170, child, 0, (word)&flags, sizeof flags, (word)token, 0) != -3) return 104;
+            }
+            if (call(37, child, 19, 0, 0, 0, 0)) return 91;
             unsigned image = trusted && i == 2 ? 0 : i;
             int der_error = !trusted ? -22 : tampered && i == 1 ? -85 : 0;
             if (!identity_marker(stage[0], 'c', 0, timer) || !query_identity(child, identity_name(image), trusted) ||
-                (has_der && !query_der(child, der_error, image)) ||
-                !identity_marker(stage[0], 'p', 1, timer)) return 92;
+                (has_der && !query_der(child, der_error, image))) return 92;
+            unsigned info[16];
+            if (call(336, 2, child, 13, 1, (word)info, sizeof info) != sizeof info ||
+                info[0] != child || info[1] != 1 || !(info[8] & 16) ||
+                !same((char*)(info + 4), image == 0 ? "identity-before" :
+                      image == 1 ? "identity-after" : "identity-unsign")) return 105;
+            if (!identity_marker(stage[0], 'p', 1, timer)) return 92;
             if (call(7, child, (word)&status, 0, 0, 0, 0) != child || status ||
                 call(169, child, 0, (word)&status, sizeof status, 0, 0) != -3) return 93;
         }
@@ -600,6 +623,13 @@ static int check_abort_reason(unsigned child, int uses_signal) {
 }
 
 static int critical_child(char *mode, unsigned expected, unsigned policy) {
+    unsigned char blob[128] = {0};
+    if (call(169, 0, 16, (word)blob, 8, 0, 0) != -34 || blob[0] || blob[7] < 9 ||
+        blob[7] > sizeof blob) return 81;
+    unsigned size = blob[7];
+    if (call(169, 0, 16, (word)blob, size, 0, 0) ||
+        blob[0] != 0xfa || blob[1] != 0xde || blob[2] != 0x71 || blob[3] != 0x72 ||
+        blob[7] != size || blob[8] != 0x70) return 82;
     unsigned attrs[64] = {0}, child = 0, status = ~0u;
     attrs[37] = policy;
     word desc[18] = {sizeof attrs, (word)attrs};
@@ -728,12 +758,22 @@ int main(int argc, char **argv, char **envp, char **apple) {
     if (envp[0] && same(envp[0], "EXEC_IDENTITY=1")) return exec_identity_probe(pid, argc, argv, envp);
     unsigned flags = ~0u;
     if (call(169, 0, 0, (word)&flags, sizeof flags, 0, 0) || flags) return 24;
+    int io_policy[] = {0, 9, 1};
+    if (call(322, 2, (word)io_policy, 0, 0, 0, 0) != -1 ||
+        call(322, 1, (word)io_policy, 0, 0, 0, 0) || io_policy[2] ||
+        call(322, 1, 1, 0, 0, 0, 0) != -14) return 28;
     int mib[] = {1, 6}, maxproc = 0;
     word bytes = sizeof maxproc;
+    word denied = 99;
+    word check[] = {(word)&denied, pid, (word)"mach-lookup", 6, (word)"test.service"};
+    if (call(381, (word)"Sandbox", 2, (word)check, 0, 0, 0) || denied != 1) return 101;
+    check[1] = pid + 1;
+    if (call(381, (word)"Sandbox", 2, (word)check, 0, 0, 0) != -1) return 102;
     int treeLimit = 0;
     if (envp[0] && same(envp[0], "SPAWN_TREE=1")) treeLimit = 9;
     if (envp[0] && same(envp[0], "SPAWN_TREE=2")) treeLimit = 2;
     if (envp[0] && same(envp[0], "SPAWN_TREE=3")) treeLimit = 3;
+    if (envp[0] && same(envp[0], "SPAWN_TREE=12")) treeLimit = 12;
     if (call(202, (word)mib, 2, (word)&maxproc, (word)&bytes, 0, 0) ||
         maxproc != (treeLimit ? treeLimit : 9)) return 22;
     if (envp[0] && same(envp[0], "SPAWN_COALITIONS=1")) return spawn_coalitions(pid);

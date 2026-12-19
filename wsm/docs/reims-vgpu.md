@@ -1,0 +1,96 @@
+# Windows 图形后端测试
+
+WSM 的 [GPU 桥接库](../crates/wsm-vgpu/bridge/lib.rs) 使用 [reims-vgpu 85d71eb](https://github.com/steelbrain/reims-vgpu/tree/85d71eb0220e3e71d7670c792057a36fe324b54c) 的 `reims-vgpu-vulkan` 和该版本指定的 [metal2vulkan 1d75f20](https://github.com/steelbrain/metal2vulkan/tree/1d75f200c12d139ebdf0ed71e0e1db5debbe4f61)。[窗口宿主](../crates/wsm-display/src/lib.rs) 用 Win32 和 D3D12/DXGI 呈现，并在独立线程中处理键鼠消息。两个上游仓库均采用 GPL-2.0-or-later 或 LGPL-3.0-or-later 许可。
+
+## 构建与复测
+
+在 Windows x64 上准备 Git、Rustup、MSVC 的 C++ 桌面开发工具、Windows SDK、CMake、Ninja 和支持 Vulkan 的显卡驱动。仓库根目录的常规构建无需下载图形后端源码。桥接库使用自己的 Cargo 工作区和锁文件，可与 WSM 使用不同的编译器版本。在 PowerShell 中运行下列命令。
+
+```powershell
+rustup toolchain install 1.98.1-x86_64-pc-windows-msvc --profile minimal
+$env:WSM_REIMS_DLL = & .\scripts\build-vgpu.ps1
+cargo test --locked --release -p wsm-vgpu -p wsm-display -- --include-ignored --nocapture
+```
+
+[构建脚本](../scripts/build-vgpu.ps1) 将固定提交浅检出到 `target/reims-vgpu` 和 `target/metal2vulkan`，把前者的两项 Git 依赖改为指向后者的路径依赖，校验清单的 Git 对象哈希，再构建 `target/wsm-vgpu/release/wsm_reims.dll`。首次运行需要联网。脚本只在构建期间使用单独的 `target/vgpu-cargo` 缓存。重用现有构建可执行下列命令。
+
+```powershell
+$env:WSM_REIMS_DLL = (Resolve-Path .\target\wsm-vgpu\release\wsm_reims.dll).Path
+```
+
+只将 `WSM_REIMS_DLL` 设置为受信任的宿主 DLL 绝对路径。加载器检查版本化入口 `wsm_reims_bgra_v1`，进程运行期间保留库引用。未指定路径时 `Reims::from_env` 返回 `None`。指定路径后，加载失败和 GPU 提交失败均作为错误返回。
+
+## 客体 Metal 插件
+
+构建脚本校验上游 `RgfxGate` 镜像的 SHA-256 为 `d0eeddc789d2235d3b5aa2771acf7678ec3a12a1b7e1b746a556226905795339`，随后提取内嵌的通用 Mach-O、Info.plist、协议版本标记和签名资源，存放在 DLL 同级的 `GPUBundles/reims-graphics.bundle`。整个过程不加载内核扩展，不修改固件。
+
+启用 `WSM_PHASE5=1` 且配置了 `WSM_REIMS_DLL` 绝对路径时，客体通过只读路径 `/Library/GPUBundles/reims-graphics.bundle` 访问插件。[RGFX 用户客户端](../src/runtime/mach/iokit/rgfx.rs)管理上下文、共享区、命令队列和完成通知。GPU 写入期间保留 IOSurface 写锁，退役时释放。
+
+## 真实固件验证
+
+使用本地 26C62 固件、可交互的 Windows 桌面和上文构建的 DLL。探测程序在临时可写卷上建立本地测试账户和安装完成标记，限制 launchd 的可见作业集，使用客体 launchctl 启动 WindowServer。固件按原始策略启动 logind，由它请求独立的 loginwindow 控制台实例。完整作业清单由[系统服务测试](phase5-services.md)另行核对。
+
+```powershell
+cargo test --locked --release --test phase5_iokit -- --include-ignored --nocapture --test-threads=1
+cargo test --locked --release --test phase5_graphics -- --ignored --nocapture
+
+# 可选。在窗口客户区移动鼠标，同时检查持续内容及客体光标位移
+$env:WSM_OBSERVE_SECONDS = '600'
+$env:WSM_REQUIRE_STABLE_CONTENT = '1'
+$env:WSM_REQUIRE_CURSOR_MOVEMENT = '1'
+try {
+    cargo test --locked --release --test phase5_graphics -- --ignored --nocapture
+} finally {
+    Remove-Item Env:WSM_OBSERVE_SECONDS, Env:WSM_REQUIRE_STABLE_CONTENT, Env:WSM_REQUIRE_CURSOR_MOVEMENT
+}
+```
+
+实测日志按顺序出现 `IOAccelerator` 匹配、`reims-vgpu opened RGFX context=1`、RGFX 命令与队列完成、`SwapEnd token=1`、`Vulkan BGRA8 1920x1080 upload and readback completed` 和 `reims-vgpu -> DXGI Present frame=1`。测试比对提交者 PID 与 WindowServer 的可执行文件路径，并检查 launchd、WindowServer 和 loginwindow 是否存活。
+
+图形测试默认在首帧后观察 600 秒。首次启动时，LaunchServices 需要建库，登录画面可能几分钟后才出现。请在 Windows 前台查看 `WSM — macOS`，确认壁纸、时钟、账户和密码框实际可见。测试结束后窗口自动关闭。
+
+默认启用 `WSM_REQUIRE_STABLE_CONTENT=1`。在观察结束时，至少连续三帧需有超出单个 256×256 光标范围的颜色变化，且持续至少五秒。会话服务忽略 alpha、行尾填充和独立光标层，用累计计数检测轮询间隔内的中断。`WSM_REQUIRE_STABLE_CONTENT=0` 可单独跑首帧检查，默认观察十秒。此时加 `WSM_REQUIRE_CONTENT=1` 只要求出现一次非纯色帧，光标也可能满足条件。`WSM_REQUIRE_CURSOR_MOVEMENT=1` 要求同一个 WindowServer 进程提供的可见独立光标层在尺寸不变时，沿至少一条轴移动 32 像素。
+
+如需核对像素，可将 `WSM_CAPTURE_FRAMES_DIR` 设为现有的独立空目录。会话服务保存成功呈现的首帧，以及非纯色帧和超出光标范围的帧各自的第 1、8、64 张为 BMP，排除独立光标。截图可能包含客体屏幕上的个人信息，默认关闭。诊断结束后清除此变量。`WSM_TRACE_RGFX_PIXELS=1` 可另行查看 GPU 写回差异。
+
+在 26C62 上，修复前曾连续收到 3,697 张桌面帧，只有两张发生局部颜色变化，前台只见黑底和指针。修复后，前台窗口可见金门大桥壁纸、日期时间、`WSM Test` 账户和密码框。一次复用 LaunchServices 数据库的诊断运行中，最后 678 帧连续约 251 秒满足持续内容条件。这里尚未验证密码认证、用户桌面或注销返回。
+
+## 登录服务的跨进程依赖
+
+libdispatch 需要以事件管理线程身份处理唤醒，才能注册登录界面所依赖的定时器。LoginUIKit 在显示窗口前同步查询桌面图片所在的卷，因此图形测试启动 `diskarbitrationd` 和 `storagekitd`，并提供 `IOPMrootDomain`。Core Animation 通过 `MAP_MEM_USE_DATA_ADDR` 共享图层缓冲区。如果内存条目创建失败，WindowServer 收到空端口后会终止解码，导致登录窗口的根图层为空。
+
+图形诊断使用原始固件作业启动信任、容器和认证服务，使用前请检查[静态信任缓存和内联文件](phase5-services.md)。CarbonCore 登记时把任务身份令牌传给 `coreservicesd`。获取其他任务的控制端口需要调用者经静态缓存与代码页核验，并声明相应权限。远端 `mach_vm_map` 仅接受已有的共享内存对象、页对齐偏移和新分配的地址。由目标工作进程在 Mach 接收时安装映射并返回自己的客体地址。目标退出、无控制权或十秒内未确认均返回错误，尚不支持远端固定地址覆盖和私有复制。
+
+会话内核还提供 `/dev/fsevents` 的订阅、设备过滤、读取及退出清理，当前事件来源为可写卷的改名和删除操作。IPC 协议有变更时应同步构建 `wsm` 和 `wsm-sessiond`。
+
+## 数据与同步
+
+`Reims::blit` 接收从首像素开始的 BGRA8 平面，输入输出使用相同的字节行距。桥接库按行复制有效像素，使用同一个命令缓冲执行从上传缓冲到私有纹理、从纹理到回读缓冲的两次 GPU 拷贝，等待提交完成并检查状态。缓存只在尺寸相同且上次提交成功时复用。输出行尾填充保持不变。
+
+`Window::present` 接收紧密排列的 BGRA8 帧。调用方须先去除行尾填充，持有帧租约到调用返回。窗口线程将像素上传至 DXGI 交换链的当前后缓冲，等待 D3D12 队列栅栏，再调用 `Present`。Win32 光标独立于帧，支持左上角热点、最大 256×256 的 BGRA8 图像和空图像隐藏。输入回调在窗口线程执行，应避免等待呈现线程持有的锁。
+
+## 本地结果与范围
+
+2026-12-19 在 AMD Radeon RX 6750 GRE 10GB、驱动 26.11.2、Vulkan 1.4.315 上运行上述七项测试，全部通过。测试使用合成像素和隐藏窗口，无需固件。
+
+| 检查 | 验证内容 |
+|---|---|
+| GPU 桥接库 | 拒绝相对路径和非法平面尺寸，17×11 带填充和紧密行、1280×720、1×1 逐像素回读一致 |
+| RGFX | 检查原生控制命令和上下文生命周期 |
+| DXGI | 131×51 的三帧后缓冲逐字节读回一致 |
+| 联合路径 | `reims_to_dxgi` 连续三帧将 321×241 的 Vulkan 回读结果送至 DXGI 并比对后缓冲 |
+| 输入与光标 | 验证扩展扫描码、按键和按钮在失焦后释放、带符号滚轮、鼠标捕获、光标更新与隐藏、窗口关闭后拒绝提交 |
+
+日志 `reims-vgpu Vulkan BGRA8 321x241 upload and readback completed` 只证明该尺寸下的 GPU 拷贝已完成。上游虚拟机还会使用专用客体驱动和 Metal bundle。这里的测试没有运行这些驱动，也没有验证客体 Metal 命令解码、真实 WindowServer 合成或图形登录。Vulkan 与 DXGI 之间目前通过 CPU 回读传递像素。
+
+## IOHID 事件队列
+
+[会话服务的 HID 实现](../src/ipc/kernel/hid.rs) 为每个 IOKit 连接维护独立的 64 KiB 共享内存，按内核端口对象跟踪订阅。队列含 12 字节头部和 28 字节尾部，每条记录以 32 位长度开头。指针服务的发送者 ID 为 `0x100000001`，键盘服务为 `0x100000002`。按键传递 USB usage page 7，滚轮用有符号 16.16 定点数，指针位置归一化到 0 至 1，每个发生变化的按键附带一个按钮子事件。
+
+客体打开事件服务、映射队列并登记通知端口后，窗口事件才开始入队。队列从空变为非空时，内核发送一条 24 字节 Mach 消息。队列满或读写位置异常时，后台线程重试，每条订阅最多暂存 256 个事件。相同按键状态下的连续指针移动可合并。持续拥塞仍可能丢失事件。关闭事件服务会清空待发事件并停止入队，关闭连接会释放映射和订阅。以下单元测试覆盖字节布局、回绕与越界检查、通知、拥塞重试、服务启停和端口回收。
+
+```powershell
+cargo test --locked --release -p wsm --lib ipc::kernel::hid
+```
+
+在 26C62 隔离会话中，WindowServer 通过 `HIDServiceSupport` 属性匹配两个服务，加载 `IOHIDEventServicePlugin`，以 `0x65737563` 类型打开两条连接，并分别映射队列、注册通知。诊断构建在会话内核中投递 Shift 按下与释放、指针移动和滚轮事件。1 秒后键盘队列读写位置均为 128，指针队列读写位置均为 140，表明客体已取走这些事件。此测试未覆盖 Windows 物理键鼠、客体应用收到事件或屏幕上的光标反馈。

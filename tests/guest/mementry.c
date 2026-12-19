@@ -108,6 +108,24 @@ static int make(word source, word length, u32 prot, u32 discard_port) {
     return make_entry_mode(source, length, vm_copy | prot, discard_port);
 }
 
+static int purgeable_reader(void) {
+    word source = 0, alias;
+    if (call(-10, task, (word)&source, page, 3, 0, 0)) return 130;
+    if (make_entry_mode(source, page, vm_share | 1, 0) ||
+        message.entry.port.h.size != sizeof(Entry)) return 131;
+    u32 name = message.entry.port.name;
+    const u32 kern_invalid_right = 17;
+    if (map_entry_mode(name, page, 0, 3, 0, &alias) != kern_invalid_right ||
+        map_entry_mode(name, page, 0, 1, 0, &alias)) return 132;
+    *(volatile u32*)source = 42;
+    if (*(volatile u32*)alias != 42) return 133;
+    u32 state = 2;
+    if (call(-11, task, source, 0, (word)&state, 0, 0) || *(volatile u32*)alias) return 134;
+    if (call(-12, task, source, page, 0, 0, 0) || call(-12, task, alias, page, 0, 0, 0) ||
+        call(-18, task, name, 0, 0, 0, 0)) return 135;
+    return 0;
+}
+
 static int shared_entry(void) {
     word source = 0, shared, copied, tail;
     const word length = 2 * page;
@@ -262,5 +280,6 @@ int main(void) {
     result = snapshot(page + 1, move_send);
     if (result) return 64 + result;
     result = boundaries();
+    if (!result) result = purgeable_reader();
     return result ? result : shared_entry();
 }

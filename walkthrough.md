@@ -3037,3 +3037,11 @@ FileManager 1.3.3 (27) 和 OpenNotes 0.1.0 (36) 在 Windows 10 22H2 x64 新安�
 原版 Aidoku 0.9 (4)，Windows 10 x64，Intel HD Graphics P530，24C69，390×844。使用 WGC 对比真实窗口的 RGB 变化。5 秒、240 Hz 输入，旧路径 266 次变化，第一版 292 次，保留换向点后 299 次。交付版本的 10 秒、60 Hz 输入复测为 595 次变化，全段 59.40 Hz，运动段 59.54 Hz，P95 间隔 16.72 ms，最长 33.39 ms。另一次并行编译时为 582 次，最长 116.75 ms。缓存内运动的上传和客体布局、绘制均为零。六组起始、滚动和恢复画面摘要相同。滚轮首变约 17 至 24 ms，UIKit 首次确认约 541 至 557 ms，抬手后首个模型提交约 661 ms。未达全场景稳定 60 FPS。
 
 详见 [实验记录](docs/HYBRID_EXPERIMENTS.md)。原始记录和构建产物留在本机，汇总 `build/arch-ipa/verification.json` 的 SHA-256 为 `ec6850ea4d0abe443e6434b5b331f36f7bdb17abac9b20506f7e9e206d3cfc9d`。已核对默认 build 目录的 x64 宿主、桥和夹具与受测版本一致，原产物备份在 `build/arch-ipa/previous`。计时二进制基于 `22e5b9e` 加本次改动，提交前快进到并行开发的 `7eae098`，其 Mach COPY_SEND 改动未计入本轮计时。
+
+## 2026-12-20 01:26:29 UTC+08:00 · 合并 WSApple 的 iNT 系统分支和 WSM 历史
+
+将 https://github.com/teamCreating/WSApple.git 接为 wsapple，保留 origin 指向 iNT，集成分支跟踪 wsapple/main。以本地 3ac86eb 和 WSApple ab4bb7d 为两个父提交。远端 iNT/ 等同于 f1da472，先用 Git 三方合并还原到同一目录，逐项协调启动、端口和测试冲突。原样纳入 wsm/ 的 429c994 源码和许可。上游两份导入记录可用 git show ab4bb7d:walkthrough.md 和 git show ab4bb7d:iNT/walkthrough.md 查看。
+
+保留桌面 IPA、独立服务授权、审计版本和跨 exec 签名校验。接入受信服务代理的映像替换、独立 bootstrap 与注册端口、启动树内 POSIX 共享内存、只读可清除内存条目、子进程身份快照、显示尺寸和进程资源限制。两条分支对凭据及进程活跃标记的模型不同，沿用主线受控派生和 dirty 语义，未启用旧分支的任意运行时 UID/GID 改写。拒绝未知 exec 约束的测试使用单独数据卷，确保命中预期检查。
+
+本机 Windows x64 上，WSM 兼容桥 Rust 测试 9 项、iNT runtime 39 项、IPA 42 项、cache 55 项通过。原版固件显示回归验证 393×852@3 和 360×780。新增 integration/darwin.py，用相同无固件 ARM64 Mach-O 验证两个宿主的 task_self、write、退出码 37 和拒绝异构映像。WSM 宿主使用开发中的原生依赖适配构建，完整工作区验证单独记录。

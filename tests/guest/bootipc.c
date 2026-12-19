@@ -276,6 +276,13 @@ int main(int argc, char **args, char **env) {
                      same(mode, "BOOT_PORT_LIMIT=untrusted-child"))) return port_limit_parent(mode);
     unsigned current = bootstrap(task, reply);
     if (current == ~0u) return 1;
+    word key = (word)"/boot-ipc";
+    long fd = call(266, key, pid == 1 ? 0xa02 : 0, 0644, 0, 0, 0);
+    if (fd < 0 || (pid == 1 && call(201, fd, 4, 0, 0, 0, 0))) return 28;
+    long view = call(197, 0, 16384, pid == 1 ? 3 : 1, 1, fd, 0);
+    if (view <= 0 || call(6, fd, 0, 0, 0, 0, 0)) return 30;
+    volatile unsigned *shared = (volatile unsigned*)view;
+    if (pid > 1 && *shared != pid) return 31;
     if (pid > 1) {
         const char *child_mode = argc == 2 ? args[1] : "";
         if (same(child_mode, "bootstrap-detached")) return !current && !registered(task, reply) ? 37 : 81;
@@ -284,15 +291,18 @@ int main(int argc, char **args, char **env) {
         int after_bootstrap_exec = after_registered_exec || same(child_mode, "bootstrap-executed");
         int after_exec = after_credentials_exec || after_bootstrap_exec;
         int use_credentials = after_credentials_exec || same(child_mode, "credentials");
-        int via_slot = use_credentials || after_registered_exec || same(child_mode, "registered");
+        int paired = same(child_mode, "registered-pair");
+        unsigned secondary = paired ? current : 0;
+        int via_slot = use_credentials || after_registered_exec || paired || same(child_mode, "registered");
         if (use_credentials) {
             int error = check_child_credentials(pid);
             if (error) return error;
             if (!check_dirty_lifecycle(pid, after_exec)) return 77;
         }
         if (via_slot) {
-            if (current) return 12;
+            if (!!current != paired) return 12;
             current = registered(task, reply);
+            if (paired && secondary == current) return 89;
         } else if (registered(task, reply)) return 13;
         unsigned type = 0;
         if (!current || call(-76, task, current, (word)&type, 0, 0, 0) || type != (1u << 16) ||
@@ -337,6 +347,21 @@ int main(int argc, char **args, char **env) {
             replace_boot_child("bootstrap-detached", 0);
             return 87;
         }
+        if (!use_credentials) {
+            word base = 0;
+            if (call(-10, task, (word)&base, 16384, 3, 0, 0)) return 21;
+            unsigned make[32] = {0x80001513,68,task,reply,0,4817,1,0,0,19u<<16,0,1,
+                                 16384,0,(unsigned)base,(unsigned)(base >> 32),0x400001};
+            if (call(-31, (word)make, 3, 68, sizeof make, reply, 0) || make[1] != 56) return 22;
+            // When both slots are populated the second request must arrive
+            // on the bootstrap receive right, independent of the first.
+            unsigned send[32] = {0x80001513,40,paired ? secondary : current,reply,0,784,1,make[7],0,19u<<16};
+            if (call(-31, (word)send, 0x103, 40, sizeof send, reply, 3000) || send[5] != 783) return 23;
+            // Publish only after the parent has mapped the entry.
+            *(volatile unsigned*)base = pid;
+        }
+        if (paired && (call(-18, task, secondary, 0, 0, 0, 0) ||
+            !set_bootstrap(task, reply, 0) || bootstrap(task, reply))) return 90;
         if (call(-18, task, current, 0, 0, 0, 0)) return 4;
         if (via_slot) {
             if (!set_registered(task, reply, 0) || registered(task, reply)) return 14;
@@ -404,10 +429,18 @@ int main(int argc, char **args, char **env) {
                call(-21, task, receive, receive, 20, 0, 0) || !set_bootstrap(task, reply, receive)) return 5;
     if (call(-18, task, receive, 0, 0, 0, 0)) return 5;
     for (unsigned expected = 2; expected < 4; ++expected) {
+        *shared = expected;
         unsigned child = 0, status;
         if (use_credentials && expected == 3) {
             attr[29] = 0;
             prepare_credentials(desc, attr, &cred, 248); // Published XNU layout.
+        }
+        unsigned secondary = 0;
+        if (expected == 3 && use_registered && !use_credentials) {
+            if (call(-16, task, 1, (word)&secondary, 0, 0, 0) ||
+                call(-21, task, secondary, secondary, 20, 0, 0) || !set_bootstrap(task, reply, secondary) ||
+                call(-18, task, secondary, 0, 0, 0, 0)) return 91;
+            argv[1] = "registered-pair";
         }
         if (spawn_boot_child(&child, use_credentials ? desc : 0, argv) || child != expected) return 6;
         if (use_credentials && (call(24, 0, 0, 0, 0, 0, 0) || call(47, 0, 0, 0, 0, 0, 0))) return 32;
@@ -448,11 +481,28 @@ int main(int argc, char **args, char **env) {
             response[2] = request[2];
             if (call(-31, (word)response, 1, 28, 0, 0, 0)) return 64;
         }
+        word alias = 0;
+        if (!use_credentials && !use_bootstrap_exec) {
+            unsigned target = secondary ? secondary : receive;
+            if (call(-31, (word)request, audit_trailer | 0x102, 0, sizeof request, target, 3000) ||
+                request[3] != target || request[5] != 784 || request[1] != 40 ||
+                request[20] != child || request[22] != old_version) return 24;
+            unsigned map[32] = {0x80001513,100,task,reply,0,4811,1,request[7],0,19u<<16,0,1,
+                                0,0,16384,0,0,0,1,0,0,0,1,1,1};
+            if (call(-31, (word)map, 3, 100, sizeof map, reply, 0) || map[1] != 44 || map[8]) return 25;
+            alias = map[9] | ((word)map[10] << 32);
+            unsigned ready[] = {18,24,request[2],0,0,783};
+            if (*(volatile unsigned*)alias || call(-31, (word)ready, 1, 24, 0, 0, 0)) return 26;
+        }
         if (call(7, child, (word)&status, 0, 0, 0, 0) != child ||
             status != (37 << 8) || call(7, child, (word)&status, 1, 0, 0, 0) != -10) return 9;
+        if (alias && *(volatile unsigned*)alias != child) return 27;
+        if (secondary && (!set_bootstrap(task, reply, 0) || bootstrap(task, reply))) return 92;
         if (use_credentials && (!audited_status(child, request + 12, -3) ||
             dirty_control(child, dirty_get, 0) != -3)) return 65;
     }
+    if (call(267, key, 0, 0, 0, 0, 0) || call(266, key, 0, 0, 0, 0, 0) != -2 || *shared != 3)
+        return 32;
     if (use_registered) {
         if (!set_registered(task, reply, 0) || registered(task, reply) || bootstrap(task, reply) ||
             call(-42, task, receive, 42, 0, 0, 0)) return 16;

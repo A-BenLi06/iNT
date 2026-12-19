@@ -36,6 +36,7 @@ class Ports {
         // Transport identity and leases live until copyout or queue disposal.
         uint32_t senderTask = 0;
         BootAudit bootAudit{};
+        bool backupNotification = false;
         std::vector<std::shared_ptr<void>> sections{};
         size_t sectionBytes = 0;
         bool localDescriptor = false;
@@ -52,6 +53,7 @@ class Ports {
                               receiveVmError = 0x1000400c | 0x1000; // BODY_ERROR | VM_SPACE
     struct Port {
         uint32_t shared = 0; // task-private WSM alias
+        uint32_t pendingMessages = 0;
         uint32_t sends = 0;
         uint32_t sequence = 0;
         uint32_t transit = 0; // queue that currently holds this receive right
@@ -63,6 +65,7 @@ class Ports {
         uint32_t noSenders = 0, backup = 0;
         uint32_t limit = 5;
         uint64_t context = 0;
+        std::optional<uint64_t> launchGuard;
         bool guarded = false;
         bool strict = false, importance = false, tempOwner = false, specialReply = false;
         std::deque<Envelope> queue;
@@ -135,11 +138,13 @@ class Ports {
     std::map<uint32_t, uint32_t> kernelSends;
     // kernelSends counts visible names only. Queued messages (including the
     // creation reply) hold separate references to the backing pages.
+    SessionIpc session; // Outlives the outgoing mappings in memoryEntries.
     struct MemoryEntry {
         std::vector<uint8_t> bytes;
         uint32_t protection, inFlight;
         std::vector<std::shared_ptr<void>> shared{};
         std::shared_ptr<SharedEntry> section{};
+        uint64_t sessionAddress = 0;
         size_t size() const { return shared.empty() ? bytes.size() : shared.size() * kPage; }
     };
     std::map<uint32_t, MemoryEntry> memoryEntries;
@@ -166,10 +171,15 @@ class Ports {
         complexMessage = 0x80000000u
     };
 
+    uint32_t nameLimit = 4096, nameWarning = 0;
     uint32_t newName() {
-        if (ports.size() + sets.size() + kernelSends.size() + sendOnce.size() +
-                sessionOnce.size() + deadNames.size() >= 4096 ||
-            next > UINT32_MAX - 256) return 0;
+        auto count = ports.size() + sets.size() + kernelSends.size() + sendOnce.size() +
+                     sessionOnce.size() + deadNames.size();
+        if (count >= nameLimit || next > UINT32_MAX - 256) return 0;
+        if (nameWarning && count + 1 >= nameWarning) {
+            if (trace) std::fprintf(stderr, " mach-port-soft-limit=%u", nameWarning);
+            nameWarning = 0;
+        }
         auto name = next;
         next += 256;
         return name;
@@ -207,7 +217,8 @@ class Ports {
     uint32_t readyPort(uint32_t name) const {
         auto it = sets.find(name);
         if (it == sets.end()) return canReceive(name) ? name : 0;
-        for (auto member : it->second) if (!ports.at(member).queue.empty()) return member;
+        for (auto member : it->second)
+            if (!ports.at(member).queue.empty() || ports.at(member).pendingMessages) return member;
         return 0;
     }
 
@@ -233,7 +244,7 @@ class Ports {
         if (mode == vmShare) {
             if (source % kPage || length % kPage) return invalidArgument;
             if (auto error = guest.capturePages(source, length, entry.shared, entry.protection, permission & isMask,
-                                                &entry.section))
+                                                &entry.section, systemTransport() ? &entry.sessionAddress : nullptr))
                 return error;
         } else {
             entry.bytes.resize(round_up(length));
@@ -316,6 +327,7 @@ class Ports {
         std::vector<uint8_t> bytes(size);
         std::memcpy(bytes.data(), words, size);
         ports.at(target).queue.push_back({std::move(bytes), {}});
+        ports.at(target).queue.back().backupNotification = backup;
         queued += size;
         return true;
     }
@@ -402,6 +414,11 @@ class Ports {
         } else value = port.strict ? 0 : port.context;
         return success;
     }
+    uint32_t attributes(uint32_t name, uint64_t guard) {
+        if (auto kr = receiveRight(name)) return kr;
+        const auto& port = ports.at(name);
+        return port.guarded && port.strict && port.context == guard ? success : invalidArgument;
+    }
     uint32_t attributes(uint32_t name, uint32_t flavor, KernelMessages::PortInfo& info,
                         uint32_t& count, bool set) {
         // XNU mach_port_get_attributes and mach_port_set_attributes share
@@ -445,7 +462,7 @@ class Ports {
             });
             uint32_t flags = port.importance ? 8u | uint32_t(port.tempOwner) : 0;
             if (port.guarded) flags |= 2u | (port.strict ? 4u : 0u) | (port.movable ? 0u : 0x40u);
-            info = {inSet, port.sequence, port.makeCount, port.limit, uint32_t(port.queue.size()),
+            info = {inSet, port.sequence, port.makeCount, port.limit, uint32_t(port.queue.size()) + port.pendingMessages,
                     sendOnceCount(name), port.sends || port.inFlight, port.backup != 0,
                     port.noSenders != 0, flags};
         }
@@ -775,6 +792,12 @@ class Ports {
                 if (drop) destroy(name);
                 else {
                     it->second.transit = 0;
+                    // Only a port-destroyed notification to its creator
+                    // reestablishes the service port's original strict guard.
+                    if (envelope.backupNotification && it->second.launchGuard && selfPid == 1) {
+                        it->second.context = *it->second.launchGuard;
+                        it->second.guarded = it->second.strict = true;
+                    }
                     if (envelope.bootstrap) it->second.published = true;
                 }
             } else {
@@ -1137,6 +1160,19 @@ class Ports {
                 ((m.bits >> 16) & 0xff) != copySend) return 0x10000005; // MACH_SEND_INVALID_VOUCHER
             m.bits &= ~0xff0000u;
         }
+        bool localDisplay = false;
+        if (kernel.display.available() && m.remote == kernel.bootstrapPort &&
+            (m.id == 0x400000cf || m.id == 0x40000324) &&
+            ports.contains(m.remote) && ports.at(m.remote).shared && ports.at(m.remote).sends) {
+            std::vector<uint8_t> body(m.send_size - sizeof(Header));
+            if (!guest.copyIn(m.buf + sizeof(Header), body.data(), body.size())) return MACH_SEND_INVALID_DATA;
+            auto name = ioswine::xpc::lookupName(body);
+            if (trace && name) std::fprintf(stderr, " boot-lookup=%.*s pid=%u ", int(name->size()), name->data(), selfPid);
+            if (name && kernel.displayService(*name)) {
+                localDisplay = true;
+                m.remote = kernel.bootstrap;
+            }
+        }
         if (sharedSendTarget(m.remote)) {
             auto kr = sendShared(guest, m, count, aux);
             if (trace) std::fprintf(stderr, " ipc=send port=%x id=%x size=%u kr=%x", m.remote, m.id, m.send_size, kr);
@@ -1154,7 +1190,7 @@ class Ports {
             return dispatchService(m, request, it->second);
         }
         if (memoryEntries.contains(m.remote)) return MACH_SEND_INVALID_DEST;
-        if (kernelSends.contains(m.remote)) {
+        if (localDisplay || kernelSends.contains(m.remote)) {
             constexpr uint32_t makeSendOnce = 21;
             uint32_t expected = copySend | (makeSendOnce << 8);
             if (m.id == idroid::gen::MIG_mach_ports_register ||
@@ -1171,7 +1207,7 @@ class Ports {
             if (reply->second.full(true)) return MACH_SEND_TIMED_OUT;
             std::vector<uint8_t> request(m.send_size);
             if (!guest.copyIn(m.buf, request.data(), request.size())) return MACH_SEND_INVALID_DATA;
-            if (m.remote == kernel.bootstrap) {
+            if (!localDisplay && m.remote == kernel.bootstrap) {
                 auto body = Bytes(request).subspan(sizeof(Header));
                 if (trustServer) {
                     if (m.id == 0x40000325 || m.id == 0x40000388) return checkInService(m, body);
@@ -1338,6 +1374,7 @@ class Ports {
         using namespace idroid::ipc;
         auto member = readyPort(m.rcv_name);
         if (!member) return sets.contains(m.rcv_name) ? MACH_RCV_TIMED_OUT : MACH_RCV_INVALID_NAME;
+        if (ports.at(member).pendingMessages) pollShared(member);
         auto it = ports.find(member);
         auto& q = it->second.queue;
         if (q.empty()) return MACH_RCV_TIMED_OUT;
@@ -1537,7 +1574,7 @@ class Ports {
                 deadline = Clock::now() + std::chrono::milliseconds(ms);
             }
             // The send phase has completed, including any moved rights. Only
-            // Retry receive when a reply arrives, the transport dies or the timeout fires.
+            // retry receive when a reply arrives, the transport dies or the timeout fires.
             receivers.push_back({guest.current, m, auxBuffer, auxCapacity, deadline, sharedReply});
             blocking = true;
         }
@@ -1545,6 +1582,14 @@ class Ports {
     }
 
 public:
+    void setNameLimits(uint32_t soft, uint32_t hard) {
+        // Keep the host resource ceiling even for a larger guest allowance.
+        if (hard) nameLimit = std::min(nameLimit, hard);
+        nameWarning = soft;
+    }
+    std::shared_ptr<void> readerMapping(uint64_t& address, uint32_t length) {
+        return length <= maxSessionPayload ? session.mapping(address, length) : nullptr;
+    }
     bool blocking = false;
     bool awaitingService() const { return !pendingTrust.empty(); }
     void waitForService(Clock::time_point when) { trustClient->waitUntil(when); }
@@ -1579,7 +1624,7 @@ public:
             if (w.signalled || !semaphores.contains(w.name) || w.deadline <= Clock::now()) return true;
         for (auto& w : receivers) {
             auto name = w.message.rcv_name;
-            if (!receivable(name) || messageSize(name) || (w.sharedReply && sessionDisconnected) ||
+            if (!receivable(name) || messageReady(name) || (w.sharedReply && sessionDisconnected) ||
                 w.deadline <= Clock::now()) return true;
         }
         return false;
@@ -1605,7 +1650,7 @@ public:
             auto name = it->message.rcv_name;
             uint32_t result;
             if (!receivable(name)) result = MACH_RCV_PORT_DIED;
-            else if (messageSize(name)) result = receive(guest, it->message, it->auxBuffer, it->auxCapacity);
+            else if (messageReady(name)) result = receive(guest, it->message, it->auxBuffer, it->auxCapacity);
             else if (it->sharedReply && sessionDisconnected) {
                 // Losing the transport also loses the outbound send-once right.
                 // Deliver its notification on the still-valid local receive right.
@@ -1642,16 +1687,21 @@ public:
         auto& messages = ports.at(member).queue;
         return messages.empty() ? 0 : messages.front().bytes.size();
     }
+    bool messageReady(uint64_t name) const {
+        auto member = name <= UINT32_MAX ? readyPort(uint32_t(name)) : 0;
+        return member && (!ports.at(member).queue.empty() || ports.at(member).pendingMessages);
+    }
     template<class Guest, class Event>
     void deliver(Guest& guest, Event& e, uint64_t& top, uint64_t& bottom, bool downward = true) {
         using namespace idroid::ipc;
-        auto size = messageSize(e.ident);
         auto member = readyPort(uint32_t(e.ident));
         if (!(e.fflags & 2)) {
             e.data = member;
             e.fflags = 0;
             return;
         }
+        if (member && ports.at(member).pendingMessages) pollShared(member);
+        auto size = member && !ports.at(member).queue.empty() ? ports.at(member).queue.front().bytes.size() : 0;
         auto aux = size ? ports.at(member).queue.front().aux.size() : 0;
         auto total = size + trailerSize(e.fflags) + aux;
         MsgArgs m{};
@@ -1726,31 +1776,68 @@ public:
             checkSenders(port);
         }
     }
-    BootstrapEndpoint copyChildBootstrap(bool registered, BootAudit childAudit) {
-        auto it = ports.find(registered ? kernel.registered[0] : kernel.bootstrapPort);
-        if (it == ports.end() || !it->second.inFlight || !canReceive(it->first)) return {};
+    uint32_t inheritedSend(uint32_t name) const {
+        auto it = ports.find(name);
+        if (it == ports.end() || it->second.transit != UINT32_MAX ||
+            (!it->second.sends && !it->second.inFlight)) return 0;
+        return it->second.shared;
+    }
+    bool hasBootstrapSend(uint32_t name) const {
+        auto it = ports.find(name);
+        return it != ports.end() && it->second.sends && !it->second.specialReply &&
+               !timers.contains(name) && !it->second.published && !it->second.connectionFor;
+    }
+    BootstrapEndpoint copyChildBootstrap(bool registered, uint32_t special, bool explicitSpecial,
+                                         BootAudit childAudit) {
+        auto it = ports.find(registered ? kernel.registered[0] : special);
+        // Registered slot zero and TASK_BOOTSTRAP_PORT are independent rights.
+        auto second = registered ? special : 0;
+        if (it == ports.end() || !canReceive(it->first) ||
+            ((!registered && explicitSpecial) ? !hasBootstrapSend(special) : !it->second.inFlight)) return {};
+        if (second) {
+            auto target = ports.find(second);
+            if (target == ports.end() || target == it || !canReceive(second) ||
+                (explicitSpecial ? !hasBootstrapSend(second) : !target->second.inFlight)) return {};
+        }
         auto& port = it->second;
         // Only the send right crosses the worker boundary. The receive
         // right, including its guard and context, stays in the parent.
         if (port.published || port.connectionFor || timers.contains(it->first) ||
             !session.bootRoot({selfPid, kernel.uid, kernel.gid, kernel.auditVersion})) return {};
-        bool fresh = !port.shared;
-        auto raw = fresh ? session.call(SessionIpc::allocate) : port.shared;
-        if (!raw) return {};
-        bool makeShadow = !(session.call(SessionIpc::type, raw) & idroid::ipc::TYPE_SEND);
-        if ((fresh && session.call(SessionIpc::limit, raw, port.limit)) ||
-            (makeShadow && session.call(SessionIpc::insert, raw))) {
-            if (fresh) session.call(SessionIpc::destroy, raw);
-            return {};
-        }
-        auto child = session.copyBootstrap(raw, childAudit);
-        if (!child.name) {
-            if (fresh) session.call(SessionIpc::destroy, raw);
-            else if (makeShadow) session.call(SessionIpc::release, raw);
-            return {};
-        }
-        port.shared = raw;
-        port.bootstrapShadow = true;
+        // Prepare both host aliases before handing either to the worker.
+        // Roll back new aliases and added send references on every failure.
+        struct Shadow {
+            SessionIpc& session;
+            Port& port;
+            uint32_t raw = 0;
+            bool inserted = false;
+
+            bool prepare() {
+                raw = port.shared ? port.shared : session.call(SessionIpc::allocate);
+                if (!raw || (!port.shared && session.call(SessionIpc::limit, raw, port.limit))) return false;
+                if (!(session.call(SessionIpc::type, raw) & idroid::ipc::TYPE_SEND)) {
+                    if (session.call(SessionIpc::insert, raw)) return false;
+                    inserted = true;
+                }
+                return true;
+            }
+            void commit() {
+                port.shared = std::exchange(raw, 0u);
+                port.bootstrapShadow = true;
+            }
+            ~Shadow() {
+                if (!raw) return;
+                if (!port.shared) session.call(SessionIpc::destroy, raw);
+                else if (inserted) session.call(SessionIpc::release, raw);
+            }
+        };
+        Shadow primary{session, port};
+        Shadow secondary{session, second ? ports.at(second) : port};
+        if (!primary.prepare() || (second && !secondary.prepare())) return {};
+        auto child = session.copyBootstrap(primary.raw, childAudit, secondary.raw);
+        if (!child.name) return {};
+        primary.commit();
+        if (second) secondary.commit();
         sessionPoll = Clock::now();
         if (trace) std::fprintf(stderr, " ipc=boot-copy port=%x task=%u", it->first, session.call(SessionIpc::pid));
         return child;
@@ -1758,7 +1845,9 @@ public:
 
     void adoptChildBootstrap(BootstrapEndpoint& endpoint, bool registered) {
         auto raw = endpoint.name;
-        if (!raw || !session.bootChild(endpoint))
+        if (!raw || !session.bootChild(endpoint) ||
+            (endpoint.second && (!registered || raw == endpoint.second ||
+             session.call(SessionIpc::type, endpoint.second) != idroid::ipc::TYPE_SEND)))
             throw std::runtime_error("cannot attach inherited bootstrap right");
         auto name = create();
         if (!name) throw std::runtime_error("cannot allocate inherited bootstrap right");
@@ -1769,6 +1858,16 @@ public:
         port.bootstrapShadow = true;
         inheritedBootstrap = name;
         (registered ? kernel.registered[0] : kernel.bootstrapPort) = name;
+        if (endpoint.second) {
+            auto second = create();
+            if (!second) throw std::runtime_error("cannot allocate secondary launch bootstrap port");
+            auto& port2 = ports.at(second);
+            port2.shared = endpoint.second;
+            port2.transit = UINT32_MAX;
+            port2.inFlight = 1;
+            port2.bootstrapShadow = true;
+            kernel.bootstrapPort = second;
+        }
         sessionPoll = Clock::now();
         if (trace) std::fprintf(stderr, "ipc=boot-adopt port=%x task=%u\n", name, session.call(SessionIpc::pid));
     }
@@ -2076,6 +2175,8 @@ public:
             port.context = a[2];
             port.guarded = opts.flags & contextGuard;
             port.strict = opts.flags & 0x20; // MPO_STRICT
+            if (selfPid == 1 && (opts.flags & 0x400) && port.guarded && port.strict)
+                port.launchGuard = port.context;
             port.tempOwner = opts.flags & 0x04; // MPO_TEMPOWNER also enables donation.
             port.importance = port.tempOwner || (opts.flags & (0x08 | 0x40));
             port.movable = !(opts.flags & 0x80); // MPO_IMMOVABLE_RECEIVE

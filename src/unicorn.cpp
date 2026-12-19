@@ -412,7 +412,7 @@ class Engine final : public Memory {
                 address &= 0x00ffffffffffffffull;
             auto prot = type == UC_MEM_WRITE ? UC_PROT_WRITE : type == UC_MEM_FETCH ? UC_PROT_EXEC : UC_PROT_READ;
             auto page = round_down(address);
-            auto permissions = self->process.pageProtection(page, type == UC_MEM_READ);
+            auto permissions = self->process.pageProtection(page, type == UC_MEM_READ, type == UC_MEM_WRITE);
             bool shared = self->cache->overlaps(page, kPage);
             // Unicorn invalidates code via get_page_addr_code even on data
             // being unmapped. Identity fetches (including the end PC) use

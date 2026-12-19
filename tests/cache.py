@@ -492,11 +492,12 @@ class SystemRoot(unittest.TestCase):
         data = self.root.parent / "data"
         data.mkdir()
         marker = data / "spawn-tree"
-        for limit in (None, 2, 3):
+        for limit in (None, 2, 3, 12):
             with self.subTest(limit=limit):
                 if marker.exists():
                     marker.unlink()
-                budget = [] if limit is None else ["--boot-process-limit", str(limit)]
+                option = "--process-limit" if limit == 12 else "--boot-process-limit"
+                budget = [] if limit is None else [option, str(limit)]
                 p = subprocess.run([HOST, "--boot", "--sysroot", self.root, "--system-data", data,
                                     *budget, "--guest-env", f"SPAWN_TREE={limit or 1}", "--timeout-ms", "10000"],
                                    capture_output=True, timeout=15)
@@ -583,7 +584,10 @@ class SystemRoot(unittest.TestCase):
         replacement, trust = critical_spawn_fixture(linked.read_bytes(), False, category=2)
         (folder / "replacement").write_bytes(replacement)
         (self.root / "StaticTrustCache").write_bytes(trust)
-        p = subprocess.run([HOST, "--boot", "--sysroot", self.root, "--guest-env", "EXEC_PROBE=parent",
+        data = self.root.parent / "exec-reject-data"
+        data.mkdir()
+        p = subprocess.run([HOST, "--boot", "--sysroot", self.root, "--system-data", data,
+                            "--guest-env", "EXEC_PROBE=parent",
                             "--trace", "--timeout-ms", "10000"], capture_output=True, timeout=15)
         self.assertEqual((p.returncode, p.stdout), (38, b""), p.stderr)
         self.assertRegex(p.stderr, rb"execve\[59\].* path=/sbin/replacement -> errno 2d")

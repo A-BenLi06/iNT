@@ -1,0 +1,492 @@
+//! A Win32 window and flip-model D3D12 swap chain on one dedicated thread.
+#![cfg(all(windows, target_arch = "x86_64"))]
+mod gpu;
+mod input;
+
+pub use input::Input;
+use std::{
+    cell::{Cell, RefCell},
+    sync::OnceLock,
+};
+use std::{sync::mpsc, thread};
+use windows::Win32::Graphics::Gdi::*;
+use windows::{
+    Win32::{
+        Foundation::*,
+        System::LibraryLoader::GetModuleHandleW,
+        UI::{
+            Input::KeyboardAndMouse::{GetCapture, GetDoubleClickTime, ReleaseCapture, SetCapture},
+            WindowsAndMessaging::*,
+        },
+    },
+    core::{Error, w},
+};
+
+pub fn double_click_time() -> std::time::Duration {
+    std::time::Duration::from_millis(u64::from(unsafe { GetDoubleClickTime() }))
+}
+
+pub fn double_click_space() -> [u32; 2] {
+    [SM_CXDOUBLECLK, SM_CYDOUBLECLK].map(|metric| unsafe { GetSystemMetrics(metric) }.max(0) as u32)
+}
+
+#[derive(Default)]
+struct State {
+    closed: Cell<bool>,
+    input: RefCell<input::Keys>,
+    cursor: Cell<Option<HCURSOR>>,
+}
+
+unsafe extern "system" fn handler(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    unsafe {
+        // Native owns the box. Only this window's thread dispatches messages
+        // and the pointer is cleared before releasing the box.
+        let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const State;
+        if let Some(state) = ptr.as_ref() {
+            if matches!(msg, WM_EXITSIZEMOVE | WM_EXITMENULOOP) {
+                // Modal Win32 loops can dispatch our wake-up themselves.
+                // Resume queued work when the outer pump gains control.
+                let _ = PostMessageW(Some(hwnd), RUN_JOB, WPARAM(0), LPARAM(0));
+            } else if msg == WM_SETCURSOR && l.0 as u16 == HTCLIENT as u16 {
+                SetCursor(state.cursor.get());
+                return LRESULT(1);
+            } else if msg == WM_NCDESTROY {
+                SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+                state.closed.set(true);
+            } else if matches!(
+                msg,
+                WM_MOUSEFIRST
+                    ..=WM_MOUSELAST
+                        | WM_KEYDOWN
+                        | WM_KEYUP
+                        | WM_SYSKEYDOWN
+                        | WM_SYSKEYUP
+                        | WM_KILLFOCUS
+                        | WM_CAPTURECHANGED
+                        | WM_CLOSE
+            ) {
+                let mut rect = RECT::default();
+                let _ = GetClientRect(hwnd, &mut rect);
+                state
+                    .input
+                    .borrow_mut()
+                    .message(msg, w.0, l.0, rect.right, rect.bottom);
+                // SetCapture/ReleaseCapture can synchronously reenter handler.
+                let held = state.input.borrow().buttons != 0;
+                match msg {
+                    WM_CLOSE => {
+                        state.closed.set(true);
+                        return LRESULT(0);
+                    }
+                    WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN | WM_XBUTTONDOWN => {
+                        let _ = SetCapture(hwnd);
+                    }
+                    WM_LBUTTONUP | WM_RBUTTONUP | WM_MBUTTONUP | WM_XBUTTONUP | WM_KILLFOCUS
+                        if !held && GetCapture() == hwnd =>
+                    {
+                        let _ = ReleaseCapture();
+                    }
+                    _ => {}
+                }
+            }
+        }
+        DefWindowProcW(hwnd, msg, w, l)
+    }
+}
+
+struct Native {
+    hwnd: HWND,
+    state: Box<State>,
+}
+
+impl Native {
+    fn new(width: u32, height: u32) -> windows::core::Result<Self> {
+        static CLASS: OnceLock<windows::core::Result<()>> = OnceLock::new();
+        let name = w!("WSM.DXGI");
+        unsafe {
+            let instance = HINSTANCE(GetModuleHandleW(None)?.0);
+            CLASS
+                .get_or_init(|| {
+                    let class = WNDCLASSW {
+                        lpfnWndProc: Some(handler),
+                        hInstance: instance,
+                        hCursor: LoadCursorW(None, IDC_ARROW)?,
+                        lpszClassName: name,
+                        ..Default::default()
+                    };
+                    if RegisterClassW(&class) == 0 {
+                        return Err(Error::from_thread());
+                    }
+                    Ok(())
+                })
+                .clone()?;
+            let mut rect = RECT {
+                right: width as i32,
+                bottom: height as i32,
+                ..Default::default()
+            };
+            AdjustWindowRect(&mut rect, WS_OVERLAPPEDWINDOW, false)?;
+            let hwnd = CreateWindowExW(
+                WINDOW_EX_STYLE::default(),
+                name,
+                w!("WSM — macOS"),
+                WS_OVERLAPPEDWINDOW,
+                CW_USEDEFAULT,
+                CW_USEDEFAULT,
+                rect.right - rect.left,
+                rect.bottom - rect.top,
+                None,
+                None,
+                Some(instance),
+                None,
+            )?;
+            let state = Box::<State>::default();
+            state.cursor.set(Some(LoadCursorW(None, IDC_ARROW)?));
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, std::ptr::from_ref(&*state) as isize);
+            Ok(Self { hwnd, state })
+        }
+    }
+}
+
+impl Drop for Native {
+    fn drop(&mut self) {
+        unsafe {
+            if GetWindowLongPtrW(self.hwnd, GWLP_USERDATA)
+                == std::ptr::from_ref(&*self.state) as isize
+            {
+                SetWindowLongPtrW(self.hwnd, GWLP_USERDATA, 0);
+                let _ = DestroyWindow(self.hwnd);
+            }
+        }
+    }
+}
+
+/// The Win32 cursor stays separate from the DXGI back buffers. The system
+/// owns the initial shared arrow. Only destroy cursors created for a guest.
+struct OwnedCursor(HCURSOR);
+impl Drop for OwnedCursor {
+    fn drop(&mut self) {
+        unsafe {
+            if GetCursor() == self.0 {
+                SetCursor(None);
+            }
+            let _ = DestroyCursor(self.0);
+        }
+    }
+}
+
+fn cursor_bitmap(width: u32, height: u32, pixels: &[u8]) -> windows::core::Result<OwnedCursor> {
+    let width = width as i32;
+    let height = height as i32;
+    let info = BITMAPINFO {
+        bmiHeader: BITMAPINFOHEADER {
+            biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: width,
+            biHeight: -height, // top-down BGRA
+            biPlanes: 1,
+            biBitCount: 32,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    unsafe {
+        let mut data = std::ptr::null_mut();
+        let color = CreateDIBSection(None, &info, DIB_RGB_COLORS, &mut data, None, 0)?;
+        // The caller has checked the BGRA size and width is DWORD aligned.
+        std::ptr::copy_nonoverlapping(pixels.as_ptr(), data.cast::<u8>(), pixels.len());
+        let mask = CreateBitmap(width, height, 1, 1, None);
+        let result = if mask.is_invalid() {
+            Err(Error::from_thread())
+        } else {
+            let icon = CreateIconIndirect(&ICONINFO {
+                hbmColor: color,
+                hbmMask: mask,
+                ..Default::default()
+            });
+            let _ = DeleteObject(mask.into());
+            icon.map(|icon| OwnedCursor(HCURSOR(icon.0)))
+        };
+        let _ = DeleteObject(color.into());
+        result
+    }
+}
+
+enum Job {
+    Frame(Vec<u8>),
+    Cursor(u32, u32, Vec<u8>),
+}
+type Reply = mpsc::Sender<Result<(), String>>;
+type Request = (Job, Reply);
+const RUN_JOB: u32 = WM_APP + 1;
+const CLOSED: &str = "WSM display window closed";
+
+/// All window and D3D resources are owned by the event thread. The proxy
+/// waits for the queue fence on every frame, including the first one.
+pub struct Window {
+    hwnd: isize,
+    size: usize,
+    tx: mpsc::Sender<Request>,
+    worker: Option<thread::JoinHandle<()>>,
+}
+
+impl Window {
+    pub fn open(
+        width: u32,
+        height: u32,
+        input: impl Fn(Input) + Send + 'static,
+    ) -> Result<Self, String> {
+        Self::start(width, height, input, true)
+    }
+
+    fn start(
+        width: u32,
+        height: u32,
+        input: impl Fn(Input) + Send + 'static,
+        visible: bool,
+    ) -> Result<Self, String> {
+        if !(1..=16384).contains(&width) || !(1..=16384).contains(&height) {
+            return Err(format!("invalid WSM window size {width}x{height}"));
+        }
+        let (tx, rx) = mpsc::channel::<Request>();
+        let (ready, handle) = mpsc::channel();
+        let worker = thread::Builder::new()
+            .name("wsm-display".into())
+            .spawn(move || {
+                let mut cursor = None;
+                let native = match Native::new(width, height) {
+                    Ok(win) => win,
+                    Err(e) => {
+                        let _ = ready.send(Err(format!("creating WSM window: {e}")));
+                        return;
+                    }
+                };
+                let mut presenter = match gpu::Presenter::new(native.hwnd, width, height) {
+                    Ok(p) => p,
+                    Err(e) => {
+                        let _ = ready.send(Err(format!("initializing D3D12/DXGI: {e}")));
+                        return;
+                    }
+                };
+                if visible {
+                    unsafe {
+                        let _ = ShowWindow(native.hwnd, SW_SHOW);
+                    }
+                }
+                if ready.send(Ok(native.hwnd.0 as isize)).is_err() {
+                    return;
+                }
+                while !native.state.closed.get() {
+                    let mut msg = MSG::default();
+                    if unsafe { GetMessageW(&mut msg, None, 0, 0) }.0 <= 0 {
+                        break;
+                    }
+                    if msg.hwnd == native.hwnd && msg.message == RUN_JOB {
+                        if let Ok((job, reply)) = rx.try_recv() {
+                            let result = match job {
+                                Job::Frame(bytes) => {
+                                    presenter.present(&bytes, width as usize * 4, None)
+                                }
+                                Job::Cursor(w, h, bytes) => {
+                                    let next = if w == 0 {
+                                        Ok(None)
+                                    } else {
+                                        cursor_bitmap(w, h, &bytes).map(Some)
+                                    };
+                                    next.map(|next| {
+                                        let image = next.as_ref().map(|c| c.0);
+                                        native.state.cursor.set(image);
+                                        unsafe {
+                                            let mut p = POINT::default();
+                                            let mut r = RECT::default();
+                                            if GetCursorPos(&mut p).is_ok()
+                                                && WindowFromPoint(p) == native.hwnd
+                                                && ScreenToClient(native.hwnd, &mut p).as_bool()
+                                                && GetClientRect(native.hwnd, &mut r).is_ok()
+                                                && (0..r.right).contains(&p.x)
+                                                && (0..r.bottom).contains(&p.y)
+                                            {
+                                                SetCursor(image);
+                                            }
+                                        }
+                                        cursor = next;
+                                    })
+                                }
+                            };
+                            let stop = result.is_err();
+                            let _ = reply.send(result.map_err(|e| e.to_string()));
+                            if stop {
+                                break;
+                            }
+                        }
+                    } else {
+                        unsafe {
+                            let _ = DispatchMessageW(&msg);
+                        }
+                    }
+                    let events = std::mem::take(&mut native.state.input.borrow_mut().events);
+                    for event in events {
+                        input(event);
+                    }
+                }
+            })
+            .map_err(|e| e.to_string())?;
+        let hwnd = handle.recv().map_err(|_| CLOSED)??;
+        Ok(Self {
+            hwnd,
+            size: width as usize * height as usize * 4,
+            tx,
+            worker: Some(worker),
+        })
+    }
+
+    fn request(&mut self, job: Job) -> Result<(), String> {
+        let (tx, rx) = mpsc::channel();
+        self.tx.send((job, tx)).map_err(|_| CLOSED)?;
+        unsafe {
+            PostMessageW(Some(HWND(self.hwnd as _)), RUN_JOB, WPARAM(0), LPARAM(0))
+                .map_err(|e| e.to_string())?;
+        }
+        rx.recv().map_err(|_| CLOSED)?
+    }
+
+    /// BGRA8, row-major, no row padding.
+    pub fn present(&mut self, bgra: &[u8]) -> Result<(), String> {
+        if bgra.len() != self.size {
+            return Err("incorrect BGRA8 frame length".into());
+        }
+        self.request(Job::Frame(bgra.to_vec()))
+    }
+
+    /// Top-left hotspot. Passing an empty 0x0 image hides the cursor.
+    pub fn cursor(&mut self, width: u32, height: u32, bgra: &[u8]) -> Result<(), String> {
+        if (width == 0) != (height == 0)
+            || width > 256
+            || height > 256
+            || bgra.len() != (width * height * 4) as usize
+        {
+            return Err("invalid BGRA8 cursor".into());
+        }
+        self.request(Job::Cursor(width, height, bgra.to_vec()))
+    }
+}
+
+impl Drop for Window {
+    fn drop(&mut self) {
+        if let Some(worker) = self.worker.take() {
+            if !worker.is_finished() {
+                unsafe {
+                    let _ =
+                        PostMessageW(Some(HWND(self.hwnd as _)), WM_CLOSE, WPARAM(0), LPARAM(0));
+                }
+            }
+            // A callback can release the last reference to the kernel
+            // owning this window. The worker must not join itself.
+            if worker.thread().id() != thread::current().id() {
+                let _ = worker.join();
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn d3d12_readback() {
+        let (w, h) = (131, 51);
+        let native = Native::new(w, h).unwrap();
+        let mut presenter = gpu::Presenter::new(native.hwnd, w, h).unwrap();
+        for i in 0..3 {
+            let expected: Vec<_> = (0..w * h * 4).map(|n| (n * 53 + i) as u8).collect();
+            let actual = presenter
+                .present_and_read(&expected, w as usize * 4)
+                .unwrap();
+            assert_eq!(actual, expected);
+        }
+    }
+
+    #[test]
+    #[ignore = "requires WSM_REIMS_DLL and a Vulkan GPU"]
+    fn reims_to_dxgi() {
+        let (w, h) = (321, 241);
+        let mut gpu = wsm_vgpu::Reims::from_env().unwrap().expect("WSM_REIMS_DLL");
+        let native = Native::new(w, h).unwrap();
+        let mut presenter = gpu::Presenter::new(native.hwnd, w, h).unwrap();
+        let mut rendered = vec![0; (w * h * 4) as usize];
+        for i in 0..3 {
+            let src: Vec<_> = (0..w * h * 4).map(|n| (n * 53 + i) as u8).collect();
+            gpu.blit(w, h, w * 4, &src, &mut rendered).unwrap();
+            let result = presenter
+                .present_and_read(&rendered, w as usize * 4)
+                .unwrap();
+            assert_eq!(result, src);
+        }
+    }
+
+    #[test]
+    fn hidden_window_events_and_cursor() {
+        use std::time::Duration;
+        let (tx, rx) = mpsc::channel();
+        let mut window = Window::start(
+            320,
+            240,
+            move |event| {
+                let _ = tx.send(event);
+            },
+            false,
+        )
+        .unwrap();
+        assert!(window.present(&[]).is_err());
+        assert!(window.cursor(0, 1, &[]).is_err());
+        assert!(window.cursor(256, 256, &[0]).is_err());
+        window.cursor(24, 24, &[255; 24 * 24 * 4]).unwrap();
+        window.present(&[0xab; 320 * 240 * 4]).unwrap();
+        window.cursor(0, 0, &[]).unwrap();
+        for (msg, w, l) in [
+            (WM_KEYDOWN, 65, 0x1e << 16),
+            (WM_KEYUP, 65, 0x1e << 16),
+            (WM_MOUSEWHEEL, 120 << 16, 0),
+            (WM_LBUTTONDOWN, 1, 0),
+            (WM_LBUTTONUP, 0, 0),
+            (WM_CLOSE, 0, 0),
+        ] {
+            unsafe {
+                PostMessageW(Some(HWND(window.hwnd as _)), msg, WPARAM(w), LPARAM(l)).unwrap();
+            }
+        }
+        let next = || rx.recv_timeout(Duration::from_secs(3)).unwrap();
+        assert_eq!(
+            next(),
+            Input::Key {
+                usage: 4,
+                down: true
+            }
+        );
+        assert_eq!(
+            next(),
+            Input::Key {
+                usage: 4,
+                down: false
+            }
+        );
+        assert_eq!(next(), Input::Scroll { x: 0., y: 1. });
+        assert_eq!(
+            next(),
+            Input::Pointer {
+                x: 0.,
+                y: 0.,
+                buttons: 1
+            }
+        );
+        assert_eq!(
+            next(),
+            Input::Pointer {
+                x: 0.,
+                y: 0.,
+                buttons: 0
+            }
+        );
+        assert!(window.present(&[0; 320 * 240 * 4]).is_err());
+    }
+}

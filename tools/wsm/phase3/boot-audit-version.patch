@@ -35,26 +35,24 @@ diff --git a/ipc/kernel.rs b/ipc/kernel.rs
 index 87e7903..a02e433 100644
 --- a/ipc/kernel.rs
 +++ b/ipc/kernel.rs
-@@ -754,11 +754,13 @@ impl Kernel {
-     // Host-only bootstrap delegation. The caller must own a genuine send
-     // right and the destination is always a new task in the same private kernel.
-     pub(crate) fn bind_boot_audit(&self, task: Id, audit: BootAudit) -> Kr<()> {
+@@ -756,8 +756,10 @@
+     }
+     fn validate_boot_audit(state: &State, audit: BootAudit) -> Kr<()> {
 -        if audit.pid == 0 || audit.pid > i32::MAX as u32 {
 +        if audit.pid == 0 || audit.pid > i32::MAX as u32 ||
 +            audit.version == 0 || audit.version > i32::MAX as u32
 +        {
              return Err(INVALID_RIGHT);
          }
-         let mut state = self.state.lock().unwrap();
 -        if state.tasks.values().any(|t| t.boot_audit.is_some_and(|a| a.pid == audit.pid)) {
 +        if state.tasks.values().any(|t| t.boot_audit.is_some_and(|a| a.pid == audit.pid || a.version == audit.version)) {
              return Err(INVALID_RIGHT);
          }
-         let task = state.tasks.get_mut(&task).ok_or(INVALID_RIGHT)?;
-@@ -769,6 +771,23 @@ impl Kernel {
+@@ -774,4 +776,21 @@
+         task.boot_audit = Some(audit);
          Ok(())
-     }
-
++    }
++
 +    // Dispatch only from the host-created private pipe. The sending task,
 +    // PID and credentials are fixed by the supervisor, never by the request.
 +    pub(crate) fn exec_boot_audit(&self, task: Id, version: u32) -> Kr<u32> {
@@ -70,12 +68,9 @@ index 87e7903..a02e433 100644
 +        }
 +        audit.version = version;
 +        Ok(0)
-+    }
-+
-     pub(crate) fn bootstrap_child(&self, parent: Id, send: u32, audit: BootAudit) -> Kr<(Id, u32)> {
-         let transfer = {
-             let mut state = self.state.lock().unwrap();
-@@ -803,6 +822,7 @@ impl Kernel {
+     }
+
+@@ -810,6 +829,7 @@ impl Kernel {
              return Reply::Value(Err(INVALID_NAME));
          }
          let result = match req {
