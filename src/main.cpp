@@ -832,7 +832,7 @@ int wmain(int argc, wchar_t** argv) {
         paths.isolatedPasteboard = isolatedPasteboard;
         bool done = false, closeTimedOut = false;
         iuwp::SceneVisibility scene;
-        uint64_t closeDeadline = 0;
+        iuwp::CaptureCloseDeadline closeDeadline;
         size_t pickerReplies = 0;
         // A standalone guest may consume a single tap and exit without redrawing.
         const bool requireFinalFrame = runtime || steps.size() > 1 ||
@@ -897,8 +897,8 @@ int wmain(int argc, wchar_t** argv) {
                 } else if (!requirePicker || pickerReplies) {
                     done = true;
                     if (closeAfterFrame) {
-                        closeDeadline = GetTickCount64() + iuwp::SceneVisibility::closeTimeoutMs;
                         scene.close();
+                        closeDeadline.start(GetTickCount64());
                     }
                 }
             };
@@ -909,7 +909,7 @@ int wmain(int argc, wchar_t** argv) {
             if (closeAfterFrame) {
                 paths.visibility = &scene;
                 paths.cancelled = [&] {
-                    if (done && GetTickCount64() >= closeDeadline) closeTimedOut = true;
+                    if (done && closeDeadline.expired(GetTickCount64(), scene.closePhase())) closeTimedOut = true;
                     return closeTimedOut;
                 };
             } else if (runtime) paths.cancelled = [&done] { return done; };
@@ -975,7 +975,7 @@ int wmain(int argc, wchar_t** argv) {
         int status = run(paths);
         if (!status && requireFinalFrame && framePath && !done)
             throw std::runtime_error("application exited before the requested frame");
-        if (!status && closeAfterFrame && (closeTimedOut || !scene.terminateInBackground()))
+        if (!status && closeAfterFrame && (closeTimedOut || scene.closePhase() != iuwp::SceneVisibility::ClosePhase::exit))
             throw std::runtime_error("UIKit did not finish closing after capture");
         return status;
     } catch (const std::exception& e) {

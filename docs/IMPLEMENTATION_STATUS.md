@@ -24,7 +24,7 @@
 | 通用共享内存和跨任务传输 | 16 MiB OOL、VM_COPY 内存项、Mach 消息辅助向量及强退回收。System Mode 的原版配置加载器通过受限注册端口收到实时共享段。 | 常见多应用混合负载、更多注册端口动作及架构矩阵。 |
 | 两种模式共用底层 | 共用 CPU、Darwin、Windows Job 和客体 PID/等待实现。受控安装应用使用原版 dyld，从同一版本 Bundle 启动独立 Windows 助手进程，并共享该应用私有数据、继承禁网设置。 | 实际第三方应用助手及跨进程 XPC 权限。需补原版系统服务和真实应用的共同底层联测。 |
 | 五款 IPA 完成主要操作 | Windows 10 x64 已验证六款原版 IPA 的代表性主要流程。Aidoku 续读、Calculator 运算历史、BlindRSS 本机订阅、OpenNotes 正文、FileManager 文本和 Downloader 下载状态均经独立重启复核。 | 各应用扩展能力和 Windows ARM64 复测。版本和范围见下表。 |
-| 两个不同应用并行 | Windows 10 x64 上原版 Aidoku 与 UTM Remote 曾在同桌面显示，强退 UTM 后 Aidoku 打开设置并正常关闭。原版 FileManager 将实际编辑器文本写入共享纯文本板，OpenNotes 读取并插入自己的正文。撤销并结束 FileManager 后，OpenNotes 在同一工作进程上再次读写并保存，目录和工作进程随后回收。 | OpenNotes 本次帧捕获的 UIKit 关闭握手报错。还需验证两款真实应用共用同一 Apple 原版守护进程和 UTM 远端业务。 |
+| 两个不同应用并行 | Windows 10 x64 上原版 Aidoku 与 UTM Remote 曾在同桌面显示，强退 UTM 后 Aidoku 打开设置并正常关闭。原版 FileManager 将实际编辑器文本写入共享纯文本板，OpenNotes 读取并插入自己的正文。撤销并结束 FileManager 后，OpenNotes 在同一工作进程上再次读写并保存。帧捕获使用分阶段关闭后的原流程通过，UIKit 确认进入后台，OpenNotes 客体和宿主都退出 0，随后目录和工作进程回收。另经 Manager 在本机独立 Windows 桌面验证共享组窗口的正常关闭。 | 两款应用共用同一 Apple 原版守护进程、共享组在物理前台的复测和 UTM 远端业务。 |
 | 原版 Objective-C、Swift、UIKit 和 SwiftUI | iOS 27.3 原版运行时和控件通过部分探针及 Aidoku。 | 两种宿主架构和更多实际框架工作流。 |
 | 网络 / 文件 / 偏好 / 数据库 | URLSession、SQLite、持久化和 Aidoku 本机 HTTP 有回归。 | 多应用和发行物复测。 |
 | 正常关闭 / 异常退出 / 重启恢复 | Aidoku 正常关闭后续读，WSM 受控强退回收。Windows 10 x64 上，原版 Calculator 的计算历史落盘后强退宿主，正式启动器传回退出码。新进程读回相同偏好字节，并在原版历史界面显示同一计算。 | 应用在保存过程中崩溃的恢复，以及其他应用和 ARM64 的复测。 |
