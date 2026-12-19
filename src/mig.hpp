@@ -24,6 +24,7 @@ class KernelMessages {
     std::vector<Range> ranges;
     ClipboardAction clipboard;
     uint32_t clipboardListener = 0;
+    std::optional<IuwpImeCaret> stagedCaret;
     Frame retained{};
     uint64_t retainedSerial = 0;
 
@@ -171,6 +172,17 @@ public:
         // including a failed transfer, a new poll or a frame submission.
         auto action = std::exchange(clipboard, {});
         auto listener = std::exchange(clipboardListener, 0u);
+        auto caret = std::exchange(stagedCaret, {});
+        if (m.id == IUWP_STAGE_IME_CARET) {
+            if (request.size() != 48 || field<uint32_t>(request.data() + 24) != 0 ||
+                field<uint32_t>(request.data() + 28) != 1) return response(m, badArguments);
+            auto bounds = field<IuwpImeCaret>(request.data() + 32);
+            if (!(0 <= bounds.left && bounds.left < bounds.right && bounds.right <= 1 &&
+                  0 <= bounds.top && bounds.top < bounds.bottom && bounds.bottom <= 1))
+                return response(m, invalidArgument);
+            stagedCaret = bounds;
+            return response(m, 0);
+        }
         if (m.id == IUWP_DECLINE_DOCUMENT) {
             if (request.size() != 24) return response(m, badArguments);
             if (!pickDocument) return response(m, invalidArgument);
@@ -327,6 +339,7 @@ public:
         } else {
             retained = {};
         }
+        frame.imeCaret = caret;
         present(std::move(frame));
         return response(m, 0);
     }

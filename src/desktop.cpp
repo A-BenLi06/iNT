@@ -10,6 +10,7 @@
 #include "document_drop.hpp"
 #include "window_compositor.hpp"
 #include "composition_layers.hpp"
+#include <imm.h>
 #include <atomic>
 #include <bit>
 #include <chrono>
@@ -81,6 +82,18 @@ struct Desktop {
     bool wheelArmed = false, wheelFallback = false, frameTiming = false;
     PointerQueue pointers;
     std::atomic<uint64_t> focusSession{0};
+    uint64_t pendingFocus = 0;
+    struct ImePlacement {
+        HIMC context;
+        HKL layout;
+        std::optional<CANDIDATEFORM> candidate;
+        COMPOSITIONFORM composition{CFS_DEFAULT, {}, {}};
+        std::optional<RECT> candidateArea;
+        std::optional<RECT> compositionArea;
+    };
+    std::optional<ImePlacement> imePlacement;
+    bool placingIme = false;
+    bool resetImeWhenPlaced = false;
     char16_t highSurrogate = 0;
     bool trace = false;
     WindowCompositor compositor;
@@ -138,6 +151,82 @@ struct Desktop {
         LONG h = std::max(1L, std::lround(image.height * scale));
         LONG x = (client.right - w) / 2, y = (client.bottom - h) / 2;
         return {x, y, x + w, y + h};
+    }
+
+    void resetImePlacement() {
+        // IMM notifies the window synchronously. A nested focus loss must
+        // also restore any override the active call succeeds in writing.
+        if (placingIme) {
+            resetImeWhenPlaced = true;
+            return;
+        }
+        auto saved = std::exchange(imePlacement, {});
+        if (!saved || !window) return;
+        auto context = ImmGetContext(window);
+        if (!context) return;
+        if (context == saved->context && GetKeyboardLayout(0) == saved->layout) {
+            bool composition = !saved->compositionArea || ImmSetCompositionWindow(context, &saved->composition);
+            bool candidate = !saved->candidateArea || ImmSetCandidateWindow(context, &*saved->candidate);
+            if (trace && (saved->compositionArea || saved->candidateArea)) {
+                std::fputs(composition && candidate ? "desktop IME caret restored\n" :
+                           "desktop IME caret restore unavailable\n", stderr);
+            }
+        }
+        ImmReleaseContext(window, context);
+    }
+
+    void placeIme() {
+        if (placingIme) return;
+        if (!window || !image.imeCaret || window != GetFocus() || window != GetForegroundWindow() ||
+            IsIconic(window) || closing) {
+            resetImePlacement();
+            return;
+        }
+        auto box = viewport();
+        if (box.left == box.right || box.top == box.bottom) {
+            resetImePlacement();
+            return;
+        }
+        const auto& caret = *image.imeCaret;
+        double width = box.right - box.left, height = box.bottom - box.top;
+        RECT area{box.left + LONG(std::floor(caret.left * width)), box.top + LONG(std::floor(caret.top * height)),
+                  box.left + LONG(std::ceil(caret.right * width)), box.top + LONG(std::ceil(caret.bottom * height))};
+        auto target = window;
+        auto context = ImmGetContext(target);
+        if (!context) return;
+        placingIme = true;
+        auto layout = GetKeyboardLayout(0);
+        if (ImmGetOpenStatus(context)) {
+            if (!imePlacement || context != imePlacement->context || layout != imePlacement->layout) {
+                ImePlacement saved{context, layout};
+                COMPOSITIONFORM composition{CFS_DEFAULT, {}, {}};
+                if (ImmGetCompositionWindow(context, &composition)) saved.composition = composition;
+                imePlacement = saved;
+            }
+            auto& placement = *imePlacement;
+            if (!placement.candidate) {
+                CANDIDATEFORM old{};
+                if (ImmGetCandidateWindow(context, 0, &old)) placement.candidate = old;
+            }
+            bool placeComposition = !placement.compositionArea || !EqualRect(&area, &*placement.compositionArea);
+            bool placeCandidate = placement.candidate &&
+                (!placement.candidateArea || !EqualRect(&area, &*placement.candidateArea));
+            if (placeComposition || placeCandidate) {
+                COMPOSITIONFORM composition{CFS_POINT, {area.left, area.bottom}, {}};
+                CANDIDATEFORM candidate{0, CFS_EXCLUDE, {area.left, area.top}, area};
+                if (placeComposition && ImmSetCompositionWindow(context, &composition))
+                    placement.compositionArea = area;
+                if (placeCandidate && ImmSetCandidateWindow(context, &candidate))
+                    placement.candidateArea = area;
+                if (trace) std::fprintf(stderr, "desktop IME caret %ld,%ld,%ld,%ld composition=%d candidate=%d\n",
+                                        area.left, area.top, area.right, area.bottom,
+                                        placement.compositionArea && EqualRect(&area, &*placement.compositionArea),
+                                        placement.candidateArea && EqualRect(&area, &*placement.candidateArea));
+            }
+        }
+        ImmReleaseContext(target, context);
+        placingIme = false;
+        if (std::exchange(resetImeWhenPlaced, false)) resetImePlacement();
     }
 
     // The guest worker publishes the last consumed position with its frame.
@@ -579,8 +668,14 @@ struct Desktop {
                 if (!(l & PRF_CHECKVISIBLE) || IsWindowVisible(hwnd))
                     self->printClient(reinterpret_cast<HDC>(w));
                 return 0;
-            case WM_IME_STARTCOMPOSITION: self->composing = true; break;
+            case WM_IME_STARTCOMPOSITION:
+                self->composing = true;
+                self->placeIme();
+                break;
             case WM_IME_ENDCOMPOSITION: self->composing = false; break;
+            case WM_IME_NOTIFY:
+                if (w == IMN_OPENCANDIDATE) self->placeIme();
+                break;
             case WM_KEYDOWN:
                 if (self->shortcut(w, l)) return 0;
                 break;
@@ -614,6 +709,8 @@ struct Desktop {
             case WM_KILLFOCUS:
                 self->composing = false;
                 ++self->focusSession;
+                self->image.imeCaret.reset();
+                self->resetImePlacement();
                 [[fallthrough]];
             case WM_CANCELMODE:
                 self->endPreview();
@@ -626,6 +723,7 @@ struct Desktop {
                 self->endPreview();
                 self->cancelContact();
                 self->scene.show(w != SIZE_MINIMIZED);
+                self->placeIme();
                 InvalidateRect(hwnd, nullptr, FALSE);
                 return 0;
             case WM_DPICHANGED: {
@@ -633,9 +731,11 @@ struct Desktop {
                 auto r = reinterpret_cast<RECT*>(l);
                 SetWindowPos(hwnd, nullptr, r->left, r->top, r->right - r->left, r->bottom - r->top,
                              SWP_NOZORDER | SWP_NOACTIVATE);
+                self->placeIme();
                 return 0;
             }
             case WM_DESTROY:
+                self->resetImePlacement();
                 self->composition.hide(self->trace);
                 if (self->documentDrop) self->documentDrop->revoke();
                 if (!self->key.empty()) RemovePropW(hwnd, self->key.c_str());
@@ -777,6 +877,7 @@ struct Desktop {
             std::swap(pending, frame);
             pendingWheels = polledWheels;
             pendingDrag = polledDrag;
+            pendingFocus = focusSession.load();
         }
         SetEvent(changed);
     }
@@ -842,12 +943,14 @@ struct Desktop {
                 bool done = finished.load();
                 Frame next{};
                 uint64_t wheels;
+                uint64_t focus;
                 DragSample drag;
                 std::optional<PickerRequest> picker;
                 {
                     std::lock_guard lock(mutex);
                     std::swap(next, pending);
                     wheels = pendingWheels;
+                    focus = pendingFocus;
                     drag = pendingDrag;
                     picker = request;
                 }
@@ -865,6 +968,9 @@ struct Desktop {
                     compositor.replace(image, next);
                     composition.replace(image, next);
                     image = std::move(next);
+                    if (focusSession != focus || GetFocus() != window || GetForegroundWindow() != window)
+                        image.imeCaret.reset();
+                    if (image.imeCaret || imePlacement) placeIme();
                     if (held) preview(IUWP_POINTER_MOVE, latestPoint);
                     InvalidateRect(window, nullptr, FALSE);
                     UpdateWindow(window);

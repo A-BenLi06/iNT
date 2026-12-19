@@ -20,6 +20,7 @@
 #define IUWP_INPUT_WAITING 14u
 #define IUWP_WHEEL_WAITING 15u
 #define IUWP_PRESENT_RETAINED 16u
+#define IUWP_STAGE_IME_CARET 17u
 #define IUWP_DEFER_WHEEL (-2)
 // Full-width list viewport [top,bottom) and available pixel travel.
 typedef struct { uint32_t top, bottom, up, down; } IuwpList;
@@ -124,6 +125,10 @@ int iuwp_submit_list(const void *bgra, unsigned width, unsigned height, unsigned
 
 int iuwp_submit_list_edges(const void *bgra, unsigned width, unsigned height, unsigned count,
                            IuwpList list, const void *edges);
+
+// Normalized bounds within the display image. Consumed by the next submission.
+typedef struct { float left, top, right, bottom; } IuwpImeCaret;
+int iuwp_stage_ime_caret(IuwpImeCaret caret);
 
 // Nonblocking. Returns 1 for an event, 0 for an empty queue, -1 on error.
 int iuwp_poll_pointer(IuwpPointer *event);

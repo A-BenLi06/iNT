@@ -22,6 +22,8 @@ extern _Bool iuwp_web_tap(void *, void *, double, double);
 extern void *iuwp_selection_candidate(void *hit);
 extern void iuwp_focus_selection(void *window, void *candidate);
 extern _Bool iuwp_deliver_key(void *, const IuwpInput *);
+extern _Bool iuwp_ime_caret_rect(void *, double[4]);
+extern _Bool (*iuwp_ime_caret_hint)(void *, double[4]);
 extern char *getenv(const char *);
 extern int strcmp(const char *, const char *);
 extern Class objc_getClass(const char *);
@@ -411,7 +413,10 @@ static void observeApplication(void) {
     }
     value = getenv("IUWP_INTERACTIVE");
     interactive = value && !strcmp(value, "1");
-    if (interactive) iuwp_list_hint = iuwp_list_bounds;
+    if (interactive) {
+        iuwp_list_hint = iuwp_list_bounds;
+        iuwp_ime_caret_hint = iuwp_ime_caret_rect;
+    }
     TRACE("loaded");
     @autoreleasepool {
         installLocalRendering();

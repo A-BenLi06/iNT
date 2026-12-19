@@ -181,6 +181,7 @@ typedef void (*PaintWindow)(void *window, void *context);
 // do not need to link a clock, logger or any additional frameworks.
 _Bool iuwp_capture_edges;
 IuwpList (*iuwp_list_hint)(void *, double, unsigned, void **);
+_Bool (*iuwp_ime_caret_hint)(void *, double[4]);
 void (*iuwp_frame_marker)(const char *);
 #define MARK(phase) do { if (iuwp_frame_marker) iuwp_frame_marker(phase); } while (0)
 // Render only the rows of the list layer hidden by fixed window chrome.
@@ -241,6 +242,24 @@ static _Bool submitRetained(unsigned char *pixels, uint32_t width, uint32_t heig
     retainedHeight = height;
     retainedCount = count;
     return !status;
+}
+
+static _Bool imeCaret(Entry *entries, unsigned count, CGRect screen, IuwpImeCaret *out) {
+    for (unsigned i = 0; i < count; ++i) {
+        UIWindow *window = (UIWindow *)entries[i].view;
+        if (![window isKeyWindow]) continue;
+        double rect[4];
+        if (!iuwp_ime_caret_hint(window, rect)) return 0;
+        CGRect frame = [window frame], local = [window bounds];
+        // Apply the same window and screen translations as the bitmap paint.
+        double x = frame.origin.x - local.origin.x - screen.origin.x;
+        double y = frame.origin.y - local.origin.y - screen.origin.y;
+        *out = (IuwpImeCaret){(rect[0] + x) / screen.size.width, (rect[1] + y) / screen.size.height,
+                              (rect[2] + x) / screen.size.width, (rect[3] + y) / screen.size.height};
+        return 0 <= out->left && out->left < out->right && out->right <= 1 &&
+               0 <= out->top && out->top < out->bottom && out->bottom <= 1;
+    }
+    return 0;
 }
 
 static int render(Entry *entries, unsigned count, UIScreen *screen, double scale,
@@ -347,21 +366,31 @@ retry:
             }
         }
         MARK("submit");
+        IuwpImeCaret caret;
+        _Bool hasCaret = screen && !preview && iuwp_ime_caret_hint && imeCaret(entries, count, bounds, &caret);
         unsigned layers = split ? count : 1;
-        if (screen && width <= IW_SCENE_MAX_DIM && height <= IW_SCENE_MAX_DIM &&
-            retainWindows() && submitRetained(pixels, width, height, layers, list, edges)) {
-            status = 0;
-            pixels = 0; // The retained snapshot now owns the allocation.
+        // The next submission consumes the geometry even when rejected.
+        if (screen && width <= IW_SCENE_MAX_DIM && height <= IW_SCENE_MAX_DIM && retainWindows()) {
+            if (hasCaret) iuwp_stage_ime_caret(caret);
+            if (submitRetained(pixels, width, height, layers, list, edges)) {
+                status = 0;
+                pixels = 0; // The retained snapshot now owns the allocation.
+            }
         }
         if (edges && status) {
+            if (hasCaret) iuwp_stage_ime_caret(caret);
             status = iuwp_submit_list_edges(pixels, width, height, count, list, edges);
         }
         free(edges);
-        if (status && (list.up || list.down))
+        if (status && (list.up || list.down)) {
+            if (hasCaret) iuwp_stage_ime_caret(caret);
             status = iuwp_submit_list(pixels, width, height, count, list);
-        if (status)
+        }
+        if (status) {
+            if (hasCaret) iuwp_stage_ime_caret(caret);
             status = split ? iuwp_submit_layers(pixels, width, height, count)
                            : iuwp_submit_frame(pixels, width, height, stride);
+        }
     }
     CGColorSpaceRelease(space);
     free(pixels);
