@@ -142,6 +142,10 @@
                           AutomationProperties.Name="{StaticResource UseIsolatedOnce}" Margin="12,0,0,0"
                           ToolTip="{StaticResource IsolatedHint}" AutomationProperties.HelpText="{StaticResource IsolatedHint}"
                           ToolTipService.ShowOnDisabled="True" VerticalContentAlignment="Center" Cursor="Hand"/>
+                <Button x:Name="ClipboardSettings" Style="{StaticResource Plain}" Margin="6,0,0,0"
+                        Click="ClipboardSettingsClick" Content="{StaticResource ClipboardDefaults}"
+                        ToolTip="{StaticResource ClipboardDefaultsTitle}"
+                        AutomationProperties.Name="{StaticResource ClipboardDefaultsTitle}"/>
               </StackPanel>
             </DockPanel>
           </Border>

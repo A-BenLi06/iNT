@@ -1,5 +1,6 @@
 """Exercise the desktop library CLI using disposable, unlaunched ARM64 IPAs."""
 import base64
+from contextlib import nullcontext
 import io
 import json
 from pathlib import Path
@@ -61,6 +62,43 @@ class Catalog(unittest.TestCase):
         (folder / "Info.plist").write_bytes(plistlib.dumps(fields))
         (folder / record["executable"]).write_bytes(image or executable())
         return folder
+
+    def test_pasteboard_default_is_bound_to_one_app_version(self):
+        first, second = "org.example.first", "org.example.second"
+        for identifier in (first, second):
+            self.package(identifier, {"程序": executable(kind=1)})
+            self.cli("install", self.archive)
+        home = ipa.location(self.library, first)
+        version = ipa.installation(home)[0]["version"]
+        marker = home / "data/Documents/keep"
+        marker.write_bytes(b"persistent contents")
+        self.cli("pasteboard-default", "--mode", "isolated", "--expected-version", version, first)
+        apps = {a["identifier"]: a for a in self.listing()["apps"]}
+        self.assertEqual(apps[first]["pasteboardDefault"], "isolated")
+        self.assertIsNone(apps[second]["pasteboardDefault"])
+
+        def starts_service(identifier, *overrides):
+            with (mock.patch.object(ipa, "native_machine", return_value=0x8664),
+                  mock.patch.object(ipa, "stage_uikit"),
+                  mock.patch.object(ipa, "pasteboard_session", return_value=nullcontext({})) as session,
+                  mock.patch.object(ipa, "launch_host", return_value=0) as start):
+                status = ipa.main(["--library", str(self.library), "run", "--auto-uikit", "--window",
+                                   "--sysroot", "ios", *overrides, identifier])
+            self.assertEqual(status, 0)
+            self.assertEqual(session.called, "--isolated-pasteboard" in start.call_args.args[0])
+            return session.called
+
+        self.assertTrue(starts_service(first))
+        self.assertFalse(starts_service(second))
+        self.assertFalse(starts_service(first, "--no-pasteboard"))
+        self.cli("pasteboard-default", "--mode", "off", first)
+        self.assertFalse(starts_service(first))
+        self.cli("pasteboard-default", "--mode", "isolated", first)
+        self.package(first, {"程序": executable(kind=1)})
+        self.cli("install", self.archive)
+        self.cli("pasteboard-default", "--mode", "isolated", "--expected-version", version, first, code=125)
+        self.assertFalse(starts_service(first))
+        self.assertEqual(marker.read_bytes(), b"persistent contents")
 
     def test_private_group(self):
         identifier, name = "org.example.groups", "group.app.ish.iSH"

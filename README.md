@@ -654,6 +654,8 @@ Windows x64 上，iOS 27.3 的 [URLSession 测试](tests/system/urlsession.m)对
 
 应用需要通过 `UIPasteboard.generalPasteboard` 或命名剪贴板读写文本时，在桌面应用库的「剪贴板（仅本次）」勾选「应用内」。这个选项默认关闭。用命令行打开已安装的 EditProbe 时，可以加上 `--local-pasteboard`。
 
+在应用详情点「默认值…」可为当前安装版本保留剪贴板模式，桌面快捷方式同样读取该设置。选择「关闭」可撤销下次启动的默认授权。更新 IPA 会创建新安装版本，其剪贴板默认关闭，应用数据保留。「仅本次」优先于保存的模式。命令行可用 `--no-pasteboard` 仅在本次启动忽略保存的模式。
+
 ```powershell
 .venv/Scripts/python.exe tools/ipa.py --library .cache/desktop-apps run --uikit --window --local-pasteboard --sysroot .cache/sysroot --display 360x780 org.ioswine.fixture.editprobe
 ```
@@ -676,7 +678,7 @@ pwsh -NoProfile -File tools/wsm/phase3/build.ps1 -RuntimeOnly -OutputDirectory b
 
 应用内和 Windows 剪贴板不会自动同步。选择「应用内」或「独立进程」并打开应用窗口后，按 **Ctrl+Shift+C** 从应用内通用板导出文字到 Windows，按 **Ctrl+Shift+V** 从 Windows 导入文字到应用内通用板。这两个操作无需选中文本，不改变当前控件或命名板。导入后，应用就可以读取这段文字。导出后的文字会保留在 Windows 剪贴板中。普通 Ctrl+C、Ctrl+X 和 Ctrl+V 仍操作当前控件。每个快捷键只允许一次指定方向的传输，窗口失焦、服务实例更换或其他应用改写 Windows 剪贴板时会取消传输。
 
-`--frame` 脚本可用 `--key export-pasteboard` 和 `--key import-pasteboard` 复测，数据只在来宾通用板与脚本的临时剪贴板间传输。启动时需指定 `--local-pasteboard` 或 `--isolated-pasteboard`。用 `.venv/Scripts/python.exe tests/board.py .cache/sysroot --isolated -v` 可验证独立进程模式。`tests/board.py` 通过真实按钮写入、覆盖并读回文字，逐个核对 UTF-16 码元和修改计数。没有导入操作的对照组应只读到覆盖后的值。Windows 系统剪贴板往返仍待在独立窗口站实测。
+`--frame` 脚本可用 `--key export-pasteboard` 和 `--key import-pasteboard` 复测，数据只在来宾通用板与脚本的临时剪贴板间传输。启动时需指定 `--local-pasteboard` 或 `--isolated-pasteboard`。用 `.venv/Scripts/python.exe tests/board.py .cache/sysroot --isolated -v` 可验证独立进程模式。`tests/board.py` 通过真实按钮写入、覆盖并读回文字，逐个核对 UTF-16 码元和修改计数。没有导入操作的对照组应只读到覆盖后的值。[Windows 系统剪贴板验收状态](docs/IMPLEMENTATION_STATUS.md)
 
 两种模式复用 [ioswine 的数据提供程序](third_party/ioswine/pasted/README.md)。在「应用内」模式下，宿主校验并挂载独立的 `iUWPPasteboard.dylib`，来宾的 dyld 加载它。只有启用时才允许在进程内登记 `com.apple.pasteboard.pasted`。原版 Pasteboard.framework 负责调用，服务通过匿名 XPC 连接按需读取文本。
 

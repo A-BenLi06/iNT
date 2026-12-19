@@ -37,6 +37,7 @@ PLIST_ERRORS = (ValueError, LookupError, AttributeError, TypeError, OverflowErro
                 plistlib.InvalidFileException, xml.parsers.expat.ExpatError, struct.error)
 HOSTS = {0x8664: "iuwp.exe", 0xAA64: "iuwp-arm64.exe"}  # IMAGE_FILE_MACHINE_AMD64, ARM64
 NETWORK_MODES = ("off", "loopback", "client")
+PASTEBOARD_MODES = ("off", "local", "isolated")
 
 
 def native_machine():
@@ -392,6 +393,43 @@ def set_private_group(library, identifier, group):
             staged.replace(path)
 
 
+def pasteboard_default(home, version):
+    path = home / f"pasteboard-{version}.txt"
+    try:
+        entry = checked(path)
+    except FileNotFoundError:
+        return None
+    if stat.S_ISREG(entry.st_mode) and entry.st_size <= len("isolated"):
+        with path.open("rb") as stream:
+            mode = stream.read(len("isolated") + 1)
+        if mode in (b"local", b"isolated"):
+            return mode.decode("ascii")
+    raise ValueError("invalid saved pasteboard mode")
+
+
+def set_pasteboard_default(library, identifier, mode, expected_version):
+    if mode not in PASTEBOARD_MODES:
+        raise ValueError("invalid pasteboard mode")
+    check_library(library)
+    home = location(library, identifier)
+    with hold_installation(home):
+        record, folder = installation(home, identifier)
+        version = record["version"]
+        if expected_version is not None and version != expected_version:
+            raise ValueError("application changed, reopen its clipboard settings")
+        path = home / f"pasteboard-{version}.txt"
+        if mode == "off":
+            path.unlink(missing_ok=True)
+            return
+        directory(folder)
+        if embedded_display(folder / record["executable"]):
+            raise ValueError("saved pasteboard modes require an installed UIKit app")
+        with tempfile.TemporaryDirectory(dir=home) as temp:
+            staged = Path(temp) / "pasteboard.txt"
+            staged.write_text(mode, encoding="ascii")
+            staged.replace(path)
+
+
 def embedded_display(path, groups=None):
     # install() extracts a single ARM64 slice. Only a defined N_SECT symbol
     # identifies the embedded presenter, not an import or a string literal.
@@ -521,6 +559,12 @@ def catalog(library, preferred=None):
             if choices and not embedded:
                 selected = private_group(home)
                 options = dict(groups=choices, privateGroup=selected if selected in choices else None)
+            if not embedded:
+                options["launchVersion"] = record["version"]
+                try:
+                    options["pasteboardDefault"] = pasteboard_default(home, record["version"])
+                except (OSError, ValueError) as error:
+                    issues.append(f"{home.name}: {error}")
             apps.append(dict(identifier=record["identifier"], name=display_name(folder, info, preferred),
                              version=str(info.get("CFBundleShortVersionString", "")),
                              build=str(info.get("CFBundleVersion", "")), data=str(data.resolve(strict=True)),
@@ -577,7 +621,8 @@ def frame_count(value):
 def run(library, identifier, args, dyld, cache=None, sysroot=None, *, host=None, window=False,
         network=None, display=None, frame=None, trace=False, timeout_ms=None, instruction_limit=None, tap=None,
         uikit=False, auto_uikit=False, type_text=None, keys=(), pick_file=None, guest_env=(), cancel_picker=False,
-        local_pasteboard=False, isolated_pasteboard=False, close_after_frame=False, reuse_window=False):
+        local_pasteboard=False, isolated_pasteboard=False, close_after_frame=False, reuse_window=False,
+        use_saved_pasteboard=True):
     if network is not None and network not in NETWORK_MODES:
         raise ValueError(f"--network must be one of {', '.join(NETWORK_MODES)}")
     home = location(library, identifier)
@@ -598,6 +643,12 @@ def run(library, identifier, args, dyld, cache=None, sysroot=None, *, host=None,
             uikit = not embedded
         if not embedded and selected and selected in choices:
             guest_env.append(group_variable + selected)
+    if (use_saved_pasteboard and window and uikit and sysroot and host is None and dyld is None
+            and cache is None and not (local_pasteboard or isolated_pasteboard)):
+        # A saved grant applies only to the bundle version selected above.
+        mode = pasteboard_default(home, record["version"])
+        local_pasteboard = mode == "local"
+        isolated_pasteboard = mode == "isolated"
     # Accept the original single Path from Python callers, or the ordered
     # list supplied by the command line for one multi-document selection.
     files = pick_file if isinstance(pick_file, (list, tuple)) else (() if pick_file is None else (pick_file,))
@@ -806,6 +857,10 @@ def main(argv=None):
     choice.add_argument("--name")
     choice.add_argument("--clear", action="store_true")
     group.add_argument("identifier")
+    default_board = actions.add_parser("pasteboard-default", help="set an installed UIKit app's desktop clipboard mode")
+    default_board.add_argument("--mode", choices=PASTEBOARD_MODES, required=True)
+    default_board.add_argument("--expected-version")
+    default_board.add_argument("identifier")
     launch = actions.add_parser("run")
     launch.add_argument("--host", type=Path, help="override the native Windows runtime executable")
     launch.add_argument("--window", action="store_true", help="open an interactive desktop window")
@@ -816,6 +871,7 @@ def main(argv=None):
                        help="provide a private in-process UIPasteboard for this launch")
     board.add_argument("--isolated-pasteboard", action="store_true",
                        help="provide a private UIPasteboard in a separate x64 host process")
+    board.add_argument("--no-pasteboard", action="store_true", help="ignore the installed clipboard default for this launch")
     launch.add_argument("--network", choices=NETWORK_MODES,
                         help="guest TCP access, loopback only or Windows name resolution and general TCP (client), default off")
     presenter = launch.add_mutually_exclusive_group()
@@ -862,6 +918,9 @@ def main(argv=None):
         if cli.action == "private-group":
             set_private_group(cli.library, cli.identifier, cli.name)
             return 0
+        if cli.action == "pasteboard-default":
+            set_pasteboard_default(cli.library, cli.identifier, cli.mode, cli.expected_version)
+            return 0
         if cli.action == "list":
             print(json.dumps(catalog(cli.library, cli.locale), ensure_ascii=True))
             return 0
@@ -874,6 +933,7 @@ def main(argv=None):
         return run(cli.library, cli.identifier, cli.args, cli.dyld, cli.cache, cli.sysroot,
                    host=cli.host, window=cli.window, reuse_window=cli.reuse_window, network=cli.network, uikit=cli.uikit, auto_uikit=cli.auto_uikit,
                    local_pasteboard=cli.local_pasteboard, isolated_pasteboard=cli.isolated_pasteboard,
+                   use_saved_pasteboard=not cli.no_pasteboard,
                    close_after_frame=cli.close_after_frame,
                    display=cli.display, frame=cli.frame, trace=cli.trace, timeout_ms=cli.timeout_ms,
                    instruction_limit=cli.instruction_limit, tap=cli.steps,

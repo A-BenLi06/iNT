@@ -2449,3 +2449,11 @@ Windows x64 的 WSM bridge 通过 7 项定向测试，覆盖旧消息在代数�
 在断网 Hyper-V 的 Windows 11 24H2 x64 验收机中，用 45ccf4c 自包含包和原版 iOS 27.3 24C69 运行时打开原版 UIKit 下的 EditProbe。Manager 在 System32-only PATH 下打开图形窗口，导入探针并正常关闭。Guest 测试使用自己的 WinSta0、NTFS 运行目录和 Windows 前台窗口。点击目标字段后，通过真实 Ctrl+V 粘贴测试文字，再设置不同的 Win32 剪贴板占位内容，按 Ctrl+A、Ctrl+C 后从实体 `CF_UNICODETEXT` 读回完全相同的 ASCII 文本和中文、表情。原版 UIKit 日志确认输入框焦点、编辑与选区。
 
 另选中安全字段中的 8 个 UTF-16 单元并按 Ctrl+C，Windows 剪贴板仍保持先前测试值，序号未变化。客体和 Manager 均正常退出。VM 首次登录显示的开始菜单曾拦住测试点击，关闭后使用同一产品焦点检查完成实跑。验收文件位于 build/win11-ltsc-qa/run-2efb1ef4f6964ca780e92df6adfe5001，clipboard-proof.json SHA-256 为 `348db7a964ac6c710d48856eb0692278ef68cc8aad103825895ccc3184062667`，原版 edit.stdout.log 为 `1ffe28e4628414c786556f499710da801d88577d413a1ee34fe51185a05d3898`。测试访问的是虚拟机剪贴板。排队后失焦、独立进程剪贴板模式和 ARM64 真机仍待验收。
+
+## 2026-12-19 10:03:31 UTC+08:00 按安装版本保存私有剪贴板模式并实测撤销
+
+Manager 的剪贴板「默认值…」可为当前安装版本选择关闭、应用内或独立进程。留在宿主安装目录中的小记录按已核对的安装代号命名，使用原子替换，读取时检查类型及大小。Manager 提交期望安装代号，启动器按选定包版本读取，阻止旧界面的选择转授新版本。桌面快捷方式走同一入口。单次选择优先，关闭影响下次启动。应用更新发布新包，保留已有数据。
+
+Windows 10 x64 隔离桌面实测两份维护者发布的原始 IPA。通过 Manager 的图形设置给 Calculator 授予独立模式。原有 Shell 快捷方式启动 Calculator PID 36032 和专用 WSM 会话 PID 27012，同时启动原版 FileManager PID 36168，无该会话。关闭 Calculator 后会话退出，FileManager 文档摘要维持一致。从 Manager 撤销后，同一枚快捷方式原字节启动 Calculator PID 36012，无专用 WSM 会话。报告位于 build/clipboard-default-qa/6c3236b622a1475e8f5170c96782a5e9，SHA-256 为 `8fdcf1d80a1e0478ebfdcafc13667ffc951e0f54f27463f184f3480256d8b5b0`。这组实测核对启动、会话回收和授权范围。并行实跑中对第二应用编辑器的精确画面对照仍待独立复测。
+
+x64 和 ARM64 Manager 发布构建通过。现有 WPF 网络／剪贴板测试、25 项启动器和 13 项目录测试通过。目录测试覆盖按版本授权、另一应用无默认授权、单次关闭、显式撤销、更新后的旧操作拒绝和文件保留。复用 tests/pasted.py 并行真实 UIKit 夹具，两组私有会话各自完成 XPC 文本往返，强退一组后另一组继续通过。日志见 build/clipboard-default-qa/private-service-regression.log。普通 x64 便携包的独立进程组件分发另行验收。

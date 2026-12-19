@@ -139,6 +139,9 @@ public partial class MainWindow : Window
         NetworkOnce.IsEnabled = Launch.IsEnabled && !active;
         PasteboardOnce.IsEnabled = NetworkOnce.IsEnabled && Selection is { Embedded: false };
         IsolatedOnce.IsEnabled = PasteboardOnce.IsEnabled && IsolatedOnce.Visibility == Visibility.Visible;
+        ClipboardSettings.IsEnabled = !active && PasteboardOnce.IsEnabled && Selection?.LaunchVersion != null;
+        ClipboardSettings.Visibility = Selection is { Embedded: false, LaunchVersion: not null }
+            ? Visibility.Visible : Visibility.Collapsed;
         LaunchLabel.Text = Text(active ? "Running" : "OpenApp");
     }
 
@@ -249,6 +252,18 @@ public partial class MainWindow : Window
             await client.SetPrivateGroup(app.Identifier, dialog.SelectedGroup);
             await ReadCatalog(app.Identifier);
             Status.Text = Text("GroupSaved", app.Name);
+        });
+    }
+
+    private async void ClipboardSettingsClick(object sender, RoutedEventArgs e)
+    {
+        if (busy || !ClipboardSettings.IsEnabled || Selection is not { LaunchVersion: { } version } app) return;
+        var dialog = new ClipboardWindow(app) { Owner = this };
+        if (dialog.ShowDialog() != true) return;
+        await WithLibrary(Text("SavingClipboardDefault"), async () => {
+            await client.SetPasteboardDefault(app.Identifier, version, dialog.Mode);
+            await ReadCatalog(app.Identifier);
+            Status.Text = Text("ClipboardDefaultSaved", app.Name);
         });
     }
 
