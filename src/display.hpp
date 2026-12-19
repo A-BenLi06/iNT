@@ -18,6 +18,7 @@ struct Frame {
     uint32_t layers = 1;
     IuwpList list{};
     std::vector<uint8_t> edges{};
+    std::optional<IuwpImeCaret> imeCaret;
 
     // Host-only partial edge texture. Positive rows are above the list,
     // negative rows below. Zero preserves UIKit's two-band wire format.

@@ -27,6 +27,7 @@ typedef struct {
 typedef struct { Reply base; IuwpPointer event; } PointerReply;
 typedef struct { Reply base; IuwpInput event; } InputReply;
 typedef struct { Reply base; uint32_t value; } WordReply;
+typedef struct { Header header; uint32_t ndr[2]; IuwpImeCaret caret; } CaretRequest;
 typedef struct {
     Header header;
     uint32_t ndr[2];
@@ -57,11 +58,13 @@ typedef union {
     TextRequest text;
     DocumentRequest document;
     WordReply word;
+    CaretRequest caret;
     unsigned char receive[sizeof(InputReply) + 8]; // Include the default Mach trailer.
 } Message;
 _Static_assert(sizeof(Header) == 24 && sizeof(Request) == 56 && offsetof(Request, address) == 32 &&
                offsetof(Request, width) == 40 && offsetof(Request, format) == 52, "display request ABI");
 _Static_assert(sizeof(Reply) == 36 && offsetof(Reply, result) == 32, "display reply ABI");
+_Static_assert(sizeof(CaretRequest) == 48 && offsetof(CaretRequest, caret) == 32, "IME caret ABI");
 _Static_assert(sizeof(DocumentRequest) == 56 && offsetof(DocumentRequest, capacity) == 52, "picker ABI");
 _Static_assert(sizeof(TextRequest) == 44 && offsetof(TextRequest, units) == 40 &&
                sizeof(WordReply) == 40, "clipboard ABI");
@@ -146,6 +149,12 @@ int iuwp_submit_retained(const void *bgra, IuwpList list, const void *edges,
                      scene->scene.height, scene->scene.count, IUWP_BGRA_PREMULTIPLIED};
     message.scene = (SceneRequest){{{frame, list}, (uintptr_t)edges}, (uintptr_t)scene};
     return exchange(&message, IUWP_PRESENT_RETAINED, sizeof(SceneRequest), sizeof(Reply));
+}
+
+int iuwp_stage_ime_caret(IuwpImeCaret caret) {
+    Message message;
+    message.caret = (CaretRequest){{0}, {0, 1}, caret};
+    return exchange(&message, IUWP_STAGE_IME_CARET, sizeof(CaretRequest), sizeof(Reply));
 }
 
 static int valid_pointer(IuwpPointer value) {

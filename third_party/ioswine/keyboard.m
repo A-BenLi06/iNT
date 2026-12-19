@@ -17,6 +17,7 @@ __attribute__((objc_root_class))
 - (id)objectAtIndex:(unsigned long)index;
 @end
 typedef struct { unsigned long location, length; } NSRange;
+typedef struct { double x, y, width, height; } CaretRect;
 @interface NSString : NSObject
 + (instancetype)stringWithCharacters:(const uint16_t *)characters length:(unsigned long)length;
 - (unsigned long)length;
@@ -54,10 +55,17 @@ extern void objc_setAssociatedObject(id, const void *, id, unsigned long);
 - (_Bool)isEnabled;
 - (_Bool)isSelectable;
 - (_Bool)isSecureTextEntry;
+- (_Bool)isHidden;
+- (double)alpha;
+- (_Bool)clipsToBounds;
+- (CaretRect)bounds;
 - (_Bool)canPerformAction:(SEL)action withSender:(id)sender;
 - (void)selectAll:(id)sender;
 - (UITextRange *)selectedTextRange;
 - (UITextRange *)markedTextRange;
+- (UIView *)textInputView;
+- (CaretRect)caretRectForPosition:(id)position;
+- (CaretRect)convertRect:(CaretRect)rect toView:(UIView *)view;
 - (void)setSelectedTextRange:(UITextRange *)range;
 - (id)beginningOfDocument;
 - (id)endOfDocument;
@@ -86,6 +94,46 @@ static UIView *firstResponder(UIView *view, unsigned depth, unsigned *remaining)
         if (target) return target;
     }
     return 0;
+}
+
+static UIView *keyboardResponder(UIView *window) {
+    // A field can delegate editing to an internal view. Use the same UIKit
+    // responder for caret geometry and for keyboard delivery.
+    UIView *target = [window respondsToSelector:@selector(firstResponder)] ? [window firstResponder] : 0;
+    unsigned remaining = 2048;
+    return target ? target : firstResponder(window, 32, &remaining);
+}
+
+_Bool iuwp_ime_caret_rect(void *keyWindow, double coordinates[4]) {
+    UIView *window = keyWindow, *target = keyboardResponder(window);
+    if (![target isKindOfClass:objc_getClass("UIView")] || ![target isFirstResponder] ||
+        [target window] != window ||
+        ([target respondsToSelector:@selector(isEnabled)] && ![target isEnabled]) ||
+        ([target respondsToSelector:@selector(isEditable)] && ![target isEditable]) ||
+        ([target respondsToSelector:@selector(isSecureTextEntry)] && [target isSecureTextEntry]) ||
+        ![target respondsToSelector:@selector(selectedTextRange)] ||
+        ![target respondsToSelector:@selector(caretRectForPosition:)]) return 0;
+    UITextRange *selection = [target selectedTextRange];
+    id position = [selection isEmpty] ? [selection start] : 0;
+    if (!position) return 0;
+    UIView *view = [target respondsToSelector:@selector(textInputView)] ? [target textInputView] : target;
+    if (![view isKindOfClass:objc_getClass("UIView")] || [view window] != window) return 0;
+    CaretRect rect = [target caretRectForPosition:position];
+    if (!(rect.width > 0 && rect.height > 0)) return 0;
+    for (UIView *parent = view; parent; parent = [parent superview]) {
+        if ([parent isHidden] || !([parent alpha] > 0)) return 0;
+        if (![parent clipsToBounds]) continue;
+        CaretRect clip = [parent bounds], visible = [view convertRect:rect toView:parent];
+        if (!(visible.x >= clip.x && visible.y >= clip.y &&
+              visible.x + visible.width <= clip.x + clip.width &&
+              visible.y + visible.height <= clip.y + clip.height)) return 0;
+    }
+    rect = [view convertRect:rect toView:window];
+    coordinates[0] = rect.x;
+    coordinates[1] = rect.y;
+    coordinates[2] = rect.x + rect.width;
+    coordinates[3] = rect.y + rect.height;
+    return 1;
 }
 
 // A single tap doesn't normally start editing a read-only UITextView.
@@ -247,12 +295,7 @@ _Bool iuwp_deliver_key(void *keyWindow, const IuwpInput *event) {
         board.string = text;
         return 1;
     }
-    UIView *window = keyWindow;
-    // A field can delegate editing to an internal view. Ask the key window
-    // for the public control, with a bounded hierarchy walk as a fallback.
-    UIView *target = [window respondsToSelector:@selector(firstResponder)] ? [window firstResponder] : 0;
-    unsigned remaining = 2048;
-    if (!target) target = firstResponder(window, 32, &remaining);
+    UIView *target = keyboardResponder(keyWindow);
     if ([target respondsToSelector:@selector(isEnabled)] && ![target isEnabled]) return 0;
     if (event->key >= IUWP_KEY_LEFT && event->key <= IUWP_KEY_FORWARD_DELETE)
         return navigate(target, event->key);

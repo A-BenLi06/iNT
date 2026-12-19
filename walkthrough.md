@@ -2654,3 +2654,11 @@ Windows 10 22H2 x64 本机使用 iOS 27.3 24C69、现有微软拼音及临时 UI
 SystemBoot 可选用 BootSysroot 执行原版 launchd 的早期启动检查。复用现有固件标识和事件顺序检查，在每次报告目录创建独立 /var，禁用来宾网络并保留原始输出。boot.json 分别记录实际执行文件摘要、检查点、宿主退出、预算和超时。无固件参数的 SystemBoot 保留原有定向夹具。
 
 在本机 Windows 10 x64 的隔离工作树运行正常入口，五项受控用例和原版 24C69 启动检查均通过。原版启动报告标记早期检查点成功，宿主按指令预算退出 125。总报告 build/int-original-boot-runner-d2aa1f5abe954459850a355f7187ec55/build/test-results/deb841dc-90de-4bbf-bcce-406ff6012e5b/results.json 的 SHA-256 为 cbcd02f3b5a575ae0ad7cb565da2665374a753024022fb7b9b4046ebb4e22f68，original-boot/boot.json 为 ab5dca2d5b9e5274cf404d612fbb22829e2c123efde179bb4c2e6ba04693b268。另确认缺少固件的调用返回 2，报告不记录运行或检查点成功。上一轮替换权限改动后，Windows ARM64 的翻译宿主和实验原生宿主已在本机交叉链接并核对 PE 0xaa64。
+
+## 2026-12-19 11:22:46 UTC+08:00 · 将微软拼音候选窗定位到 UIKit 插入点
+
+复用 ioswine 键盘桥的第一响应者定位和 EditProbe 的公开 UITextInput 几何入口。处于编辑状态且具有有效插入点时，从 `selectedTextRange` 与 `caretRectForPosition:` 读取 UIKit 的实际坐标，经视图、窗口和屏幕坐标转换后，与同一次绘制提交配对。Win32 用真实的绘图视口换算客户区像素，包含缩放和留白。宿主仅在拥有前台焦点时对本窗口的 IME 上下文设置位置，分别记录成功写入的覆盖项，失焦或无有效几何时恢复此前设置。Windows 继续通过既有 `WM_IME_CHAR` 路径提交文本。[UIKit 插入点几何](https://developer.apple.com/documentation/uikit/uitextinput/caretrect%28for%3A%29) · [Windows 组合窗位置](https://learn.microsoft.com/windows/win32/api/imm/ns-imm-compositionform)
+
+在 Windows 10 22H2 x64 本机 150% DPI 与原版 24C69 环境，先后观察 EditProbe 两种尺寸下的系统微软拼音。原视口 540×1170，插入点在客户区 (46,448)–(50,488)，预编辑从约 (45,488) 开始，候选条紧接其下。缩窗后视口在客户区从 (103,0) 开始、宽高 478×1036，插入点移至 (144,397)–(147,432)，实际预编辑移至 (144,432)，候选条同样随之移动。两幅截图都显示 `ni'hao` 和第一候选“你好”。实际微软拼音采用系统组合窗的位置，本次未设置候选表覆盖。空格仅触发一次 UIKit 编辑，中文的六个 UTF-8 字节精确匹配。另分别验证 Windows 失焦及 同一 Win32 前台窗口内 UIKit 退出编辑后的恢复，宿主均退出 0。原版 EditProbe 的 `Lifecycle.test_window_typing` 通过。ARM64 翻译宿主交叉链接且 PE 0xaa64 校验通过，真机运行待验证。语言及键盘布局配置前后一致，UIKit 应用内标记文本留作后续工作。
+
+独立工作树的本机证据位于 `build/ime-qa/caret-ebd6fa429f36483a94a576e227937d7f/`，`verification.json` SHA-256 为 `a532775f545064e2bc0b8e98a198df590fad6ce1b4508454eb0e4f40a651a267`，两个候选截图分别为 `33135037e49aa441408fecb5dd8eeb3536546a00f063be3c61d065d9cf08e971` 与 `5af907cd582366932814391d5f622fc6b44d483a8f81a34f702b9ed1ce0069ee`。同一前台窗口内无插入点的回退报告 `build/ime-qa/fallback-0df9c769b5984810a34cbdf112d3a9c3/verification.json` SHA-256 为 `38015f0aef819496559ee9d37d264a69240f43f7c7135d44beea760dc663c948`。

@@ -181,6 +181,7 @@ typedef void (*PaintWindow)(void *window, void *context);
 // do not need to link a clock, logger or any additional frameworks.
 _Bool iuwp_capture_edges;
 IuwpList (*iuwp_list_hint)(void *, double, unsigned, void **);
+_Bool (*iuwp_ime_caret_hint)(void *, double[4]);
 void (*iuwp_frame_marker)(const char *);
 #define MARK(phase) do { if (iuwp_frame_marker) iuwp_frame_marker(phase); } while (0)
 // Render only the rows of the list layer hidden by fixed window chrome.
@@ -241,6 +242,25 @@ static _Bool submitRetained(unsigned char *pixels, uint32_t width, uint32_t heig
     retainedHeight = height;
     retainedCount = count;
     return !status;
+}
+
+static void stageImeCaret(Entry *entries, unsigned count, CGRect screen) {
+    for (unsigned i = 0; i < count; ++i) {
+        UIWindow *window = (UIWindow *)entries[i].view;
+        if (![window isKeyWindow]) continue;
+        double rect[4];
+        if (!iuwp_ime_caret_hint(window, rect)) return;
+        CGRect frame = [window frame], local = [window bounds];
+        // Apply the same window and screen translations as the bitmap paint.
+        double x = frame.origin.x - local.origin.x - screen.origin.x;
+        double y = frame.origin.y - local.origin.y - screen.origin.y;
+        IuwpImeCaret caret = {(rect[0] + x) / screen.size.width, (rect[1] + y) / screen.size.height,
+                           (rect[2] + x) / screen.size.width, (rect[3] + y) / screen.size.height};
+        if (0 <= caret.left && caret.left < caret.right && caret.right <= 1 &&
+            0 <= caret.top && caret.top < caret.bottom && caret.bottom <= 1)
+            iuwp_stage_ime_caret(caret);
+        return;
+    }
 }
 
 static int render(Entry *entries, unsigned count, UIScreen *screen, double scale,
@@ -347,6 +367,7 @@ retry:
             }
         }
         MARK("submit");
+        if (screen && !preview && iuwp_ime_caret_hint) stageImeCaret(entries, count, bounds);
         unsigned layers = split ? count : 1;
         if (screen && width <= IW_SCENE_MAX_DIM && height <= IW_SCENE_MAX_DIM &&
             retainWindows() && submitRetained(pixels, width, height, layers, list, edges)) {
