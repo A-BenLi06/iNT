@@ -82,7 +82,14 @@ try {
     Invoke-RegressionCase Services trust-offline @('tests/public_trust.py', $TrustSysroot, '--chain', $TrustChain) @($hostFile, "$TrustSysroot/usr/libexec/trustd", $TrustChain) $trustMissing
     Invoke-RegressionCase Performance aidoku-first-frame @('tests/aidoku_benchmark.py', $Sysroot, $AidokuIpa, '--repeat', "$Repeat") @($hostFile, "$Sysroot/usr/lib/dyld", $AidokuIpa, 'build/Runtime/iUWPUIKit.dylib') $appMissing
     $bootIpcMissing = if ($architecture -ne 'X64') { 'Cross-process bootstrap currently needs the x64 WSM bridge.' }
-    Invoke-RegressionCase SystemBoot boot-abi @('tests/cache.py', '-k', 'boot_identity', '-k', 'boot_spawns', '-k', 'boot_requires', '-k', 'boot_rejects') @($hostFile, 'build/boot', 'build/linker-probe', 'build/spawn') $bootMissing
+    $bootAbi = @(
+        'tests/cache.py', '-k', 'boot_identity', '-k', 'boot_spawns', '-k', 'boot_requires',
+        '-k', 'boot_rejects', '-k', 'boot_system_data', '-k', 'system_data_requires_separate',
+        '-k', 'boot_nested_spawn', '-k', 'boot_child_execve', '-k', 'boot_observes_child_identity',
+        '-k', 'boot_registered_memory', '-k', 'boot_jetsam_profile', '-k', 'boot_spawn_coalitions'
+    )
+    $bootFixtures = @($hostFile, 'build/boot', 'build/linker-probe', 'build/spawn', 'build/spawn.o', 'build/signed-probe')
+    Invoke-RegressionCase SystemBoot boot-abi $bootAbi $bootFixtures $bootMissing
     Invoke-RegressionCase SystemBoot boot-bootstrap @('tests/cache.py', '-k', 'boot_inherits_bootstrap') @($hostFile, 'build/linker-probe', 'build/bootipc', 'build/iuwp_phase3.dll') $bootIpcMissing
     $platformName = if ($architecture -eq 'Arm64') { 'arm64-runtime' } else { 'pe-headers-and-x64-runtime' }
     Invoke-RegressionCase Platform $platformName @('tests/arm64.py') @('build/iuwp.exe', 'build/iuwp-arm64.exe', 'build/iuwp-native-arm64.exe')

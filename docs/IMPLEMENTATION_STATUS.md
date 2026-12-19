@@ -1,25 +1,25 @@
 # iNT 0.5 实施状态
 
-初始核对基线为主线 `704fb25`、System Mode `3e1d7c4`。最新核对的完整用户态分支检查点为 `41c0775`。下表记录各项验收需要的证据和现有覆盖范围。测试详情和实际提交见 [walkthrough.md](../walkthrough.md)。阶段状态仍在开发中。
+初始核对基线为主线 `704fb25`、System Mode `3e1d7c4`。最新核对的完整用户态分支检查点为 `1d05297`。下表记录各项验收需要的证据和现有覆盖范围。测试详情和实际提交见 [walkthrough.md](../walkthrough.md)。阶段状态仍在开发中。
 
 | 验收项 | 现有证据 | 仍需验证或实现 |
 | --- | --- | --- |
-| launchd 启动真实客体子进程 | 完整用户态分支 `41c0775` 的原版 iOS 27.3 launchd 已实际启动 fsck、mount、apfs_boot_util、cc_fips_test、dirs_cleaner 和 launchd_cache_loader。通过原版配置签名检查后创建 user/501。主线合入这些实现，并将类别 2 系统 exec 与已核验固件配置绑定。 | 原版 UserEventAgent-System 请求带 Jetsam 和 coalition 属性的 xpcproxy，现阶段在此停止。整合后的原版全链待用完整固件根复测。 |
-| 系统启动链中的真实系统服务 | 完整用户态的原版 launchd_cache_loader 经跨任务 Mach 内存项读取并验证原版启动配置。应用模式的原版 trustd 已有独立进程和证书请求回复。 | 由原版 launchd 启动的常驻服务登记、按名称发现和业务请求回复。 |
-| 多进程 Mach IPC | Windows x64 上标准 Mach、Foundation XPC、一次性回复权和任务身份。WSM 目录验证同会话两个 Foundation 服务及查询权限拒绝。System Mode 受控进程以私有 WSM 通道继承 bootstrap 权利并完成标准 Mach 请求及一次性回复。 | 真实应用授权路径。 |
+| launchd 启动真实客体子进程 | Windows 10 x64 主线 `f4ab28b` 使用同版原版 iOS 27.3（24C69）固件和独立数据卷，实际启动 fsck 和两个 mount 工作进程。第二个 mount 在同一客体 PID 执行 apfs_boot_util 成功。随后完成 cc_fips_test、dirs_cleaner 和 launchd_cache_loader，创建 `user/501`。启动检查通过 SpringBoard 请求检查点。 | 原版 SpringBoard 进程和图形会话，Windows 11 x64 与 Windows ARM64 实机。 |
+| 系统启动链中的真实系统服务 | 主线中原版 launchd_cache_loader 经跨任务 Mach 内存项读取并验证 2,775,895 字节启动配置后退出 0。多个原版 xpcproxy 在独立 Windows 进程启动。应用模式的原版 trustd 已有独立进程和证书请求回复。 | xpcproxy 在 libxpc `+0x2cf14` 处中止，待验证真实 bootstrap 握手。SpringBoard 的 `0x460c` spawn 请求卡在未实现的标志校验，待验证原版常驻服务的登记与请求回复。 |
+| 多进程 Mach IPC | Windows x64 上标准 Mach、Foundation XPC、一次性回复权和任务身份。合入系统启动后再次验证同一 WSM 会话的两个独立 Foundation 服务，两个客户端共用已授权服务，向受限服务的查找被拒绝。System Mode 受控进程以私有 WSM 通道继承 bootstrap 端口权。 | 真实应用授权路径。 |
 | 服务自动启动、重连与回收 | 单服务 WSM 会话可按需启动、强退替代和原代理重连。剪贴板双客户端测试覆盖强退和六个句柄退出。多服务目录可独立按需启动并按客户端授权。 | 应用库持久授权、服务依赖及真实应用联测。 |
 | 多应用权限与数据隔离 | 私有数据目录、服务会话入口、文件身份与重解析点回归。 | 越权、撤销、崩溃、更新和 OS 沙箱完整验收。 |
 | 通用共享内存和跨任务传输 | 16 MiB OOL、VM_COPY 内存项、Mach 消息辅助向量及强退回收。System Mode 的原版配置加载器通过受限注册端口收到实时共享段。 | 常见多应用混合负载、更多注册端口动作及架构矩阵。 |
 | 两种模式共用底层 | 共用 CPU、Darwin、Windows Job 和客体 PID/等待实现。受控安装应用使用原版 dyld，从同一版本 Bundle 启动独立 Windows 助手进程，并共享该应用私有数据、继承禁网设置。 | 实际第三方应用助手及跨进程 XPC 权限。需补原版系统服务和真实应用的共同底层联测。 |
-| 五款 IPA 完成主要操作 | Aidoku 0.9-4 验证书源和续读，Calculator 1.1.1 验证鼠标运算和重启历史，BlindRSS 0.1.16 验证回环订阅和重启后的已读状态，OpenNotes 0.1.0 验证创建、增页和重启持久化。 | 第五款核心流程待验收。UTM Remote 已完成回环 TLS，远端操作待验证。 |
-| 两个不同应用并行 | Windows 10 x64 上 Aidoku 与 UTM Remote 同一隔离桌面同时显示，强退 UTM 后 Aidoku 打开设置并正常关闭。 | UTM 核心连接和两款真实应用使用授权共享服务。 |
+| 五款 IPA 完成主要操作 | Windows 10 x64 已验证六款原版 IPA 的代表性主要流程。Aidoku 续读、Calculator 运算历史、BlindRSS 本机订阅、OpenNotes 正文、FileManager 文本和 Downloader 下载状态均经独立重启复核。 | 各应用扩展能力和 Windows ARM64 复测。版本和范围见下表。 |
+| 两个不同应用并行 | 合入系统启动代码后，Windows 10 x64 上原版 Aidoku 与 UTM Remote 再次同桌面显示，分别由 PID 19252 和 22320 承载。强退 UTM 后 Aidoku 打开设置并正常关闭。 | 两款真实应用共同使用授权服务，UTM 远端业务。 |
 | 原版 Objective-C、Swift、UIKit 和 SwiftUI | iOS 27.3 原版运行时和控件通过部分探针及 Aidoku。 | 两种宿主架构和更多实际框架工作流。 |
 | 网络 / 文件 / 偏好 / 数据库 | URLSession、SQLite、持久化和 Aidoku 本机 HTTP 有回归。 | 多应用和发行物复测。 |
 | 正常关闭 / 异常退出 / 重启恢复 | Aidoku 窗口关闭保存及续读，WSM 受控强退回收。 | 真实应用崩溃后的数据和重启恢复。 |
 | 冷启动 ≤8 s | x64 便携宿主三轮窗口首屏读回中位数 13.839 s，范围 13.689–14.214 s。显式页偏移让首帧前的累计缓存读取耗时下降约 70%。见[性能记录](PERFORMANCE.md)。 | 需要缩短 5.839 s，并独立验证实际屏幕显示时刻。 |
 | 窗口唤回 ≤1 s | 同进程直接唤回并读回画面中位数 0.101–0.130 s。 | Windows Shell 快捷方式端到端。 |
 | 点击 ≤300 ms | x64 便携宿主三轮投递抬手至设置页读回中位数 13.749 s，客体抬手至提交中位数 12.300 s。读取到的设置页 RGB 完全一致。 | 合成开始前仍耗时 11.926 s，需继续定位该区间的宿主开销。 |
-| 真实滚动 ≥30 FPS / GPU 增量合成 | iOS 27.3 Aidoku 在 Intel HD Graphics P530 的 DirectComposition 路径打开并滚动设置页，设置页 RGB 摘要与基准一致。Windows x64 三层测试通过叠放、透明度和 4 字节更新。 | 1.610 秒拖动期间观察到两次客体提交。实际滚动 ≥30 FPS、通用 CALayer 和 ARM64 真机仍待验收。 |
+| 真实滚动 ≥30 FPS / GPU 增量合成 | Windows x64 上原版 Aidoku 使用 DirectComposition 平移已经上传的 UIKit 窗口纹理，并呈现真实边缘像素。双向滚轮的宿主事务节奏约 60 次/秒，首次边缘上载后共 15 笔事务零纹理上载。设置页与滚动像素对照通过。 | 1.606 秒直线拖动只观察到三次客体提交。客体滚动 ≥30 FPS、物理显示、通用 CALayer 和 ARM64 真机待验收。 |
 | 连续运行两小时 | Windows 10 x64 的 Aidoku 同一进程在 7,203.075 s 内完成 12 次标签切换并正常退出。13 个样本的两种界面摘要固定，最后 11 个样本的提交内存约 1,300 MiB、句柄数 513–515。见[性能记录](PERFORMANCE.md)。 | 多应用持续负载和 Windows ARM64 待复测。 |
 | GUI 运行环境与 IPA 管理 | iNT Manager 支持本地 IPSW 准备、运行环境检查、IPA 导入和更新、可恢复卸载。Windows x64 使用原版 24C69 缓存范围重建的本地稀疏 IPSW，完成提取和验证，并在新系统目录通过 PhotoPickerProbe。附提取器的 x64 便携包可用。 | 完整 IPSW 的首次 GUI 操作，以及 GUI 卸载和更新端到端。 |
 | 开始菜单及任务栏 | 现有快捷方式和 AppUserModelID。 | 不同 DPI 和安装/升级后的 Windows Shell 验收。 |
@@ -37,7 +37,9 @@
 | --- | --- | --- | --- | --- |
 | Aidoku | `app.aidoku.Aidoku` | 0.9-4 | Windows 10 x64，Unicorn，CPU 渲染，iOS 27.3 24C69 | B。书源、阅读、设置及续读已覆盖。性能、在线同步和其余宿主待验证。 |
 | Calculator | `com.c12n.calculator` | 1.1.1 (3) | Windows 10 x64，Unicorn，iOS 27.3 24C69 | B。禁网的独立 Win32 鼠标运算、正常关闭、重启历史通过。部分 Liquid Glass 底色、转换器和 ARM64 待验收。 |
-| OpenNotes | `fr.catnotes.app` | 0.1.0 (36) | Windows 10 x64，Unicorn，iOS 27.3 24C69 | B。用原版窗口创建笔记、增至两页，独立进程重启后复现标题和页数并正常关闭。笔迹和共享扩展待验证。 |
+| OpenNotes | `fr.catnotes.app` | 0.1.0 (36) | Windows 10 x64，Unicorn，iOS 27.3 24C69 | B。创建、增页、正文保存和重启恢复通过。原版文本框产生的正文区域重启前后像素相同。笔迹和共享扩展待验证。 |
+| FileManager | `com.xsxs18.FileManager` | 1.3.3 (27) | Windows 10 x64，Unicorn，iOS 27.3 24C69 | B。禁网创建目录和文本文件，正常关闭后在新进程打开、编辑并核对精确文件内容。PDF 和共享待验证。 |
+| Downloader | `com.c12n.downloadmanager` | 1.1.0 (2) | Windows 10 x64，Unicorn，iOS 27.3 24C69 | B。通过 HTTP Range 完整下载 1,310,720 字节，文件摘要和禁网重启记录均通过。较新版后台下载与 WebKit 待验收。 |
 | BlindRSS | `org.serrebidev.BlindRSS` | 0.1.36 (36) | Windows 10 x64，Unicorn，iOS 27.3 24C69 | C。真实本机订阅、文章列表、禁网重启通过。默认进入文章时触发原版 ImagePlayground 断点。 |
 | BlindRSS | `org.serrebidev.BlindRSS` | 0.1.16 (16) | Windows 10 x64，Unicorn，iOS 27.3 24C69 | B。回环订阅、正文和重启已读状态通过。首次完整流程用到 16,567 个共享缓存页。 |
 | UTM Remote | `com.utmapp.UTM-Remote` | 5.0.9 (132) | Windows 10 x64，Unicorn，iOS 27.3 24C69 | C。已验证回环服务发现、PKCS#12 身份和原版 TLS 1.3 连接。指纹确认、远程会话和持久化待验收。 |

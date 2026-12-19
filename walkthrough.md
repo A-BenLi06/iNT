@@ -2133,6 +2133,60 @@ Windows 10 x64 上，以 88d62b6 对应的缓存预算宿主（SHA-256 fe5329601
 
 设置页抬手至提交在两种顺序下都变慢，首帧变化方向不一致。约 12 秒无输入的进程 CPU 中位数减少 0.29 秒，同时一次采样少一个客体提交。候选未保留。记录逐轮时间、帧数及原始日志摘要供后续避免重复实验。
 
+## 2026-12-19 06:58:47 UTC+08:00 · 用主线宿主运行原版 launchd 子进程
+
+将合入的真实系统启动 ABI 纳入 test.ps1 的 SystemBoot 入口，沿用已有测试，显式列出签名客体、原子替换、独立数据卷、注册段、嵌套 PID 与 Jetsam 所需的夹具。标准入口实跑 13 项 boot-abi 和 1 项 WSM bootstrap 均通过，报告为 build/test-results/ebfdc13a-ea4d-42ce-93c6-dd52dddd6d09/results.json。
+
+重建含应用助手卷身份修复的 Windows x64 和 Windows ARM64 宿主。ARM64 翻译版与实验原生版 PE 头均为 0xaa64，实际执行待真机。用项目现有 24C69 固件的独立副本加同版原版 fsck/mount，创建新的隔离系统数据卷并禁网。主线原版 launchd 创建系统域，实际启动 fsck 客体 PID 2（Windows 29888）和首个 mount 客体 PID 3（Windows 23600），均退出 0。第二个 mount 客体 PID 4（Windows 22568）尝试替换为本地精简系统缺少的 apfs_boot_util，收到 ENOENT 后退出 66。宿主按已验证的关键进程策略回收并返回 125。日志为 build/merged-launchd-tasks-1916850/stderr.log。user/501 的后续原版证据仍来自完整用户态分支。
+
+## 2026-12-19 06:55:00 UTC+08:00 · OpenNotes 页面正文的保存与恢复
+
+在已核对的原版 OpenNotes 0.1.0 (36) 和相同测试容器上继续。Windows 10 x64、原版 iOS 27.3 24C69、Unicorn 缓存预算宿主（88d62b6 对应的构建），390×844 隔离窗口且禁网。PID 29172 用鼠标打开原版 Notebook actions 的 Text box，WM_CHAR 输入 iNT note body 36，然后用原版 Save。来宾纸面显示正文，原版库 JSON 在原页的 text 元素中写出同样的字符串。正常关闭后，从同一容器启动新 PID 14848。在 80×19 正文区域核对 RGB SHA-256 a55839872467289d82c2795a692b64d87b7f7ecf1dce3ee8e2b12d961fc6d884 与保存前一致，第二个窗口同样退出 0。截图见 .cache/roadmap-opennotes/add-content/textdrawn.png 和 verify-content/restored-content.png。[原版文本编辑器](https://github.com/edouaz/OpenNotes/blob/v0.1.0-prototype.36/OpenNotes/Editor/TextElementSheet.swift)
+
+另一次界面操作实测 Write with your finger 点击后菜单收起，原版 fingerDrawing 偏好仍未写入，随后的鼠标拖动未产生任何记录于原版 .drawing 文件的笔迹。因此页面正文写入、渲染及重启已具备直接证据，手写、分享扩展和 Windows ARM64 继续分别验收。
+
+## 2026-12-19 07:01:33 UTC+08:00 · 核对五款真实应用流程及合入后的多进程
+
+五款第三方原版 IPA 的主要流程现有 Windows 10 x64 实测证据。新增 FileManager 1.3.3 目录与文本内容编辑，在第二个 Win32 进程读回并继续修改。OpenNotes 0.1.0 补上原版文本框正文，应用正常退出后再次显示相同正文，正文区域 RGB 摘要一致。保留手写、附件和各应用扩展的独立验证范围。版本、摘要和证据见机器可读兼容性表。
+
+在整合系统启动后的主线宿主重跑两项定向验证。Aidoku PID 19252 与 UTM Remote PID 22320 在同一隔离桌面显示，强退 UTM 后 Aidoku 原窗口完成设置操作并正常关闭。WSM 目录使用独立的两个 Foundation 服务进程，两个客户端访问同一个已授权服务，第二个服务的受限查找返回 113。受控 Foundation 服务的验证与真实 IPA 并行窗口的验证分别记录。原始日志为 build/merged-real-apps-1916850.log 和 build/merged-wsm-catalog-1916850.log。
+
+## 2026-12-19 07:03:38 UTC+08:00 · 在 DirectComposition 内移动列表预览
+
+原来任何预览位移都让 Windows 隐藏 DirectComposition 视觉树。现在复用已上传的第一层窗口纹理，分别裁剪固定上下区域和可移动列表。边缘表面沿用 UIKit 已提交且经宿主处理的像素，完整时可只更新裁剪和平移。部分恢复行、未提供边缘以及设备故障沿用现有位图路径。窗口缩放取消当前预览，使用新视口继续后续手势。合成设备重建时由原有重试路径重建视觉和边缘表面。
+
+Windows x64 构建、四个现有及扩展的定向合成验证通过。320×480 合成图案向下使用 53,760 B 的真实边缘数据，反向与缩放后重新拖动均复用纹理，读取的固定栏、阴影混合与边缘颜色符合原参考。ARM64 桌面翻译单元交叉编译通过。没有物理 ARM64 运行或设备故障注入证据。
+
+Windows 10 x64 Intel HD Graphics P530、原版 Aidoku 0.9-4 与 24C69 的双向滚轮分别提交 8、9 次 DirectComposition 预览事务，首末跨度分别为 116.623、133.183 毫秒，后续 15 次平移的上载量均为 0 B。客体各方向分别只提交 2 帧，到稳定为 0.900、0.936 秒。直接执行更新后的正式基准，1.607 秒拖动期间读取到 3 次客体提交，以及 1 次 DirectComposition 预览事务和 51,480 B 边缘上载。设置页 RGB 保持已知摘要，滚动位移及反向回到原位置通过。事务速率不等同于客体或物理显示刷新。完整数据及日志摘要见 docs/PERFORMANCE.md。
+
+## 2026-12-19 07:04:50 UTC+08:00 · 核对主线 DirectComposition 滚动预览验收
+
+合入 df573ae 后核对 src、tests、tools 与确实构建和运行的分支内容一致。原版 Aidoku 在 Windows 10 x64 的双向滚轮预览使用 8 次和 9 次成功的 DirectComposition 事务，首末事务间分别为 116.623 和 133.183 毫秒。边缘纹理首次上传后，另外 15 次事务只改变裁剪和位移。相同场景的原版 UIKit 每个方向各提交两次，1.606 秒直线拖动开始后、投递抬手前观察到三次客体提交。记录宿主和客体两种口径，客体帧率目标与物理上屏待继续验证。
+
+## 2026-12-19 07:08:45 UTC+08:00 · 发布本地合并检查点的便携预览
+
+从同一干净的 10bf655 源码重建并打包 x64、ARM64，含合入的原版系统启动和 DirectComposition 滚动预览。固件提取器及其绑定源码继续采用已核验的分发输入。两个 ZIP 均通过全文件摘要与原生 PE 头核对。Windows 10 x64 包从 Unicode 路径运行，由 Manager 真正导入 TapLamp 并由同一包启动已安装应用，首帧核对通过。ARM64 真机待验收。文件摘要和版本见 docs/PORTABLE.md，保留较早的 ddfd1dc 快照。
+
+## 2026-12-19 07:09:49 UTC+08:00 · 补齐原版 Foundation 资源并验收 Downloader
+
+原版 Downloader 1.1.0 (2) 来自维护者公开发布资产 719481443。IPA SHA-256 为 98f1adb3527f07152ab504ddf6ba5fd3218f6a88718365bca4d93b1e39867e17，检查 ARM64、最低 iOS 17、cryptid=0，以及安装后主可执行文件与发布包逐字节一致。[Downloader 1.1.0](https://github.com/c12n/downloader/releases/tag/v1.1.0)
+
+精简系统目录收到回环 HTTP HEAD 200 后，还未发出四段 GET 就在原版 Downloader.formatBytes → Foundation ByteCountFormatter 路径间触发 libunwind 的 ARM64 BRK 0xc471。把 iPhone14,7 iOS 27.3 (24C69) 同版原版 Foundation.framework 顶层 14 个文件提取到独立系统目录，合计 2,277,210 字节，并加入 GUI 和命令行共用资源清单。来宾追踪确认打开 FileSizeFormatting.loctable。已有本地环境可按 README 的固件提取命令，用 -paths 向原目录补提取同版 System/Library/Frameworks/Foundation.framework。运行时和应用二进制未改。固件、IPA 和试验数据均留在忽略目录。
+
+Windows 10 x64、Unicorn（88d62b6 对应宿主）、390×844 独立 Win32 窗口，本机回环服务提供合成 1,310,720 字节。PID 14896 从原版对话框添加合法 URL，收到 HEAD 200 和覆盖完整区间的四个 HTTP 206 响应，应用合并文件、显示 Done 和 100% 并退出 0。这次交互还曾提交重复拼接的 URL 取得 404，因此有效下载由原版应用重命名为 iNT-loopback-asset (2).bin。实存文件与端点的 SHA-256 同为 5736594e851ab29545164c10b99a763bc0ff6ac0c718854195da0c3ee6485504。禁网的新 PID 29556 从同一容器显示完成项，359×101 完成项 RGB 摘要与下载后一致（55d5c8010d891685a9fe27957184e92637b522a511d7c654e3488dba407e5376），文件摘要不变且退出 0。日志和截图见 .cache/roadmap-downloader。应用浏览器的 WebKit、公开 HTTPS、后续版本的后台下载与 Windows ARM64 尚未验证。
+
+## 2026-12-19 07:12:46 UTC+08:00 · 汇总第六款真实应用及服务代理检查点
+
+核对原版 Downloader 的回环范围请求、输出文件摘要及禁网重启记录，纳入主线兼容状态。补齐的 Foundation 同版资源由运行环境准备流程提取。本地 10bf655 便携包对应此前的运行环境清单，当前源码中已包含新的 Foundation 路径。
+
+检查远端完整用户态 1d05297。原版 launchd 已实际创建有独立宿主工作进程的 xpcproxy，并发起直接启动 SpringBoard 的请求。xpcproxy 仍缺 bootstrap port，SpringBoard 的附加启动标志仍未支持。保留主线已复测和远端原版检查点的验证边界。
+
+## 2026-12-19 07:11:30 UTC+08:00 · 让父客体读到子进程成功 exec 后的签名身份
+
+系统子进程沿用 Startup 句柄清单和 Windows Job。父宿主持有匿名 section 的只读视图，子宿主只继承自身的写视图权限。原客体引擎结束并提交已验证替换后，新身份发布到另一份缓冲，再原子切换代次。读取时复核代次，子进程在发布前终止时仍有上一次已提交内容。查询页用于 CS_OPS_STATUS 和 CS_OPS_IDENTITY。启动授权继续由实际映像验证，应用助手沿用原入口。超出 32 KiB 的已替换远程标识报告实际长度并返回 ERANGE。进程被回收时，查询视图与子进程记录一并释放。
+
+Windows x64 通过 8 项定向回归。现有 spawn 探针中的三次独立子运行检查失败替换后原身份、签名替换后的新身份、无签名替换后的零状态和无标识，并与客体自身读取交叉核对，释放进程后同一 PID 返回 ESRCH。旧宿主到达已替换映像的就绪标记后，父端保留旧标识并触发对照探针失败 92。普通 exec、未识别固件的类别 2 拒绝、嵌套 PID、共享段、WSM bootstrap、关键退出及应用助手回归通过。ARM64 交叉编译和 0xAA64 PE 核验通过，真机运行仍待验收。
+
 ## 2026-12-19 07:09:15 UTC+08:00
 
 Fast-forwarded through master 1916850. Validate the signed LWCR self category in addition to the firmware trust category, keeping init constraints separate. Pass resource and Jetsam coalition IDs, roles and effective priority metadata through worker startup and exec. Implement PID coalition lookup, current-thread naming, temporary ownership and send reference tracking for service watchports. Scheduling donation and memory pressure accounting remain incomplete.
@@ -2144,6 +2198,29 @@ Windows x64 passed 39 runtime, 42 IPA and 48 cache tests plus the expanded port 
 Keep the registered bootstrap slot distinct from the task special port. Use WSM to copy only a send right from a guarded receive port and keep its attached task alive across image replacement. Support the Nano allocator apple string. Accept combined process subscriptions and deliver observed exits with the requested status. Standalone fork and exec notifications remain pending.
 
 Windows x64 passed 39 runtime, 42 IPA and 49 cache tests including guarded registered-slot round trips. Original 24C69 mount phase two retains the WSM task across exec. Launchd now reaps terminated proxies and starts more workers. The real startup check passed through the direct SpringBoard request. The guest still reaches its budget with exit 125. The proxy now receives a reply but rejects its WSM task number as the Darwin audit PID. SpringBoard needs its credential and resource attributes.
+## 2026-12-19 07:16:52 UTC+08:00 · 合入原版服务代理和客体进程身份同步
+
+合入 1d05297 时保留该分支的 system service 自身签名约束、coalition 成员关系、优先级元数据和 Mach 监视端口，也保留 b269546 的每子进程只读身份视图。父进程的 Darwin csops 在成功 exec 时切换到新映像的真实身份，失败时保留原身份。此视图提供查询，宿主启动授权继续核验实际映像。
+
+Windows 10 x64 的 15 项 boot-abi、1 项 WSM bootstrap、Mach 端口、应用助手卷身份与签名拒绝回归通过。Windows ARM64 翻译宿主交叉构建通过并核对 0xaa64 PE。报告位于 build/test-results/c1124244-f984-48e3-bcea-6ad5268d3712。用已有原版 24C69 基础固件根和新数据目录再跑启动。原版 fsck 对应 Windows PID 8824，首个 mount 对应 PID 33968，二者都退出 0。精简根仍缺 apfs_boot_util，第二个 mount 在 ENOENT 后以 66 退出，宿主按关键任务策略返回 125。日志位于 build/merged-proxies-1d05297/startup.stderr.log。原版 xpcproxy 和 SpringBoard 请求继续由完整用户态分支的实际记录给出，尚未形成图形会话。
+
+同版本 10bf655 的 x64 便携宿主也复跑了 Downloader 的禁网重启。与先前相同的完成项 RGB 和文件摘要均一致，窗口正常退出 0。其运行环境使用补齐原版 Foundation 资源的独立系统目录。
+
+## 2026-12-19 07:22:26 UTC+08:00 · 批量传递 WSM 向量上下文
+
+用独立的 Windows x64 实验宿主对原版 Aidoku 0.9-4 测量固定 WSM 96c22ae 和 Dynarmic fa4b961。两者配置使用稀疏页表，Fastmem 指针为空。首帧前 19.84% 和设置页抬手至合成 26.93% 的宿主 PC 样本落在逐向量复制。复用现有批量向量 API，每次进出 JIT 各将 32 次 FFI 调用变为 1 次。编译生成的 WSM CPU 适配模块，继续使用原有寄存器布局、访存权限和陷入处理。
+
+旧版与批量版分别通过 7 项 Rust 定向测试，包括跨 SVC 核对各向量寄存器的 64 位高低通道。两版均通过 ARM64e 调用、完整和受损签名返回、带标签数据指针、FP16 和执行权限重映射。两版使用同一个窗口 EXE，同源重编包装层并复用同一静态库。无采样的实际 Aidoku 对照中，首提交从 56.174 秒降到 42.015 秒，设置页抬手至合成从 63.351 秒降到 43.484 秒，至提交从 64.553 秒降到 44.580 秒。两次正常退出，完整设置页 RGB 一致。单轮先旧后新，仍需多轮验证稳定性。默认后端为 Unicorn，实验结果未覆盖 Windows ARM64。性能文档列出日志和构建摘要。
+
+## 2026-12-19 07:26:55 UTC+08:00 完整固件复跑原版系统启动
+
+在同版 Apple 官方 iPhone14,7 iOS 27.3（24C69）恢复镜像中补齐 apfs_boot_util、后续系统工作程序、账号和启动配置，使用独立固件副本。公开 CDN 的 HTTP/2 范围请求返回 403，关闭该次提取进程的 HTTP/2 客户端后成功。沿用原有范围缓存和完整性校验，两次提取分别新接收 0.94 MiB 和 6.14 MiB。固件、数据卷及日志均留在本地。
+
+Windows 10 x64 主线 f4ab28b 宿主、独立空数据卷、客体禁网。原版 launchd 的 Windows PID 是 25696。fsck 与首个 mount 分别在 Windows PID 30748、35804 运行并退出 0。第二个 mount 的客体 PID 4（Windows 30692）成功执行 apfs_boot_util，保持相同客体 PID。原版 cc_fips_test（Windows 2216）通过内建自检。dirs_cleaner（Windows 5020）和 launchd_cache_loader（Windows 31800）退出 0。加载器通过实际跨任务 Mach 注册内存项读取并核验 2,775,895 字节启动配置。launchd 报告 Early boot complete，创建 user/501。
+
+至少六个原版 xpcproxy 工作进程启动成功，包括客体 PID 8/9（Windows 12760/35800）。代理在 libxpc.dylib+0x2cf14 处中止。直接 SpringBoard 请求的 flags 是 0x460c，宿主在标志校验阶段返回 ENOTSUP。真实启动检查器对保存的日志逐项通过到直接 SpringBoard 请求，宿主随后因执行预算耗尽返回 125。已检查本轮上述 Windows 进程均退出。SpringBoard 工作进程、图形会话和原版常驻服务的端到端请求回复仍待验证。
+
+原始日志是 build/official-24c69-f4ab28b/startup.stderr.log，SHA-256 为 f42d83d78b723a696cbe063848d417bb4aefbd1cab17205f9caa7aee0a82beb1。此提交仅同步 README 和实施状态的实测范围。
 
 ## 2026-12-19T10:41:12+08:00 Audit-token signing queries during startup
 
@@ -2240,3 +2317,7 @@ On the Unicorn shared-cache path use TLB fills and syscall access checks to char
 ## 2026-12-19T16:18:27+08:00 Track guest process activity during XPC initialization
 
 Model XNU proc_dirtycontrol self registration, busy and launch transitions and parent status queries through the worker metadata mapping. Validate deferral combinations without emulating jetsam scheduling. Both boot IPC fixtures verify parent observation and invalid transitions. All 25 SystemRoot tests passed. Original logd_helper now passes XPC initialization and logd proceeds to its diagnostics directory.
+
+## 2026-12-19T16:47:04+08:00 Complete the pending iNT mainline merge before WSM integration
+
+Finish the previously resolved merge of 1f8f406 into the iOS userspace branch. Preserve the boot and IPC work alongside the existing mainline vector register, composition and test changes. The Foundation named-session test passed with a cross-process nonce reply. The newer master changes remain separate for integration. SpringBoard has not rendered the Home screen yet.

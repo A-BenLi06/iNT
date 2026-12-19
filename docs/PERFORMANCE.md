@@ -215,3 +215,54 @@ Windows 10 x64、原版 Aidoku 0.9-4、iOS 27.3 24C69、与 7816d72 便携包一
 每轮使用新安装的应用容器。UIKit 报告动作完成后采集三个 4 秒区间的 Windows 进程 CPU。四轮设置页与各自无输入结束后的完整 RGB 都匹配既有摘要。原等待的首帧中位数 14.050 秒，候选 13.944 秒，两种顺序的变化方向不同。抬手至提交中位数从 12.172 秒升至 12.583 秒。空闲样本有约 0.29 秒的 CPU 差值，其中一轮还少一次合成。候选没有满足减少真实交互延迟的目的，保留原有调度路径。
 
 候选通过已有 Mach 端口与定时器、工作队列、工作时间窗、初始线程退休、执行预算、通信页时钟和 TLS 回归。原始记录在本工作树 `build/aidoku-host-deadline-abba.log`，SHA-256 为 `de13391de0a603e6ffc5efb86facf5c465d3b22eff1b21056f9a6baac7d097df`。
+
+### DirectComposition 的鼠标滚轮与拖动预览
+
+Windows 10 22H2 x64、Intel HD Graphics P530、iOS 27.3 24C69、原版 Aidoku 0.9-4 和 390×844 隔离窗口。试验从已上传的窗口纹理裁出固定栏及移动带，并使用 UIKit 随帧发送的真实边缘行。首次需要边缘表面时上传一次；同一份纹理后续位移只提交 DirectComposition 裁剪与坐标。边缘行不全时沿用已有位图路径。
+
+| 真实窗口操作 | 宿主 DirectComposition 预览事务 | 首末预览事务之间 | 宿主事务节奏 | UIKit 客体提交 |
+| --- | ---: | ---: | ---: | ---: |
+| 向下滚轮 | 8 | 116.623 ms | 60.0 次/秒 | 从客体取出输入到稳定共 2 次，0.900 s |
+| 向上滚轮 | 9 | 133.183 ms | 60.1 次/秒 | 从客体取出输入到稳定共 2 次，0.936 s |
+| 1.606 s 的直线拖动 | 1 | 单次事务 | 整段 0.62 次/秒 | 投递鼠标抬手前观察到 3 次，约 1.87 次/秒 |
+
+滚轮节奏按首末两次事务之间的间隔计算。向下首笔上传 51,480 B，向上首笔上传 81,120 B，随后的 15 笔变换上传量均为零。直线拖动的首笔到达 -33 像素边界，之后同一偏移无需重复提交。设置页完整 RGB 摘要仍为 `e8644945aac7fcf95cc4452e1a47eb2031efce019d0b2517c4f9ad25ee71c0b8`，滚轮前进、倒退及直线拖动均通过画面对照。宿主统计来自实际成功的 DirectComposition Commit 调用，像素参考读自 PrintWindow。物理屏幕显示节奏和客体 30 FPS 尚待验收。
+
+复测可运行 `tests/aidoku_benchmark.py <系统目录> <官方 Aidoku IPA> --window-settings --direct-composition --scroll --drag-ms 1600`，也可将拖动参数换成 `--wheel`。独立工作树原始滚轮跟踪 `build/dcomp-aidoku-dcomp-wheel.log` 的 SHA-256 为 `ec5160ca7c2f0a6092ffec5a65e589a8d6dea0cf3077eb4c193bc7288597ffdd`，原始拖动跟踪 `build/dcomp-aidoku-dcomp-scroll.log` 的 SHA-256 为 `3f0d5cab4dde1c40856fe5929647edc41123136fe0128a8bf541caa36ee78cf`。
+
+### WSM/Dynarmic 实验后端的 SIMD 上下文开销
+
+使用 iNT `10bf655` 的窗口宿主、Windows 10 22H2 x64、iOS 27.3 24C69、原版 Aidoku 0.9-4 和 390×844 独立窗口。WSM 固定为 `96c22ae`，Dynarmic 固定为 `fa4b961`。桥配置了以 16 KiB 客体页索引的 38 位稀疏页表。具备读写权限且不需要 COW 的匿名页和共享宿主页可以内联访问。其余映射及跨页访问沿用检查型回调，Dynarmic 的 `fastmem_pointer` 保持默认空值。[WSM 固定版本](https://github.com/teamCreating/wsm/tree/96c22aeba8762a130d89309ddf49d7514894b38a) · [Dynarmic 固定版本](https://github.com/x86sim/dynarmic/tree/fa4b961903e5fbaea7e2dd21b43779b7cc9e7f12)
+
+单次归因约每 3 毫秒读取当前基准自建进程内客体线程的 x64 PC，通过同一构建的 EXE、DLL 和 PDB 归类，以宿主读到的 `iUWPFrame` 标记划分阶段。采样运行的首次提交为 60.124 秒，客体抬手至合成为 68.405 秒，合成至提交为 1.239 秒。设置页绘制和正常关闭通过。采样数据用于归因，与下方关闭采样的对照分别记录。
+
+| 宿主 PC 归类 | 启动至首帧 | 抬手至合成 |
+| --- | ---: | ---: |
+| 逐向量上下文复制 | 3,017 / 15,208（19.84%） | 4,724 / 17,542（26.93%） |
+| 非映像可执行区 | 1,357 / 15,208（8.92%） | 1,978 / 17,542（11.28%） |
+| 带权限检查的已识别内存回调 | 374 / 15,208（2.46%） | 377 / 17,542（2.15%） |
+| 已识别的认证辅助函数 | 369 / 15,208（2.43%） | 523 / 17,542（2.98%） |
+
+PC 按当前指令及内联符号分类。该方法未展开调用栈，内存回调、PAC、CAS 和 FP16 回退的完整调用成本无法从这些比例得出。固定版本对不支持的认证指令使用带密钥和失败处理的 Unicorn 辅助路径。128 位 CASP 由单个客体 CPU 在现有检查路径上处理，普通 CAS 保留 Windows ABI 和缺页重试；部分 FP16/SIMD 指令进入独立的单指令执行环境。
+
+批量候选复用 Dynarmic 的 `GetVectors` 和 `SetVectors`，运行或单步的进出 JIT 阶段各调用一次，传递完整的 512 字节向量寄存器组。此前每次进入或离开各做 32 次 FFI 调用。复用同一个客体寄存器布局与同一静态 Dynarmic 库，访存、调度及陷入路径按现有实现执行。已有 ARM64e、FP16 和映射回归通过，另外用跨 SVC 的读写验证全部 32 个寄存器的高低通道。[固定版向量接口](https://github.com/x86sim/dynarmic/blob/fa4b961903e5fbaea7e2dd21b43779b7cc9e7f12/src/dynarmic/backend/x64/a64_interface.cpp)
+
+关闭采样，使用同一个宿主 EXE，以及分别用同一 MSVC 和 Rust 工具链基于同一固定源码和静态库构建的 WSM DLL。按旧版、批量版运行，分别新建临时应用库，两次均正常退出并逐像素对照完整设置页 RGB。自然系统缓存保持可用。
+
+| 指标 | 逐向量旧版 | 批量候选 | 本次缩短 |
+| --- | ---: | ---: | ---: |
+| 启动至首次观察到客体提交 | 56.174 s | 42.015 s | 25.2% |
+| 客体抬手至开始合成 | 63.351 s | 43.484 s | 31.4% |
+| 客体抬手至设置页提交 | 64.553 s | 44.580 s | 30.9% |
+
+设置页进程峰值提交由 1,991.0 MiB 变为 1,988.5 MiB，完整 RGB 对照一致，测试输出的 SHA-256 前缀为 `e8644945aac7fcf9`。这是一次固定顺序的实验后端对照，启动结果可能包含系统缓存升温影响。正式阶段验收仍按默认 Unicorn 的口径单独记录。Windows ARM64 未运行本实验。
+
+复测可以在两个工作树运行 `pwsh -NoProfile -File tools/wsm/build.ps1`，为旧实现与批量实现分别生成 WSM 宿主及其相邻 DLL。使用同版本的正常 x64 宿主构建产物，再让两个 WSM 宿主使用同一个固件、UIKit 桥和 IPA。下例每版运行一次，自动比较最终完整 RGB。原生 PC 归因可在窗口流程中单独采样宿主执行线程，并使用匹配的 EXE/DLL/PDB 对相对地址符号化。
+
+```powershell
+.venv/Scripts/python.exe -B tests/aidoku_benchmark.py $sysroot $ipa --window-settings --compare $before --host $after
+```
+
+采样 PC 原始记录为独立工作树 `build/wsm-aidoku-native-pc.json`，SHA-256 为 `e3bdb499b5f484b4720b7f77a1035515495030aa4a0289b733c343005bcca725`，符号归类记录为 `build/wsm-aidoku-native-symbols.log`，SHA-256 为 `6f31b5bef516e39bf15ab783c37ce3946c5cf92d5c9676f22a4eae78c3320129`。
+
+无采样对照原始记录 `build/wsm-vector-aidoku-ab.log` 的 SHA-256 为 `4b7dbd5de011fbb59722a56c29d94616a91a57aa2544063f1b980bd0290acb78`。共同的宿主 EXE 为 `3a118fd766bd9be2edff104d16e82000ebae17508f645eeeb7dd7ecec59b6cf1`，旧版 DLL 为 `f69dd043df78e8c2e89687c52932fdad58f561091c593ebe4c76a3afea1adaf6`，候选 DLL 为 `7f29a4d92ba5117eeec8918cc93aa40c7808cb1ce85eba347c9cdc279d79f031`。
