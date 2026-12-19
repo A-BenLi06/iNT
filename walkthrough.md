@@ -2196,3 +2196,7 @@ Retain the initial strict guard on init-owned service ports. Restore it on copyo
 ## 2026-12-19T13:24:14+08:00 Allow separate diagnostic logs for boot workers
 
 With tracing enabled, an optional host IUWP_BOOT_TRACE_DIR directs direct init children to new PID-specific files. Existing files are never overwritten. The split 24C69 run isolated SpringBoard PID 15 from runningboardd PID 10, revealing an unsupported CS_OPS_DER_ENTITLEMENTS_BLOB query just before FrontBoard's invalid PID assertion.
+
+## 2026-12-19T13:40:33+08:00 Return verified DER entitlement blobs to boot processes
+
+Keep the original verified entitlement blob for the calling image and implement the short-buffer retry contract. Other-process queries remain unsupported. The signed guest verified length and payload. All 25 SystemRoot tests passed. SpringBoard retrieved 0x9173 bytes but its FrontBoard PID assertion persists.

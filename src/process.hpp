@@ -2355,6 +2355,18 @@ public:
             const auto* signing = pid && pid != ports.selfPid ?
                 (children ? children->signing(pid) : nullptr) : &*processSigning;
             if (!signing) return {ESRCH_, true};
+            if (a[1] == 16) { // CS_OPS_DER_ENTITLEMENTS_BLOB
+                if (pid && pid != ports.selfPid) return {ENOTSUP_, true};
+                if (!(processSigning->flags & codesign::bootStatusValid)) return {EINVAL_, true};
+                const auto& blob = processSigning->derEntitlements;
+                uint32_t header[] = {0, _byteswap_ulong(uint32_t(blob.size()))};
+                if (a[3] < sizeof header) return {ERANGE_, true};
+                if (blob.empty() || a[3] < blob.size()) {
+                    if (!copyOut(a[2], header, sizeof header)) return {EFAULT_, true};
+                    return blob.empty() ? Result{0} : Result{ERANGE_, true};
+                }
+                return copyOut(a[2], blob.data(), blob.size()) ? Result{0} : Result{EFAULT_, true};
+            }
             if (!a[1]) { // CS_OPS_STATUS
                 if (a[3] < sizeof signing->flags) return {EINVAL_, true};
                 if (ports.trace) std::fprintf(stderr, " flags=%x", signing->flags);

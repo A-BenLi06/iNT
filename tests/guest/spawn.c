@@ -295,6 +295,13 @@ static int exec_probe(long pid, int argc, char **argv, char **envp, char **apple
 }
 
 static int critical_child(char *mode, unsigned expected, unsigned policy) {
+    unsigned char blob[128] = {0};
+    if (call(169, 0, 16, (word)blob, 8, 0, 0) != -34 || blob[0] || blob[7] < 9 ||
+        blob[7] > sizeof blob) return 81;
+    unsigned size = blob[7];
+    if (call(169, 0, 16, (word)blob, size, 0, 0) ||
+        blob[0] != 0xfa || blob[1] != 0xde || blob[2] != 0x71 || blob[3] != 0x72 ||
+        blob[7] != size || blob[8] != 0x70) return 82;
     unsigned attrs[64] = {0}, child = 0, status = ~0u;
     attrs[37] = policy;
     word desc[18] = {sizeof attrs, (word)attrs};

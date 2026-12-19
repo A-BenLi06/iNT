@@ -104,6 +104,7 @@ struct Mounts {
         bool systemServiceLauncher = false;
         bool serviceProxy = false;
         bool lowSpaceWritesEntitled = false;
+        std::vector<uint8_t> derEntitlements{};
     };
     Signing signing;
     std::shared_ptr<const codesign::BootTrust> bootTrust;

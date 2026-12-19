@@ -108,6 +108,13 @@ inline BootSigning bootSigning(const Image& image, Bytes file, const BootTrust* 
         verifiedBooleanEntitlement(*code, "com.apple.private.xpc.is.xpcproxy");
     identity.lowSpaceWritesEntitled = entry &&
         verifiedBooleanEntitlement(*code, "com.apple.private.vfs.allow-low-space-writes");
+    if (entry) {
+        auto der = verifiedSpecialSlot(*code, SpecialSlot::derEntitlements);
+        if (der && !der->empty()) {
+            // Keep the original, verified CS_GenericBlob header for csops.
+            identity.derEntitlements.assign(der->data() - 8, der->data() + der->size());
+        }
+    }
     for (auto slot : {SpecialSlot::launchResponsible, SpecialSlot::libraryConstraint}) {
         auto policy = verifiedSpecialSlot(*code, slot);
         if (!policy || !policy->empty()) return {std::move(identity), EmbeddedLaunchPolicy::unsupported, entry};
