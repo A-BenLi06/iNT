@@ -2558,3 +2558,17 @@ Windows x64 重建并通过三项定向回归，复用 WSM 凭据和 exec、签�
 ## 2026-12-19 10:28:11 UTC+08:00 合入 System Mode 活动状态查询
 
 合入 77aff9b。复核原版 24C69 的实际启动日志与三项定向用例。launchd 对真实 fsck、mount 和后续受管进程的 DIRTYCONTROL_GET 已从不支持转为返回实际状态。日志 SHA-256 为 bc640150fc8dbcb7dabbf4a92ea0d34e2a9b472b99f12fff58e60fc3bc781be9。仍待验证 Jetsam 内存记账及原版服务接力。
+
+## 2026-12-19 10:23:40 UTC+08:00 · 复用 DirectComposition 的客体滚动纹理
+
+在固定版 ioswine 的逐像素复用规则和现有 Direct2D 滚动对照基础上，修改 DirectComposition 消费真实客体纹理的流程。显示纹理与上一帧一致时，在同一表面移动可复用的区域，再分带上传实际差异和移出源区域。落后于客体帧、失效或 GPU 操作失败时使用完整像素更新。保持原有预览、CPU 参照和显卡回退。
+
+Windows 10 x64 主机以原版 iOS 27.3 24C69、Aidoku 0.9-4 进行双版功能对照。两个方向各复用 647 行，每次首个客体滚轮提交的上传量由 1,166,880 降至 159,120 字节，随后相同帧无上传。每方向仍有两次客体提交。实际 150% DPI 下固定夹具与原版应用完成合成像素核对。修正缩放夹具在初始已为 480×720 时没有改变物理尺寸的问题。主线集成基线的 x64、ARM64 宿主链接通过，x64 五项定向测试通过。ARM64 真机和客体 30 FPS 尚未验收。原始日志和复测参数见 docs/PERFORMANCE.md。
+
+## 2026-12-19 10:27:43 UTC+08:00 · 跳过无变化的 DirectComposition 重绘提交
+
+删除 DirectComposition 按纹理完成循环时无条件设置的变更标记。由实际纹理上传、成功表面滚动及视觉状态变化触发提交。在已显示的 +18 行预览上使窗口无效，确认重绘且上传 0 字节。旧宿主在该位置多提交一次，修正后提交计数不变。窗口预览、真实滚动补区和三层纹理更新三项定向通过。
+
+## 2026-12-19 10:30:09 UTC+08:00 合入 DirectComposition 滚动纹理增量更新
+
+合入 225de77 和 24e96e8。复核原版 Aidoku 的纹理上传统计和实际 Windows Graphics Capture 画面对照。合并后的主线宿主在 Windows 10 x64 重链，三项 DirectComposition 定向用例及两项 System Mode 进程状态回归通过。build/int-dcomp-system-merge/lifecycle.log SHA-256 为 d84c475416669448db1e1fb402a301c9d04230c1ff8e7c3a891043dd4de7a929，system.log 为 70caa2dde9b636014c1b51ffd2a0bfb197df82564fe079eed39962654d945111。客体持续 30 FPS 和 Windows ARM64 真机仍待验收。

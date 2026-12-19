@@ -49,6 +49,7 @@ user.GetWindowRect.argtypes = [wt.HWND, ct.POINTER(wt.RECT)]
 user.SetWindowPos.argtypes = [wt.HWND, wt.HWND, ct.c_int, ct.c_int, ct.c_int, ct.c_int, wt.UINT]
 user.IsIconic.argtypes = [wt.HWND]
 user.PostMessageW.argtypes = [wt.HWND, wt.UINT, wt.WPARAM, wt.LPARAM]
+user.InvalidateRect.argtypes = [wt.HWND, ct.POINTER(wt.RECT), wt.BOOL]
 user.PrintWindow.argtypes = [wt.HWND, wt.HDC, wt.UINT]
 user.SetThreadDpiAwarenessContext.argtypes = [wt.HANDLE]
 user.SetThreadDpiAwarenessContext.restype = wt.HANDLE
@@ -334,9 +335,17 @@ class Lifecycle(unittest.TestCase):
             self.assertIn(b"layers=3 backend=dcomp upload=4\n", output.replace(b"\r\n", b"\n"))
 
     def test_list_texture_scroll(self):
+        self.list_texture_scroll(False)
+
+    def test_direct_composition_texture_scroll(self):
+        self.list_texture_scroll(True)
+
+    def list_texture_scroll(self, composition):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         cmd = [args.host, "--window", "--trace", "--display", "320x480", "--sysroot", args.sysroot,
                BUILD / "present", "viewport", "scroll"]
+        if composition:
+            cmd[1:1] = ["--guest-env", "IUWP_DIRECT_COMPOSITION=1"]
         with desktop_window(cmd, root) as app:
             app.wait(lambda: b"desktop paint " in (root / "stderr.log").read_bytes(), "initial list paint", 15)
 
@@ -357,7 +366,15 @@ class Lifecycle(unittest.TestCase):
                                  (255, 0, 0) if n == 1 else current.getpixel((40, 195)))
                 self.assertEqual(current.getpixel((155, 215)), current.getpixel((40, 215)))
             output = (root / "stderr.log").read_bytes().replace(b"\r\n", b"\n")
-            if b"backend=d2d" in output and b"backend=cpu" not in output:
+            if composition:
+                if b"backend=dcomp" not in output:
+                    self.skipTest("DirectComposition hardware is unavailable")
+                commits = [line.split(b"retained scroll ", 1)[1] for line in output.splitlines()
+                           if b"desktop DirectComposition retained scroll" in line]
+                self.assertEqual(commits, [b"rows=340 shift=-20 upload=26000",
+                                           b"rows=340 shift=20 upload=26000"])
+                self.assertIn(b"layers=1 backend=dcomp upload=460800\n", output)
+            elif b"backend=d2d" in output and b"backend=cpu" not in output:
                 # 20 new rows and one 10x10 patch per true scroll. A wrong
                 # offset must instead fall back to the entire changed area.
                 self.assertEqual(output.count(b"layers=1 backend=d2d upload=26000\n"), 2)
@@ -447,13 +464,21 @@ class Lifecycle(unittest.TestCase):
             self.assertEqual(image().getpixel((160, 70)), (127, 255, 127))
             if composition:
                 app.wait(lambda: preview(18, 0), "positive preview using the retained edge texture", 5)
+                paint = b"desktop paint 320x480 layers=2 backend=dcomp upload=0"
+                repaints = output.read_bytes().count(paint)
+                commits = preview(18, 0)
+                self.assertTrue(user.InvalidateRect(app.hwnd, None, False))
+                app.wait(lambda: output.read_bytes().count(paint) > repaints, "unchanged preview paint", 5)
+                self.assertEqual(preview(18, 0), commits)
                 frame = wt.RECT()
                 width, height = app.client_size()
+                # The existing client can already be 480x720 at 150% DPI.
+                resized = width * 4 // 5, height * 4 // 5
                 self.assertTrue(user.GetWindowRect(app.hwnd, ct.byref(frame)))
                 flags = 0x16  # SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE
-                self.assertTrue(user.SetWindowPos(app.hwnd, None, 0, 0, 480 + frame.right - frame.left - width,
-                                                  720 + frame.bottom - frame.top - height, flags))
-                app.wait(lambda: app.client_size() == (480, 720), "resize during DirectComposition preview", 5)
+                self.assertTrue(user.SetWindowPos(app.hwnd, None, 0, 0, resized[0] + frame.right - frame.left - width,
+                                                  resized[1] + frame.bottom - frame.top - height, flags))
+                app.wait(lambda: app.client_size() == resized, "resize during DirectComposition preview", 5)
                 app.wait(lambda: red(248), "resize cancels stale preview", 5)
                 app.post(0x201, 1, app.point(.5, .7))
                 app.post(0x200, 1, app.point(.5, .3))
