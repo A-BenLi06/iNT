@@ -2357,3 +2357,9 @@ Windows 10 x64 上，原版 24C69 固件在独立 guest /var 和客体禁网时�
 用干净的 c4b0b45 快照打包两种架构。Windows x64 宿主使用已验收的 Unicorn 翻译块匹配，ARM64 从固定源重新构建 Unicorn 并链接相同翻译宿主。两种 Manager 均使用提前唤回现有窗口的新入口。固件提取器与源码继续用已经核验的配对文件。
 
 x64 在 Windows 10 上从 Unicode 解压目录和限制到 System32 的 PATH 实跑。Manager 导入 TapLamp，包内 Python 与宿主打开同一安装并读回预期蓝色首帧。x64 的 574 项文件、15 个原生组件通过校验。ARM64 的 572 项文件、14 个原生组件通过 0xaa64 校验，真机待验收。两枚 ZIP 与报告在 build 下，摘要见 docs/PORTABLE.md。
+
+## 2026-12-19 08:42:17 UTC+08:00 验证 Manager 图形卸载、归档恢复与重新导入
+
+在 Windows 10 x64 的隔离 Win32 桌面和临时 Unicode 应用库中，用 a0920ef 便携版 Manager 和原版 Calculator 1.1.1 (3) 验证卸载流程。原版界面写入 `2 + 3 = 5`。应用运行时卸载按钮禁用。关闭后在 Manager 确认卸载，安装移入同一应用库的归档。按文档把该归档改回原目录名，刷新 Manager 后重新启动，原版 History 仍显示这条计算。
+
+再次通过 Manager 确认卸载，在实际文件选择器里导入同一 IPA。新的安装目录及数据目录文件 ID 均与归档不同，归档保留。新实例显示 `No History Yet`。核对原始界面截图和 verification.json。证据位于 build/manager-uninstall-03657ea/44c47efab34f42308214c550c516d6c8，报告 SHA-256 为 `ac587b48521c9a18aaa108961c7b4cc390f609a05e3b31d77f3f00e492503e45`。原位更新保留数据及从完整 IPSW 的首次图形化准备仍待实测。

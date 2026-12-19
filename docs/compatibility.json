@@ -223,7 +223,10 @@
         "after clean shutdown, a new guest process reopens the same history entry with the exact value 42",
         "native Win32 mouse messages compute 2 + 3 = 5, with the same exact history value visible after closing and reopening in a different host process",
         "after committed history is written, forcing the window host to exit propagates exit 47 through the normal installed-app launcher",
-        "a new host opens the actual History UI with the same calculation and byte-identical preferences, then exits normally"
+        "a new host opens the actual History UI with the same calculation and byte-identical preferences, then exits normally",
+        "iNT Manager disables uninstall while Calculator is running; after closing the app, confirmed GUI uninstall archives the installation",
+        "restoring the archive by renaming it to the original directory and refreshing Manager restores the original Calculator history",
+        "after a second GUI uninstall, selecting the same original IPA in the Manager dialog creates a distinct data directory and the new guest shows No History Yet"
       ],
       "known_issues": [
         "operator buttons lack the expected Liquid Glass tint in the CPU capture",
@@ -240,7 +243,10 @@
         ".cache/roadmap-calculator/calculator-window-history.png",
         ".cache/roadmap-calculator/calculator-window-suite.log",
         "build/installed-recovery-dc63faa/ceca773b2ae74a46a0f30c8d5173ea77/verification.json",
-        "build/installed-recovery-dc63faa/ceca773b2ae74a46a0f30c8d5173ea77/after-termination/restored.png"
+        "build/installed-recovery-dc63faa/ceca773b2ae74a46a0f30c8d5173ea77/after-termination/restored.png",
+        "build/manager-uninstall-03657ea/44c47efab34f42308214c550c516d6c8/verification.json",
+        "build/manager-uninstall-03657ea/44c47efab34f42308214c550c516d6c8/restored-history.png",
+        "build/manager-uninstall-03657ea/44c47efab34f42308214c550c516d6c8/fresh-empty-history.png"
       ]
     },
     "blindrss": {

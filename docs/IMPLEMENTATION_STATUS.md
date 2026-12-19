@@ -21,7 +21,7 @@
 | 点击 ≤300 ms | x64 便携宿主三轮投递抬手至 Windows 读回中位数 13.749 s。其后的默认 Unicorn 四轮交替对照中，翻译块键优化使客体抬手至设置页提交中位数从 12.990 s 降为 11.537 s，完整 RGB 一致。 | 需继续缩短合成前的执行开销，并复测最新便携包端到端读回。 |
 | 真实滚动 ≥30 FPS / GPU 增量合成 | Windows x64 上原版 Aidoku 使用 DirectComposition 平移已经上传的 UIKit 窗口纹理，并呈现真实边缘像素。双向滚轮的宿主事务节奏约 60 次/秒，首次边缘上载后共 15 笔事务零纹理上载。设置页与滚动像素对照通过。 | 1.606 秒直线拖动只观察到三次客体提交。客体滚动 ≥30 FPS、物理显示、通用 CALayer 和 ARM64 真机待验收。 |
 | 连续运行两小时 | Windows 10 x64 的 Aidoku 同一进程在 7,203.075 s 内完成 12 次标签切换并正常退出。13 个样本的两种界面摘要固定，最后 11 个样本的提交内存约 1,300 MiB、句柄数 513–515。见[性能记录](PERFORMANCE.md)。 | 多应用持续负载和 Windows ARM64 待复测。 |
-| GUI 运行环境与 IPA 管理 | iNT Manager 支持本地 IPSW 准备、运行环境检查、IPA 导入和更新、可恢复卸载。Windows x64 使用原版 24C69 缓存范围重建的本地稀疏 IPSW，完成提取和验证，并在新系统目录通过 PhotoPickerProbe。附提取器的 x64 便携包可用。 | 完整 IPSW 的首次 GUI 操作，以及 GUI 卸载和更新端到端。 |
+| GUI 运行环境与 IPA 管理 | iNT Manager 支持本地 IPSW 准备、运行环境检查、IPA 导入和更新、可恢复卸载。Windows x64 使用原版 24C69 缓存范围重建的本地稀疏 IPSW，完成提取和验证，并在新系统目录通过 PhotoPickerProbe。附提取器的 x64 便携包可用。原版 Calculator 已完成 GUI 导入和卸载。手动恢复卸载归档并刷新后可读回计算历史，再次卸载并通过文件选择器导入同一 IPA 会建立独立数据目录。 | 完整 IPSW 的首次 GUI 操作，以及 GUI 原位更新保留应用数据的端到端验收。 |
 | 开始菜单及任务栏 | 便携 iNT Manager 的创建快捷方式界面保存 Unicode 链接，LibraryClient 在临时 Programs/iNT 写入另一枚。Windows Shell 启动原版 Calculator 并唤回同一窗口。两枚链接的目标、应用图标及安装 AppUserModelID 经 Shell 读回核对。 | 真实开始菜单界面、任务栏实际分组、不同物理 DPI 和安装升级后的快捷方式。 |
 | 鼠标 / 键盘 / 触摸 / 中文输入 | 原版 EditProbe 在 Windows 10 x64 私有桌面取得 UIKit 文本焦点，普通键盘输入产生实际编辑回调。早期人工测试已记录 Windows 拼音提交“你好”。 | 本轮私有桌面未激活输入法，当前版本的真实中文候选及组合提交仍待复测。真机触摸待验收。 |
 | 系统剪贴板 | UIKit 文本往返和一次性授权已测。 | 实际 Windows 剪贴板和窗口焦点。 |
@@ -36,7 +36,7 @@
 | 应用 | Bundle ID | 版本 | 参考环境 | 当前等级 |
 | --- | --- | --- | --- | --- |
 | Aidoku | `app.aidoku.Aidoku` | 0.9-4 | Windows 10 x64，Unicorn，CPU 渲染，iOS 27.3 24C69 | B。书源、阅读、设置及续读已覆盖。性能、在线同步和其余宿主待验证。 |
-| Calculator | `com.c12n.calculator` | 1.1.1 (3) | Windows 10 x64，Unicorn，iOS 27.3 24C69 | B。禁网的独立 Win32 鼠标运算、正常关闭、重启历史通过。部分 Liquid Glass 底色、转换器和 ARM64 待验收。 |
+| Calculator | `com.c12n.calculator` | 1.1.1 (3) | Windows 10 x64，Unicorn，iOS 27.3 24C69 | B。禁网的独立 Win32 鼠标运算、正常关闭、重启历史、Manager 卸载归档恢复及重导入数据隔离通过。部分 Liquid Glass 底色、转换器和 ARM64 待验收。 |
 | OpenNotes | `fr.catnotes.app` | 0.1.0 (36) | Windows 10 x64，Unicorn，iOS 27.3 24C69 | B。创建、增页、正文保存和重启恢复通过。原版文本框产生的正文区域重启前后像素相同。笔迹和共享扩展待验证。 |
 | FileManager | `com.xsxs18.FileManager` | 1.3.3 (27) | Windows 10 x64，Unicorn，iOS 27.3 24C69 | B。禁网创建目录和文本文件，正常关闭后在新进程打开、编辑并核对精确文件内容。PDF 和共享待验证。 |
 | Downloader | `com.c12n.downloadmanager` | 1.1.0 (2) | Windows 10 x64，Unicorn，iOS 27.3 24C69 | B。通过 HTTP Range 完整下载 1,310,720 字节，文件摘要和禁网重启记录均通过。较新版后台下载与 WebKit 待验收。 |
