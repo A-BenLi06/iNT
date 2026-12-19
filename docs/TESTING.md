@@ -29,6 +29,8 @@
 
 给 Platform 套件传入 `-PortableZip` 时，额外核验 ZIP 中每个文件的 SHA-256 和原生组件 PE 架构。在匹配架构的机器上同时提供 `-Sysroot`，会将本地 TapLamp IPA 传给隔离桌面上的解包版 Manager，确认该应用实际进入临时应用库。然后用包内 Python 启动同一个安装并核对首帧。运行验证需要 `build/TapLamp.ipa`，子进程的 PATH 仅含 Windows System32。
 
+构建剪贴板探针后，运行 `./build/clipboard.exe --isolated-logon` 可在标准权限下要求通过真实 Win32 剪贴板往返。该模式使用新的临时登录会话和非交互窗口站，校验这些对象后才访问其剪贴板。创建失败时返回错误。它覆盖 Unicode 文本、换行转换、数据大小限制和剪贴板版本变化。应用前台焦点和键盘快捷键需要独立的交互桌面验收。[Windows 窗口站](https://learn.microsoft.com/windows/win32/winstation/window-station-and-desktop-creation)
+
 查看真实窗口交互时，将下列基准跑在测试脚本创建的独立 Windows 桌面上，保留每轮数据，并分别看客体提交和宿主重绘。不同运行时、应用版本、显示尺寸或缓存条件的样本应分别报告。
 
 ```powershell

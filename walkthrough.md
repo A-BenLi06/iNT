@@ -2401,3 +2401,9 @@ Windows 10 x64 重建宿主和 ARM64 spawn 夹具，SystemBoot 的 16 项 ABI、
 Manager PID 15516 正常关闭，新 PID 33736 从保存的配置读回同一目录，实际执行「检查运行环境」通过。从 Manager 选择并启动原版 Calculator，Windows 客体宿主 PID 23412 响应点击显示 `2`，随后正常退出。空目录的启动错误提示和默认配置摘要也复核通过。报告及截图在 build/manager-full-ipsw-c4b0b45/complete-/3fabb924048b473cb55155cf1a9bb63f，verification.json 的 SHA-256 为 `6e886ffb5f169123ce19d01e6e2b4de37118024811df04b8ba0a619b057f6f02`。首次完成提取时，辅助程序因控件状态更新时序漏读成功提示。正式实测改为直接等待状态文字并复用已验证的原生对话框提交。产品代码无额外变化。
 
 45ccf4c 的两架构便携包分别核对 574／572 项内容和 15／14 个原生 PE。Windows 11 与 ARM64 真机仍待验收。包路径和摘要见 docs/PORTABLE.md。
+
+## 2026-12-19 09:16:30 UTC+08:00 验证独立窗口站的真实 Win32 剪贴板往返
+
+复用既有剪贴板探针。Windows 10 x64 的标准权限不能创建具名窗口站，原登录会话下系统分配的名称也已存在。用文档公开的 `CreateProcessWithLogonW` 在同一 Windows 用户权限下建立临时登录标识，让系统分配新的非交互窗口站。测试使用当前令牌的默认 DACL，以便在新窗口站内创建测试桌面，继续使用仅创建标志和非继承窗口站句柄。实际读写前核对窗口站和桌面身份及非交互标志。未访问原窗口站的剪贴板。尝试的 S4U 计划任务登记被拒，未留下任务。[新登录会话](https://learn.microsoft.com/windows/win32/api/winbase/nf-winbase-createprocesswithlogonw) · [窗口站创建](https://learn.microsoft.com/windows/win32/api/winuser/nf-winuser-createwindowstationw)
+
+以现有 Zig 和相同编译选项构建探针。显式 `--isolated-logon` 的真实 `CF_UNICODETEXT` 测试通过，包含中文、非 BMP 码点、CRLF、数据边界和过期版本拒绝。普通入口仍允许跳过无法创建的窗口站，`--require-win32` 在同一失败环境以非零退出。日志在 build/clipboard-validation-d84a8eadd11f40d6ac4ea55112b759a4/required-win32.log，SHA-256 为 `283aa01c90fa67c393c1d9927d04966b0e3901fbdc8f087d0be64797a8410094`。同站窗口可以取得线程输入焦点，Windows 前台窗口仍不可用，交互式 UIKit 快捷键留待独立桌面环境实测。

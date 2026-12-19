@@ -163,24 +163,16 @@ struct PrivateStation {
         if (!objectName(inherited, previousName))
             return unavailable("GetUserObjectInformationW(inherited station name)", GetLastError());
         if (previousName.empty()) return unavailable("inherited station has no name");
-        // CWF_CREATE_ONLY forbids reopening an existing station. An empty
-        // DACL and a non-inheritable handle keep this test's station private.
-        SECURITY_DESCRIPTOR sd{};
-        ACL acl{};
-        SECURITY_ATTRIBUTES sa{sizeof sa, &sd, FALSE};
-        if (!InitializeSecurityDescriptor(&sd, SECURITY_DESCRIPTOR_REVISION))
-            return unavailable("InitializeSecurityDescriptor", GetLastError());
-        if (!InitializeAcl(&acl, sizeof acl, ACL_REVISION)) return unavailable("InitializeAcl", GetLastError());
-        if (!SetSecurityDescriptorDacl(&sd, TRUE, &acl, FALSE))
-            return unavailable("SetSecurityDescriptorDacl", GetLastError());
+        // CWF_CREATE_ONLY forbids reopening an existing station. The default
+        // token DACL permits creating a desktop; the handle stays private.
         auto testName = L"iUWPClipboard-" + std::to_wstring(GetCurrentProcessId()) +
                         L"-" + std::to_wstring(GetTickCount64());
-        station = CreateWindowStationW(testName.c_str(), CWF_CREATE_ONLY, GENERIC_ALL, &sa);
+        station = CreateWindowStationW(testName.c_str(), CWF_CREATE_ONLY, GENERIC_ALL, nullptr);
         // Non-admins may only request a system-assigned station name.
         if (!station) {
             DWORD error = GetLastError();
             if (error != ERROR_ACCESS_DENIED) return unavailable("CreateWindowStationW(named)", error);
-            station = CreateWindowStationW(nullptr, CWF_CREATE_ONLY, GENERIC_ALL, &sa);
+            station = CreateWindowStationW(nullptr, CWF_CREATE_ONLY, GENERIC_ALL, nullptr);
             if (!station) return unavailable("CreateWindowStationW(system-assigned name)", GetLastError());
         }
         if (!objectName(station, name))
@@ -253,12 +245,48 @@ static int roundTrip(HWND owner) {
     return 0;
 }
 
-int main() {
+static int runInPrivateLogon() {
+    wchar_t executable[MAX_PATH]{};
+    DWORD length = GetModuleFileNameW(nullptr, executable, MAX_PATH);
+    if (!length || length == MAX_PATH) return 1;
+    auto command = L"\"" + std::wstring(executable, length) + L"\" --require-win32";
+    STARTUPINFOW startup{};
+    startup.cb = sizeof(startup);
+    PROCESS_INFORMATION child{};
+    // A fresh logon ID lets a standard user create a new noninteractive
+    // station. This child only tests local Win32 APIs, without network access.
+    if (!CreateProcessWithLogonW(L"iNT-Clipboard-Test", L".", L"local-test-only",
+            LOGON_NETCREDENTIALS_ONLY, executable, command.data(), CREATE_NO_WINDOW,
+            nullptr, nullptr, &startup, &child)) {
+        std::fprintf(stderr, "Cannot create isolated clipboard test logon (%lu)\n", GetLastError());
+        return 1;
+    }
+    CloseHandle(child.hThread);
+    DWORD code = 1;
+    if (WaitForSingleObject(child.hProcess, 20000) == WAIT_OBJECT_0) {
+        if (!GetExitCodeProcess(child.hProcess, &code)) code = 1;
+    } else {
+        TerminateProcess(child.hProcess, 1);
+    }
+    CloseHandle(child.hProcess);
+    if (code) std::fprintf(stderr, "Isolated clipboard test failed (%lu)\n", code);
+    else std::puts("Clipboard conversion and private window station round trip passed");
+    return int(code);
+}
+
+int main(int argc, char** argv) {
+    const std::string_view option = argc == 2 ? argv[1] : "";
+    if (argc == 2 && option == "--isolated-logon") return runInPrivateLogon();
+    const bool requireWin32 = option == "--require-win32";
+    if (argc != 1 && !requireWin32) {
+        std::fputs("Usage: clipboard [--isolated-logon | --require-win32]\n", stderr);
+        return 1;
+    }
     if (int failure = conversion()) return failure;
     if (int failure = adapter()) return failure;
     std::puts("Clipboard conversion and in-memory Win32 adapter passed");
     PrivateStation isolated;
-    if (!isolated.create()) return 0;
+    if (!isolated.create()) return requireWin32 ? 1 : 0;
     if (int failure = roundTrip(isolated.owner)) return failure;
     std::puts("Clipboard conversion and private window station round trip passed");
     return 0;
