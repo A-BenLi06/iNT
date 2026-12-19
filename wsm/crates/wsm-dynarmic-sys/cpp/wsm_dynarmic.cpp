@@ -170,7 +170,8 @@ WsmDynarmicJit* wsm_dynarmic_create(const WsmDynarmicConfig* config) {
     uc.check_halt_on_memory_access = config->check_halt_on_memory_access != 0;
     uc.define_unpredictable_behaviour = true;
     uc.hook_hint_instructions = false;
-    uc.interpret_threshold = config->interpret_threshold;
+    // The pinned x86sim revision supports pure JIT only.
+    if (config->interpret_threshold != 0) return nullptr;
     uc.code_cache_size = config->code_cache_size ? config->code_cache_size : (64 * 1024 * 1024);
 
     if (config->page_table != nullptr) {

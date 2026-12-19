@@ -25,6 +25,14 @@ fn map_code(vm: &mut VmSpace, base: u64, words: &[u32]) {
 }
 
 #[test]
+fn pinned_dynarmic_rejects_unsupported_interpreter_threshold() {
+    let mut vm = VmSpace::new();
+    let clock = HostClock::new();
+    assert!(DynarmicCpu::new(&mut vm, &clock, 1).is_err());
+    assert!(DynarmicCpu::new(&mut vm, &clock, 0).is_ok());
+}
+
+#[test]
 fn dynarmic_reads_and_writes_reserved_device_pages() {
     use wsm::vm::{AlignedPage16K, PROT_NONE};
     let mut vm = VmSpace::new();

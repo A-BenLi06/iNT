@@ -1,6 +1,15 @@
 use std::path::{Path, PathBuf};
 
 fn find_vs_ninja() -> Option<PathBuf> {
+    // The VS developer shell includes the correct path for any installed edition.
+    if let Some(path) = std::env::var_os("PATH") {
+        for dir in std::env::split_paths(&path) {
+            let ninja = dir.join("ninja.exe");
+            if ninja.is_file() {
+                return Some(ninja);
+            }
+        }
+    }
     let candidates = [
         r"C:\Program Files (x86)\Microsoft Visual Studio\2026\BuildTools\Common7\IDE\CommonExtensions\Microsoft\CMake\Ninja\ninja.exe",
         r"C:\Program Files\Microsoft Visual Studio\2026\Community\Common7\IDE\CommonExtensions\Microsoft\CMake\Ninja\ninja.exe",
@@ -17,6 +26,7 @@ fn find_vs_ninja() -> Option<PathBuf> {
 }
 
 fn main() {
+    println!("cargo:rerun-if-changed=../../vendor/dynarmic/.prepared");
     println!("cargo:rerun-if-changed=CMakeLists.txt");
     println!("cargo:rerun-if-changed=cpp/wsm_dynarmic.h");
     println!("cargo:rerun-if-changed=cpp/wsm_dynarmic.cpp");
@@ -47,4 +57,7 @@ fn main() {
     println!("cargo:rustc-link-lib=static=mcl");
     println!("cargo:rustc-link-lib=static=Zydis");
     println!("cargo:rustc-link-lib=static=Zycore");
+    if cfg!(target_env = "msvc") {
+        println!("cargo:rustc-link-lib=dylib=msvcprt");
+    }
 }

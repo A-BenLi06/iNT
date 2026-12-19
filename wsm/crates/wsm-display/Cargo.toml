@@ -19,4 +19,3 @@ windows = { version = "0.62", features = [
 
 [target.'cfg(all(windows, target_arch = "x86_64"))'.dev-dependencies]
 wsm-vgpu = { path = "../wsm-vgpu" }
-

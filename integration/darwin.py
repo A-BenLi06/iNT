@@ -57,6 +57,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("iuwp", type=Path)
     parser.add_argument("wsm", type=Path)
+    parser.add_argument("--launcher", type=Path, help="also check routing through the workspace launcher")
     args = parser.parse_args()
     for host in (args.iuwp, args.wsm):
         if not host.is_file():
@@ -77,6 +78,13 @@ def main():
             check("iNT", [args.iuwp.resolve(), path], runtime, env, reject=reject)
             check("WSM", [args.wsm.resolve(), "run", "--runtime", runtime, "--", f"/bin/{name}"],
                   runtime, env, reject=reject)
+            if args.launcher:
+                launch = ["pwsh", "-NoProfile", "-File", args.launcher.resolve()]
+                # A new session must not attach to a parent's private worker.
+                inherited = dict(env, WSM_SESSION="invalid-test-session", WSM_PHASE5="1")
+                check("ios launcher", [*launch, "ios", path], runtime, inherited, reject=reject)
+                check("macos launcher", [*launch, "macos", "run", "--runtime", runtime,
+                                         "--", f"/bin/{name}"], runtime, inherited, reject=reject)
     print(f"iNT and WSM passed ARM64 task_self, write, exit({EXIT_STATUS}) and x86_64 rejection")
 
 
