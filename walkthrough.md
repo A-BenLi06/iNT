@@ -2504,3 +2504,13 @@ Windows 10 x64 候选通过 20 项 SystemBoot 回归。在同一只读 24C69 固
 ## 2026-12-19 10:08:55 UTC+08:00 合入 System Mode 普通 SETEXEC 与原版启动归因
 
 合入 6bf9051、3362e00 和 c176a10。主线在 Windows 10 x64 独立重链宿主并重建 ARM64 Mach-O 客体夹具。普通 exec 与 SETEXEC、跨进程凭据、映像替换后的状态和 DER 权限声明共四项定向回归通过。日志 build/int-setexec-merge/setexec-regression.log SHA-256 为 b3984d0fb19c48ca9aaadd84d76237024b5644192baccdc425413a0acee3b56c。宿主 SHA-256 为 f90ac97c9e18f961bb82b2cbfd2257d8c8b9968cd9cb3ff12e9bd34e1b7ffbad。保留现有审计代数检查和受保护启动规则。原版服务仍需实现 bootstrap 权限交接及附加资源约束。
+
+## 2026-12-19 10:08:25 UTC+08:00 · 缩短 Aidoku 设置页的 x64 Unicorn 写入路径
+
+从原版 Aidoku 设置标签的客体调用栈定位到 SwiftUI、AttributeGraph 与 Swift 运行时初始化。11,543 个抬手至合成样本中，客体主线程占 84.9%。在默认 x64 Unicorn 工作线程模式下，只省去直接命中 TLB 的普通小端 64 位写入的逐次停止检查。回调及其他慢访问仍在原内存助手之后检查退出。公共引擎保留异步计时器停止行为。
+
+Windows 10 x64 使用原版 iOS 27.3 24C69 和 Aidoku 0.9-4 四轮反向交替对照，逐轮核对完整设置画面并正常退出。抬手至设置页提交中位 10.394 秒降到 9.770 秒，首帧中位 11.737 秒降到 11.245 秒。两版各通过七项现有定向回归。独立 C 回归验证写钩子内中止时的 PC 及相邻写入，公共非私有引擎的异步超时也通过。ARM64 标准库交叉编译和宿主链接通过，PE 机器类型 0xaa64，真机尚未验证。复测方式和原始摘要见 docs/PERFORMANCE.md。
+
+## 2026-12-19 10:12:11 UTC+08:00 合入 x64 Unicorn 的 64 位直达写入优化
+
+合入 38b3fe0。Windows 10 x64 重链合并后的主线。合并验证通过写回调同步中止、公共引擎异步计时中止和 System Mode 的同 PID SETEXEC。build/int-store-exit-merge/store-exit.log SHA-256 为 49c5e23549e1932c63cebb7fd93dfed4d8c619553a30f6a7c09c5c2f0885e847，setexec.log 为 011a3066e26f6be7ddebfab38af83974c03f2b1a75425a0a4ba3d603e309cd4e。统一差异补丁中的空行保留标准上下文标记。原版 Aidoku 两版各两轮，点击至设置页提交改善 6.0%，首帧提交改善 4.2%，两项均待达到 0.5 门槛。

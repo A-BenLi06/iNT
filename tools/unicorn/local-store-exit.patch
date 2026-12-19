@@ -1,0 +1,224 @@
+diff --git a/include/uc_priv.h b/include/uc_priv.h
+--- a/include/uc_priv.h
++++ b/include/uc_priv.h
+@@ -363,6 +363,7 @@ struct uc_struct {
+     struct list hooks_to_del;
+     int hooks_count[UC_HOOK_MAX];
+     bool iuwp_budget;
++    bool iuwp_local_stop;
+     uint64_t iuwp_cache_base, iuwp_cache_end;
+     uint64_t *iuwp_translation_stats; /* nanoseconds, completed, unwound */
+     int64_t iuwp_translation_start;
+diff --git a/qemu/accel/tcg/translator.c b/qemu/accel/tcg/translator.c
+--- a/qemu/accel/tcg/translator.c
++++ b/qemu/accel/tcg/translator.c
+@@ -20,11 +20,12 @@
+ /* Install after CPU creation and before translating application code.
+  * Like icount_decr, the budget belongs to the CPU, not a guest context. */
+ uint32_t *iuwp_attach_budget(uc_engine *uc, uint32_t seed,
+-                             uint64_t cache_base, uint64_t cache_end)
++                             uint64_t cache_base, uint64_t cache_end, bool local_stop)
+ {
+     uc->iuwp_cache_base = cache_base;
+     uc->iuwp_cache_end = cache_end;
+     uc->iuwp_budget = true;
++    uc->iuwp_local_stop = local_stop;
+     cpu_neg(uc->cpu)->iuwp_budget = seed;
+     return &cpu_neg(uc->cpu)->iuwp_budget;
+ }
+diff --git a/qemu/include/tcg/tcg-opc.h b/qemu/include/tcg/tcg-opc.h
+--- a/qemu/include/tcg/tcg-opc.h
++++ b/qemu/include/tcg/tcg-opc.h
+@@ -232,6 +232,10 @@ DEF(qemu_ld_i64, DATA64_ARGS, TLADDR_ARGS, 1,
+     TCG_OPF_CALL_CLOBBER | TCG_OPF_SIDE_EFFECTS | TCG_OPF_64BIT)
+ DEF(qemu_st_i64, 0, TLADDR_ARGS + DATA64_ARGS, 1,
+     TCG_OPF_CALL_CLOBBER | TCG_OPF_SIDE_EFFECTS | TCG_OPF_64BIT)
++#ifdef HOST_I386
++DEF(iuwp_stq_le, 0, TLADDR_ARGS + DATA64_ARGS, 1,
++    TCG_OPF_CALL_CLOBBER | TCG_OPF_SIDE_EFFECTS | TCG_OPF_64BIT)
++#endif
+ 
+ /* Host vector support.  */
+ 
+diff --git a/qemu/tcg/tcg-op.c b/qemu/tcg/tcg-op.c
+--- a/qemu/tcg/tcg-op.c
++++ b/qemu/tcg/tcg-op.c
+@@ -3066,6 +3066,16 @@ void tcg_gen_qemu_st_i64(TCGContext *tcg_ctx, TCGv_i64 val, TCGv addr, TCGArg id
+     }
+ #endif
+ 
++#if defined(HOST_I386) && TCG_TARGET_REG_BITS == 64
++    /* This engine is owned by one runner and has no Unicorn timeout thread.
++     * The direct TLB hit cannot call back into the runner to request a stop.
++     * Keep the mid-instruction check with the slow store, before resuming. */
++    if (tcg_ctx->uc->iuwp_local_stop && !tcg_ctx->uc->no_exit_request &&
++        !tcg_ctx->delay_slot_flag && !swap && (memop & (MO_SIZE | MO_BSWAP)) == MO_LEQ) {
++        gen_ldst_i64(tcg_ctx, INDEX_op_iuwp_stq_le, val, addr, memop, idx);
++        return;
++    }
++#endif
+     gen_ldst_i64(tcg_ctx, INDEX_op_qemu_st_i64, val, addr, memop, idx);
+ 
+     if (swap) {
+diff --git a/qemu/tcg/tcg-ldst.inc.c b/qemu/tcg/tcg-ldst.inc.c
+--- a/qemu/tcg/tcg-ldst.inc.c
++++ b/qemu/tcg/tcg-ldst.inc.c
+@@ -22,6 +22,9 @@
+ 
+ typedef struct TCGLabelQemuLdst {
+     bool is_ld;             /* qemu_ld: true, qemu_st: false */
++#ifdef HOST_I386
++    bool iuwp_check_store_exit;
++#endif
+     TCGMemOpIdx oi;
+     TCGType type;           /* result type of a load */
+     TCGReg addrlo_reg;      /* reg index for low word of guest virtual addr */
+diff --git a/qemu/tcg/i386/tcg-target.inc.c b/qemu/tcg/i386/tcg-target.inc.c
+--- a/qemu/tcg/i386/tcg-target.inc.c
++++ b/qemu/tcg/i386/tcg-target.inc.c
+@@ -1669,6 +1669,9 @@ static void * const qemu_ld_helpers[16] = {
+ /* helper signature: helper_ret_st_mmu(CPUState *env, target_ulong addr,
+  *                                     uintxx_t val, int mmu_idx, uintptr_t ra)
+  */
++void iuwp_stq_le_mmu(CPUArchState *env, target_ulong addr, uint64_t value,
++                     TCGMemOpIdx oi, uintptr_t retaddr);
++
+ static void * const qemu_st_helpers[16] = {
+     [MO_UB]   = helper_ret_stb_mmu,
+     [MO_LEUW] = helper_le_stw_mmu,
+@@ -1793,7 +1796,7 @@ static inline void tcg_out_tlb_load(TCGContext *s, TCGReg addrlo, TCGReg addrhi,
+  * for a load or store, so that we can later generate the correct helper code
+  */
+ static void add_qemu_ldst_label(TCGContext *s, bool is_ld, bool is_64,
+-                                TCGMemOpIdx oi,
++                                bool check_store_exit, TCGMemOpIdx oi,
+                                 TCGReg datalo, TCGReg datahi,
+                                 TCGReg addrlo, TCGReg addrhi,
+                                 tcg_insn_unit *raddr,
+@@ -1802,6 +1805,7 @@ static void add_qemu_ldst_label(TCGContext *s, bool is_ld, bool is_64,
+     TCGLabelQemuLdst *label = new_ldst_label(s);
+ 
+     label->is_ld = is_ld;
++    label->iuwp_check_store_exit = check_store_exit;
+     label->oi = oi;
+     label->type = is_64 ? TCG_TYPE_I64 : TCG_TYPE_I32;
+     label->datalo_reg = datalo;
+@@ -1965,7 +1969,8 @@ static bool tcg_out_qemu_st_slow_path(TCGContext *s, TCGLabelQemuLdst *l)
+ 
+     /* "Tail call" to the helper, with the return address back inline.  */
+     tcg_out_push(s, retaddr);
+-    tcg_out_jmp(s, qemu_st_helpers[opc & (MO_BSWAP | MO_SIZE)]);
++    tcg_out_jmp(s, l->iuwp_check_store_exit ? iuwp_stq_le_mmu :
++                qemu_st_helpers[opc & (MO_BSWAP | MO_SIZE)]);
+     return true;
+ }
+ 
+@@ -2099,7 +2104,7 @@ static void tcg_out_qemu_ld(TCGContext *s, const TCGArg *args, bool is64)
+     tcg_out_qemu_ld_direct(s, datalo, datahi, TCG_REG_L1, addrlo, 0, 0, is64, opc);
+ 
+     /* Record the current context of a load into ldst label */
+-    add_qemu_ldst_label(s, true, is64, oi, datalo, datahi, addrlo, addrhi,
++    add_qemu_ldst_label(s, true, is64, false, oi, datalo, datahi, addrlo, addrhi,
+                         s->code_ptr, label_ptr);
+ }
+ 
+@@ -2184,7 +2189,8 @@ static void tcg_out_qemu_st_direct(TCGContext *s, TCGReg datalo, TCGReg datahi,
+     }
+ }
+ 
+-static void tcg_out_qemu_st(TCGContext *s, const TCGArg *args, bool is64)
++static void tcg_out_qemu_st(TCGContext *s, const TCGArg *args, bool is64,
++                            bool check_store_exit)
+ {
+     TCGReg datalo, datahi, addrlo;
+     TCGReg addrhi QEMU_UNUSED_VAR;
+@@ -2209,7 +2215,7 @@ static void tcg_out_qemu_st(TCGContext *s, const TCGArg *args, bool is64)
+     tcg_out_qemu_st_direct(s, datalo, datahi, TCG_REG_L1, addrlo, 0, 0, opc);
+ 
+     /* Record the current context of a store into ldst label */
+-    add_qemu_ldst_label(s, false, is64, oi, datalo, datahi, addrlo, addrhi,
++    add_qemu_ldst_label(s, false, is64, check_store_exit, oi, datalo, datahi, addrlo, addrhi,
+                         s->code_ptr, label_ptr);
+ }
+ 
+@@ -2492,10 +2498,13 @@ static inline void tcg_out_op(TCGContext *s, TCGOpcode opc,
+         tcg_out_qemu_ld(s, args, 1);
+         break;
+     case INDEX_op_qemu_st_i32:
+-        tcg_out_qemu_st(s, args, 0);
++        tcg_out_qemu_st(s, args, 0, false);
+         break;
+     case INDEX_op_qemu_st_i64:
+-        tcg_out_qemu_st(s, args, 1);
++        tcg_out_qemu_st(s, args, 1, false);
++        break;
++    case INDEX_op_iuwp_stq_le:
++        tcg_out_qemu_st(s, args, 1, true);
+         break;
+ 
+     OP_32_64(mulu2):
+@@ -3150,6 +3159,7 @@ static const TCGTargetOpDef *tcg_target_op_def(TCGOpcode op)
+         return (TCG_TARGET_REG_BITS == 64 ? &r_L
+                 : TARGET_LONG_BITS <= TCG_TARGET_REG_BITS ? &r_r_L
+                 : &r_r_L_L);
++    case INDEX_op_iuwp_stq_le:
+     case INDEX_op_qemu_st_i64:
+         return (TCG_TARGET_REG_BITS == 64 ? &L_L
+                 : TARGET_LONG_BITS <= TCG_TARGET_REG_BITS ? &L_L_L
+diff --git a/qemu/tcg/tcg.c b/qemu/tcg/tcg.c
+--- a/qemu/tcg/tcg.c
++++ b/qemu/tcg/tcg.c
+@@ -1168,6 +1168,9 @@ bool tcg_op_supported(TCGOpcode op)
+     case INDEX_op_qemu_ld_i32:
+     case INDEX_op_qemu_st_i32:
+     case INDEX_op_qemu_ld_i64:
++#ifdef HOST_I386
++    case INDEX_op_iuwp_stq_le:
++#endif
+     case INDEX_op_qemu_st_i64:
+         return true;
+ 
+@@ -1799,6 +1802,9 @@ void tcg_dump_op(TCGContext *s, bool have_prefs, TCGOp* op)
+             case INDEX_op_qemu_ld_i32:
+             case INDEX_op_qemu_st_i32:
+             case INDEX_op_qemu_ld_i64:
++#ifdef HOST_I386
++            case INDEX_op_iuwp_stq_le:
++#endif
+             case INDEX_op_qemu_st_i64:
+             {
+                 TCGMemOpIdx oi = op->args[k++];
+diff --git a/qemu/tcg/optimize.c b/qemu/tcg/optimize.c
+--- a/qemu/tcg/optimize.c
++++ b/qemu/tcg/optimize.c
+@@ -1531,6 +1531,9 @@ void tcg_optimize(TCGContext *s)
+             case INDEX_op_qemu_ld_i32:
+             case INDEX_op_qemu_ld_i64:
+             case INDEX_op_qemu_st_i32:
++#ifdef HOST_I386
++            case INDEX_op_iuwp_stq_le:
++#endif
+             case INDEX_op_qemu_st_i64:
+             case INDEX_op_call:
+                 /* Opcodes that touch guest memory stop the optimization.  */
+diff --git a/qemu/accel/tcg/tcg-runtime.c b/qemu/accel/tcg/tcg-runtime.c
+--- a/qemu/accel/tcg/tcg-runtime.c
++++ b/qemu/accel/tcg/tcg-runtime.c
+@@ -237,6 +237,17 @@ void HELPER(iuwp_poll)(CPUArchState *env, uint32_t size)
+     }
+ }
+ 
++#ifdef HOST_I386
++void iuwp_stq_le_mmu(CPUArchState *env, target_ulong addr, uint64_t value,
++                     TCGMemOpIdx oi, uintptr_t retaddr)
++{
++    helper_le_stq_mmu(env, addr, value, oi, retaddr);
++    if (cpu_loop_exit_requested(env_cpu(env))) {
++        finish_exit_request(env->uc, retaddr);
++    }
++}
++#endif
++
+ void HELPER(iuwp_exit)(CPUArchState *env)
+ {
+     finish_exit_request(env->uc, GETPC());

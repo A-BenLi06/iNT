@@ -27,6 +27,8 @@ $tbMatch = "$PSScriptRoot/unicorn/tb-match.patch"
 $key += " $((Get-FileHash -LiteralPath $tbMatch).Hash)"
 $pacVaLayout = "$PSScriptRoot/unicorn/pac-va-layout.patch"
 $key += " $((Get-FileHash -LiteralPath $pacVaLayout).Hash)"
+$localStoreExit = "$PSScriptRoot/unicorn/local-store-exit.patch"
+$key += " $((Get-FileHash -LiteralPath $localStoreExit).Hash)"
 if ($Architecture -eq 'x64') {
     $simd = "$PSScriptRoot/unicorn/pauth-ssse3.h"
     $key += " $((Get-FileHash -LiteralPath $simd).Hash)"
@@ -99,6 +101,9 @@ try {
     (Get-Content -LiteralPath $pacVaLayout -Raw).Replace("`r`n", "`n") |
         git -C $repo apply --cached --whitespace=error -
     if ($LASTEXITCODE) { throw 'Cannot reuse Unicorn A64 layout for pointer authentication' }
+    (Get-Content -LiteralPath $localStoreExit -Raw).Replace("`r`n", "`n") |
+        git -C $repo apply --cached --whitespace=error -
+    if ($LASTEXITCODE) { throw 'Cannot adapt Unicorn local store exit check' }
     if ($Architecture -eq 'arm64') {
         # Only modify the temporary index. Upstream emits x86 instructions
         # for both Windows hosts, including _WIN64 on ARM64.

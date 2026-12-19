@@ -5,7 +5,7 @@
 #include <thread>
 
 extern "C" void iuwp_clrex(uc_engine*);
-extern "C" uint32_t* iuwp_attach_budget(uc_engine*, uint32_t, uint64_t, uint64_t);
+extern "C" uint32_t* iuwp_attach_budget(uc_engine*, uint32_t, uint64_t, uint64_t, bool);
 extern "C" void iuwp_translation_stats(uc_engine*, uint64_t[3]);
 extern "C" void iuwp_dispatch_stats(uc_engine*, uint64_t[15]);
 
@@ -523,7 +523,9 @@ public:
         check(uc_hook_add(uc, &hook, UC_HOOK_INTR, reinterpret_cast<void*>(interrupt), this, 1, 0));
         using namespace std::chrono;
         bool system = image.viaDyld && cache;
-        counter = iuwp_attach_budget(uc, seed, cache ? cache->base() : 0, cache ? cache->end() : 0);
+        // This worker owns the engine and starts it without a Unicorn timeout.
+        // External stop requests are polled in its block hook.
+        counter = iuwp_attach_budget(uc, seed, cache ? cache->base() : 0, cache ? cache->end() : 0, true);
         if (timed) iuwp_translation_stats(uc, cpuTiming.translation);
         if (cpuTiming.profileDispatch) iuwp_dispatch_stats(uc, cpuTiming.dispatch);
         uc_hook budget;
