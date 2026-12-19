@@ -2449,3 +2449,18 @@ Windows x64 的 WSM bridge 通过 7 项定向测试，覆盖旧消息在代数�
 在断网 Hyper-V 的 Windows 11 24H2 x64 验收机中，用 45ccf4c 自包含包和原版 iOS 27.3 24C69 运行时打开原版 UIKit 下的 EditProbe。Manager 在 System32-only PATH 下打开图形窗口，导入探针并正常关闭。Guest 测试使用自己的 WinSta0、NTFS 运行目录和 Windows 前台窗口。点击目标字段后，通过真实 Ctrl+V 粘贴测试文字，再设置不同的 Win32 剪贴板占位内容，按 Ctrl+A、Ctrl+C 后从实体 `CF_UNICODETEXT` 读回完全相同的 ASCII 文本和中文、表情。原版 UIKit 日志确认输入框焦点、编辑与选区。
 
 另选中安全字段中的 8 个 UTF-16 单元并按 Ctrl+C，Windows 剪贴板仍保持先前测试值，序号未变化。客体和 Manager 均正常退出。VM 首次登录显示的开始菜单曾拦住测试点击，关闭后使用同一产品焦点检查完成实跑。验收文件位于 build/win11-ltsc-qa/run-2efb1ef4f6964ca780e92df6adfe5001，clipboard-proof.json SHA-256 为 `348db7a964ac6c710d48856eb0692278ef68cc8aad103825895ccc3184062667`，原版 edit.stdout.log 为 `1ffe28e4628414c786556f499710da801d88577d413a1ee34fe51185a05d3898`。测试访问的是虚拟机剪贴板。排队后失焦、独立进程剪贴板模式和 ARM64 真机仍待验收。
+
+## 2026-12-19 09:55:14 UTC+08:00 · 验收 Windows 150% DPI 下的客户区与客体缩放矩阵
+
+Windows 10 22H2 x64、iOS 27.3（24C69）。从 `a85e64d` 独立链接 x64 宿主，沿用已核对的 x64 Unicorn 归档和 UIKit 桥。实际窗口经 `GetWindowDpiAwarenessContext` 和 `AreDpiAwarenessContextsEqual` 核实为 Per-Monitor V2，`GetDpiForWindow` 各阶段读回 144 DPI，系统现有一个显示器。保持系统显示和默认输入配置原样。Win10 有简体拼音组件，既有隔离桌面验证的 IME 上下文关闭。断网 Win11 QA 使用 en-US 配置，本轮未启动。真实拼音候选及组合仍待交互环境复测。[Windows DPI 读回](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getdpiforwindow)
+
+复用 ioswine TapLamp 和 `tests/lifecycle.py` 的私有 Win32 桌面、截图及退出检查。用真实 `SetWindowPos` 改变客户区，用打印截图核对居中等比视口与背景像素。每项分别向左或上黑边内一像素和有效视口发送鼠标点击。原版回调精确为 ON、OFF 各一次，客体和宿主都退出 0。2× 用例还最小化并恢复同一窗口。[TapLamp 上游](https://github.com/dipa-studio/ioswine/tree/6abc931e37d9c687ef03eb7d73f2ecf081ef236a/tests/apps/TapLamp)
+
+| 客体逻辑尺寸及倍率 | 实际提交像素 | 实际 Win32 客户区 |
+| --- | --- | --- |
+| 320×480 @ 1× | 320×480 | 601×441、333×721 |
+| 360×540 @ 1.25× | 450×675 | 551×437、395×671 |
+| 520×340 @ 1.5× | 780×510 | 697×401、499×517 |
+| 390×844 @ 2× | 780×1688 | 615×595、321×742 |
+
+原版 Calculator 1.1.1 (3) 在同样的 Windows 144 DPI 下以 `390×844@1.5` 实际提交 585×1266。客户区 570×700 时点出 `2`，改到 356×820 后归一化数字掩码与缩放前交并比为 98.615%，继续点击显示 `23`，正常退出 0。截图、日志和 `verification.json` 在 `build/window-dpi-a85e64d/8b84ac3c4795448c98a0e61972b79834/`。报告 SHA-256 为 `c0f7d061491911db2ca3fa1ddf42f530eaf5bf7ba97b9e3dd7396e3b0d454221`，宿主 SHA-256 为 `53c8949dfa9b74dacbfdf474cf92b6655430fbc64528893aede1609b516d689f`。独立工作树的本地入口为 `.cache/window-dpi-proof/verify-window-matrix.py`。仍需复测更多物理 DPI、跨屏变化、Windows 11 和 ARM64 尺寸矩阵。[Calculator 1.1.1](https://github.com/c12n/swiftui-calculator/releases/tag/v1.1.1)
