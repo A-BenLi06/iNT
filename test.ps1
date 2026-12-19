@@ -87,6 +87,10 @@ try {
     $notifyFiles = @($hostFile, 'build/phase3-sessiond.exe', 'build/iuwp_phase3.dll', "$Sysroot/usr/lib/dyld",
                      "$Sysroot/usr/sbin/notifyd", $NotifyProbe)
     Invoke-RegressionCase Services notifyd-registration @($notifyArgs + @('--evidence-dir', (Join-Path $report.FullName 'notifyd-registration'))) $notifyFiles $serviceMissing
+    if ('notifyd-revoke' -in $Case) {
+        Invoke-RegressionCase Services notifyd-revoke @($notifyArgs + @('--revoke', '--evidence-dir',
+            (Join-Path $report.FullName 'notifyd-revoke'))) $notifyFiles $serviceMissing
+    }
     if ('notifyd-roundtrip' -in $Case) {
         Invoke-RegressionCase Services notifyd-roundtrip @($notifyArgs + @('--roundtrip', '--evidence-dir',
             (Join-Path $report.FullName 'notifyd-roundtrip'))) $notifyFiles $serviceMissing

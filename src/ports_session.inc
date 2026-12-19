@@ -10,6 +10,13 @@ static constexpr uint8_t entrySnapshot = 0x80;
 size_t pendingSessionBytes = 0;
 std::map<uint32_t, uint32_t> sessionOnce;
 Clock::time_point sessionPoll = Clock::time_point::max();
+bool sessionDisconnected = false;
+
+bool sharedSendTarget(uint32_t name) const {
+    auto port = ports.find(name);
+    return sessionOnce.contains(name) ||
+           (port != ports.end() && port->second.shared && port->second.transit == UINT32_MAX);
+}
 
 void dropReply(const Envelope& e) {
     if (!e.local || e.bytes[0] != 18) return;
@@ -386,6 +393,7 @@ void pollShared() {
         // The task namespace disappeared. Keep locally owned receive
         // rights and queued data, but retire remote aliases exactly once.
         if (trace) std::fprintf(stderr, " ipc=session-lost ");
+        sessionDisconnected = true;
         sessionPoll = Clock::time_point::max();
         for (auto [name, _] : sessionOnce) {
             deadNames[name] = 1;

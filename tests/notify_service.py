@@ -90,6 +90,21 @@ def check_roundtrip(listener, poster):
             raise RuntimeError(f"notify probe {process.pid} exited {status}: {text.strip()}")
 
 
+def check_revocation(daemon, listener, report):
+    process, output, trace = listener
+    until("waiting for a synchronous libnotify reply",
+          lambda: re.search(r"ipc=send port=[0-9a-f]+ id=[0-9a-f]+ size=\d+ kr=0 -> waiting thread=",
+                            trace.read_text(encoding="utf-8", errors="replace")), process, 10)
+    daemon.stdin.write(b"revoke listener\n")
+    daemon.stdin.flush()
+    status = process.wait(timeout=10)
+    guest = trace.read_text(encoding="utf-8", errors="replace")
+    if (status != 30 or "register-mach status=9" not in output.read_text(encoding="utf-8").splitlines()
+            or "ipc=reply-abandoned" not in guest):
+        raise RuntimeError(f"libnotify did not return a guest registration error after revocation (exit {status})")
+    report["revokedReplyReturned"] = True
+
+
 def verify(options, report):
     sysroot, host, program, evidence = (path.resolve() for path in
                                         (options.sysroot, options.host, options.probe, options.evidence_dir))
@@ -144,6 +159,8 @@ def verify(options, report):
             report["registration"] = until(
                 "waiting for original notifyd registration and an authorized libnotify request",
                 lambda: check_registration(listener[2], diagnostics), listener[0], 25)
+            if options.revoke:
+                check_revocation(daemon, listener, report)
             if options.roundtrip:
                 until("waiting for libnotify to register a notification token",
                       lambda: re.search(r"^registered port=\d+ token=\d+$", listener[1].read_text(encoding="utf-8"),
@@ -169,10 +186,12 @@ def main():
     parser.add_argument("--host", type=Path, default=default_host())
     parser.add_argument("--probe", type=Path, required=True, help="ARM64 Mach-O built by tests/notify.py")
     parser.add_argument("--evidence-dir", type=Path, required=True)
-    parser.add_argument("--roundtrip", action="store_true", help="require state read/write and notification delivery")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--roundtrip", action="store_true", help="require state read/write and notification delivery")
+    mode.add_argument("--revoke", action="store_true", help="revoke a client waiting for the service reply")
     options = parser.parse_args()
     options.evidence_dir.mkdir(parents=True)
-    report = {"mode": "roundtrip" if options.roundtrip else "registration",
+    report = {"mode": "roundtrip" if options.roundtrip else "revocation" if options.revoke else "registration",
               "outsideLookupDenied": False, "businessRoundtrip": None, "workerReaped": False}
     try:
         verify(options, report)

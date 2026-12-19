@@ -81,6 +81,7 @@ class Ports {
         uint64_t auxBuffer;
         uint32_t auxCapacity;
         Clock::time_point deadline;
+        bool sharedReply;
     };
     std::deque<ReceiveWait> receivers;
     static_assert(sizeof(Header) == 24);
@@ -1132,8 +1133,7 @@ class Ports {
                 ((m.bits >> 16) & 0xff) != copySend) return 0x10000005; // MACH_SEND_INVALID_VOUCHER
             m.bits &= ~0xff0000u;
         }
-        if (sessionOnce.contains(m.remote) ||
-            (ports.contains(m.remote) && ports.at(m.remote).shared && ports.at(m.remote).transit == UINT32_MAX)) {
+        if (sharedSendTarget(m.remote)) {
             auto kr = sendShared(guest, m, count, aux);
             if (trace) std::fprintf(stderr, " ipc=send port=%x id=%x size=%u kr=%x", m.remote, m.id, m.send_size, kr);
             return kr;
@@ -1513,6 +1513,9 @@ class Ports {
             m.rcv_name = uint32_t(a[4]);
         }
         m.timeout_ms = (m.options & 0x10) ? uint32_t(a[packed ? 7 : 5]) : 0;
+        constexpr uint32_t makeSendOnce = 21;
+        const bool sharedReply = (m.options & 3) == 3 && m.local && m.local == m.rcv_name &&
+                                 ((m.bits >> 8) & 255) == makeSendOnce && sharedSendTarget(m.remote);
         if (m.options & 1)
             if (auto code = send(guest, m, std::move(aux), packed ? std::optional(uint32_t(a[5])) : std::nullopt))
                 return code;
@@ -1530,8 +1533,8 @@ class Ports {
                 deadline = Clock::now() + std::chrono::milliseconds(ms);
             }
             // The send phase has completed, including any moved rights. Only
-            // retry receive when the destination changes or the timeout fires.
-            receivers.push_back({guest.current, m, auxBuffer, auxCapacity, deadline});
+            // Retry receive when a reply arrives, the transport dies or the timeout fires.
+            receivers.push_back({guest.current, m, auxBuffer, auxCapacity, deadline, sharedReply});
             blocking = true;
         }
         return success;
@@ -1572,7 +1575,8 @@ public:
             if (w.signalled || !semaphores.contains(w.name) || w.deadline <= Clock::now()) return true;
         for (auto& w : receivers) {
             auto name = w.message.rcv_name;
-            if (!receivable(name) || messageSize(name) || w.deadline <= Clock::now()) return true;
+            if (!receivable(name) || messageSize(name) || (w.sharedReply && sessionDisconnected) ||
+                w.deadline <= Clock::now()) return true;
         }
         return false;
     }
@@ -1598,7 +1602,14 @@ public:
             uint32_t result;
             if (!receivable(name)) result = MACH_RCV_PORT_DIED;
             else if (messageSize(name)) result = receive(guest, it->message, it->auxBuffer, it->auxCapacity);
-            else if (it->deadline <= Clock::now()) result = MACH_RCV_TIMED_OUT;
+            else if (it->sharedReply && sessionDisconnected) {
+                // Losing the transport also loses the outbound send-once right.
+                // Deliver its notification on the still-valid local receive right.
+                constexpr uint32_t notifySendOnce = 71;
+                if (trace) std::fprintf(stderr, " ipc=reply-abandoned port=%x ", name);
+                result = this->notify(name, notifySendOnce, 0)
+                    ? receive(guest, it->message, it->auxBuffer, it->auxCapacity) : MACH_RCV_PORT_DIED;
+            } else if (it->deadline <= Clock::now()) result = MACH_RCV_TIMED_OUT;
             else {
                 next = std::min(next, it->deadline);
                 ++it;

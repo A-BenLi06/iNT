@@ -34,8 +34,11 @@
 
 ```powershell
 ./test.ps1 -Suite Services -Case notifyd-registration -Sysroot $systemRoot -NotifyProbe $notifyProbe
+./test.ps1 -Suite Services -Case notifyd-revoke -Sysroot $systemRoot -NotifyProbe $notifyProbe
 ./test.ps1 -Suite Services -Case notifyd-roundtrip -Sysroot $systemRoot -NotifyProbe $notifyProbe
 ```
+
+`notifyd-revoke` 在当前缺少事件发布器的独立目录中，确认原版 libnotify 等待同步回复后撤销调用方授权。验收要求客体收到 Mach send-once 通知、libnotify 返回服务不可用，以及原版工作进程被回收。
 
 `notifyd-roundtrip` 按需单独执行。该用例要求两个授权探针通过同一个原版工作进程写入并读回状态，监听方实际收到通知。原版服务尚在等待事件发布器初始化时，报告保留已完成的登记证据并返回失败。
 

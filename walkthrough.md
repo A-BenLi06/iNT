@@ -2981,3 +2981,15 @@ Windows 10 22H2 x64、iOS 27.3 24C69、Aidoku 0.9 (4)。隔离构建 `build/arch
 ## 2026-12-19 16:07:33 UTC+08:00 · 合并 Hybrid 架构实验与通知服务验收
 
 合并本地架构实验 `ee79724` 和远端通知服务验收 `74fffb8`。两侧均在本文件末尾追加内容，按时间顺序保留各自记录。逐项核对合并索引，除本日志外的文件均与各自来源提交一致。用合并后的 libSystem 符号表重新链接 X4 图层客体成功，复跑已有指针及输入测试通过。
+
+## 2026-12-19 16:10:45 UTC+08:00 · Hybrid 通知请求在授权撤销后结束等待
+
+FileManager 1.3.3 (27) 和 OpenNotes 0.1.0 (36) 在 Windows 10 22H2 x64 新安装并行启动。两款原版应用从 iOS 27.3 24C69 的 libxpc 查找公开通知名称，各自用 WSM task 100 / 101 向同一原版工作进程发送 24 B 的 MIG 1023。工作进程已为 task 100 预取请求。两款应用都在原版服务向事件发布器发送 0x40000193 后等待首个答复。关闭 WSM 授权的同版本宿主对照中，两款应用均提交首帧，退出码为 0。
+
+首次运行撤销 FileManager 授权后，其本地回复端口依然有接收权，WSM 任务退出时却没有结束同步 Mach 接收，宿主以 125 退出。现在在成功发出 WSM 请求并于同一端口同步等待 one-shot 回复时记录该等待依赖。若传输随后丢失，优先接收已缓存的真实回复。队列为空时走已有 Mach `MACH_NOTIFY_SEND_ONCE` 通知路径，向仍有效的本地接收权报告回复权消失。[XNU 通知实现](https://github.com/apple-oss-distributions/xnu/blob/main/osfmk/ipc/ipc_notify.c)
+
+复测 FileManager 收到通知后继续启动，首帧 SHA-256 `7dd8bb494cdb734d145823bdffb2a883fe6181dde70518af7a9151b7f0550e21` 与对照相同，退出 0。撤销期间 OpenNotes 继续保持自己的会话，等待原版回复至本次采集结束。目录退出时回收原版工作进程。正式 `notifyd-revoke` 探针验证 libnotify 将 Mach 通知转为 `NOTIFY_STATUS_SERVER_NOT_FOUND`（9），退出 30。原版 `notifyd` 的通知令牌和状态往返取决于事件发布器的初始屏障。
+
+本机对照及双应用复测 `build/notify-real-apps/{6326646ba8cb488b9701f64073359bc3,25e000e68b72415ab7b0002903879acd}/verification.json`，SHA-256 分别为 `a9365d4b72413bc1b014441510603c7bf0c65964df83e92c8d859ddf60d2c3df`、`da8788a4829fd2c0e14de51db395156c48339690efc0ffadce69c37d75be7f45`。复测仅使用本地 Windows 10 x64。
+
+在更新后的远端主线基础上重编译 x64 宿主成功。统一 Services 入口的 `notifyd-registration` 和 `notifyd-revoke` 均通过，见 `build/test-results/18655e98-f764-4c48-ac4c-7daaa51d1ca2/results.json`。
