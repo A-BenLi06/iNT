@@ -233,7 +233,110 @@ static int trustAuditSnapshot() {
     return 0;
 }
 
-int main() {
+static int hybridNotificationRight() {
+    using iuwp::SessionIpc;
+    using idroid::ipc::TYPE_SEND;
+    constexpr std::string_view serviceName = "com.apple.system.notification_center";
+    iuwp::SessionIpc supervisor;
+    CHECK(supervisor.bootRoot({1, 0, 0, 1}));
+    auto service = supervisor.call(SessionIpc::allocate);
+    auto privateBootstrap = supervisor.call(SessionIpc::allocate);
+    CHECK(service && privateBootstrap);
+    CHECK(!supervisor.call(SessionIpc::insert, service) && !supervisor.call(SessionIpc::insert, privateBootstrap));
+
+    auto bootstrapRequest = [](iuwp::Ports& app, Guest& guest, std::string_view name, uint32_t id) {
+        const auto task = app.trap(guest, M_task_self_trap, {});
+        auto reply = app.trap(guest, M_mach_reply_port, {});
+        const uint32_t getBootstrap[]{0x1513, 36, task, reply, 0, MIG_task_get_special_port_from_user, 0, 1, 4};
+        std::memcpy(guest.words, getBootstrap, sizeof getBootstrap);
+        auto kr = app.trap(guest, M_mach_msg_trap, {0, 3, sizeof getBootstrap, sizeof guest.words, reply});
+        if (kr) return kr;
+        const auto bootstrap = guest.words[7];
+        const auto dictionaryBytes = dictionary([&](Writer& w) {
+            w.text("name", name);
+            if (id == 0x40000325) {
+                w.unsignedInteger("type", 6);
+                w.unsignedInteger("handle", 0);
+                w.unsignedInteger("flags", 0);
+            }
+        });
+        uint32_t header[] = {0x1513, uint32_t(24 + dictionaryBytes.size()), bootstrap, reply, 0, id};
+        std::memcpy(guest.words, header, sizeof header);
+        std::memcpy(guest.words + 6, dictionaryBytes.data(), dictionaryBytes.size());
+        return app.trap(guest, M_mach_msg_trap, {0, 3, header[1], sizeof guest.words, reply});
+    };
+    auto denied = [](const Guest& guest, int error) {
+        auto expected = ioswine::xpc::reply(error);
+        return guest.words[1] == 24 + expected.size() &&
+               !std::memcmp(guest.words + 6, expected.data(), expected.size());
+    };
+    Guest guest;
+    iuwp::Ports outside(42);
+    CHECK(!bootstrapRequest(outside, guest, serviceName, 0x400000cf) && denied(guest, 124));
+
+    auto roundtrip = [&](iuwp::Ports& app, const iuwp::BootAudit& audit, uint32_t lookup) -> int {
+        const auto originalBootstrap = app.kernel.bootstrapPort;
+        auto grant = supervisor.copyNotificationService(service, audit);
+        CHECK(grant.endpoint.name);
+        CHECK(!outside.adoptNotificationService(grant));
+        CHECK(app.adoptNotificationService(grant));
+        CHECK(!grant.endpoint.name && !grant.endpoint.attached && !grant.endpoint.input && !grant.endpoint.output);
+        CHECK(!app.adoptNotificationService(grant));
+        CHECK(app.kernel.bootstrapPort == originalBootstrap &&
+              std::ranges::all_of(app.kernel.registered, [](auto name) { return !name; }));
+        CHECK(!bootstrapRequest(app, guest, "com.apple.xpc.launchd", lookup) && denied(guest, 124));
+        CHECK(!bootstrapRequest(app, guest, serviceName, 0x40000325) && denied(guest, 124));
+
+        CHECK(!bootstrapRequest(app, guest, serviceName, lookup));
+        const uint32_t target = guest.words[7];
+        CHECK(target && guest.words[9] == 17u << 16 && !app.canReceive(target));
+        auto expected = ioswine::xpc::reply(0, true, audit.pid, audit.version);
+        CHECK(guest.words[1] == 40 + expected.size() && !std::memcmp(guest.words + 10, expected.data(), expected.size()));
+        auto task = app.trap(guest, M_task_self_trap, {});
+        CHECK(!app.trap(guest, M__kernelrpc_mach_port_type_trap, {task, target, 256}) && guest.words[64] == TYPE_SEND);
+        CHECK(!app.trap(guest, M__kernelrpc_mach_port_deallocate_trap, {task, target}));
+        CHECK(!bootstrapRequest(app, guest, serviceName, lookup) && guest.words[7] == target);
+        const auto request = dictionary([](Writer& w) { w.unsignedInteger("nonce", 2837); });
+        auto reply = app.trap(guest, M_mach_reply_port, {});
+        uint32_t header[] = {0x1513, uint32_t(24 + request.size()), target, reply, 0, 0x40000000};
+        std::memcpy(guest.words, header, sizeof header);
+        std::memcpy(guest.words + 6, request.data(), request.size());
+        CHECK(!app.trap(guest, M_mach_msg_trap, {0, 1, header[1]}));
+        std::vector<uint8_t> wire(512), aux;
+        CHECK(!supervisor.poll(service, wire, aux));
+        CHECK(supervisor.lastBootAudit().token() == audit.token());
+        CHECK(!std::memcmp(wire.data() + 24, request.data(), request.size()));
+        uint32_t once = 0;
+        std::memcpy(&once, wire.data() + 8, 4);
+        uint32_t response[] = {18, uint32_t(24 + request.size()), once, 0, 0, 0x20000000};
+        wire.resize(response[1]);
+        std::memcpy(wire.data(), response, sizeof response);
+        CHECK(!supervisor.send(wire, aux, 0));
+        app.fireTimers();
+        CHECK(!app.trap(guest, M_mach_msg_trap, {0, 0x102, 0, sizeof guest.words, reply}));
+        CHECK(guest.words[5] == response[5] && !std::memcmp(guest.words + 6, request.data(), request.size()));
+        return 0;
+    };
+    {
+        iuwp::Ports first(30);
+        CHECK(!roundtrip(first, {30, 501, 501, 4}, 0x400000cf));
+    }
+    iuwp::Ports second(31);
+    CHECK(!roundtrip(second, {31, 501, 501, 5}, 0x40000324));
+    CHECK(!supervisor.copyNotificationService(service, {32, 0, 0, 6}).endpoint.name);
+    CHECK(!supervisor.copyNotificationService(service, {32, 501, 501, 0}).endpoint.name);
+    CHECK(!supervisor.copyNotificationService(service, {UINT32_MAX, 501, 501, 6}).endpoint.name);
+    CHECK(!supervisor.copyNotificationService(service, {32, 501, 501, UINT32_MAX}).endpoint.name);
+    CHECK(!supervisor.call(SessionIpc::destroy, service));
+    CHECK(!bootstrapRequest(second, guest, serviceName, 0x400000cf) && denied(guest, 113));
+    CHECK(!supervisor.copyNotificationService(service, {32, 501, 501, 6}).endpoint.name);
+    CHECK(!supervisor.call(SessionIpc::destroy, privateBootstrap));
+    std::puts("Hybrid single-service lookup, wire reply, audit snapshot and service retirement passed");
+    return 0;
+}
+
+int main(int argc, char **argv) {
+    if (argc == 2 && std::string_view(argv[1]) == "--hybrid-notify") return hybridNotificationRight();
     CHECK(!partialDelivery());
     CHECK(!trustAuditSnapshot());
     iuwp::trust::Channel channel;

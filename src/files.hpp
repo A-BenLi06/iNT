@@ -27,6 +27,7 @@
 
 namespace iuwp {
 struct BootstrapEndpoint;
+struct NotificationEndpoint;
 struct SharedEntry;
 namespace codesign { class BootTrust; }
 namespace system_process { class Table; }
@@ -105,6 +106,8 @@ struct Mounts {
     std::shared_ptr<system_process::Table> systemChildren;
     uint32_t bootProcessLimit = 0;
     std::shared_ptr<BootstrapEndpoint> systemBootstrap;
+    // An explicitly authorized application can inherit one notification service.
+    std::shared_ptr<NotificationEndpoint> notificationService;
     std::shared_ptr<SharedEntry> registeredMemory;
     struct Signing {
         static constexpr size_t maxDerEntitlements = 64 * 1024;

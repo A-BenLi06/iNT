@@ -2,6 +2,7 @@
 // Private Ports operations. WSM names belong to one session task. Only the
 // corresponding local Port name is ever put in a guest header or descriptor.
 SessionIpc session;
+uint32_t inheritedNotificationService = 0;
 static constexpr size_t maxSessionPayload = 16u << 20;
 static constexpr size_t maxSessionSections = 64;
 // In the private WSM transport only, the OOL pad byte distinguishes
@@ -16,6 +17,18 @@ bool sharedSendTarget(uint32_t name) const {
     auto port = ports.find(name);
     return sessionOnce.contains(name) ||
            (port != ports.end() && port->second.shared && port->second.transit == UINT32_MAX);
+}
+
+uint32_t lookupInheritedNotification(const idroid::ipc::MsgArgs& m) {
+    const auto name = inheritedNotificationService;
+    auto it = ports.find(name);
+    if (it == ports.end() || session.lost() ||
+        session.call(SessionIpc::type, it->second.shared) != idroid::ipc::TYPE_SEND) {
+        destroy(name);
+        return deliverService(m.local, ioswine::xpc::reply(113), true);
+    }
+    if (trace) std::fprintf(stderr, " ipc=hybrid-notify-lookup port=%x task=%u", name, session.call(SessionIpc::pid));
+    return serviceRight(m, name, false);
 }
 
 void dropReply(const Envelope& e) {

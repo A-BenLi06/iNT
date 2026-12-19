@@ -2978,6 +2978,18 @@ Windows 10 22H2 x64、iOS 27.3 24C69、Aidoku 0.9 (4)。隔离构建 `build/arch
 
 本机 `build/arch-layers/verification.json` SHA-256 为 `8e41c0817cb10e2464d50eea7924e5d926cd2b4285d5eaa254c9bf2f530999be`，同目录 `animation.json` 为 `721a7806c992f0f1c80ad35a15e80ab0842e319d05d972844dff345f3cbf0d56`。Aidoku 记录在 `build/arch-pan/{wgc,wgc-reverse,wgc-serial}/`，串行候选 `composed.json` 为 `da18a6c0895f8ff8484aab0875fe8f1cbb95fc5bf24d2f5fe67e4debf38c9503`。CPU、函数桥和 ARM64 记录分别为 `build/arch-region/verification.json`、`build/arch-bridge/results.json`、`build/arch-arm64/verification.json`。
 
+## 2026-12-19 16:07:32 UTC+08:00 · 继承 Hybrid 通知服务的单一发送权
+
+宿主监督器可通过 `SessionIpc::copyNotificationService` 将已取得的通知服务发送权复制到同一 WSM 内核的新任务。应用的 `Mounts::notificationService` 只接受一次性管道授权，采用宿主分配的客体 PID 和审计代数，验证 PID、代数及 mobile 凭据的范围。通过经典和现代 bootstrap lookup 只解析 `com.apple.system.notification_center`。应用继续使用本地 bootstrap 命名空间和普通任务端口。管道及原始端口名称留在宿主，客体只获得局部发送权。服务销毁后旧端口失效，工作进程退出后由现有 WSM 任务回收自身状态。
+
+首次接管实测成功返回端口，原版 24C69 libxpc 随后在 `0x18059ef9c` 停止，原始诊断是 `request originated from a different execcnt`。验明正常服务查找回包的 `rec_execcnt` 原来固定为 1，而原版 libxpc 会对照自身 `TASK_AUDIT_TOKEN`。查找回复现使用同一份宿主审计代数，默认无专用代数时沿用 1。无修改 Apple 库。原始失败踪迹和指令对照在 `build/hybrid-foundation/earlier-execcnt.err`、`execcnt-disassembly.txt`。
+
+Windows 10 x64 正式宿主已重新构建，SHA-256 `6fb6247f5bd738c587eaec9c2449983428a77902cc14cb4175321ca4640c9c32`。既有 `trust_ports` 及其 `--hybrid-notify` 定向检查通过，覆盖授权缺席、错误调用方、PID/代数越界、非 mobile 身份、一次性接管、其他名称、公开登记拒绝、发送权释放后合法重查、进程退出与服务名失效。定向测试验证两个不同审计代数与实际收到的申请字段匹配。原版 libnotify 的基础未授权对照通过。
+
+同版只读固件和禁网配置下，临时测试启动器通过 Windows 显式继承的句柄注入单发送权。两次原版 CoreFoundation 验证使用独立 Windows 进程 PID 27752、37644，客体 PID/代数分别为 109/2、110/3，对应 WSM task 101、102。原版 libxpc 各自成功查找，同一个 WSM 测试接收队列收到 28 字节 `0x43464831` 请求。测试端通过一次性回复权返回 `0x43464832`，真实 `CFMachPort` 和 `CFRunLoop` 均回调并校验 nonce，宿主均退出 0。第二次在第一进程退出后执行。双进程记录 `build/hybrid-foundation/verification-pair.json`，SHA-256 `f5c15476a14af5f62c209b7c5f11340085710ea922d4b48e9443ca467bfb286c`。回显端仅用于验证传输。
+
+正式 Hybrid 启动器仍需从原版 launchd 的实际服务发布取得发送权，按安装版本授权，连接其生命周期及独立撤销。当前接管独占应用的 WSM 会话，不能与其他 WSM 服务组合。原版 notifyd 的初始屏障、真实状态与投递往返，以及 ARM64 宿主仍待验收。
+
 ## 2026-12-19 16:07:33 UTC+08:00 · 合并 Hybrid 架构实验与通知服务验收
 
 合并本地架构实验 `ee79724` 和远端通知服务验收 `74fffb8`。两侧均在本文件末尾追加内容，按时间顺序保留各自记录。逐项核对合并索引，除本日志外的文件均与各自来源提交一致。用合并后的 libSystem 符号表重新链接 X4 图层客体成功，复跑已有指针及输入测试通过。
@@ -2993,3 +3005,11 @@ FileManager 1.3.3 (27) 和 OpenNotes 0.1.0 (36) 在 Windows 10 22H2 x64 新安�
 本机对照及双应用复测 `build/notify-real-apps/{6326646ba8cb488b9701f64073359bc3,25e000e68b72415ab7b0002903879acd}/verification.json`，SHA-256 分别为 `a9365d4b72413bc1b014441510603c7bf0c65964df83e92c8d859ddf60d2c3df`、`da8788a4829fd2c0e14de51db395156c48339690efc0ffadce69c37d75be7f45`。复测仅使用本地 Windows 10 x64。
 
 在更新后的远端主线基础上重编译 x64 宿主成功。统一 Services 入口的 `notifyd-registration` 和 `notifyd-revoke` 均通过，见 `build/test-results/18655e98-f764-4c48-ac4c-7daaa51d1ca2/results.json`。
+
+## 2026-12-19 16:14:26 UTC+08:00 · 合入 Hybrid 通知服务发送权和审计代数
+
+合入 `39bd74c`，保留 `44460d4` 的同步回复失联处理。单服务授权复用 WSM 的发送权复制和管道继承。原版 libxpc 的 lookup 回复与客体审计令牌使用同一执行代数。两份开发记录均按本地时间顺序保留，合入后的 `trust_ports` 和 `trust_ports --hybrid-notify` 在本机 Windows 10 x64 通过。
+
+两份独立 Windows 进程的原版 CoreFoundation 回调由单发送权分支验证。正式 Manager 接入仍需原版服务的发布权，以及同一受信协调器提供的安装版本绑定和独立撤销。
+
+合并产物的 Windows x64 构建、`named-catalog`、`notifyd-registration` 和 `notifyd-revoke` 通过。统一报告为 `build/test-results/4cbc8c2c-c709-4c19-996a-ec5ddd00acfc/results.json`。
