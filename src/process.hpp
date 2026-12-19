@@ -120,6 +120,7 @@ class Process {
     };
     std::map<uint64_t, Coalition> coalitions;
     Mounts::Membership membership{};
+    std::optional<Mounts::Credentials> credentials;
     uint64_t nextCoalition = 2; // COALITION_ID_KERNEL is reserved.
     std::filesystem::path processRoot;
     const Mounts* application = nullptr;
@@ -564,8 +565,48 @@ class Process {
         return {7, true}; // Darwin E2BIG.
     }
 
+    Result spawnCredentials(spawn_abi::Block block, std::span<uint8_t> attrs, bool newSession,
+                            system_process::Startup& state) {
+        using namespace idroid::darwin;
+        namespace abi = spawn_abi;
+        constexpr auto offsetFromEnd = (abi::Descriptor::extensionCount - abi::Descriptor::credentialsIndex) * sizeof(uint64_t);
+        auto pointer = attrs.subspan(attrs.size() - offsetFromEnd, sizeof(uint64_t));
+        if (field<uint64_t>(pointer.data()) != block.pointer) return {EINVAL_, true};
+        if (!credentials || ports.selfPid != 1 || ports.kernel.uid || !processSigning ||
+            !processSigning->verifiedInitParent || !processTrust)
+            return {EPERM_, true};
+        abi::PosixCredentials request{};
+        if (block.size != sizeof request) return {ERANGE_, true};
+        if (!copyIn(block.pointer, &request, sizeof request)) return {EFAULT_, true};
+        if (ports.trace) std::fprintf(stderr, " spawn-credentials=%x/%u/%u/%u/%u",
+            request.flags, request.uid, request.gid, request.groupCount, request.membershipUid);
+
+        constexpr uint32_t userGroup = abi::credentialUid | abi::credentialGid;
+        constexpr uint32_t supported = userGroup | abi::credentialGroups | abi::credentialLogin;
+        if ((request.flags & ~supported) || (request.flags & userGroup) != userGroup)
+            return {ENOTSUP_, true};
+        if (!request.uid || !request.gid) return {EPERM_, true};
+        Mounts::Credentials child{request.uid, request.gid, 1, {request.gid}};
+        if (request.flags & abi::credentialGroups) {
+            if (request.membershipUid != abi::noMembershipUid) return {ENOTSUP_, true};
+            child.groupCount = request.groupCount;
+            child.groups = request.groups;
+        }
+        if (!child.valid()) return {EINVAL_, true};
+        if (request.flags & abi::credentialLogin) {
+            if (!newSession) return {ENOTSUP_, true};
+            auto end = std::ranges::find(request.login, char{});
+            if (end == request.login.end()) return {EINVAL_, true};
+            std::copy(request.login.begin(), end, state.login.begin());
+        }
+        state.credentials = child;
+        state.posixCredentials = 1;
+        std::ranges::fill(pointer, 0);
+        return {0};
+    }
+
     Result spawnAttributes(spawn_abi::Block block, spawn_abi::Block actions, spawn_abi::Block groups,
-                           system_process::Startup& state,
+                           spawn_abi::Block posixCred, system_process::Startup& state,
                            bool& closeUnlisted, bool& suspended, spawn_abi::Policy& policy) {
         using namespace idroid::darwin;
         namespace abi = spawn_abi;
@@ -635,6 +676,16 @@ class Process {
             std::ranges::fill(input.subspan(0x40, 2), 0);
             std::ranges::fill(input.subspan(0x44, 4), 0);
         }
+        // This model uses matching real/effective IDs. XNU additionally
+        // resets the advisory group list before adopting explicit credentials.
+        if (attr.flags & abi::resetIds) {
+            state.credentials.groupCount = 1;
+            state.credentials.groups = {state.credentials.gid};
+        }
+        if (!unsupported && posixCred.size) {
+            auto result = spawnCredentials(posixCred, input, (attr.flags & abi::setSession) != 0, state);
+            if (result.error) return result;
+        }
         if (!unsupported && !abi::defaultExtensions(input, policy)) {
             unsupported = "additional-attributes";
             if (ports.trace)
@@ -658,8 +709,7 @@ class Process {
         }
         if (attr.flags & abi::setSignalMask)
             state.signalMask = attr.signalMask & ~((1u << 8) | (1u << 16));
-        // The guest has no inherited signal dispositions. Each supported
-        // parent has matching real and effective user and group IDs.
+        // The guest has no inherited signal dispositions.
         suspended = (attr.flags & abi::startSuspended) != 0;
         closeUnlisted = (attr.flags & abi::closeUnlisted) != 0;
         return {0};
@@ -746,6 +796,7 @@ class Process {
         system_process::Startup state{};
         state.parent = ports.selfPid;
         state.membership.ids = membership.ids;
+        if (credentials) state.credentials = *credentials;
         state.group = groupId;
         state.session = sessionId;
         state.timeout = childTimeout;
@@ -764,13 +815,16 @@ class Process {
             auto actions = desc.extensions[0];
             if (!actions.valid() || (actions.size && !desc.attributes.size)) return {EINVAL_, true};
             auto groups = desc.extensions[2];
-            if (!groups.valid() || (groups.size && !desc.attributes.size)) return {EINVAL_, true};
+            auto posixCred = desc.extensions[spawn_abi::Descriptor::credentialsIndex];
+            if (!groups.valid() || !posixCred.valid() ||
+                ((groups.size || posixCred.size) && !desc.attributes.size)) return {EINVAL_, true};
             if (ports.trace) std::fprintf(stderr, " spawn-ports=%llu spawn-groups=%llu",
                 (unsigned long long)actions.size, (unsigned long long)groups.size);
             if (ports.trace) for (size_t i = 1; i < desc.extensions.size(); ++i)
                 if (i != 2 && desc.extensions[i].size)
                     std::fprintf(stderr, " spawn-extension[%zu]=%llu", i, (unsigned long long)desc.extensions[i].size);
-            if (auto result = spawnAttributes(desc.attributes, actions, groups, state, closeUnlisted, suspended, policy);
+            if (auto result = spawnAttributes(desc.attributes, actions, groups, posixCred, state,
+                                              closeUnlisted, suspended, policy);
                 result.error) return result;
             if (actions.size) {
                 spawn_abi::ActionHeader header{};
@@ -803,7 +857,7 @@ class Process {
                 }
             }
             for (size_t i = 1; i < desc.extensions.size(); ++i) {
-                if (i == 2) continue;
+                if (i == 2 || i == spawn_abi::Descriptor::credentialsIndex) continue;
                 auto extension = desc.extensions[i];
                 if (!extension.valid()) return {EINVAL_, true};
                 if (extension.size) {
@@ -836,8 +890,8 @@ class Process {
             if (state.registeredBootstrap && ports.kernel.bootstrapPort) return {ENOTSUP_, true};
         }
         auto child = children->create(processRoot, systemData, path, state, args, env, descriptors,
-                                      [&](uint32_t childPid) {
-                                          return ports.copyChildBootstrap(state.registeredBootstrap, childPid);
+                                      [&](BootAudit audit) {
+                                          return ports.copyChildBootstrap(state.registeredBootstrap, audit);
                                       },
                                       processTrust, application,
                                       suspended, !application && (state.registeredBootstrap || ports.kernel.bootstrapPort),
@@ -1968,7 +2022,11 @@ public:
             };
         }
         if (paths.init || paths.systemParent) {
-            if (!paths.applicationChild) ports.kernel.uid = ports.kernel.gid = 0;
+            if (!paths.applicationChild) {
+                credentials = paths.credentials;
+                ports.kernel.uid = credentials->uid;
+                ports.kernel.gid = credentials->gid;
+            }
             processSigning = paths.signing;
             ports.kernel.parentPid = paths.systemParent;
             threads[0].signalMask = paths.systemSignalMask;
@@ -2467,6 +2525,17 @@ public:
             return {number == B_getsid ? sessionId : groupId};
         case B_getuid: case B_geteuid: return {ports.kernel.uid};
         case B_getgid: case B_getegid: return {ports.kernel.gid};
+        case B_getgroups: {
+            if (!credentials) return {ENOSYS_, true};
+            auto capacity = int32_t(a[0]);
+            if (!capacity) return {credentials->groupCount};
+            if (capacity < int32_t(credentials->groupCount)) return {EINVAL_, true};
+            return copyOut(a[1], credentials->groups.data(), credentials->groupCount * sizeof(uint32_t))
+                ? Result{credentials->groupCount} : Result{EFAULT_, true};
+        }
+        case B_setuid: case B_seteuid: case B_setreuid: case B_setgid: case B_setegid:
+        case B_setregid: case B_setgroups: case B_initgroups:
+            return credentials && ports.kernel.uid ? Result{EPERM_, true} : Result{ENOSYS_, true};
         case B_proc_rlimit_control:
             if (int32_t(a[0]) != -1 && uint32_t(a[0]) != ports.selfPid) return {ESRCH_, true};
             // XNU kern_resource.c retired RLIMIT_WAKEUPS_MONITOR. No argument is read.

@@ -1679,7 +1679,7 @@ public:
             checkSenders(port);
         }
     }
-    BootstrapEndpoint copyChildBootstrap(bool registered, uint32_t childPid) {
+    BootstrapEndpoint copyChildBootstrap(bool registered, BootAudit childAudit) {
         auto it = ports.find(registered ? kernel.registered[0] : kernel.bootstrapPort);
         if (it == ports.end() || !it->second.inFlight || !canReceive(it->first)) return {};
         auto& port = it->second;
@@ -1696,9 +1696,7 @@ public:
             if (fresh) session.call(SessionIpc::destroy, raw);
             return {};
         }
-        // The child inherits its validated guest credentials. Its PID was
-        // allocated by the host child table before granting the capability.
-        auto child = session.copyBootstrap(raw, {childPid, kernel.uid, kernel.gid});
+        auto child = session.copyBootstrap(raw, childAudit);
         if (!child.name) {
             if (fresh) session.call(SessionIpc::destroy, raw);
             else if (makeShadow) session.call(SessionIpc::release, raw);

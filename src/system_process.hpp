@@ -21,6 +21,9 @@ using View = std::unique_ptr<const void, UnmapOnExit>;
 
 struct Startup {
     Mounts::Membership membership{};
+    Mounts::Credentials credentials{};
+    Mounts::Login login{};
+    uint32_t posixCredentials = 0;
     uint32_t registeredBootstrap = 0, nanoAllocator = 0;
     uint32_t pid, parent, group, session;
     uint32_t arguments, environment, textBytes, timeout, descriptorCount, signalMask;
@@ -373,6 +376,10 @@ public:
                 if (trace) std::fprintf(stderr, " invalid-system-image-signature");
                 return {8, true}; // Darwin ENOEXEC.
             }
+            if (state.posixCredentials && !(signing.flags & codesign::bootStatusPlatform)) {
+                if (trace) std::fprintf(stderr, " unsupported-spawn-policy=credential-image");
+                return {EACCES_, true};
+            }
             if (policy.systemService()) {
                 // Only a verified System Mode init can request this path.
                 // The pinned image was opened below the read-only guest root.
@@ -423,7 +430,8 @@ public:
         state.environment = uint32_t(env.size());
         state.textBytes = uint32_t(strings.size());
         if (!Files::validBootFiles(descriptors)) return {EINVAL_, true};
-        auto endpoint = wantsBootstrap ? grantBootstrap(state.pid) : BootstrapEndpoint{};
+        BootAudit audit{state.pid, state.credentials.uid, state.credentials.gid};
+        auto endpoint = wantsBootstrap ? grantBootstrap(audit) : BootstrapEndpoint{};
         const bool needsBootstrap = wantsBootstrap && !endpoint.name;
         if (needsBootstrap && !suspended) return {ENOTSUP_, true};
         auto executableHandle = duplicate(program.handle);

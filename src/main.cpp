@@ -185,11 +185,14 @@ static int runSystemChild(int argc, wchar_t** argv) {
         if (state.applicationChild > 1 || state.pid < 2 || state.pid > INT32_MAX ||
             state.arguments > maxStrings || state.environment > maxStrings ||
             state.descriptorCount > maxBootDescriptors || state.textBytes > maxText || !state.executable ||
-            bool(state.trustMapping) != bool(state.trustBytes) ||
+            bool(state.trustMapping) != bool(state.trustBytes) || !state.credentials.valid() ||
+            state.login.back() || state.posixCredentials > 1 ||
+            (state.posixCredentials && (!state.credentials.uid || state.parent != 1 || !state.trustMapping)) ||
             length != sizeof state + fileBytes + state.textBytes) return 125;
         if (state.applicationChild) {
             if (state.parent <= 1 || state.trustMapping || state.bootstrapName || state.pidMapping ||
-                state.identityMapping || state.networkMode > uint32_t(NetworkMode::client)) return 125;
+                state.identityMapping || state.credentials.uid ||
+                state.networkMode > uint32_t(NetworkMode::client)) return 125;
         } else if (!state.parent || state.parent >= state.pid || state.networkMode ||
                    !state.pidMapping || !state.identityMapping) return 125;
         inbox::Entry program;
@@ -246,6 +249,8 @@ static int runSystemChild(int argc, wchar_t** argv) {
         paths.systemSession = state.session;
         paths.systemSignalMask = state.signalMask;
         paths.membership = state.membership;
+        paths.credentials = state.credentials;
+        paths.systemLogin = state.login;
         paths.registeredBootstrap = state.registeredBootstrap;
         paths.nanoAllocator = state.nanoAllocator;
         if (state.trustMapping)

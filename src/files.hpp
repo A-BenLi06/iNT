@@ -63,6 +63,19 @@ struct Mounts {
         int32_t jetsamPriority = -1;
     };
     Membership membership{};
+    struct Credentials {
+        uint32_t uid = 0, gid = 0, groupCount = 1;
+        std::array<uint32_t, 16> groups{};
+
+        bool valid() const {
+            if (uid > INT32_MAX || gid > INT32_MAX || !groupCount || groupCount > groups.size() ||
+                groups.front() != gid) return false;
+            if (!uid) return !gid && groupCount == 1;
+            return std::ranges::all_of(std::span(groups).first(groupCount), [](uint32_t group) {
+                return group && group <= INT32_MAX;
+            });
+        }
+    } credentials{};
     bool registeredBootstrap = false, nanoAllocator = false;
     bool init = false;
     uint32_t systemPid = 0, systemParent = 0, systemGroup = 0, systemSession = 0, systemSignalMask = 0;

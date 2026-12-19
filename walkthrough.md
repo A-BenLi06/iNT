@@ -2292,3 +2292,22 @@ Windows 10 22H2 x64、原版 iOS 27.3（24C69），使用 a0920ef 自包含 x64 
 由设置独立 Win32 桌面的子进程在 STA 中同步调用 `ShellExecuteExW`。打开第一枚链接后原版 Calculator 以 PID 10784、HWND `0x450fce` 正常显示，鼠标点按后读回数字 2。最小化后由 Shell 打开第二枚链接三次，复核同一个 PID 和 HWND，三次读回相同的数字区域。最后恢复的全幅 390×844 RGB SHA-256 与输入后相同（`4c1d14427214a0913353257139cce36cd937466d224be64ddc32fd52a1c23783`），原窗口退出 0。链接与应用数据均位于临时测试目录。真实开始菜单界面和任务栏分组留待验收。[ShellExecuteExW](https://learn.microsoft.com/en-us/windows/win32/api/shellapi/nf-shellapi-shellexecuteexw)
 
 三次恢复可见的采样值为 2.885、3.016、2.381 秒。计时包含启动独立 Shell 调用进程，止于原 HWND 恢复可见。对应的相同数字区域读回为 2.941、3.062、2.422 秒。本轮与其他工程工作并行，未保留独占性能窗口。以这组数字验证功能，性能门槛仍沿用正式对照。截图、Shell 调用日志及 verification.json 位于 build/manager-shell-14ea777/45341470c4e249d4ad140bafc12275c2。试验入口 `verify-manager.py`、原生对话框控制 `create-gui.ps1`、Shell 调用 `shell-execute.py` 和 `Hook/StartupHook.cs` 保存在 `int-manager-shell` 独立工作树的 `.cache/manager-shell-proof`。
+
+## 2026-12-19 08:01:34 UTC+08:00
+
+- 对照固定 XNU xnu-12377.1.9 的 bsd/sys/spawn_internal.h 和 kern_exec.c，解码 System Mode 的 340 字节 POSIX 凭据块。原版 24C69 的 SpringBoard 记录在 build/boot-audit-9ef64a2/startup.stderr.log 第 33521 行，对应扩展槽 4。扩展槽 6 的 128 字节 conclave 和非默认资源、进程类型仍由原策略拒绝。
+- 仅允许现有签名校验确认的 root init 为平台受信的客体子进程指定非 root UID/GID。支持固定的非 root 附组，以及创建新会话时设置客体登录名。子进程读取新身份，不能通过 spawn 凭据或凭据修改陷入恢复 root。父进程从已验证的客体身份绑定 WSM 审计 PID/UID/GID。Windows 进程权限沿用现有 Job 和宿主身份。
+- Windows x64 的 SystemBoot 中 15 项引导 ABI、2 项 bootstrap 和 1 项凭据测试通过，既有应用 helper 回归通过。凭据探针覆盖 248/256 字节 attrs、子进程 UID 501/GID 20 与附组、登录名、父身份、Mach 审计令牌、无效描述符和授权拒绝。ARM64 交叉编译及 PE 架构检查通过，真机和原版固件本轮未运行。外部附组查询和不同实效 GID 不在本次支持范围。
+
+## 2026-12-19 08:05:56 UTC+08:00
+
+- 原版 iOS 27.3 24C69 的 SpringBoard 启动记录在 build/official-24c69-credentials-562473c/startup.stderr.log 第 35583 行，凭据块的 gmuid 为 4294967195。按固定 XNU 的 KAUTH_UID_NONE 定义识别这一值，在不请求外部组解析时采用客体携带的附组列表。
+- Windows x64 定向通过凭据与注册槽 IPC 两项。试验探针确认旧宿主会接受 4294967295 并启动子进程，修正后该值与实际成员 UID 均返回 ENOTSUP，4294967195 通过后可完成客体身份和审计验证。原版固件复测待安排。
+
+## 2026-12-19 08:08:47 UTC+08:00 合入真实系统启动所需的受限客体凭据
+
+合入 562473c 和 358de38。经签名验证的 root init 才能为符合平台签名策略的子进程设置非 root 客体 UID/GID、附组与会话登录名。子进程的身份系统调用和私有 Mach 审计使用实际客体凭据，Windows 宿主账户与现有固件信任规则保持原有边界。附组使用 XNU 的 KAUTH_UID_NONE，普通 WSM 会话与 Application Mode 助手继续沿用已有路径。
+
+在 Windows 10 x64 真实 24C69 启动中，562473c 记录 SpringBoard 请求 flags f0000、UID/GID 501/501、4 个附组和 gmuid 4294967195。此前误把 UINT32_MAX 当解析哨兵。358de38 候选把实际请求推进到 additional-attributes 校验，资源与 conclave 属性仍需兼容，SpringBoard 工作进程未启动。既有启动检查通过至直接 SpringBoard 请求，宿主预算耗尽退出 125。复测日志为 build/official-24c69-credentials-358de38/startup.stderr.log，SHA-256 为 c4589c7ee0a21794d37671e453d3039f3d098cbbdf17a5e06010bd8003ea50c3。
+
+主线合并树使用已经通过构建和真实 Aidoku 对照的 Unicorn，重新编译宿主及 bootipc。标准 SystemBoot 通过 15 项 ABI、2 项引导 IPC 和 1 项凭据测试，后者覆盖两个结构布局与拒绝场景。独立应用助手回归通过。报告 build/test-results/ab8b80f0-8609-4b8d-b49a-4d02414cb0c6/results.json。Windows ARM64 交叉构建的凭据候选通过 PE 核对，真机待验收。
