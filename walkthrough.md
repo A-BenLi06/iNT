@@ -2728,3 +2728,11 @@ Windows 10 x64 的三个定向 dyld 夹具通过，保留 TASK_DYLD_INFO 旧布�
 ## 2026-12-19 11:44:39 UTC+08:00 合入 Aidoku 栈成对读取性能记录
 
 核对 15f0c86 的四轮原版对照和完整 RGB。候选的设置页点击至提交中位数从 10.945 秒降至 10.593 秒，峰值提交少 8.7–11.2 MiB。首帧中位数增加 220 毫秒，两组对照方向相反。主线合入原始测量和可重建候选的记录，日常用户性能门槛仍待验收。
+
+## 2026-12-19 11:47:00 UTC+08:00 · 验收本机资源管理器拖入应用私有 Inbox
+
+在 Windows 10 22H2 x64 本机以主线 `8bab106` 链接生产宿主，复用原版 iOS 27.3（24C69）和固定的上游 DocumentPickerProbe。先通过 `WindowPicker.test_drop`，覆盖私有桌面的原生 Shell 数据对象、仅复制及整组拒绝目录。实际桌面验收使用专用临时安装和资源管理器窗口，在空闲输入会话内由 Windows UI Automation 核对临时文件和两端窗口，通过系统鼠标输入队列将 `拖入 文档.txt` 从 Explorer PID 31392 拖入 UIKit 窗口 PID 33460。生产窗口确认文件已复制。
+
+`/Data/Documents/Inbox/r06b0311a5ed6b5ef/拖入 文档.txt` 保留文件名和 53 个原始字节。临时源文件继续只读，副本可编辑并与源文件独立。文件选择器的 `tmp/Inbox` 未建立，旁边的独立临时数据目录也未产生副本。关闭并以 PID 3304 重新启动同一安装后，Inbox 副本仍在且字节一致，两次宿主退出均为 0。没有操作用户文件或剪贴板。本轮范围是系统文件入站复制，UIKit 放置及自动打开回调、应用拖出和 Windows ARM64 仍待验收。
+
+独立工作树报告 `build/qa-explorer/run-feb406fe8f364d7fa48cc31ac77dc651/verification.json` 的 SHA-256 为 `8c516d237d5dcd2a68784aced83c45e4b5ba2f8a26aa1f8bc33b51f99c4c88ab`。同目录的鼠标及窗口证据 `gesture.out` SHA-256 为 `9572ded50b56ae6c878c58ce180bae2838ccd70fca7714663c55968e5fe5f17c`。
