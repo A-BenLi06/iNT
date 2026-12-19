@@ -472,3 +472,17 @@ Windows 10 22H2 x64、Intel HD Graphics P530、iOS 27.3 24C69、原版 Aidoku 0.
 四轮完整设置页 RGB 相同，均正常退出。两个顺序的候选交互均更慢，抬手至提交中位数从 11.473 s 增为 13.733 s。首帧差值随顺序变化。撤回内存加法候选。跨块预算更新仍依赖内存读写，后续若考虑寄存器内保留预算，需先核对块链接、辅助调用、异常退出和宿主上下文恢复时的结算语义。
 
 复测使用 `tests/aidoku_benchmark.py $sysroot $ipa --window-settings --compare $before --host $after --repeat 2`。独立工作树 `build/budget/aidoku-abba.log` SHA-256 为 `3b4b66cc4750d896f0620ccb76a2199340624678bdcfcd9f062890b5bb76a139`，差异 `build/budget/x64-budget-charge-candidate.patch` 为 `856e99a208bb5cd47e6fc49e254cb858f0e230be5d52497c0088553ee560166c`。
+
+
+### Aidoku 冷启动和设置页的翻译局部性
+
+在 `531a304` 上用 Windows 10 22H2 x64、原版 Aidoku 0.9-4 和 iOS 27.3 24C69 跑一次现有隔离窗口基准，保留原阶段计数。用客体 PC 无状态分桶，记录稳定的约 1/32 的已生成块。完整键包括 PC、代码段基址、CPU 状态、编译标志及对应的两页物理地址。另累计共享缓存按需装入、物理分段映射及首次写入。诊断额外记录会影响时长，两项装页子计时也可能包含在翻译中。
+
+| 阶段 | 生成的块数 | 确定性样本 | 样本中完整键重复 | 翻译累计 | 按需装页累计 | 物理段映射和首次写入 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 客体启动到首帧 | 395,976 | 12,360 | 31 | 3.461 s | 485.7 ms | 102.4 ms |
+| 抬手到合成 | 134,049 | 4,232 | 0 | 1.214 s | 103.0 ms | 26.3 ms |
+
+诊断未观察到整库翻译块刷新。抬手至合成阶段的已识别执行与分派累计 8.705 秒，显式等待计数为零，宿主调度约 85 ms。原版设置页检查通过，程序正常退出。重复翻译或物理页首次写入的消减空间低于当前阶段缺口。后续优先核对高频跨块分派和首次生成代码的成本。
+
+诊断复用 `tests/aidoku_benchmark.py $sysroot $ipa --window-settings --profile-translation --host $diagnostic`。独立工作树 `build/diagnostic/aidoku-translation-detail.log` 的 SHA-256 为 `e5f7cd5b58131d9e6f5cb040f75e5849acf2466ba05bb42e28218049296d72f1`，`aidoku-locality-summary.log` 为 `2895c40d53069e5682738e0de1fc8cb1c0b15d27e0f67a6f8df0c862fc1a4dec`。
