@@ -30,6 +30,7 @@
         "parallel windows and survival after UTM Remote force exit",
         "Windows Explorer drops a declared Unicode AIB into the active Aidoku scene and the original app imports the exact bytes to Documents/Backups",
         "the official build 3 to build 4 update preserves the same installation and exact imported backup bytes",
+        "the original build 4 Backups UI restores appearance settings from the exact previously imported AIB and shows the restored appearance after relaunch",
         "an undeclared DAT with the same payload stays only in the private Inbox"
       ],
       "known_issues": [
@@ -43,7 +44,9 @@
         "366ad42",
         "build/doc-open/real-aidoku-f85f3ea3/verification.json",
         "build/doc-open/real-aidoku-f85f3ea3/imported.png",
-        "build/doc-open/real-aidoku-control-22ba4d8a/verification.json"
+        "build/doc-open/real-aidoku-control-22ba4d8a/verification.json",
+        "build/qa-start/restore-ca3f3858/verification.json",
+        "build/qa-start/restore-ca3f3858/reopened-library.png"
       ]
     },
     "utm": {

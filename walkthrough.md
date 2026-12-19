@@ -2868,3 +2868,12 @@ Windows Shell 在真实桌面通过 `shell:AppsFolder` 对登记项执行 Open�
 Windows 10 x64、Unicorn、iOS 27.3 24C69。17 项应用目录和 8 项 WSM 定向测试通过，x64 宿主和客体 worker 构建通过。原版 FileManager 1.3.3 (27) Windows PID 19468 / WSM task 100 与 OpenNotes 0.1.0 (36) PID 33612 / task 102 通过同一目录 PID 24348，按需启动唯一 iNT 剪贴板 worker PID 36048 / task 101。FileManager 的真实编辑器写入已知文本，OpenNotes 经原版 XPC 收到 912 B 元数据和 204 B 文本回复，并插入自己的编辑器。撤掉 FileManager 已保存的授权时两个应用与 worker 均活跃，目录在日志第 376445 行确认撤销，随后有意强退该测试客户端，退出码 23。OpenNotes 从第 473230 行开始继续发出新请求，经同一 worker 再获 912 B 和 224 B 原版 Foundation 回复。撤销后的旧授权重新启动被拒，返回 125。
 
 FileManager 私有文档读回 `iNT text shared from FileManager writer remains private`。OpenNotes 保存 `iNT text shared from FileManager received in OpenNotes`，原有笔记 `iNT note body 36` 保留。OpenNotes 帧捕获的 UIKit 关闭握手报错，保存已通过文件核对，两个应用、目录和唯一 worker 均已退出。共享链路和回收已验证，正常的交互窗口关闭仍待单独验证。报告 `build/shared-real-pasteboard/bce1e2cd4f1f48529c6c9ea5898e810d/verification.json` SHA-256 `4c5571291b7d1809bc9d5ac428ab4ebe72d0530aaa9d3272ecc55c65517ffc2c`，同目录 `catalog.log` SHA-256 `d244c01a04e94a44ba1a5b3b5352e6336cac46ef3372d30eb5c78ca42d395b2a`。仍需 Manager 共享授权、Apple 原版守护进程与 ARM64 真机验证。
+
+
+## 2026-12-19 12:53:58 UTC+08:00 · 验收 Aidoku 导入备份的实际恢复
+
+沿用 Windows 10 22H2 x64（原版 iOS 27.3 24C69）、`bb7e33d` 宿主及公开原版 Aidoku 0.9 (4)。将先前资源管理器验收导入的 `桌面验收.aib` 原样放到一份全新临时安装的私有备份目录。文件仍为 3701 字节，SHA-256 为 `a084bcf9ab00bb8bc2cb668cf066b34e1dfb11354da024adbfd2bc7807e2c1a7`。为使恢复前后的设置可区分，临时安装预置了关闭跟随系统及深色外观，全程禁网并复用 `tests/lifecycle.py` 的独立 Windows 桌面。
+
+在 PID 6644 打开原版 Backups，选择测试文件对应的日期行，确认 Backup Info 显示 101 项设置，使用原版 Restore 和确认弹窗。客体打开同名备份，随后将 `General.useSystemAppearance` 从 false 写为 true，`General.appearance` 从 1 写为 0。正常退出后重新打开同一容器，PID 12964 读回两值。另一次复核 PID 26384 显示实际浅色 Library 界面，容器中的值保持一致。三个正式验收进程均正常退出。一次补拍使用错误的等待返回值而中止，修正后复核通过。样本中的书库和阅读历史为空，恢复范围仅验收到外观设置。
+
+本机证据在 `build/qa-start/restore-ca3f3858/`。报告 `verification.json` SHA-256 为 `b02134040bc7efdcb1389239815751e752ee473072115df2910b81680e74bf2c`，恢复确认 `step-04.png` SHA-256 为 `fd144f7875deb8c6e2f3afa5670eb14166c955bfb47b82ef1659f2d02a63b53e`，恢复后界面 `reopened-library.png` SHA-256 为 `4e6fbb00755e81d08848d6dd76217f54a6b242f164fb611aaa1abf84248e9be5`。
