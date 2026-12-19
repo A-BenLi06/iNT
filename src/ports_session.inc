@@ -176,7 +176,13 @@ uint32_t sendShared(Guest& guest, idroid::ipc::MsgArgs m, std::optional<uint32_t
             uint32_t raw = port.shared;
             if (d[10] == moveReceive || d[10] == makeSend) {
                 if (d[10] == moveReceive) {
-                    if (!port.movable || !port.queue.empty() || port.inFlight) return MACH_SEND_INVALID_RIGHT;
+                    // A launch watch retains a send reference until the service
+                    // takes ownership. Other local transfers still pin the port.
+                    if (!port.movable || !port.queue.empty() || port.inFlight != unsigned(port.watchPid != 0)) {
+                        if (trace) std::fprintf(stderr, " receive-right=%x movable=%d queued=%zu refs=%u watch=%u",
+                            name, port.movable, port.queue.size(), port.inFlight, port.watchPid);
+                        return MACH_SEND_INVALID_RIGHT;
+                    }
                     moved.push_back(name);
                 }
                 raw = exportPort(name);
@@ -199,6 +205,10 @@ uint32_t sendShared(Guest& guest, idroid::ipc::MsgArgs m, std::optional<uint32_t
     for (auto name : moved) {
         leaveSets(name);
         auto& p = ports.at(name);
+        if (p.watchPid) {
+            p.watchPid = 0;
+            --p.inFlight;
+        }
         p.transit = UINT32_MAX;
         p.context = 0;
         p.guarded = p.strict = false;

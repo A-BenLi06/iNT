@@ -2152,3 +2152,7 @@ SpringBoard checks platform status through csops_audittoken. Resolve status and 
 ## 2026-12-19T10:48:55+08:00 Deliver independent registered and bootstrap rights to system children
 
 Keep the registered port and the spawn-selected task bootstrap port distinct. Carry both through WSM along with guest credentials, watch ports and audit identities. Includes the related pending boot work. Both inheritance tests passed. On 24C69 SpringBoard PID 10 exchanged messages with launchd as UID and GID 501 and read its verified status 0x24000003. The next launchd reply failed with MACH_SEND_INVALID_RIGHT before any frame.
+
+## 2026-12-19T10:51:37+08:00 Release launch watches after successful Mach receive transfers
+
+Permit an otherwise transferable receive right with a single launch watch. Drop the watch only after WSM confirms the move. All 25 SystemRoot tests passed. Original firmware now reaches FrontBoardServices+0x97ac0. The startup trace ends with a launchd exception and no Home frame.
