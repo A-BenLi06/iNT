@@ -238,6 +238,12 @@ static int runSystemChild(int argc, wchar_t** argv) {
         paths.systemGroup = state.group;
         paths.systemSession = state.session;
         paths.systemSignalMask = state.signalMask;
+        if (!state.applicationChild) {
+            if (!state.credentials.count || state.credentials.count > state.credentials.groups.size() ||
+                state.login.back()) return 125;
+            paths.credentials = state.credentials;
+            paths.systemLogin = state.login;
+        }
         paths.membership = state.membership;
         paths.registeredBootstrap = state.registeredBootstrap;
         paths.nanoAllocator = state.nanoAllocator;
@@ -254,6 +260,9 @@ static int runSystemChild(int argc, wchar_t** argv) {
                 return 125;
             paths.systemBootstrap = std::make_shared<BootstrapEndpoint>(
                 BootstrapEndpoint{std::move(input), std::move(output), state.bootstrapName});
+            if (!state.parentPeer.task || state.parentPeer.pid != state.parent) return 125;
+            paths.systemBootstrap->peer = state.parentPeer;
+            paths.systemBootstrap->second = state.secondaryBootstrap;
         } else if (state.bootstrapInput || state.bootstrapOutput) {
             return 125;
         }

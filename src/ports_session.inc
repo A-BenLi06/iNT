@@ -2,6 +2,7 @@
 // Private Ports operations. WSM names belong to one session task. Only the
 // corresponding local Port name is ever put in a guest header or descriptor.
 SessionIpc session;
+std::map<uint32_t, BootPeer> bootPeers;
 static constexpr size_t maxSessionPayload = 16u << 20;
 static constexpr size_t maxSessionSections = 64;
 // In the private WSM transport only, the OOL pad byte distinguishes
@@ -298,6 +299,13 @@ void pollShared() {
         Envelope e{std::move(bytes), std::move(aux), 0, true};
         e.sender = Sender::session;
         e.senderTask = sender;
+        // Resolve only dispatcher-assigned task IDs. Keep the identity in
+        // the queued envelope even if the Windows worker exits before copyout.
+        if (auto peer = bootPeers.find(sender); peer != bootPeers.end()) {
+            e.bootSender = peer->second;
+            if (trace) std::fprintf(stderr, " guest-sender=%u/%u/%u ", peer->second.pid,
+                                    peer->second.uid, peer->second.gid);
+        }
         if (e.bytes[0] && e.bytes[0] != 18)
             throw std::runtime_error("unsupported session reply disposition");
         auto n = descriptors(e);

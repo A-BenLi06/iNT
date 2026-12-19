@@ -19,11 +19,15 @@ struct UnmapOnExit {
 using View = std::unique_ptr<const void, UnmapOnExit>;
 
 struct Startup {
+    Mounts::Credentials credentials{};
+    Mounts::Login login{};
     Mounts::Membership membership{};
     uint32_t registeredBootstrap = 0, nanoAllocator = 0;
     uint32_t pid, parent, group, session;
     uint32_t arguments, environment, textBytes, timeout, descriptorCount, signalMask;
     uint32_t bootstrapName = 0, trustBytes = 0;
+    BootPeer parentPeer{};
+    uint32_t secondaryBootstrap = 0;
     uint32_t applicationChild = 0, networkMode = 0;
     uint64_t pidMapping = 0;
     uint64_t entryMapping = 0;
@@ -158,6 +162,10 @@ class Table {
     }
 
 public:
+    bool live(uint32_t pid) const {
+        auto it = std::ranges::find(children, pid, &Child::pid);
+        return it != children.end() && !it->exitCode();
+    }
     static constexpr int32_t processLimit = 9; // Init plus all live descendants.
     explicit Table(Handle inherited = {}) : pidMapping(std::move(inherited)) {
         children.reserve(processLimit - 1);
@@ -348,7 +356,9 @@ public:
         state.environment = uint32_t(env.size());
         state.textBytes = uint32_t(strings.size());
         if (!Files::validBootFiles(descriptors)) return {EINVAL_, true};
-        auto endpoint = wantsBootstrap ? grantBootstrap() : BootstrapEndpoint{};
+        auto endpoint = wantsBootstrap ? grantBootstrap(state) : BootstrapEndpoint{};
+        state.parentPeer = endpoint.peer;
+        state.secondaryBootstrap = endpoint.second;
         const bool needsBootstrap = wantsBootstrap && !endpoint.name;
         if (needsBootstrap && !suspended) return {ENOTSUP_, true};
         auto executableHandle = duplicate(program.handle);

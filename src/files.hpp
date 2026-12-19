@@ -61,6 +61,8 @@ struct Mounts {
         std::array<uint64_t, 2> ids{};
         std::array<uint32_t, 2> roles{};
         int32_t jetsamPriority = -1;
+        uint32_t memoryLimitMB = 0, threadLimit = 0, role = 0;
+        uint32_t crashCount = 0, throttleSeconds = 0;
     };
     Membership membership{};
     bool registeredBootstrap = false, nanoAllocator = false;
@@ -68,6 +70,11 @@ struct Mounts {
     uint32_t systemPid = 0, systemParent = 0, systemGroup = 0, systemSession = 0, systemSignalMask = 0;
     using Login = std::array<char, 256>;
     Login systemLogin{};
+    struct Credentials {
+        uint32_t uid = 0, gid = 0, count = 1, membershipUid = UINT32_MAX;
+        std::array<uint32_t, 16> groups{};
+    };
+    Credentials credentials{};
     std::vector<BootDescriptor> systemFiles;
     struct Exec {
         std::string path;
@@ -320,7 +327,8 @@ public:
     }
     static constexpr uint32_t spawnDescriptorLimit() { return descriptorLimit; }
     bool hasHome() const { return !mounts.home.empty(); }
-    bool hasSystemData() const { return mounts.systemMode() && !mounts.systemData.empty(); }
+    bool systemMode() const { return mounts.systemMode(); }
+    bool hasSystemData() const { return systemMode() && !mounts.systemData.empty(); }
     bool standaloneApp() const {
         return mounts.bundle.empty() && !mounts.executable.empty() && mounts.executableName.starts_with(Mounts::app);
     }

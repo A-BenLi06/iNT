@@ -2148,3 +2148,7 @@ Windows x64 passed 39 runtime, 42 IPA and 49 cache tests including guarded regis
 ## 2026-12-19T10:41:12+08:00 Audit-token signing queries during startup
 
 SpringBoard checks platform status through csops_audittoken. Resolve status and identity from the existing signing data after matching the guest PID and generation to the audit token. The suspended-child test passed with valid, unreadable, mismatched and stale tokens. The 24C69 boot still reports SIGTRAP in SpringBoard before a frame. The full boot trace shows a libxpc failure during startup, separate from the standalone platform assertion.
+
+## 2026-12-19T10:48:55+08:00 Deliver independent registered and bootstrap rights to system children
+
+Keep the registered port and the spawn-selected task bootstrap port distinct. Carry both through WSM along with guest credentials, watch ports and audit identities. Includes the related pending boot work. Both inheritance tests passed. On 24C69 SpringBoard PID 10 exchanged messages with launchd as UID and GID 501 and read its verified status 0x24000003. The next launchd reply failed with MACH_SEND_INVALID_RIGHT before any frame.

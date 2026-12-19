@@ -1,5 +1,17 @@
 #include "calls.h"
 
+enum { receive_audit = 3u << 24 }; // MACH_RCV_TRAILER_AUDIT
+
+static int boot_sender(const unsigned *message, unsigned pid) {
+    if (message[1] != 28) return 0;
+    const unsigned *trailer = message + 7;
+    const unsigned *audit = trailer + 5;
+    // These system children and PID 1 run as guest root. Verify the security
+    // token and both real and effective credentials in the audit token.
+    return trailer[0] == 0 && trailer[1] == 52 && !trailer[3] && !trailer[4] &&
+           !audit[1] && !audit[2] && !audit[3] && !audit[4] && audit[5] == pid;
+}
+
 static int same(const char *left, const char *right) {
     while (*left && *left == *right) { ++left; ++right; }
     return *left == *right;
@@ -46,8 +58,9 @@ int main(int argc, char **args, char **env) {
         if (!current || call(-76, task, current, (word)&type, 0, 0, 0) || type != (1u << 16) ||
             call(39, 0, 0, 0, 0, 0, 0) != 1) return 2;
         unsigned request[32] = {0x1513, 28, current, reply, 0, 780, pid};
-        if (call(-31, (word)request, 0x103, 28, sizeof request, reply, 3000) ||
+        if (call(-31, (word)request, receive_audit | 0x103, 28, sizeof request, reply, 3000) ||
             request[5] != 781 || request[6] != pid + 80) return 3;
+        if (!boot_sender(request, 1)) return 18;
         if (call(-18, task, current, 0, 0, 0, 0)) return 4;
         if (via_slot) {
             if (!set_registered(task, reply, 0) || registered(task, reply)) return 14;
@@ -72,8 +85,9 @@ int main(int argc, char **args, char **env) {
         if (call(244, (word)&child, (word)"/sbin/boot-ipc-child", 0, (word)argv, 0, 0) ||
             child != expected) return 6;
         unsigned request[32] = {0};
-        if (call(-31, (word)request, 0x102, 0, sizeof request, receive, 3000) ||
+        if (call(-31, (word)request, receive_audit | 0x102, 0, sizeof request, receive, 3000) ||
             request[2] == 0 || request[3] != receive || request[5] != 780 || request[6] != child) return 7;
+        if (!boot_sender(request, child)) return 19;
         unsigned response[] = {18, 28, request[2], 0, 0, 781, child + 80};
         if (call(-31, (word)response, 1, 28, 0, 0, 0) ||
             !call(-31, (word)response, 1, 28, 0, 0, 0)) return 8;

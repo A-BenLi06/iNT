@@ -96,6 +96,7 @@ class Process {
     Ports ports;
     uint32_t sessionId = 0, groupId = 0;
     Mounts::Login login{};
+    Mounts::Credentials credentials{};
     Files files;
     VnodeMonitor vnodes;
     Network network;
@@ -321,7 +322,11 @@ class Process {
         return maxMapped - (mediaPages - replaced) * kPage;
     }
     uint64_t privateAvailable(size_t replaced = 0) const {
-        return ports.kernel.memorySize - (pages.size() - cachePages - mediaPages - replaced) * kPage;
+        uint64_t budget = ports.kernel.memorySize;
+        if (membership.memoryLimitMB)
+            budget = std::min(budget, uint64_t(membership.memoryLimitMB) << 20);
+        auto used = (pages.size() - cachePages - mediaPages - replaced) * kPage;
+        return used >= budget ? 0 : budget - used;
     }
     // dyld changes permissions for entire cache segments during dlopen.
     // Keep overrides private to this process, outside the resident page set.
@@ -565,6 +570,7 @@ class Process {
     }
 
     Result spawnAttributes(spawn_abi::Block block, spawn_abi::Block actions, spawn_abi::Block groups,
+                           spawn_abi::Block credentialBlock, spawn_abi::Block conclave,
                            system_process::Startup& state,
                            bool& closeUnlisted, bool& suspended, spawn_abi::Policy& policy) {
         using namespace idroid::darwin;
@@ -607,6 +613,56 @@ class Process {
         abi::Attributes attr;
         std::memcpy(&attr, input.data(), sizeof attr);
         policy = abi::readPolicy(input);
+        if (attr.flags & abi::resetIds) {
+            // XNU resets to the parent's real IDs before applying explicit
+            // credentials, dropping the inherited supplementary groups.
+            state.credentials.count = 1;
+            state.credentials.groups.fill(0);
+            state.credentials.groups[0] = state.credentials.gid;
+            if (state.credentials.membershipUid != UINT32_MAX)
+                state.credentials.membershipUid = state.credentials.uid;
+        }
+        if (credentialBlock.size) {
+            // XNU spawn_internal.h _posix_spawn_posix_cred_info. These are
+            // guest credentials, independent of the Windows worker token.
+            struct PosixCredentials {
+                uint32_t flags, uid, gid, count;
+                std::array<uint32_t, 16> groups;
+                uint32_t membershipUid;
+                Mounts::Login login;
+            } request{};
+            static_assert(sizeof request == 340);
+            const size_t offset = input.size() - 3 * sizeof(uint64_t);
+            if (credentialBlock.size != sizeof request ||
+                field<uint64_t>(input.data() + offset) != credentialBlock.pointer) return {EINVAL_, true};
+            if (application || ports.selfPid != 1 || ports.kernel.uid || !processSigning ||
+                !processSigning->verifiedInitParent || !processSigning->systemServiceLauncher ||
+                !policy.systemService()) return {EPERM_, true};
+            if (!copyIn(credentialBlock.pointer, &request, sizeof request)) return {EFAULT_, true};
+            constexpr uint32_t setUid = 0x10000, setGid = 0x20000, setGroups = 0x40000, setLogin = 0x80000;
+            if (request.flags & ~(setUid | setGid | setGroups | setLogin)) return {EINVAL_, true};
+            auto& target = state.credentials;
+            // Darwin applies setgid before setgroups. The first listed group
+            // supplies the effective GID, while getgid reports the real GID.
+            if (request.flags & setGid) target.gid = target.groups[0] = request.gid;
+            if (request.flags & setGroups) {
+                if (request.count > target.groups.size()) return {EINVAL_, true};
+                target.count = std::max(request.count, 1u);
+                target.membershipUid = request.membershipUid;
+                target.groups.fill(0);
+                std::copy_n(request.groups.begin(), request.count, target.groups.begin());
+            }
+            if (request.flags & setUid) target.uid = request.uid;
+            if (request.flags & setLogin) {
+                auto end = std::ranges::find(request.login, '\0');
+                if (end == request.login.end()) return {EINVAL_, true};
+                state.login.fill(0);
+                std::copy(request.login.begin(), end, state.login.begin());
+            }
+            if (ports.trace) std::fprintf(stderr, " spawn-credentials=%x uid=%u gid=%u groups=%u",
+                request.flags, target.uid, target.gid, target.count);
+            std::ranges::fill(input.subspan(offset, sizeof(uint64_t)), 0);
+        }
         if (ports.trace) std::fprintf(stderr, " spawn-flags=%x spawn-type=%x spawn-crash=%x spawn-launch=%u spawn-security=%x",
             unsigned(attr.flags), policy.processType, policy.crashBehavior, unsigned(policy.launchType), policy.taskSecurity);
         constexpr uint16_t supported = abi::resetIds | abi::setGroup | abi::setSignalDefault |
@@ -625,15 +681,47 @@ class Process {
             (!processSigning || !processSigning->panicCrashEntitled)) unsupported = "crash-entitlement";
         if (!unsupported && !policy.systemService()) unsupported = policy.unsupportedBehavior();
         if (!unsupported && (attr.flags & ~supported)) unsupported = "flags";
-        // Only verified system launches may set an effective priority. Memory
-        // limits still need their own accounting and must remain at default.
-        if (!unsupported && policy.systemService() &&
-            field<uint16_t>(input.data() + 0x40) == (abi::jetsamSet | abi::useEffectivePriority) &&
-            field<int32_t>(input.data() + 0x48) == -1 && field<int32_t>(input.data() + 0x4c) == -1) {
-            state.membership.jetsamPriority = field<int32_t>(input.data() + 0x44);
-            if (ports.trace) std::fprintf(stderr, " jetsam-priority=%d", state.membership.jetsamPriority);
-            std::ranges::fill(input.subspan(0x40, 2), 0);
-            std::ranges::fill(input.subspan(0x44, 4), 0);
+        if (!unsupported && policy.systemService()) {
+            auto& limits = state.membership;
+            auto take = [&](size_t offset) {
+                auto value = field<uint32_t>(input.data() + offset);
+                std::ranges::fill(input.subspan(offset, 4), 0);
+                return value;
+            };
+            auto flags = field<uint16_t>(input.data() + 0x40);
+            if (flags == abi::jetsamSet || flags == (abi::jetsamSet | abi::useEffectivePriority)) {
+                std::ranges::fill(input.subspan(0x40, 2), 0);
+                limits.jetsamPriority = int32_t(take(0x44));
+                auto active = int32_t(take(0x48)), inactive = int32_t(take(0x4c));
+                // Equal foreground and background limits need no state transition.
+                if (active != inactive || active < -1) return {ENOTSUP_, true};
+                if (active > 0) limits.memoryLimitMB = uint32_t(active);
+                if (ports.trace) std::fprintf(stderr, " jetsam-priority=%d limit-mb=%d",
+                                              limits.jetsamPriority, active);
+            }
+            if (policy.processType == abi::appDefault) {
+                limits.role = take(0x58);
+                limits.threadLimit = take(0x5c);
+                if (limits.role > 1 || (limits.threadLimit && limits.threadLimit < threads.size()))
+                    return {ENOTSUP_, true};
+            }
+            if (input.size() == abi::ios27AttributeBytes) {
+                limits.crashCount = take(0xb4);
+                limits.throttleSeconds = take(0xb8);
+            }
+            // XNU only binds the identifier when ExclaveCore is present.
+            // This machine has no exclave hardware. Validate the ABI regardless.
+            if (conclave.size) {
+                std::array<char, 128> id{};
+                auto offset = input.size() - sizeof(uint64_t);
+                if (conclave.size != id.size() || field<uint64_t>(input.data() + offset) != conclave.pointer)
+                    return {EINVAL_, true};
+                if (!copyIn(conclave.pointer, id.data(), id.size())) return {EFAULT_, true};
+                if (std::ranges::find(id, '\0') == id.end()) return {ENAMETOOLONG_, true};
+                std::ranges::fill(input.subspan(offset), 0);
+            }
+        } else if (conclave.size) {
+            return {ENOTSUP_, true};
         }
         if (!unsupported && !abi::defaultExtensions(input, policy)) {
             unsupported = "additional-attributes";
@@ -658,8 +746,7 @@ class Process {
         }
         if (attr.flags & abi::setSignalMask)
             state.signalMask = attr.signalMask & ~((1u << 8) | (1u << 16));
-        // The guest has no inherited signal dispositions. Each supported
-        // parent has matching real and effective user and group IDs.
+        // The guest has no inherited signal dispositions.
         suspended = (attr.flags & abi::startSuspended) != 0;
         closeUnlisted = (attr.flags & abi::closeUnlisted) != 0;
         return {0};
@@ -745,6 +832,8 @@ class Process {
         if (auto result = copyPath(a[1], path); result.error) return result;
         system_process::Startup state{};
         state.parent = ports.selfPid;
+        state.credentials = credentials;
+        state.login = login;
         state.membership.ids = membership.ids;
         state.group = groupId;
         state.session = sessionId;
@@ -755,6 +844,7 @@ class Process {
         bool closeUnlisted = false, suspended = false;
         spawn_abi::Policy policy;
         std::vector<uint32_t> watchPorts;
+        std::optional<uint32_t> special;
         std::shared_ptr<SharedEntry> registered;
         if (a[2]) {
             if (!copyIn(a[2], &desc, sizeof desc)) return {EFAULT_, true};
@@ -765,12 +855,17 @@ class Process {
             if (!actions.valid() || (actions.size && !desc.attributes.size)) return {EINVAL_, true};
             auto groups = desc.extensions[2];
             if (!groups.valid() || (groups.size && !desc.attributes.size)) return {EINVAL_, true};
+            auto credentialBlock = desc.extensions[4];
+            if (!credentialBlock.valid() || (credentialBlock.size && !desc.attributes.size)) return {EINVAL_, true};
             if (ports.trace) std::fprintf(stderr, " spawn-ports=%llu spawn-groups=%llu",
                 (unsigned long long)actions.size, (unsigned long long)groups.size);
             if (ports.trace) for (size_t i = 1; i < desc.extensions.size(); ++i)
                 if (i != 2 && desc.extensions[i].size)
                     std::fprintf(stderr, " spawn-extension[%zu]=%llu", i, (unsigned long long)desc.extensions[i].size);
-            if (auto result = spawnAttributes(desc.attributes, actions, groups, state, closeUnlisted, suspended, policy);
+            auto conclave = desc.extensions[6];
+            if (!conclave.valid() || (conclave.size && !desc.attributes.size)) return {EINVAL_, true};
+            if (auto result = spawnAttributes(desc.attributes, actions, groups, credentialBlock, conclave,
+                                              state, closeUnlisted, suspended, policy);
                 result.error) return result;
             if (actions.size) {
                 spawn_abi::ActionHeader header{};
@@ -788,8 +883,14 @@ class Process {
                     std::fprintf(stderr, " spawn-port=%u/%x/%x/%x/%x/%u", r.type, r.mask, r.name, r.behavior,
                                  r.flavor, r.which);
                 for (auto& action : requests) {
-                    if (action.mask || action.behavior || action.flavor || action.which)
+                    if (action.mask || action.behavior || action.flavor)
                         return {ENOTSUP_, true};
+                    if (action.type == 0 && action.which == 4 && !special) {
+                        if (action.name && !ports.hasBootstrapSend(action.name)) return {EINVAL_, true};
+                        special = action.name;
+                        continue;
+                    }
+                    if (action.which) return {ENOTSUP_, true};
                     if (action.type == 3) { // PSPA_IMP_WATCHPORTS, COPY_SEND
                         if (!ports.canWatch(action.name) ||
                             std::ranges::find(watchPorts, action.name) != watchPorts.end())
@@ -803,7 +904,7 @@ class Process {
                 }
             }
             for (size_t i = 1; i < desc.extensions.size(); ++i) {
-                if (i == 2) continue;
+                if (i == 2 || i == 4 || i == 6) continue;
                 auto extension = desc.extensions[i];
                 if (!extension.valid()) return {EINVAL_, true};
                 if (extension.size) {
@@ -828,17 +929,20 @@ class Process {
                     return {EACCES_, true};
             }
         }
-        // The WSM child endpoint transports one inherited right. A port
-        // action that supplies registered memory replaces the inherited slot.
+        // A port action supplying registered memory replaces that slot only.
+        auto bootstrap = special.value_or(ports.kernel.bootstrapPort);
         if (!application && !registered) {
             if (ports.kernel.registered[1] || ports.kernel.registered[2]) return {ENOTSUP_, true};
             state.registeredBootstrap = ports.kernel.registered[0] != 0;
-            if (state.registeredBootstrap && ports.kernel.bootstrapPort) return {ENOTSUP_, true};
         }
         auto child = children->create(processRoot, systemData, path, state, args, env, descriptors,
-                                      [&] { return ports.copyChildBootstrap(state.registeredBootstrap); },
+                                      [&](const auto& worker) {
+                                          return ports.copyChildBootstrap(worker.registeredBootstrap, bootstrap,
+                                              special.has_value(),
+                                              {0, worker.pid, worker.credentials.uid, worker.credentials.groups[0]});
+                                      },
                                       processTrust, application,
-                                      suspended, !application && (state.registeredBootstrap || ports.kernel.bootstrapPort),
+                                      suspended, !application && (state.registeredBootstrap || bootstrap),
                                       policy, ports.trace, registered);
         if (child.error) return child;
         const auto pid = uint32_t(child.value);
@@ -1966,7 +2070,11 @@ public:
             };
         }
         if (paths.init || paths.systemParent) {
-            if (!paths.applicationChild) ports.kernel.uid = ports.kernel.gid = 0;
+            if (!paths.applicationChild) {
+                credentials = paths.credentials;
+                ports.kernel.uid = credentials.uid;
+                ports.kernel.gid = credentials.groups[0];
+            }
             processSigning = paths.signing;
             ports.kernel.parentPid = paths.systemParent;
             threads[0].signalMask = paths.systemSignalMask;
@@ -2464,7 +2572,15 @@ public:
             if (uint32_t(a[0]) && uint32_t(a[0]) != ports.selfPid) return {ESRCH_, true};
             return {number == B_getsid ? sessionId : groupId};
         case B_getuid: case B_geteuid: return {ports.kernel.uid};
-        case B_getgid: case B_getegid: return {ports.kernel.gid};
+        case B_getgid: return {files.systemMode() ? credentials.gid : ports.kernel.gid};
+        case B_getegid: return {ports.kernel.gid};
+        case B_getgroups: {
+            auto count = files.systemMode() ? credentials.count : 1u;
+            if (!int32_t(a[0])) return {count};
+            if (int32_t(a[0]) < int32_t(count)) return {EINVAL_, true};
+            auto groups = files.systemMode() ? credentials.groups.data() : &ports.kernel.gid;
+            return copyOut(a[1], groups, count * sizeof(uint32_t)) ? Result{count} : Result{EFAULT_, true};
+        }
         case B_proc_rlimit_control:
             if (int32_t(a[0]) != -1 && uint32_t(a[0]) != ports.selfPid) return {ESRCH_, true};
             // XNU kern_resource.c retired RLIMIT_WAKEUPS_MONITOR. No argument is read.
@@ -2498,6 +2614,12 @@ public:
                 return {0};
             }
             if (a[0] != 2) return {ENOTSUP_, true}; // PROC_INFO_CALL_PIDINFO
+            if (a[2] == 3 && children && a[5] >= sizeof(uint64_t)) {
+                auto pid = uint32_t(a[1]);
+                if (!children->live(pid)) return {ESRCH_, true};
+                uint64_t thread = (uint64_t(pid) << 32) | 1;
+                return copyOut(a[4], &thread, sizeof thread) ? Result{sizeof thread} : Result{EFAULT_, true};
+            }
             if (a[2] == 20) { // PROC_PIDCOALITIONINFO
                 auto pid = uint32_t(a[1]);
                 auto record = pid == ports.selfPid ? &membership : children ? children->membership(pid) : nullptr;

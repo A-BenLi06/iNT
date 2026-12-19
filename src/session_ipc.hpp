@@ -29,11 +29,16 @@ struct SharedEntry {
     }
 };
 
+struct BootPeer {
+    uint32_t task = 0, pid = 0, uid = 0, gid = 0;
+};
 struct BootstrapEndpoint {
     IpcHandle input, output;
     uint32_t name = 0;
     // The worker's Mach task outlives an individual guest address space.
     std::shared_ptr<void> attached{};
+    BootPeer peer{};
+    uint32_t second = 0;
 };
 
 // Optional WSM IPC client. Only the private session launcher supplies both
@@ -54,7 +59,7 @@ class SessionIpc {
                name.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-_") ==
                    std::string_view::npos;
     }
-    uint32_t (*bootCopy)(void*, uint32_t, HANDLE, HANDLE) = nullptr;
+    uint32_t (*bootCopy)(void*, uint32_t, HANDLE, HANDLE, uint32_t*, uint32_t, uint32_t*) = nullptr;
 
     static HMODULE loadBridge() {
         return LoadLibraryExW(L"iuwp_phase3.dll", nullptr,
@@ -129,7 +134,7 @@ public:
         auto dll = bootBridge();
         if (module || hasServices() || !dll) return false;
         auto root = std::bit_cast<void*(*)()>(GetProcAddress(dll, "phase3_boot_root"));
-        bootCopy = std::bit_cast<decltype(bootCopy)>(GetProcAddress(dll, "phase3_boot_copy_send"));
+        bootCopy = std::bit_cast<decltype(bootCopy)>(GetProcAddress(dll, "phase3_boot_copy_send_v2"));
         if (!root || !bootCopy || !bind(dll)) return false;
         module = std::shared_ptr<void>(dll, [](void*) {});
         task = root();
@@ -150,16 +155,18 @@ public:
         task = attached.get();
         return task != nullptr;
     }
-    BootstrapEndpoint copyBootstrap(uint32_t name) {
+    BootstrapEndpoint copyBootstrap(uint32_t name, uint32_t second) {
         if (!bootCopy || !task) return {};
         HANDLE input, output;
         if (!CreatePipe(&input, &output, nullptr, 0)) return {};
         IpcHandle parentInput(input), childOutput(output);
         if (!CreatePipe(&input, &output, nullptr, 0)) return {};
         IpcHandle childInput(input), parentOutput(output);
-        auto childName = bootCopy(task, name, parentInput.release(), parentOutput.release());
-        if (!childName) return {};
-        return {std::move(childInput), std::move(childOutput), childName};
+        BootstrapEndpoint result{std::move(childInput), std::move(childOutput)};
+        result.name = bootCopy(task, name, parentInput.release(), parentOutput.release(),
+                               &result.peer.task, second, &result.second);
+        if (!result.name || !result.peer.task || bool(second) != bool(result.second)) return {};
+        return result;
     }
     enum Action : uint32_t { allocate = 1, publish, lookup, destroy, insert, release, type, limit, pid, senders, sender, checkIn, disconnected, generation };
     bool lost() { return task && call(disconnected) == 1; }

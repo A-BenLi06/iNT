@@ -35,6 +35,7 @@ class Ports {
         Sender sender = Sender::normal;
         // Session metadata and leases live until copyout or queue disposal.
         uint32_t senderTask = 0;
+        std::optional<BootPeer> bootSender{};
         std::vector<std::shared_ptr<void>> sections{};
         size_t sectionBytes = 0;
         bool localDescriptor = false;
@@ -1343,6 +1344,11 @@ class Ports {
                 // Sessiond assigns the identity, never the Mach header.
                 pid = asid = envelope.senderTask;
                 uid = gid = pid ? 501u : 0u;
+                if (auto& peer = envelope.bootSender) {
+                    pid = asid = peer->pid;
+                    uid = peer->uid;
+                    gid = peer->gid;
+                }
             }
             auto context = it->second.context;
             uint32_t trailer[] = {0, trailerBytes, it->second.sequence, uid, pid ? gid : 1u,
@@ -1655,9 +1661,23 @@ public:
             checkSenders(port);
         }
     }
-    BootstrapEndpoint copyChildBootstrap(bool registered) {
-        auto it = ports.find(registered ? kernel.registered[0] : kernel.bootstrapPort);
-        if (it == ports.end() || !it->second.inFlight || !canReceive(it->first)) return {};
+    bool hasBootstrapSend(uint32_t name) const {
+        auto it = ports.find(name);
+        return it != ports.end() && it->second.sends && !it->second.specialReply &&
+               !timers.contains(name) && !it->second.published && !it->second.connectionFor;
+    }
+    BootstrapEndpoint copyChildBootstrap(bool registered, uint32_t special, bool explicitSpecial,
+                                         BootPeer identity) {
+        auto it = ports.find(registered ? kernel.registered[0] : special);
+        // Registered slot zero and TASK_BOOTSTRAP_PORT are independent rights.
+        auto second = registered ? special : 0;
+        if (it == ports.end() || !canReceive(it->first) ||
+            ((!registered && explicitSpecial) ? !hasBootstrapSend(special) : !it->second.inFlight)) return {};
+        if (second) {
+            auto target = ports.find(second);
+            if (target == ports.end() || !canReceive(second) ||
+                (explicitSpecial ? !hasBootstrapSend(second) : !target->second.inFlight)) return {};
+        }
         auto& port = it->second;
         // Only the send right crosses the worker boundary. The receive
         // right, including its guard and context, stays in the parent.
@@ -1672,7 +1692,19 @@ public:
             if (fresh) session.call(SessionIpc::destroy, raw);
             return {};
         }
-        auto child = session.copyBootstrap(raw);
+        uint32_t raw2 = 0;
+        auto other = second ? ports.find(second) : ports.end();
+        if (second) {
+            auto& port2 = other->second;
+            raw2 = port2.shared;
+            bool fresh2 = !raw2;
+            if (fresh2) raw2 = session.call(SessionIpc::allocate);
+            if (!raw2) return {};
+            bool shadow2 = !(session.call(SessionIpc::type, raw2) & idroid::ipc::TYPE_SEND);
+            if ((fresh2 && session.call(SessionIpc::limit, raw2, port2.limit)) ||
+                (shadow2 && session.call(SessionIpc::insert, raw2))) return {};
+        }
+        auto child = session.copyBootstrap(raw, raw2);
         if (!child.name) {
             if (fresh) session.call(SessionIpc::destroy, raw);
             else if (makeShadow) session.call(SessionIpc::release, raw);
@@ -1680,6 +1712,14 @@ public:
         }
         port.shared = raw;
         port.bootstrapShadow = true;
+        identity.task = child.peer.task;
+        bootPeers.emplace(identity.task, identity);
+        child.peer = {session.call(SessionIpc::pid), selfPid, kernel.uid, kernel.gid};
+        if (second) {
+            auto& port2 = other->second;
+            port2.shared = raw2;
+            port2.bootstrapShadow = true;
+        }
         sessionPoll = Clock::now();
         if (trace) std::fprintf(stderr, " ipc=boot-copy port=%x task=%u", it->first, session.call(SessionIpc::pid));
         return child;
@@ -1689,6 +1729,7 @@ public:
         auto raw = endpoint.name;
         if (!raw || !session.bootChild(endpoint))
             throw std::runtime_error("cannot attach inherited bootstrap right");
+        bootPeers.emplace(endpoint.peer.task, endpoint.peer);
         auto name = create();
         if (!name) throw std::runtime_error("cannot allocate inherited bootstrap right");
         auto& port = ports.at(name);
@@ -1697,6 +1738,16 @@ public:
         port.inFlight = 1; // The task slot retains one send reference.
         port.bootstrapShadow = true;
         (registered ? kernel.registered[0] : kernel.bootstrapPort) = name;
+        if (endpoint.second) {
+            auto second = create();
+            if (!second) throw std::runtime_error("cannot allocate secondary launch bootstrap port");
+            auto& port2 = ports.at(second);
+            port2.shared = endpoint.second;
+            port2.transit = UINT32_MAX;
+            port2.inFlight = 1;
+            port2.bootstrapShadow = true;
+            kernel.bootstrapPort = second;
+        }
         sessionPoll = Clock::now();
         if (trace) std::fprintf(stderr, "ipc=boot-adopt port=%x task=%u\n", name, session.call(SessionIpc::pid));
     }
