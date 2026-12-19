@@ -479,6 +479,31 @@ class Process {
             // is still checked separately on each descriptor.
             struct { uint64_t result, pid, operation, type, argument; } check{};
             if (!copyIn(a[2], &check, sizeof check)) return {EFAULT_, true};
+            if (check.type == 6 && files.systemMode()) { // Mach service name filter
+                std::string op, service;
+                auto result = copyPath(check.operation, op);
+                if (result.error) return result;
+                if (op != "mach-lookup") return {ENOSYS_, true};
+                result = copyPath(check.argument, service, 128);
+                if (result.error) return result;
+                if (service.empty()) return {EINVAL_, true};
+                // Only the verified guest init may query its own workers.
+                // This runtime exposes the session bootstrap namespace to
+                // firmware platform processes. launchd resolves the name.
+                auto pid = uint32_t(check.pid);
+                if (!processSigning) return {ENOSYS_, true};
+                auto flags = processSigning->flags;
+                if (pid != ports.selfPid) {
+                    if (!processSigning->verifiedInitParent || !children) return {EPERM_, true};
+                    if (!children->live(pid)) return {ESRCH_, true};
+                    system_process::QueryIdentity identity;
+                    result = children->signing(pid, identity, false);
+                    if (result.error) return result;
+                    flags = identity.flags;
+                }
+                uint64_t denied = !(flags & codesign::bootStatusPlatform);
+                return copyOut(check.result, &denied, sizeof denied) ? Result{0} : Result{EFAULT_, true};
+            }
             if (check.type != 0x41 && check.type != 1) return {ENOSYS_, true};
             if (uint32_t(check.pid) != ports.selfPid) return {ESRCH_, true};
             std::string op;

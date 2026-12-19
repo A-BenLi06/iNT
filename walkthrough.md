@@ -2208,3 +2208,7 @@ Use the same boot limit for the Windows job and kern.maxproc across nested worke
 ## 2026-12-19T14:08:15+08:00 Report guest short BSD process identity across exec
 
 Include the related bootstrap identity mapping and its exec tests so launchd can query the current child name and credentials alongside signing metadata. PROC_PIDT_SHORTBSDINFO uses the guest PID, parent, group and executable basename at spawn or exec. Later credential changes are visible locally but parent snapshots refresh on exec. All 25 SystemRoot tests passed. Firmware launchd now identifies SpringBoard[14] instead of PID zero. Service authorization still fails and the Home screen is not visible.
+
+## 2026-12-19T14:19:14+08:00 Evaluate boot Mach lookup queries against guest process identity
+
+Handle the Mach service filter in the isolated boot namespace. Only verified init can query a live child and only trust-cache platform images qualify for guest service discovery. This models the runtime namespace, not individual Apple sandbox profiles. All 25 SystemRoot tests passed including untrusted and cross-process denials. The firmware now reaches a libdispatch shared memory entry request that returns KERN_NOT_SUPPORTED.

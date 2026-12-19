@@ -499,6 +499,11 @@ int main(int argc, char **argv, char **envp, char **apple) {
     int mib[] = {1, 6}, maxproc = 0;
     word bytes = sizeof maxproc;
     int tree = envp[0] && same(envp[0], "SPAWN_TREE=1");
+    word denied = 99;
+    word check[] = {(word)&denied, pid, (word)"mach-lookup", 6, (word)"test.service"};
+    if (call(381, (word)"Sandbox", 2, (word)check, 0, 0, 0) || denied != 1) return 101;
+    check[1] = pid + 1;
+    if (call(381, (word)"Sandbox", 2, (word)check, 0, 0, 0) != -1) return 102;
     if (call(202, (word)mib, 2, (word)&maxproc, (word)&bytes, 0, 0) || maxproc != (tree ? 12 : 9)) return 22;
     if (envp[0] && same(envp[0], "SPAWN_COALITIONS=1")) return spawn_coalitions(pid);
     if (envp[0] && same(envp[0], "SPAWN_MEMORY=1")) return registered_memory(pid);
