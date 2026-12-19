@@ -2598,3 +2598,11 @@ Windows 10 x64 主机以原版 iOS 27.3 24C69、Aidoku 0.9-4 进行双版功能�
 从干净的 8592a8d 打包，检查两个归档的 packagingRevision 和 packagingWorkingChanges。build/iNT-portable-win-x64-firmware-pasteboard-8592a8d.zip SHA-256 为 06fa5897a906b9abf3722f01455bb2d0b6d64d0a11cdc133160d152bc69cad32。579 个文件和 17 个原生组件通过包检查。本机解包后在 System32-only PATH 下验证 Manager 实际导入、原版 UIKit 首帧和跨进程独立剪贴板。build/iNT-portable-win-arm64-firmware-8592a8d.zip SHA-256 为 40bf1da207de6dc9a5558b44754ffe92b68f0928d08c93db34318daa65fdf6ea。572 个文件和 14 个原生组件通过静态检查。相同源的 ARM64 翻译宿主与实验原生宿主已完成交叉链接并核对 PE 0xaa64。ARM64 来宾执行仍待验收。
 
 复跑只读原版 24C69 启动，以独立数据卷、禁网和 7.5 亿指令预算追踪 PID 1 审计请求。调用栈由 launchd 自身进入 libsystem_kernel。对实际令牌地址记录最后的写入者，第 17658 至 17661 行定位到原版 launchd 的一次 32 字节上下文复制。随后的查询读到 PID 1、代数 0，当前客体进程代数为 1，按现有检查返回 ESRCH。build/int-audit-origin/write/f30b30192622478f809f6fc9ddb639fb/startup.stderr.log SHA-256 为 ed0b13322148f477123fb3c6d2ab2cb8c35503b414c20ff5e509a1b9ce251824。上下文中的原始代数仍待追踪。诊断宿主和局部地址观察脚本保存在本地，生产查询与验证规则保留。进程在指令预算处退出 125。[固定 XNU 参考](https://github.com/apple-oss-distributions/xnu/blob/f6217f891ac0bb64f3d375211650a4c1ff8ca1ea/bsd/kern/kern_proc.c)
+
+## 2026-12-19 10:49:28 UTC+08:00 · 定位 Aidoku 的 x64 生成码访存热点
+
+复用已有 Aidoku 设置页基准，只采样本轮新建应用进程。解码抬手至合成阶段的 1,144 个生成指令样本，其中 295 个命中翻译块预算字，另有 149 个命中 TLB 查询相关访问。核对原版设置页画面及应用退出均通过。优先尝试精简预算字的生成码，保留现有指令、块、退出与调度检查。原始数据和口径见 docs/PERFORMANCE.md。
+
+## 2026-12-19 10:54:53 UTC+08:00 合入 Aidoku 设置页的宿主 JIT 指令归因
+
+合入 c405872。复核 1,144 个可解码 JIT 指令样本，295 个命中翻译块预算字读写，149 个命中 TLB 相关指令。样本用于决定下一次优化对照，本次诊断没有直接计量独占开销。原版窗口画面和正常退出检查通过。
