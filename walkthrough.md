@@ -2728,3 +2728,12 @@ Windows 10 x64、Unicorn、原版 24C69。安装维护者发布的 Downloader 1.
 应用可使用启动时显式指定的网络权限，原版 trustd 仍禁网，只处理固件信任库的离线 SSL 评估，拒绝应用锚点与 Keychain 请求。新增追踪只记录这些范围判断和请求类型，无证书数据。此变更只在隔离实验分支，仍待与安装版本授权及正式桌面启动器集成。
 
 Windows 10 x64 构建及 7 项 WSM Rust 测试通过。`tests/public_trust.py --shared` 用原版 iOS 27.3（24C69）工作进程实测三次原版请求。共享 daemon Windows PID 4280、WSM task 100。PID 35188、WSM task 101 的客户端在仍存活时被启动器撤销，第一次原版验证成功，撤销确认后再次评估被拒（-4）。允许回环网络的 PID 15196、WSM task 102 从同一 worker 收到两次正确的错误主机名结果（-67602），Keychain 请求被拒（-4）。未经授权的启动退出 125，两条客户端连接结束后 worker 退出 0。记录 `build/shared-trust-revoke/verification.json`，SHA-256 `d8d00eb7fb73fcdc8ea6c49af846d1eb9fea0be94b049888187a1f98e4ddf34a`。这次使用现有原版系统 API 测试客体，仍缺两款不同真实 IPA 共享同一原版服务实例的验收。
+
+## 2026-12-19 12:15:58 UTC+08:00
+
+在 Windows 10 x64 和同一原版 iOS 27.3（24C69）固件上，核对两款未修改 IPA 发出的 SSL 评估是否适用受限共享路径。通过应用界面输入临时 HTTPS 回环地址，CA 从未安装。两款应用均正常退出 0。监听器收到 4 个 ClientHello，TLS 握手均未完成，原版 trustd 对临时证书给出 `verdict=5`。
+
+- Downloader 1.1.0（2）使用应用的添加下载界面。Windows PID 30536、私有原版 trustd PID 3408。WSM task 101 向 task 100 的 `0x1003` 发出三次原版 `op8`，每次请求 1588 B、收到 804 B 回复。记录 `build/downloader-trust/9f35b946aea047baa09025c8ab14775a/verification.json`，SHA-256 `1409855625c0a533ecab7ee2fbe594831286bb3b56c470f95a701976eae2c52b`，范围见同目录 `stderr.log` 87826、96100、97698 行。
+- Aidoku v0.9-4 使用 Suwayomi 服务器设置。Windows PID 14452、私有原版 trustd PID 15496。WSM task 101 向 task 100 的 `0x1003` 发出一次原版 `op8`，请求 1588 B、收到 804 B 回复。记录 `build/aidoku-trust/778dfc8eb2e544b7ac63ee31ee5bf47d/verification.json`，SHA-256 `48d20566777f0d76b0144204824494745f2e7f73377a41c76feb884db283118f`，范围与原版回复分别见同目录 `stderr.log` 85484 和 95111 行。
+
+这四个原版请求均允许使用 Keychain，均未禁止网络取证，且没有自定义锚点，追踪显示 `shared=0 keychains=1 custom-anchors=0 offline=0`。当前共享路径只接收明确禁用这两项能力的请求，应用的正常启动仍使用各自的原版 trustd。共享原版服务的真实 IPA 验收仍缺。后续接入须保存原版请求语义，确保两款应用的 Keychain 和网络边界各自隔离。
