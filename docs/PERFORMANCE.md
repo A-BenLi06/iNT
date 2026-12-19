@@ -348,3 +348,49 @@ Windows 10 22H2 x64 上对比以 `32be4a5` 的同一宿主前端链接的两版�
 复测使用 `tests/aidoku_benchmark.py $sysroot $ipa --window-settings --profile-translation --compare $before --host $after --repeat 2`。原始日志 `build/translation/aidoku-profile-abba.log` 的 SHA-256 为 `2341071f0229b89b4876c095113604afd81c5f7f0335794dc3e481f9c53b3769`。两版 Windows x64 宿主的 SHA-256 为 `1965f1ced60da7d0fa2454b9f2c1a0752a47ec1b60dbd6be49156758f8c0d5b4` 和 `010b7ba83397973c06cd3b0ee2604bfc108cf8eaf06c0d301f2f6a202102dcfe`。另外单次关闭计数的候选冒烟正常退出，设置页摘要相同。
 
 另以 `tools/build-unicorn.ps1 -Architecture x64` 从独立的固定源码树完整重建。归档成员核对确认 `translate-a64` 包含 TCG 指令生成代码，重复运行命中构建缓存。用生成的标准静态库重新链接 x64 宿主，分支、执行限额、可执行重映射与访问故障四项定向回归均通过。标准归档 SHA-256 为 `e551f85384bca87b9cbf6b2dd9de21864fa63c25784cc73800f1fbb58b548a9d`，链接后的宿主为 `58f7e3c54e1618ad103b6694b0a24c64385953e03d5fd82f21ff0a57183ae0bd`。此构建用于工程验证。
+
+
+### Aidoku 设置页的 SwiftUI 调用栈
+
+在 `a85e64d` 的默认 Unicorn 宿主上，以原版 Aidoku 0.9-4、iOS 27.3 24C69 和现有 `--window-settings --profile-guest` 为基础做一次诊断。沿用原采样点，另外读取线程、LR 及至多 14 个校验过边界的 AArch64 帧指针。阶段从客体抬手标记起算，到第一次 UIKit 合成为止。用共享缓存镜像的 Mach-O 映射及函数起始表归因，只有在符号表与函数起始地址吻合时才标注具体函数。
+
+| 观察量 | 样本数 |
+| --- | ---: |
+| 抬手至合成的全部客体块样本 | 11,543 |
+| 客体主线程 | 9,804（84.9%） |
+| 栈中出现 SwiftUICore | 4,046 |
+| 栈中出现 SwiftUI | 3,044 |
+| 栈中出现 AttributeGraph | 2,400 |
+| 当前指令位于 Swift 核心库 | 3,146 |
+| 当前指令位于 Swift 核心库且调用栈出现 SwiftUICore | 1,562 |
+
+栈中库的计数可以重叠。Swift 核心库的运行位置包含泛型元数据解析、类型查找和引用计数。相同版本公开源码的设置标签首次创建包含 NavigationStack 的 UIHostingController，SettingsView 使用 SwiftUI List 和 ForEach，设置定义会枚举字体及排序本地化语言。个别设置行与函数的独占耗时仍待分解。同期另有 1,003 个含 WebKit 的栈样本。[Aidoku 0.9-4 标签控制器](https://github.com/Aidoku/Aidoku/blob/v0.9-4/Aidoku/App/Root/TabBarController.swift) [设置视图](https://github.com/Aidoku/Aidoku/blob/v0.9-4/Aidoku/Features/Settings/SettingsView.swift) [设置定义](https://github.com/Aidoku/Aidoku/blob/v0.9-4/Aidoku/Features/Settings/Settings.swift)
+
+此次诊断的应用画面检查及退出通过。栈读取和文件日志开销明显，期间也有并行负载，数据只作归因。独立工作树 `build/aidoku-guest-stacks.log` SHA-256 为 `7400cf334a71883da107d307e97e8a98ffb43c656e323ed194ca193a28c9d843`，`build/guest-stack-functions.log` SHA-256 为 `0c6e316ca8bc6fad133dae1fcb707af07657a6e894afa549269fe03fffa4d638`。栈诊断差异位于 `build/guest-stack-diagnostic.patch`，SHA-256 为 `9f115b62a662b254fbb07a3638e92aaa542154101f066292d0a7841fe9c91446`。
+
+### Windows x64 Unicorn 的 8 字节存储退出检查
+
+iNT 的 Unicorn 实例由一个工作线程管理。窗口关闭、宿主执行限额和关键客体子进程退出沿用块入口检查。窗口线程通过这些状态通知工作线程，工作线程使用无 Unicorn 异步计时器的 `uc_emu_start`。此模式允许 x64 生成的普通小端 64 位存储在直接命中 TLB 时省去逐存储停止检查。缺页、含写入钩子的页和其他慢路径仍调用原内存助手，并在返回客体前检查退出请求。公共 Unicorn 默认实例、加载、其他访问宽度和 ARM64 实现沿用原路径。每笔写入的粒度和页保护沿用既有语义。
+
+在 Windows 10 22H2 x64、iOS 27.3 24C69、原版 Aidoku 0.9-4 和同一 UIKit 桥上，使用 `a85e64d` 的宿主源码与 390×844 隔离窗口进行四轮独占对照。每轮新建临时应用库，同样使用默认显示路径和自然文件缓存，关闭 PC 和 TCG 采样。
+
+| 顺序 | 版本 | 进程至首帧提交 | 抬手至 UIKit 合成 | 抬手至设置页提交 |
+| --- | --- | ---: | ---: | ---: |
+| 1 | 原路径 | 11.865 s | 10.299 s | 10.706 s |
+| 2 | 直达写入 | 11.370 s | 9.474 s | 9.789 s |
+| 3 | 直达写入 | 11.119 s | 9.442 s | 9.751 s |
+| 4 | 原路径 | 11.610 s | 9.758 s | 10.082 s |
+
+抬手至提交的中位数从 10.394 秒降至 9.770 秒（6.0%），首帧中位数从 11.737 秒降至 11.245 秒（4.2%）。两组相反顺序的首次提交和设置页提交均改善。四轮正常退出，测试逐轮核对完整设置页 RGB，一致的摘要前缀为 `9f0142992a3b1939`。本次每版两个样本，0.5 的 8 秒冷启动和 300 毫秒点击响应仍待达到。
+
+两版 x64 宿主各通过分支、执行限额、窗口生命周期、可执行重映射、访存故障、最大页权限及首线程退场七项定向测试。独立 [Unicorn 停止回归](../tests/unicorn_store_exit.c) 验证普通 64 位写入的钩子中途请求停止时，客体 PC 和首次写入结果保持一致，下一笔写入未执行。公共引擎的异步计时仍触发退出。使用标准 `tools/build-unicorn.ps1 -Architecture x64` 构建后，可用同一 Zig 编译并运行该回归。
+
+```powershell
+$zig = '.venv/Lib/site-packages/ziglang/zig.exe'
+& $zig cc -target x86_64-windows-gnu -O2 -Ibuild/x64/include tests/unicorn_store_exit.c build/x64/unicorn.a -lwinmm -o build/unicorn-store-exit.exe
+./build/unicorn-store-exit.exe
+```
+
+复测用 `tests/aidoku_benchmark.py $sysroot $ipa --window-settings --compare $before --host $after --repeat 2`。独立工作树原始日志 `build/store/aidoku-abba.log` 的 SHA-256 为 `b4d44e2ab5e09c0b85d6a8b383d45b32edc16f291c2f8596b1dc059d0305af5c`。两个宿主摘要为 `26b70663e4553da245c41d1455973538e22d843b4201527e4902f3fcd61d6fbb` 和 `7541ac5f2deb7b085e2ed87d888e58212ffcacfa4d0e39ed644b6d07cd7cabdb`。
+
+另用标准 ARM64 Unicorn 入口构建并链接同源翻译宿主，PE 机器类型为 0xaa64。宿主 SHA-256 为 69397eb8331a44be1fcb78f008c7ad311fba497ad158ca38c3b71cab70c34f9d。ARM64 真机待验证。
