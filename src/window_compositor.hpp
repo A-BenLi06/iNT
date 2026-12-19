@@ -15,10 +15,9 @@ class WindowCompositor {
     ID2D1DCRenderTarget* target = nullptr;
     bool unavailable = false;
     // Bound the number of uploads per texture, even for noisy guest frames.
-    using Bands = std::array<D2D1_RECT_U, 8>;
     struct Layer {
         ID2D1Bitmap* bitmap = nullptr;
-        Bands dirty{};
+        TextureBands dirty{};
     } cache[IUWP_MAX_LAYERS];
     uint32_t count = 0;
     size_t uploaded = 0;
@@ -29,34 +28,10 @@ class WindowCompositor {
         edges = nullptr;
     }
 
-    static size_t bytes(D2D1_RECT_U r) {
-        return size_t(r.right - r.left) * (r.bottom - r.top) * 4;
-    }
-
-    // Build a candidate from the previous texture. The guest's scroll
-    // range is only a hint. Compare every pixel against the new snapshot,
-    // including pinned headers, fractional movement and newly exposed rows.
     void reuseScroll(const Frame& previous, const Frame& next, Layer& layer) {
-        auto a = previous.list, b = next.list;
-        if (!(a.up || a.down) || !(b.up || b.down)) return;
-        // A collapsing navigation bar changes the remaining travel. Use
-        // distance from the top first, then the bottom if the top is capped.
-        int dy = next.listShiftFrom(previous);
-        if (!dy) return;
-        int first = std::max(int(b.top), int(a.top) + dy);
-        int last = std::min(int(b.bottom), int(a.bottom) + dy);
-        if (first >= last) return;
-        auto cost = [](const Bands& bands) {
-            size_t total = 0;
-            for (auto r : bands) total += bytes(r);
-            return total;
-        };
-        auto original = cost(layer.dirty);
-        if (original < 65536) return;
-        TextureScroll scroll{uint32_t(first), uint32_t(last), uint32_t(first - dy)};
-        Bands changed{};
-        addTextureDamage(changed, previous.bgra.data(), next.bgra.data(), next.width, next.height, scroll);
-        if (cost(changed) > original / 2) return;
+        TextureBands changed{};
+        auto scroll = planTextureScroll(previous, next, layer.dirty, changed);
+        if (!scroll.last) return;
 
         // D2D cannot copy overlapping rectangles in place. Write the whole
         // candidate to a second bitmap before committing any cache changes.
@@ -79,29 +54,12 @@ class WindowCompositor {
     }
 
     bool upload(Layer& layer, const uint8_t* pixels, uint32_t width) {
-        auto copy = [&](D2D1_RECT_U r) {
+        if (!uploadTextureDamage(layer.dirty, [&](D2D1_RECT_U r) {
             auto start = pixels + (size_t(r.top) * width + r.left) * 4;
             if (FAILED(layer.bitmap->CopyFromMemory(&r, start, width * 4))) return false;
-            uploaded += bytes(r);
+            uploaded += textureBytes(r);
             return true;
-        };
-        D2D1_RECT_U pending{};
-        for (auto r : layer.dirty) {
-            if (!r.bottom) continue;
-            if (pending.bottom) {
-                D2D1_RECT_U combined{std::min(pending.left, r.left), pending.top,
-                                     std::max(pending.right, r.right), r.bottom};
-                // Allow one page of extra traffic to avoid a tiny D2D call.
-                // Dense scrolling and full redraws stay a single upload.
-                if (bytes(combined) <= bytes(pending) + bytes(r) + 4096) {
-                    pending = combined;
-                    continue;
-                }
-                if (!copy(pending)) return false;
-            }
-            pending = r;
-        }
-        if (pending.bottom && !copy(pending)) return false;
+        })) return false;
         layer.dirty = {};
         return true;
     }

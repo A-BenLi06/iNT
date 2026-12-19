@@ -18,7 +18,8 @@ class CompositionLayers {
     struct Layer {
         ComPtr<IDCompositionVisual> visual;
         ComPtr<IDCompositionSurface> surface;
-        std::array<D2D1_RECT_U, 1> dirty{};
+        TextureBands dirty{};
+        TextureScroll copy{};
     };
     std::array<Layer, IUWP_MAX_LAYERS> layers;
     struct ScrollGeometry {
@@ -122,6 +123,20 @@ class CompositionLayers {
         return true;
     }
 
+    void damageWhole(Layer& layer) {
+        layer.copy = {};
+        layer.dirty = {};
+        layer.dirty[0] = {0, 0, width, height};
+    }
+
+    bool scrollTexture(IDCompositionSurface* surface, TextureScroll move) {
+        const LONG first = LONG(move.source);
+        const LONG last = first + LONG(move.last - move.first);
+        const RECT source{0, first, LONG(width), last};
+        const RECT affected{0, std::min(first, LONG(move.first)), LONG(width), std::max(last, LONG(move.last))};
+        return SUCCEEDED(surface->Scroll(&source, &affected, 0, LONG(move.first) - first));
+    }
+
     bool clip(IDCompositionVisual* visual, IDCompositionSurface* surface, int first, int last) {
         if (first == last) return SUCCEEDED(visual->SetContent(nullptr));
         return SUCCEEDED(visual->SetContent(surface)) &&
@@ -200,13 +215,28 @@ public:
         for (uint32_t i = 0; i < std::min(count, next.layers); ++i) {
             auto& layer = layers[i];
             if (i >= previous.layers || previous.width != width || previous.height != height) {
-                layer.dirty[0] = {0, 0, width, height};
+                damageWhole(layer);
                 continue;
             }
             if (next.retainedBaseStamp && next.retainedBaseStamp == previous.retainedStamp &&
                 !(next.changedLayers & (1ull << i))) continue;
+            if (layer.copy.last) {
+                // The preceding frame never made it to the surface. A new
+                // scroll cannot reuse it as a source.
+                damageWhole(layer);
+                continue;
+            }
+            auto first = layer.dirty[0];
+            if (!first.left && !first.top && first.right == width && first.bottom == height) continue;
+            const bool cleanBase = i == 0 && std::none_of(layer.dirty.begin(), layer.dirty.end(),
+                                                          [](auto r) { return r.bottom != 0; });
             addTextureDamage(layer.dirty, previous.bgra.data() + i * bytes, next.bgra.data() + i * bytes,
                              width, height);
+            if (cleanBase) {
+                TextureBands damage{};
+                layer.copy = planTextureScroll(previous, next, layer.dirty, damage, true);
+                if (layer.copy.last) layer.dirty = damage;
+            }
         }
     }
 
@@ -252,14 +282,25 @@ public:
                            DXGI_ALPHA_MODE_PREMULTIPLIED, layer.surface.GetAddressOf())) ||
                 FAILED(layer.visual->SetContent(layer.surface.Get())) ||
                 FAILED(root->AddVisual(layer.visual.Get(), TRUE, below))) return fail("add layer", trace);
-            layer.dirty[0] = {0, 0, width, height};
+            damageWhole(layer);
         }
+        TextureScroll copied{};
         for (uint32_t i = 0; i < count; ++i) {
             auto& layer = layers[i];
-            if (!layer.dirty[0].bottom) continue;
-            if (!upload(layer.surface.Get(), layer.dirty[0],
-                        frame.bgra.data() + size_t(i) * width * height * 4))
-                return fail("upload layer", trace);
+            if (layer.copy.last) {
+                if (scrollTexture(layer.surface.Get(), layer.copy)) {
+                    copied = layer.copy;
+                    layer.copy = {};
+                    changed = true;
+                } else {
+                    damageWhole(layer);
+                }
+            }
+            auto pixels = frame.bgra.data() + size_t(i) * width * height * 4;
+            if (!uploadTextureDamage(layer.dirty, [&](D2D1_RECT_U rect) {
+                changed = true;
+                return upload(layer.surface.Get(), rect, pixels);
+            })) return fail("upload layer", trace);
             layer.dirty = {};
             changed = true;
         }
@@ -286,6 +327,9 @@ public:
         visible = true;
         if (changed && (FAILED(gpu->GetDeviceRemovedReason()) || FAILED(device->Commit())))
             return fail("commit visual tree", trace);
+        if (trace && copied.last)
+            std::fprintf(stderr, "desktop DirectComposition retained scroll rows=%u shift=%d upload=%zu\n",
+                         copied.last - copied.first, int(copied.first) - int(copied.source), uploaded);
         committed = changed;
         return true;
     }

@@ -394,3 +394,24 @@ $zig = '.venv/Lib/site-packages/ziglang/zig.exe'
 复测用 `tests/aidoku_benchmark.py $sysroot $ipa --window-settings --compare $before --host $after --repeat 2`。独立工作树原始日志 `build/store/aidoku-abba.log` 的 SHA-256 为 `b4d44e2ab5e09c0b85d6a8b383d45b32edc16f291c2f8596b1dc059d0305af5c`。两个宿主摘要为 `26b70663e4553da245c41d1455973538e22d843b4201527e4902f3fcd61d6fbb` 和 `7541ac5f2deb7b085e2ed87d888e58212ffcacfa4d0e39ed644b6d07cd7cabdb`。
 
 另用标准 ARM64 Unicorn 入口构建并链接同源翻译宿主，PE 机器类型为 0xaa64。宿主 SHA-256 为 69397eb8331a44be1fcb78f008c7ad311fba497ad158ca38c3b71cab70c34f9d。ARM64 真机待验证。
+
+
+### DirectComposition 复用客体滚轮提交中的完整纹理行
+
+固定版 ioswine 用实际像素判断光栅缓存是否还能复用，并在 op20 场景中引用留存的纹理。iNT 沿用同一思路，在 DirectComposition 路径复用现有 Direct2D 的逐像素滚动检验和分带合并。已绘制的底层纹理使用 `IDCompositionSurface::Scroll` 平移客体提交中可复用的部分，再把有变化及新暴露的像素分带上传。固定栏、局部内容变化、跳过绘制和保留纹理失效均按完整客体帧计算。拒绝复用时按实际差异更新。原始客体帧也供 Direct2D 和 CPU 回退使用。[ioswine 6abc931e 光栅缓存](https://github.com/dipa-studio/ioswine/blob/6abc931e37d9c687ef03eb7d73f2ecf081ef236a/libsystem_kernel/src/ca_layer_capture.c#L8195-L8246) [DirectComposition 表面滚动](https://learn.microsoft.com/en-us/windows/win32/api/dcomp/nf-dcomp-idcompositionsurface-scroll)
+
+Windows 10 22H2 x64、Intel HD Graphics P530、iOS 27.3 24C69、原版 Aidoku 0.9-4，同一个 `7469490` 宿主基线、同一 UIKit 桥、390×844 客体。两版通过实际 Win32 双向滚轮、稳定设置页 RGB 对照和正常退出。每个方向的首个滚轮客体提交，底层窗口纹理在 DirectComposition 内复用 647 行，分别移动 −52 和 +52 行。另一层和随后内容相同的客体提交均沿用留存纹理。
+
+| 输出指标 | 原有 DirectComposition | 表面滚动及分带更新 |
+| --- | ---: | ---: |
+| 首个向下滚轮客体提交的上传量 | 1,166,880 B | 159,120 B |
+| 首个向上滚轮客体提交的上传量 | 1,166,880 B | 159,120 B |
+| 25 次宿主绘制总上传量 | 6,416,280 B | 4,400,760 B |
+| 向下和向上已提交的宿主预览事务 | 8 / 9 | 8 / 9 |
+| 向下和向上的 UIKit 客体提交 | 2 / 2 | 2 / 2 |
+
+滚轮客体提交上传量下降 86.4%，各阶段宿主总量下降 31.4%。本次记录验证画面和上传路径，运行时有并行负载，未作时延 A/B 验收。客体持续 30 FPS 与显示器上屏节奏仍待验收。
+
+另在正常 Windows 桌面、150% DPI 用 Windows Graphics Capture 只捕获测试自己的 HWND。原版 Aidoku 设置、向下滚动和向上恢复三个 585×1266 合成画面与相同范围的 PrintWindow 参照均为零 RGB 像素差。向下实际合成摘要为 `4be934e85d6686d04b8b4ebdeb52cf9c50da388840a6accd548b5113ed3141f9`，设置和返回均为 `2041cdd5eca70593de8af2415512dee19af13dc84a4558f37b3adda88f7a6912`。同一方法对照 480×720 夹具的原版与候选四个阶段，合成像素一致。夹具的正反滚动分别搬运 340 行、上传 26,000 B，过时的偏移提示走普通 460,800 B 更新。测试窗口均正常关闭。[按 HWND 获取 Windows Graphics Capture](https://learn.microsoft.com/en-us/windows/win32/api/windows.graphics.capture.interop/nf-windows-graphics-capture-interop-igraphicscaptureiteminterop-createforwindow)
+
+复测使用 `tests/aidoku_benchmark.py $sysroot $ipa --window-settings --direct-composition --wheel --compare $before --host $after`。独立工作树 `build/layers/aidoku-graphics.log` SHA-256 为 `8d1fa0bfb7f30f6a933bcd7fb9f15688f951454a16a3db34966bbbb16049634c`，`iuwp-before-aidoku.trace` 与 `iuwp-after-aidoku.trace` 分别为 `7dc7b5a53b695499f10fb2e55da3c5e2366b7ea28b6d5389abd99f59eb090152` 和 `065d2f56d3619ec4e9dc545de24da2988286a6b531126d270d5d46af7078af90`。实际合成的 `build/layers/aidoku-wgc.log` SHA-256 为 `fbdb0153ec38c94bf7673add84d434a8bdc589a10b9fc54d612d73b5bd1d30ba`。
