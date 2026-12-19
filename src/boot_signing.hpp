@@ -104,6 +104,17 @@ inline BootSigning bootSigning(const Image& image, Bytes file, const BootTrust* 
     if (entry) flags |= bootStatusPlatform | bootStatusValid;
     Mounts::Signing identity{flags, std::move(code->identifier),
         bool(entry) && verifiedBooleanEntitlement(*code, panicCrashEntitlement)};
+    if (entry) {
+        auto der = verifiedSpecialBlob(*code, SpecialSlot::derEntitlements);
+        if (!der) {
+            identity.derEntitlementsError = idroid::darwin::EBADEXEC_;
+        } else if (der->size() > Mounts::Signing::maxDerEntitlements) {
+            identity.derEntitlementsError = idroid::darwin::ENOTSUP_;
+        } else {
+            identity.derEntitlementsError = 0;
+            if (!der->empty()) identity.derEntitlements.assign(der->begin(), der->end());
+        }
+    }
     for (auto slot : {SpecialSlot::launchResponsible, SpecialSlot::libraryConstraint}) {
         auto policy = verifiedSpecialSlot(*code, slot);
         if (!policy || !policy->empty()) return {std::move(identity), EmbeddedLaunchPolicy::unsupported, entry};

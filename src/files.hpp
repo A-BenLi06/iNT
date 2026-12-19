@@ -99,11 +99,15 @@ struct Mounts {
     std::shared_ptr<BootstrapEndpoint> systemBootstrap;
     std::shared_ptr<SharedEntry> registeredMemory;
     struct Signing {
+        static constexpr size_t maxDerEntitlements = 64 * 1024;
+
         uint32_t flags = 0;
         std::string identifier;
         bool panicCrashEntitled = false;
         bool verifiedInitParent = false;
         bool systemServiceLauncher = false;
+        uint32_t derEntitlementsError = idroid::darwin::EINVAL_;
+        std::vector<uint8_t> derEntitlements{};
     };
     Signing signing;
     std::shared_ptr<const codesign::BootTrust> bootTrust;
