@@ -2750,3 +2750,9 @@ Windows 10 x64、PowerShell 7。修补现有 trust_ports 测试客体以满足�
 ## 2026-12-19 11:48:02 UTC+08:00 合入真实 Explorer 的应用拖放验收
 
 核对 b1c93cb 的 Windows 10 本机数据。真实 Explorer 将 Unicode 名称、53 字节的文件拖向原版 UIKit 测试窗口，生产宿主确认复制到 Documents/Inbox。副本字节一致且可写，原件只读状态及另一应用容器保留。两个进程均退出 0，第二个进程打开同一份应用数据时副本仍在。报告 SHA-256 为 8c516d237d5dcd2a68784aced83c45e4b5ba2f8a26aa1f8bc33b51f99c4c88ab。证据覆盖入站复制，UIKit 放置回调、自动打开和拖出分别待验收。
+
+## 2026-12-19 12:01:03 UTC+08:00 将客体子进程的显式退出原因交给父进程
+
+新增 System Mode 的 PROC_PIDEXITREASONBASICINFO 与 PROC_PIDEXITREASONINFO。现有 abort_with_payload 路径将原因、用户标志和有界 KCDATA 记录存到父端只读的子进程映射。父进程只查询自己的子进程，待子进程实际退出后才取记录，原有回收动作同时释放记录。没有登记原因时返回 ENOENT，回收后返回 ESRCH。[XNU 退出查询](https://github.com/apple-oss-distributions/xnu/blob/main/bsd/kern/proc_info.c) · [XNU 退出原因封装](https://github.com/apple-oss-distributions/xnu/blob/main/bsd/kern/kern_sig.c) · [KCDATA ABI](https://github.com/apple-oss-distributions/xnu/blob/main/osfmk/kern/kcdata.h)
+
+Windows 10 x64 主线构建通过。现有启动夹具验证基本与完整布局、受限父子访问、短缓冲区、原始描述和含零字节的二进制载荷、关键退出/等待及回收后的拒绝。普通启动与 WSM bootstrap 跨 exec 回归通过。build/int-exit-reason/boot-abi.log 的 SHA-256 为 dd94aa21821bb44ee4d507735a374211a807551870aba61b26dcc3f6417bbe5e。原版 24C69 使用禁网独立数据卷通过 42 个早期启动检查点，114 次可辨认的退出原因查询返回 ENOENT，符合相关子进程没有提交显式原因。本次没有原版子进程携带可读的 abort 记录。运行仍结束于指令预算，报告 build/int-exit-reason/24C69-88480d45011f4015879ec8f1e4a9a096/boot.json SHA-256 为 756f66ad69bd03a27960f96f17d1db41270ac44bee8e0c0e3e9a309414a1614b，原始日志为 f3415c0b630623fa70bd4dfc742be62328e2f04ba44b7396df5a564cf373a28c。原版常驻服务和 ARM64 真机仍待运行。

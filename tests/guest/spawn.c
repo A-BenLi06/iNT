@@ -460,6 +460,45 @@ static int exec_identity_probe(long pid, int argc, char **argv, char **envp) {
     return 0;
 }
 
+struct exit_reason_info {
+    unsigned name_space;
+    word code, flags;
+    unsigned size;
+} __attribute__((packed));
+struct exit_reason_query {
+    struct exit_reason_info info;
+    word address;
+} __attribute__((packed));
+_Static_assert(sizeof(struct exit_reason_info) == 24 && sizeof(struct exit_reason_query) == 32, "exit reason ABI");
+
+static int check_abort_reason(unsigned child, int uses_signal) {
+    struct exit_reason_info basic;
+    unsigned char data[96] = {0};
+    struct exit_reason_query query = {{0}, (word)data};
+    if (call(336, 2, child, 25, 0, (word)&basic, sizeof basic - 1) != -12 ||
+        call(336, 2, child, 25, 0, (word)&basic, sizeof basic) != sizeof basic) return 0;
+    if (basic.name_space != (uses_signal ? 2u : 1u) || basic.code != (uses_signal ? 15 : 42) ||
+        basic.flags != (uses_signal ? 0x205 : 0x206)) return 0;
+    if (call(336, 2, child, 24, 0, (word)&query, sizeof query) != -12) return 0;
+    query.info.size = sizeof data;
+    if (call(336, 2, child, 24, 0, (word)&query, sizeof query) != sizeof query ||
+        query.info.name_space != basic.name_space || query.info.code != basic.code ||
+        query.info.flags != basic.flags || query.info.size != basic.size) return 0;
+    struct item { unsigned type, size; word flags; } __attribute__((packed));
+    struct item *header = (void *)data, *description = (void *)(data + 16);
+    if (header->type != 0x53a20900 || header->size || description->type != 0x1002 ||
+        description->size != 16 || !same((char *)data + 32, uses_signal ? "signal reason" : "spawn probe"))
+        return 0;
+    if (!uses_signal) {
+        struct item *payload = (void *)(data + 48);
+        if (basic.size != 96 || payload->type != 0x1003 || payload->size != 16 || payload->flags != 0x8c ||
+            data[64] != 0x11 || data[65] != 0 || data[66] != 0x33 || data[67] != 0x44) return 0;
+    }
+    if (uses_signal && basic.size != 64) return 0;
+    struct item *end = (void *)(data + basic.size - 16);
+    return end->type == 0xf19158ed && !end->size;
+}
+
 static int critical_child(char *mode, unsigned expected, unsigned policy) {
     unsigned attrs[64] = {0}, child = 0, status = ~0u;
     attrs[37] = policy;
@@ -469,6 +508,8 @@ static int critical_child(char *mode, unsigned expected, unsigned policy) {
     long result = spawn(&child, path, desc, args, 0);
     if (result == -45 && !child) return 0; // Verified separately by the host test.
     if (result || child != 2) return 32;
+    struct exit_reason_info basic;
+    if (call(336, 2, 1, 25, 0, (word)&basic, sizeof basic) != -13) return 58;
     if ((policy & 2 && same(mode, "critical-nonzero")) || (policy & 1 && same(mode, "critical-trap"))) {
         call(111, 0, 0, 0, 0, 0, 0); // Wait without reaping in the parent.
         return 33;
@@ -477,10 +518,21 @@ static int critical_child(char *mode, unsigned expected, unsigned policy) {
     enum { add = 1, enable = 4, disable = 8 };
     struct proc_event watch = {child, -5, add | disable, 0, 0, 0x84000000, 0, 0, {0}};
     struct proc_event event;
-    if (expected && poll_exit(&watch, &event)) return 35;
+    const int abort_reason = same(mode, "critical-abort") || same(mode, "critical-signal-term");
+    if (abort_reason) {
+        watch.flags = add | enable;
+        word deadline = call(-3, 0, 0, 0, 0, 0, 0) + 2000000000ul;
+        long found = poll_exit(&watch, &event);
+        while (!found && (word)call(-3, 0, 0, 0, 0, 0, 0) < deadline)
+            found = poll_exit(0, &event);
+        if (found != 1 || event.ident != child || event.data != expected ||
+            !check_abort_reason(child, same(mode, "critical-signal-term"))) return 56;
+    } else if (expected && poll_exit(&watch, &event)) return 35;
     if (call(7, child, (word)&status, 0, 0, 0, 0) != child || status != expected) return 34;
     watch.flags = enable;
-    if (expected && (poll_exit(&watch, &event) != 1 || event.ident != child || event.data != expected)) return 36;
+    if (expected && !abort_reason && (poll_exit(&watch, &event) != 1 || event.ident != child || event.data != expected))
+        return 36;
+    if (call(336, 2, child, 25, 0, (word)&basic, sizeof basic) != -3) return 57;
     output(1, "reaped child\n", 13);
     return 0;
 }
@@ -563,7 +615,10 @@ int main(int argc, char **argv, char **envp, char **apple) {
         if (same(argv[1], "critical-zero")) return 0;
         if (same(argv[1], "critical-nonzero")) return 37;
         if (same(argv[1], "critical-trap")) __builtin_trap();
-        if (same(argv[1], "critical-abort")) return call(521, 1, 42, 0, 0, (word)"spawn probe", 0);
+        if (same(argv[1], "critical-abort")) {
+            const unsigned char payload[] = {0x11, 0, 0x33, 0x44};
+            return call(521, 1, 42, (word)payload, sizeof payload, (word)"spawn probe", 0);
+        }
         if (same(argv[1], "critical-signal-term")) return call(521, 2, 15, 0, 0, (word)"signal reason", 1);
         if (same(argv[1], "critical-error")) {
             __asm__ volatile("svc #0");

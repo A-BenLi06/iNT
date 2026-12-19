@@ -183,6 +183,7 @@ static int runApplicationChild(Mounts& paths, bool trace, std::span<const std::s
 static int runSystemChild(int argc, wchar_t** argv) {
     using namespace system_process;
     if (argc != 6 && argc != 7) return 125;
+    View identityView;
     try {
         auto length = std::stoul(argv[3]);
         if (length <= sizeof(Startup) || length > maxStartup) return 125;
@@ -228,7 +229,6 @@ static int runSystemChild(int argc, wchar_t** argv) {
                                                       state.entryLength, state.entryProtection);
             if (!paths.registeredMemory) return 125;
         }
-        View identityView;
         if (!state.applicationChild) {
             BOOL inJob = FALSE;
             if (!IsProcessInJob(GetCurrentProcess(), nullptr, &inJob) || !inJob) return 125;
@@ -300,6 +300,8 @@ static int runSystemChild(int argc, wchar_t** argv) {
             runSystemProcess(paths, trace, arguments, &program, identity);
         return status >= 0 && status <= 255 ? int(guestExitTag) | status : 0x100;
     } catch (const SignaledExit& error) {
+        if (identityView && error.reason)
+            static_cast<IdentityUpdates*>(const_cast<void*>(identityView.get()))->publishExitReason(*error.reason);
         std::fprintf(stderr, "system child: %s\n", error.what());
         return error.status();
     } catch (const std::exception& error) {

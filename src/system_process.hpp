@@ -5,6 +5,7 @@
 #include "link.hpp"
 #include "boot_signing.hpp"
 #include "session_ipc.hpp"
+#include "exit_reason.hpp"
 #include <atomic>
 #include <chrono>
 #include <type_traits>
@@ -105,11 +106,21 @@ struct IdentityUpdates {
     uint64_t generation;
     uint32_t dirtyStatus; // Process state, independent of its exec image.
     std::array<Slot, 2> slots;
+    uint32_t exitReasonReady;
+    ExitReasonInfo exitReason;
+    std::array<uint8_t, ExitReason::descriptionLimit + ExitReason::payloadLimit + 64> exitData;
 
     static_assert(std::atomic_ref<uint64_t>::is_always_lock_free &&
                   std::atomic_ref<uint32_t>::is_always_lock_free &&
                   std::atomic_ref<char>::is_always_lock_free &&
                   std::atomic_ref<uint8_t>::is_always_lock_free);
+
+    void publishExitReason(const ExitReason& reason) {
+        if (reason.data.size() > exitData.size() || reason.info.dataSize != reason.data.size()) return;
+        exitReason = reason.info;
+        std::ranges::copy(reason.data, exitData.begin());
+        std::atomic_ref(exitReasonReady).store(1);
+    }
 
     void publish(const Mounts::Signing& signing, uint32_t version) {
         auto commit = std::atomic_ref(generation);
@@ -182,8 +193,10 @@ enum class GuestSignal : uint8_t { trap = 5, abort = 6, kill = 9 }; // Darwin si
 struct SignaledExit : std::runtime_error {
     GuestSignal signal;
     bool crash;
-    SignaledExit(GuestSignal signal, bool crash, const std::string& message)
-        : std::runtime_error(message), signal(signal), crash(crash) {}
+    std::optional<ExitReason> reason;
+    SignaledExit(GuestSignal signal, bool crash, const std::string& message,
+                 std::optional<ExitReason> reason = std::nullopt)
+        : std::runtime_error(message), signal(signal), crash(crash), reason(std::move(reason)) {}
     int status() const { return int(crash ? guestCrashTag : guestSignalTag) | int(signal); }
 };
 
@@ -295,6 +308,22 @@ public:
     uint32_t allocateAuditVersion() { return allocateIdentity(&IdentityCounters::auditVersion); }
     uint32_t limit() const { return processLimit; }
     bool has(uint32_t pid) { return child(pid) != nullptr; }
+    Result exitReason(uint32_t pid, ExitReasonInfo& info, Bytes& data) {
+        using namespace idroid::darwin;
+        auto record = child(pid);
+        if (!record) return {ESRCH_, true};
+        auto code = record->exitCode();
+        if (!code || (*code & 255) != DWORD(GuestSignal::abort) || !record->identityView)
+            return {ENOENT_, true};
+        const auto kind = exitKind(*code);
+        if (kind != guestSignalTag && kind != guestCrashTag) return {ENOENT_, true};
+        auto updates = static_cast<const IdentityUpdates*>(record->identityView.get());
+        if (!IdentityUpdates::load(updates->exitReasonReady)) return {ENOENT_, true};
+        info = updates->exitReason;
+        if (info.dataSize > updates->exitData.size()) return {EIO_, true};
+        data = Bytes(updates->exitData).first(info.dataSize);
+        return {0};
+    }
     Result darwinRole(uint32_t pid) {
         auto record = child(pid);
         if (!record) return {idroid::darwin::ESRCH_, true};

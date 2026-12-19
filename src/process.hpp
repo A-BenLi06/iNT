@@ -1020,6 +1020,25 @@ class Process {
         return {0};
     }
 
+    Result procExitReason(uint32_t pid, uint64_t address, uint32_t size, bool basic) {
+        using namespace idroid::darwin;
+        using namespace system_process;
+        const uint32_t length = basic ? sizeof(ExitReasonInfo) : sizeof(ExitReasonQuery);
+        if (size < length) return {ENOMEM_, true};
+        if (pid == ports.selfPid) return {EACCES_, true};
+        if (!children || !children->has(pid)) return {ESRCH_, true};
+        ExitReasonQuery query{};
+        if (!basic && !copyIn(address, &query, sizeof query)) return {EFAULT_, true};
+        const auto capacity = query.info.dataSize;
+        Bytes data;
+        if (auto result = children->exitReason(pid, query.info, data); result.error) return result;
+        if (!basic) {
+            if (!query.dataAddress || capacity < data.size()) return {ENOMEM_, true};
+            if (!data.empty() && !copyOut(query.dataAddress, data.data(), data.size())) return {EFAULT_, true};
+        }
+        return copyOut(address, &query, length) ? Result{length} : Result{EFAULT_, true};
+    }
+
     std::optional<Result> waitChild(const Args& a) {
         using namespace idroid::darwin;
         if (a[2] & ~1ull || a[3]) return Result{ENOTSUP_, true};
@@ -2330,22 +2349,48 @@ public:
         }
         switch (number) {
         case B_abort_with_payload: {
+            using system_process::ExitReason;
+            auto flags = (a[5] & ExitReason::userFlags) | ExitReason::fromUser | ExitReason::abort;
+            if (!(flags & ExitReason::noCrashReport)) flags |= ExitReason::generateCrashReport;
             std::string reason;
-            for (uint64_t i = 0; a[4] && i < 1024; ++i) {
+            bool hasDescription = a[4] != 0;
+            for (uint64_t i = 0; a[4] && i < ExitReason::descriptionLimit; ++i) {
                 char ch;
-                if (!copyIn(a[4] + i, &ch, 1) || !ch) break;
-                reason.push_back(static_cast<unsigned char>(ch) < 32 ? ' ' : ch);
+                if (!copyIn(a[4] + i, &ch, 1)) {
+                    flags |= ExitReason::failedCopy;
+                    hasDescription = false;
+                    reason.clear();
+                    break;
+                }
+                if (!ch) break;
+                reason.push_back(ch);
             }
+            if (reason.size() == ExitReason::descriptionLimit) reason.resize(ExitReason::descriptionLimit - 1);
+            std::string printable = reason;
+            for (auto& ch : printable) if (static_cast<unsigned char>(ch) < 32) ch = ' ';
             const auto reasonNamespace = uint32_t(a[0]);
             auto message = "guest abort (namespace " + std::to_string(reasonNamespace) +
-                ", code " + std::to_string(a[1]) + ") " + reason;
+                ", code " + std::to_string(a[1]) + ") " + printable;
             constexpr auto signal = system_process::GuestSignal::abort;
             if (!(threads[current].signalMask & (1u << (uint32_t(signal) - 1)))) {
                 // An abort reason is fatal even with NO_CRASH_REPORT.
                 // OS_REASON_SIGNAL uses the reason code for crash policy.
                 constexpr uint32_t osReasonSignal = 2; // XNU bsd/sys/reason.h.
                 const auto crash = reasonNamespace != osReasonSignal || system_process::isCrashingSignal(uint32_t(a[1]));
-                throw system_process::SignaledExit(signal, crash, message);
+                auto requested = uint32_t(a[3]);
+                auto size = a[2] ? std::min(requested, ExitReason::payloadLimit) : 0u;
+                std::array<uint8_t, ExitReason::payloadLimit> payload;
+                if (a[2] && !requested) flags |= ExitReason::badParameters;
+                if (a[2] && requested > ExitReason::payloadLimit) flags |= ExitReason::truncatedPayload;
+                if (size && !copyIn(a[2], payload.data(), size)) {
+                    flags |= ExitReason::failedCopy;
+                    hasDescription = false;
+                    size = 0;
+                }
+                ExitReason report{{reasonNamespace, a[1], flags, 0}, {}};
+                std::string_view description(reason.c_str(), hasDescription ? reason.size() + 1 : 0);
+                report.encode(description, Bytes(payload).first(size));
+                throw system_process::SignaledExit(signal, crash, message, std::move(report));
             }
             throw std::runtime_error(message);
         }
@@ -2745,6 +2790,8 @@ public:
                 return {0};
             }
             if (a[0] != 2) return {ENOTSUP_, true}; // PROC_INFO_CALL_PIDINFO
+            if (a[2] == 24 || a[2] == 25) // PROC_PIDEXITREASONINFO / PROC_PIDEXITREASONBASICINFO
+                return procExitReason(uint32_t(a[1]), a[4], uint32_t(a[5]), a[2] == 25);
             if (a[2] == 20) { // PROC_PIDCOALITIONINFO
                 auto pid = uint32_t(a[1]);
                 auto record = pid == ports.selfPid ? &membership : children ? children->membership(pid) : nullptr;
