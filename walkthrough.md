@@ -2311,3 +2311,11 @@ Windows 10 22H2 x64、原版 iOS 27.3（24C69），使用 a0920ef 自包含 x64 
 在 Windows 10 x64 真实 24C69 启动中，562473c 记录 SpringBoard 请求 flags f0000、UID/GID 501/501、4 个附组和 gmuid 4294967195。此前误把 UINT32_MAX 当解析哨兵。358de38 候选把实际请求推进到 additional-attributes 校验，资源与 conclave 属性仍需兼容，SpringBoard 工作进程未启动。既有启动检查通过至直接 SpringBoard 请求，宿主预算耗尽退出 125。复测日志为 build/official-24c69-credentials-358de38/startup.stderr.log，SHA-256 为 c4589c7ee0a21794d37671e453d3039f3d098cbbdf17a5e06010bd8003ea50c3。
 
 主线合并树使用已经通过构建和真实 Aidoku 对照的 Unicorn，重新编译宿主及 bootipc。标准 SystemBoot 通过 15 项 ABI、2 项引导 IPC 和 1 项凭据测试，后者覆盖两个结构布局与拒绝场景。独立应用助手回归通过。报告 build/test-results/ab8b80f0-8609-4b8d-b49a-4d02414cb0c6/results.json。Windows ARM64 交叉构建的凭据候选通过 PE 核对，真机待验收。
+
+## 2026-12-19 08:15:55 UTC+08:00 · 验收已安装原版应用的强退后恢复
+
+Windows 10 22H2 x64 使用 dc63faa 宿主和原版 iOS 27.3（24C69）。在私有 Win32 桌面运行复用的 ioswine EditProbe，UIKit 目标输入框取得焦点并按顺序录入普通键盘事件。用户配置含简体中文输入法，但本轮私有桌面窗口的 IME 上下文处于关闭状态，目标框显示拉丁拼音 `nihao`，未出现中文候选或提交。没有更改用户输入法、交互桌面或剪贴板。真实中文组合仍需单独验证，本轮截图在 `build/ime-dc63faa/4aad0384c5334023803f9fc76cd8247e/`。
+
+替代验收使用临时 Unicode 应用库，验证原版 Calculator 1.1.1（3）的 IPA 摘要后以正式 `tools/ipa.py run --auto-uikit --reuse-window --window` 启动。隔离桌面禁网，使用鼠标完成 `2 + 3 = 5`。Trace 记录原版 Foundation 的 `renameat` 成功替换偏好文件，核对历史落盘后，仅强退经私有桌面窗口和可执行文件路径核对的本次宿主 PID 33208，宿主与正式启动器均返回 47。期间未发送窗口关闭消息。
+
+从同一安装和数据目录重新启动 PID 31112。原版 History 显示 `2 + 3` 与结果 `5`，偏好文件 SHA-256 在结束前后同为 `118bd049942c747cf118562e3705888e0f12a316f14c358c140d5cb52578b5f9`，安装记录也逐字节一致。第二个宿主和启动器均正常退出 0。该轮覆盖已写入历史在异常退出后的恢复。截图、日志和 `verification.json` 位于 `build/installed-recovery-dc63faa/ceca773b2ae74a46a0f30c8d5173ea77/`，本地入口为独立工作树 `.cache/track-e-proof/installed-recovery.py`。沿用现有应用、输入和 Win32 生命周期验证逻辑，无需修改运行时代码。[Calculator 1.1.1](https://github.com/c12n/swiftui-calculator/releases/tag/v1.1.1)

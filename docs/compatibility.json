@@ -221,7 +221,9 @@
         "real ARM64 iOS application renders the calculator and handles guest taps",
         "entering 23 + 19 on the calculator renders 42 and writes one history entry",
         "after clean shutdown, a new guest process reopens the same history entry with the exact value 42",
-        "native Win32 mouse messages compute 2 + 3 = 5, with the same exact history value visible after closing and reopening in a different host process"
+        "native Win32 mouse messages compute 2 + 3 = 5, with the same exact history value visible after closing and reopening in a different host process",
+        "after committed history is written, forcing the window host to exit propagates exit 47 through the normal installed-app launcher",
+        "a new host opens the actual History UI with the same calculation and byte-identical preferences, then exits normally"
       ],
       "known_issues": [
         "operator buttons lack the expected Liquid Glass tint in the CPU capture",
@@ -236,7 +238,9 @@
         ".cache/roadmap-calculator/calculator-replay.log",
         ".cache/roadmap-calculator/calculator-window-result.png",
         ".cache/roadmap-calculator/calculator-window-history.png",
-        ".cache/roadmap-calculator/calculator-window-suite.log"
+        ".cache/roadmap-calculator/calculator-window-suite.log",
+        "build/installed-recovery-dc63faa/ceca773b2ae74a46a0f30c8d5173ea77/verification.json",
+        "build/installed-recovery-dc63faa/ceca773b2ae74a46a0f30c8d5173ea77/after-termination/restored.png"
       ]
     },
     "blindrss": {
