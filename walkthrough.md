@@ -2584,3 +2584,17 @@ Windows 10 x64 主机以原版 iOS 27.3 24C69、Aidoku 0.9-4 进行双版功能�
 ## 2026-12-19 10:49:08 UTC+08:00 合入 Unicorn 热 TLB 槽实验记录
 
 合入 6c61b8a8。核对本机四轮有背景客体的对照和后台客体退出后的反序复核。六轮画面一致并正常退出。反序复核只见约 1.8% 的点击提交改善，同时首帧较慢。本轮保留测量和候选差异的摘要，生产 Unicorn 继续采用原布局。
+
+## 2026-12-19 10:51:03 UTC+08:00 · 验收本机前台文档选择
+
+在 Windows 10 22H2 x64 本机交互桌面使用主线宿主 cd5913e、原版 iOS 27.3 24C69 和固定 ioswine 6abc931 的 DocumentPickerProbe。UIKit 窗口获得前台后点击 Files，打开生产宿主的 Windows 原生文件选择器。选择临时库之外的 `选择 文档.txt` 后，原版 UIKit 探针报告一次 `pick=1 open=1 current=1 urls=1` 和 `copy fileURL=1 bytes=17 exact=1`。实际只读副本位于该安装私有的 `/Data/tmp/Inbox/`，原文件保持可写，两份文件的 17 字节及 SHA-256 一致。按完整程序路径、进程身份和本次临时库核对并关闭原窗口，宿主 PID 11904 退出 0。宿主关闭前缓存客体标准输出，验收同时核对了文件打开轨迹、原始回调输出和退出状态。独立工作树报告 `build/drop-qa/stock-4d7e44ea0d244b94a820e3686b771641/verification.json` 的 SHA-256 为 `23c74ed5e7c57bc16d3f600e91ecb16655526a3a65a76117f946d74259cf2fec`。
+
+本机隔离桌面的既有 Shell 数据对象拖放回归也通过，保留 Unicode 文件名、可写的 `Documents/Inbox` 副本及目录拒绝检查。独立外部 OLE 源在本机前台未完成 Drop，资源管理器实际手势仍待验证。UIKit 建立了场景 URL 上下文后才提供公开的 UISceneDelegate 接收方法。另行尝试的旧式 UIApplicationDelegate 文档入口在当前参考系统未得到探针激活及回调证据，差异仅留作本地研究。此提交更新验收记录。按当前本机范围执行，专用 QA 虚拟机已恢复 Off，未使用该虚拟机运行测试。[UIKit 场景 URL 上下文](https://developer.apple.com/documentation/uikit/uiopenurlcontext) · [应用委托打开 URL](https://developer.apple.com/documentation/uikit/uiapplicationdelegate/application(_:open:options:))
+
+## 2026-12-19 10:54:15 UTC+08:00 合入本机文档选择验收并核验双架构便携包
+
+合入 2fe3f67。本机 Windows 10 x64 的实际前台窗口使用系统原生选择器选择含中文的文档。探针通过原版 UIKit 委托收到一次文件 URL，读回私有 Inbox 只读副本的全部 17 字节。原件仍可写，宿主退出 0。资源管理器交互拖入与拖入后自动打开仍待验收。
+
+从干净的 8592a8d 打包，检查两个归档的 packagingRevision 和 packagingWorkingChanges。build/iNT-portable-win-x64-firmware-pasteboard-8592a8d.zip SHA-256 为 06fa5897a906b9abf3722f01455bb2d0b6d64d0a11cdc133160d152bc69cad32。579 个文件和 17 个原生组件通过包检查。本机解包后在 System32-only PATH 下验证 Manager 实际导入、原版 UIKit 首帧和跨进程独立剪贴板。build/iNT-portable-win-arm64-firmware-8592a8d.zip SHA-256 为 40bf1da207de6dc9a5558b44754ffe92b68f0928d08c93db34318daa65fdf6ea。572 个文件和 14 个原生组件通过静态检查。相同源的 ARM64 翻译宿主与实验原生宿主已完成交叉链接并核对 PE 0xaa64。ARM64 来宾执行仍待验收。
+
+复跑只读原版 24C69 启动，以独立数据卷、禁网和 7.5 亿指令预算追踪 PID 1 审计请求。调用栈由 launchd 自身进入 libsystem_kernel。对实际令牌地址记录最后的写入者，第 17658 至 17661 行定位到原版 launchd 的一次 32 字节上下文复制。随后的查询读到 PID 1、代数 0，当前客体进程代数为 1，按现有检查返回 ESRCH。build/int-audit-origin/write/f30b30192622478f809f6fc9ddb639fb/startup.stderr.log SHA-256 为 ed0b13322148f477123fb3c6d2ab2cb8c35503b414c20ff5e509a1b9ce251824。上下文中的原始代数仍待追踪。诊断宿主和局部地址观察脚本保存在本地，生产查询与验证规则保留。进程在指令预算处退出 125。[固定 XNU 参考](https://github.com/apple-oss-distributions/xnu/blob/f6217f891ac0bb64f3d375211650a4c1ff8ca1ea/bsd/kern/kern_proc.c)
