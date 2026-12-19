@@ -2572,3 +2572,15 @@ Windows 10 x64 主机以原版 iOS 27.3 24C69、Aidoku 0.9-4 进行双版功能�
 ## 2026-12-19 10:30:09 UTC+08:00 合入 DirectComposition 滚动纹理增量更新
 
 合入 225de77 和 24e96e8。复核原版 Aidoku 的纹理上传统计和实际 Windows Graphics Capture 画面对照。合并后的主线宿主在 Windows 10 x64 重链，三项 DirectComposition 定向用例及两项 System Mode 进程状态回归通过。build/int-dcomp-system-merge/lifecycle.log SHA-256 为 d84c475416669448db1e1fb402a301c9d04230c1ff8e7c3a891043dd4de7a929，system.log 为 70caa2dde9b636014c1b51ffd2a0bfb197df82564fe079eed39962654d945111。客体持续 30 FPS 和 Windows ARM64 真机仍待验收。
+
+## 2026-12-19 10:56:15 UTC+08:00 · 帧脚本沿用已安装应用的剪贴板授权
+
+Windows x64 运行环境里的原版 UIKit 应用，原来只能在桌面窗口启动时使用 Manager 按安装版本保存的剪贴板选项。帧脚本显式请求导入或导出通用板时，现沿用同一安装版本的授权和同一个私有会话入口。标准宿主和系统目录是复用授权的前提。普通截图无需启动会话。单次关闭、其他应用、更新后的版本和显式宿主覆盖按原规则检查。复用 WSM managed.rs 的专用会话及按需服务进程、ioswine 数据提供程序和原版 Pasteboard.framework/Foundation。帧脚本只访问临时捕获剪贴板。
+
+PowerShell 7 下，`tests/catalog.py Catalog.test_pasteboard_default_is_bound_to_one_app_version -v` 通过，覆盖已授权的双向脚本、会话进入和回收、普通截图、无授权的另一应用、单次关闭、自定义宿主及原位更新。现有启动器的剪贴板键、局部剪贴板、外部会话环境剥离和编辑键顺序四项通过。
+
+Windows 10 x64、Unicorn、iOS 27.3 24C69 固件提取目录，禁网并使用已核对 SHA-256 的原版 FileManager 1.3.3 (27) 与 OpenNotes 0.1.0 prototype.36。两个应用通过各自版本授权启动，未显式强制剪贴板模式。每个脚本在原版编辑器选中文本，通过临时板和来宾通用板转存，替换成对照文本，再从通用板读回原文并追加后缀后保存。以 `--no-pasteboard` 复跑显式导入请求，启动器返回 125，未创建帧、会话或工作进程。
+
+FileManager 的 Windows 应用、会话和工作进程 PID 依次为 30688、34952、20220。OpenNotes 对应 35000、21064、23024。两组应用和工作进程分别通过客体 `getpid` 得到各自 Windows PID。每个私有 WSM 会话独立分配任务 100 为客户端、101 为服务端，两组均实际查找、登记、接收请求和发回应答。两组工作进程并行时结束 FileManager，应用退出 23，三进程全部回收。OpenNotes 继续通过原版 Foundation 收到独立工作进程的应答，912 字节和 196 字节的两条回复出现在 FileManager 最后一笔客体时钟约 37.6 秒之后。原版应用保存 `independent OpenNotes body restored`，原有测试笔记保持 `iNT note body 36`。OpenNotes 正常退出 0 并回收会话。FileManager 保存的文件独立读回 `copied text from isolated FileManager restored`。
+
+本地实测证据在独立工作树 `build/real-clipboard/4b0c64690fd9458d8174ee01aea6895b/`，`verification.json` SHA-256 为 `e445dabc7337146249bb7188cbaf0a4c1ba552b4d9ed2b776f3e2b121a64c678`。本轮验收覆盖私有剪贴板、权限范围和异常退出隔离。通用共享服务及 Windows ARM64 仍待验收。
