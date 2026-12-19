@@ -27,7 +27,10 @@
         "settings",
         "local and loopback HTTP book source",
         "reading progress and relaunch",
-        "parallel windows and survival after UTM Remote force exit"
+        "parallel windows and survival after UTM Remote force exit",
+        "Windows Explorer drops a declared Unicode AIB into the active Aidoku scene and the original app imports the exact bytes to Documents/Backups",
+        "the official build 3 to build 4 update preserves the same installation and exact imported backup bytes",
+        "an undeclared DAT with the same payload stays only in the private Inbox"
       ],
       "known_issues": [
         "cold start and click exceed release targets",
@@ -37,7 +40,10 @@
       "evidence": [
         "704fb25",
         "23f5ed3",
-        "366ad42"
+        "366ad42",
+        "build/doc-open/real-aidoku-f85f3ea3/verification.json",
+        "build/doc-open/real-aidoku-f85f3ea3/imported.png",
+        "build/doc-open/real-aidoku-control-22ba4d8a/verification.json"
       ]
     },
     "utm": {

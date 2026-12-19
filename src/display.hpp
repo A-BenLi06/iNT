@@ -133,8 +133,10 @@ inline bool writesClipboard(uint32_t key) {
 inline bool readsClipboard(uint32_t key) {
     return key == IUWP_KEY_PASTE || key == IUWP_KEY_IMPORT_BOARD;
 }
+using TakeDocuments = std::function<std::vector<std::string>()>;
 struct PendingInput : IuwpInput {
     ClipboardAction clipboard;
+    TakeDocuments documents;
 };
 using PollInput = std::function<std::optional<PendingInput>()>;
 // Only staged guest paths cross into the display service.

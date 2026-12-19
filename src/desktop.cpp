@@ -780,15 +780,29 @@ struct Desktop {
         std::unique_ptr<DocumentDropTarget, decltype([](DocumentDropTarget* target) { target->Release(); })>
             target(new DocumentDropTarget([this, home](const auto& files) {
                 if (closing) return false;
+                auto target = window;
+                auto origin = GetForegroundWindow();
+                auto generation = focusSession.load();
+                auto current = [this, target, origin, generation] {
+                    auto foreground = GetForegroundWindow();
+                    return target && origin && !closing && !finished && focusSession == generation &&
+                        (foreground == origin || foreground == target) &&
+                        IsWindowVisible(target) && IsWindowEnabled(target) && !IsIconic(target);
+                };
                 auto imported = importDocuments(home, files, [this] { return closing.load(); },
                                                 false, DocumentInbox::Documents);
+                bool copied = !imported.empty();
+                if (copied && usesUIKit && current())
+                    pointers.pushDocumentDrop([current, paths = std::move(imported)]() mutable {
+                        return current() ? std::exchange(paths, {}) : std::vector<std::string>{};
+                    });
                 if (window && !closing) {
-                    auto caption = title + (imported.empty() ? L" — File drop failed" :
-                                            L" — Files copied to Documents/Inbox");
+                    auto caption = title + (copied ? L" — Files copied to Documents/Inbox" :
+                                            L" — File drop failed");
                     SetWindowTextW(window, caption.c_str());
                     SetTimer(window, 4, 5000, nullptr);
                 }
-                return !imported.empty();
+                return copied;
             }));
         auto result = documentDrop->attach(window, target.get());
         if (FAILED(result)) {

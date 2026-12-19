@@ -177,7 +177,7 @@ int iuwp_poll_input(IuwpInput *event) {
     if (!event || exchange(&message, IUWP_POLL_INPUT, sizeof(Header), sizeof(InputReply))) return -1;
     IuwpInput value = message.input.event;
     if (!value.key && !value.pointer.phase) return 0;
-    if (value.key > IUWP_KEY_FORWARD_DELETE ||
+    if (value.key > IUWP_INPUT_DOCUMENT_DROP ||
         (value.key == IUWP_KEY_WHEEL && !(value.wheel >= -1 && value.wheel <= 1)) || (value.key && value.pointer.phase) ||
         !valid_pointer(value.pointer) || value.length > sizeof(value.text) / sizeof(value.text[0]) ||
         ((value.key == IUWP_KEY_TEXT) != (value.length != 0))) return -1;
@@ -217,17 +217,18 @@ int iuwp_paste_text(uint16_t *text, uint32_t capacity) {
 }
 
 static int pick_file(uint32_t id, const char *extensions, void *path, uint32_t capacity) {
+    _Bool multiple = id == IUWP_PICK_DOCUMENTS || id == IUWP_TAKE_DOCUMENT_DROP;
     if (!extensions || !path ||
-        capacity != (id == IUWP_PICK_DOCUMENTS ? sizeof(IuwpDocuments) : IUWP_DOCUMENT_PATH)) return -1;
+        capacity != (multiple ? sizeof(IuwpDocuments) : IUWP_DOCUMENT_PATH)) return -1;
     uint32_t length = 0;
     while (length < IUWP_DOCUMENT_TYPES && extensions[length]) ++length;
     if (length == IUWP_DOCUMENT_TYPES) return -1;
     Message message;
-    message.document = (DocumentRequest){{0}, {0, 1}, (uintptr_t)extensions,
+    message.document = (DocumentRequest){{0}, {0, 1}, id == IUWP_TAKE_DOCUMENT_DROP ? 0 : (uintptr_t)extensions,
                                           (uintptr_t)path, length, capacity};
     if (exchange(&message, id, sizeof(DocumentRequest), sizeof(WordReply))) return -1;
     uint32_t n = message.word.value;
-    if (id == IUWP_PICK_DOCUMENTS) return n <= IUWP_DOCUMENT_COUNT ? (int)n : -1;
+    if (multiple) return n <= IUWP_DOCUMENT_COUNT ? (int)n : -1;
     return n < capacity && !((char *)path)[n] ? (int)n : -1;
 }
 
@@ -237,6 +238,10 @@ int iuwp_pick_document(const char *extensions, char *path, uint32_t capacity) {
 
 int iuwp_pick_documents(const char *extensions, IuwpDocuments *documents) {
     return pick_file(IUWP_PICK_DOCUMENTS, extensions, documents, sizeof *documents);
+}
+
+int iuwp_take_document_drop(IuwpDocuments *documents) {
+    return pick_file(IUWP_TAKE_DOCUMENT_DROP, "", documents, sizeof *documents);
 }
 
 int iuwp_pick_photo(char *path, uint32_t capacity) {

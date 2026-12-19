@@ -218,7 +218,9 @@ static void tick(CFRunLoopTimerRef timer, void *context) {
         } else if (status > 0) {
             if (event.key) {
                 deliveringKey = 1;
-                _Bool handled = iuwp_deliver_key(contact ? iuwp_key_window() : window, &event);
+                _Bool handled = event.key == IUWP_INPUT_DOCUMENT_DROP ?
+                    iuwp_open_dropped_documents(iuwp_key_window()) :
+                    iuwp_deliver_key(contact ? iuwp_key_window() : window, &event);
                 deliveringKey = 0;
                 if (!handled) TRACE("input ignored");
                 else if (interactive) followups = 2;
