@@ -468,6 +468,7 @@ int wmain(int argc, wchar_t** argv) {
     bool editing = false, transferBoard = false, isolatedPasteboard = false;
     uint64_t instructions = 0;
     uint32_t timeout = 0;
+    uint32_t bootProcessLimit = 0;
     const wchar_t *dyld = nullptr, *home = nullptr, *cache = nullptr, *sysroot = nullptr, *systemData = nullptr;
     while (first < argc) {
         auto arg = std::wstring_view(argv[first]);
@@ -658,6 +659,20 @@ int wmain(int argc, wchar_t** argv) {
             systemData = argv[first++];
             continue;
         }
+        if (arg == L"--boot-process-limit") {
+            wchar_t* end = nullptr;
+            auto input = first + 1 < argc ? argv[first + 1] : L"";
+            auto value = std::wcstoul(input, &end, 10);
+            if (bootProcessLimit || *input < L'0' || *input > L'9' || *end ||
+                value < 2 || value > iuwp::system_process::Table::maximumProcessLimit) {
+                std::fprintf(stderr, "expected one --boot-process-limit between 2 and %u\n",
+                             iuwp::system_process::Table::maximumProcessLimit);
+                return 125;
+            }
+            bootProcessLimit = uint32_t(value);
+            first += 2;
+            continue;
+        }
         if (arg != L"--dyld" && arg != L"--home" && arg != L"--cache" && arg != L"--sysroot") break;
         if (++first == argc) break;
         if (arg == L"--dyld") dyld = argv[first++];
@@ -669,10 +684,14 @@ int wmain(int argc, wchar_t** argv) {
         std::fprintf(stderr, "--system-data requires --boot\n");
         return 125;
     }
+    if (bootProcessLimit && !boot) {
+        std::fprintf(stderr, "--boot-process-limit requires --boot\n");
+        return 125;
+    }
     if (boot && (!sysroot || !*sysroot || first != argc || dyld || cache || home || runtime || !spawnHelpers.empty() ||
                  !bundleIdentifier.empty() || window || reuse || display.available() || framePath ||
                  localPasteboard || !steps.empty() || !pickedFiles.empty() || cancelPicker || closeAfterFrame)) {
-        std::fprintf(stderr, "usage: iuwp --boot --sysroot <dir> [--trace] [--timeout-ms N] [--instruction-limit N] [--network off|loopback|client] [--guest-env NAME=VALUE]...\n");
+        std::fprintf(stderr, "usage: iuwp --boot --sysroot <dir> [--boot-process-limit N] [--trace] [--timeout-ms N] [--instruction-limit N] [--network off|loopback|client] [--guest-env NAME=VALUE]...\n");
         return 125;
     }
     if (reuse && (!window || !home || bundleIdentifier.empty())) {
@@ -726,6 +745,7 @@ int wmain(int argc, wchar_t** argv) {
         if (sysroot) paths.sysroot = std::filesystem::canonical(sysroot);
         if (boot) {
             paths.init = true;
+            paths.bootProcessLimit = bootProcessLimit;
             if (systemData) iuwp::mountSystemData(paths, systemData);
             paths.executableName = "/sbin/launchd";
             paths.instructionLimit = instructions;

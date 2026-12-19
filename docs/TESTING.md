@@ -26,13 +26,15 @@
 | Applications | T4 完整 Aidoku 回归、Aidoku/UTM Remote 并行强退，以及 Calculator 的 Win32 鼠标运算和重启历史。使用 `-AidokuIpa`、`-UtmIpa`、`-CalculatorIpa` 提供各自的固定版本。 |
 | Services | T5 Foundation 自动重连、多服务授权、并行独立剪贴板、临时 SecItem 和离线 trustd。各用例需对应的本地资产，WSM 会话用例要求 x64。 |
 | Performance | T6 默认三轮 Aidoku 首帧，并保留原始指标。窗口交互需要运行下文的专用基准。 |
-| SystemBoot | T8 验证客体 PID 1、启动授权、关键退出、独立可写数据卷、嵌套 PID、exec 替换及父进程签名查询、注册共享内存、Jetsam 配置和 coalition 成员关系。x64 另执行私有 WSM bootstrap 继承探针。传入 `-BootSysroot` 后，额外用该完整固件根复测原版 launchd 启动检查点。 |
+| SystemBoot | T8 验证客体 PID 1、启动授权、关键退出、独立可写数据卷、嵌套 PID、会话进程上限、exec 替换及父进程签名查询、注册共享内存、Jetsam 配置和 coalition 成员关系。x64 另执行私有 WSM bootstrap 继承探针。传入 `-BootSysroot` 后，额外用该完整固件根复测原版 launchd 启动检查点。 |
 | Platform | T7 双架构 PE 和当前机器适用的运行测试。x64 上只验证 ARM64 的 PE 架构。 |
 | Full | 上述所有套件。它是现有回归的集合，iNT 0.5 对照 [验收状态](IMPLEMENTATION_STATUS.md)逐项核对。 |
 
 给 Platform 套件传入 `-PortableZip` 时，额外核验 ZIP 中每个文件的 SHA-256 和原生组件 PE 架构。在匹配架构的机器上同时提供 `-Sysroot`，会将本地 TapLamp IPA 传给隔离桌面上的解包版 Manager，确认该应用实际进入临时应用库。然后用包内 Python 启动同一个安装并核对首帧。运行验证需要 `build/TapLamp.ipa`，子进程的 PATH 仅含 Windows System32。
 
 `$bootRoot` 指向包含原版 `/sbin/launchd`、`/usr/lib/dyld` 和启动所需系统服务的完整只读固件目录。x64 的原版启动回归使用已有 WSM 桥，关闭来宾网络，在本次总报告的 `original-boot/var` 创建可写卷。`original-boot/boot.json` 记录实际宿主摘要、固件 launchd UUID、预算、进程退出码和早期检查点结果。原始输出保存在同目录。只跑原版启动时，可直接调用 `tests/userspace.py` 并传入 `--evidence-dir`、`--timeout-ms 180000` 和 `--instruction-limit 1500000000`。完整桌面启动另由实际服务与图形会话的证据验收。
+
+默认 System Mode 进程预算为 9，包含 PID 1。测试较大进程树时可给统一入口传入 `-BootProcessLimit 16`，或给原版启动探针和宿主传入 `--boot-process-limit 16`。有效范围为 2 到 64。预算减去 PID 1 后成为 Windows Job 的并发进程上限，客体父子进程通过 `kern.maxproc` 读取同一会话预算。报告的 `bootProcessLimit` 记录是否显式给了上限。[Windows Job 进程上限](https://learn.microsoft.com/windows/win32/api/winnt/ns-winnt-jobobject_basic_limit_information)
 
 构建剪贴板探针后，运行 `./build/clipboard.exe --isolated-logon` 可在标准权限下要求通过真实 Win32 剪贴板往返。该模式使用新的临时登录会话和非交互窗口站，校验这些对象后才访问其剪贴板。创建失败时返回错误。它覆盖 Unicode 文本、换行转换、数据大小限制和剪贴板版本变化。应用前台焦点和键盘快捷键需要独立的交互桌面验收。[Windows 窗口站](https://learn.microsoft.com/windows/win32/winstation/window-station-and-desktop-creation)
 

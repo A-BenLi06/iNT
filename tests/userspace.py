@@ -106,6 +106,8 @@ def main():
     parser.add_argument("sysroot", type=Path)
     parser.add_argument("--host", type=Path, default=default_host())
     parser.add_argument("--system-data", type=Path)
+    parser.add_argument("--boot-process-limit", type=int,
+                        help="override the boot session process budget, including launchd")
     parser.add_argument("--evidence-dir", type=Path,
                         help="save raw logs and outcome in a new directory with its own /var by default")
     parser.add_argument("--timeout-ms", type=int, default=30000)
@@ -121,6 +123,7 @@ def main():
     result = {"earlyStartupCheckpoint": False, "runtimeExitCode": None, "timedOut": False,
               "cleanExitRequired": args.require_clean_exit, "network": "off",
               "timeoutMs": args.timeout_ms, "instructionLimit": args.instruction_limit,
+              "bootProcessLimit": args.boot_process_limit,
               "systemRoot": str(args.sysroot.resolve()), "host": str(args.host.resolve())}
     if evidence:
         try:
@@ -138,7 +141,8 @@ def main():
             with args.host.open("rb") as executable:
                 result["hostSha256"] = file_digest(executable, "sha256").hexdigest()
         data = ["--system-data", args.system_data] if args.system_data else []
-        run = subprocess.run([args.host, "--boot", "--sysroot", args.sysroot, *data, "--network", "off", "--trace",
+        budget = [] if args.boot_process_limit is None else ["--boot-process-limit", str(args.boot_process_limit)]
+        run = subprocess.run([args.host, "--boot", "--sysroot", args.sysroot, *data, *budget, "--network", "off", "--trace",
                               "--timeout-ms", str(args.timeout_ms), "--instruction-limit", str(args.instruction_limit)],
                              capture_output=True,
                              timeout=args.timeout_ms / 1000 + 10)

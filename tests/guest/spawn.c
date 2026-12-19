@@ -213,9 +213,9 @@ static int registered_memory(long pid, const char *mode) {
     return 0;
 }
 
-static int nested_child(char *role, unsigned expected_pid, unsigned expected_exit) {
+static int nested_child(char *role, unsigned expected_pid, unsigned expected_exit, char *budget) {
     char *args[] = {"spawn-child", role, 0};
-    char *env[] = {"SPAWN_TREE=1", 0};
+    char *env[] = {budget, 0};
     unsigned child, status;
     if (spawn(&child, "/sbin/spawn-child", 0, args, env) || child != expected_pid) return 60;
     if (call(7, child, (word)&status, 0, 0, 0, 0) != child) return 61;
@@ -224,19 +224,26 @@ static int nested_child(char *role, unsigned expected_pid, unsigned expected_exi
     return 0;
 }
 
-static int spawn_tree(long pid, int argc, char **argv) {
+static int spawn_tree(long pid, int argc, char **argv, char *budget, int limit) {
     long parent = call(39, 0, 0, 0, 0, 0, 0);
     if (call(24, 0, 0, 0, 0, 0, 0) || call(47, 0, 0, 0, 0, 0, 0)) return 64;
     if (argc == 1) {
         if (pid != 1 || parent) return 65;
-        int error = nested_child("child", 2, 37);
+        int error = nested_child("child", 2, 37, budget);
+        if (limit == 2) return error;
         // PID 3 was allocated by the child, so init must advance past it.
-        return error ? error : nested_child("sibling", 4, 39);
+        return error ? error : nested_child("sibling", 4, 39, budget);
     }
     if (argc != 2) return 66;
     if (same(argv[1], "child")) {
         if (pid != 2 || parent != 1) return 67;
-        int error = nested_child("grandchild", 3, 38);
+        if (limit == 2) {
+            char *args[] = {"spawn-child", "grandchild", 0};
+            char *env[] = {budget, 0};
+            unsigned child = 0;
+            return spawn(&child, "/sbin/spawn-child", 0, args, env) == -35 && !child ? 37 : 71;
+        }
+        int error = nested_child("grandchild", 3, 38, budget);
         return error ? error : 37;
     }
     if (same(argv[1], "grandchild")) {
@@ -568,11 +575,16 @@ int main(int argc, char **argv, char **envp, char **apple) {
     if (call(169, 0, 0, (word)&flags, sizeof flags, 0, 0) || flags) return 24;
     int mib[] = {1, 6}, maxproc = 0;
     word bytes = sizeof maxproc;
-    if (call(202, (word)mib, 2, (word)&maxproc, (word)&bytes, 0, 0) || maxproc != 9) return 22;
+    int treeLimit = 0;
+    if (envp[0] && same(envp[0], "SPAWN_TREE=1")) treeLimit = 9;
+    if (envp[0] && same(envp[0], "SPAWN_TREE=2")) treeLimit = 2;
+    if (envp[0] && same(envp[0], "SPAWN_TREE=3")) treeLimit = 3;
+    if (call(202, (word)mib, 2, (word)&maxproc, (word)&bytes, 0, 0) ||
+        maxproc != (treeLimit ? treeLimit : 9)) return 22;
     if (envp[0] && same(envp[0], "SPAWN_COALITIONS=1")) return spawn_coalitions(pid);
     if (envp[0] && (same(envp[0], "SPAWN_MEMORY=1") || same(envp[0], "SPAWN_MEMORY=exec") ||
                    same(envp[0], "SPAWN_MEMORY=cleared"))) return registered_memory(pid, envp[0]);
-    if (envp[0] && same(envp[0], "SPAWN_TREE=1")) return spawn_tree(pid, argc, argv);
+    if (treeLimit) return spawn_tree(pid, argc, argv, envp[0], treeLimit);
     if (envp[0] && (same(envp[0], "EXEC_PROBE=parent") || same(envp[0], "EXEC_PROBE=before") ||
                     same(envp[0], "EXEC_PROBE=after"))) return exec_probe(pid, argc, argv, envp, apple);
     if (pid != 1) {

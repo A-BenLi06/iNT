@@ -2696,3 +2696,11 @@ Windows 10 x64、Unicorn、原版 24C69 固件提取目录。FileManager 1.3.3 (
 ## 2026-12-19 11:28:43 UTC+08:00 合入 UIKit 插入点与 Windows 拼音候选窗
 
 合入 4f75626 的本机真实微软拼音验收。主线整合时让当前帧在每次备用提交前重新附送同一插入点，避免前一个已拒绝的图层请求消耗几何。Windows 10 x64 重新链接宿主和 UIKit 客体桥，使用新产物通过 EditProbe 键盘及保留图层定向回归，日志 build/int-ime-catalog-merge/lifecycle.log SHA-256 为 a461095887324c210695ebcbeda6eabdc65bf6f12db532ea4af13bd0b2c439bf。未注入图层拒绝，也未重复占用前台输入。Windows 11 虚拟机历史证据保留，当前验收使用本机物理 Windows 10 x64。
+
+## 2026-12-19 11:35:24 UTC+08:00 配置 System Mode 会话进程预算
+
+原版 24C69 的 xpcproxy 批量启动频繁撞上原有的八个子进程限额。引入主机端 --boot-process-limit 和测试入口 -BootProcessLimit。默认仍为含 PID 1 的 9，显式范围为 2–64。Windows Job 执行预算减一后的并发上限，既有父子进程身份映射传递同一上限，客体通过 kern.maxproc 读回。父进程等待表饱和时额外打印实际数量。
+
+Windows 10 x64 构建通过。默认及显式 2、3 上限的嵌套夹具通过，在 2 时实际 Job 返回 EAGAIN，在 3 时原客体孙进程的 PID 3、PPID 2 落盘。普通启动、身份和保留 WSM bootstrap 的 exec 回归均通过，CLI 另验证四种错误输入。首次 WSM 回归用了旧版夹具，只找到两次 adopt。换用上一轮已核对的现行夹具后完整的四次 adopt 检查通过。build/int-boot-process-budget/boot-abi.log SHA-256 为 9aa293219e4247538029df54f13b960f3bb02c93f4ea6924ae13e76c29e28801。
+
+原版 24C69 以 16 个进程预算、禁网、单独 /var 和 15 亿指令重跑，41 个早期检查点通过，未触发外层超时。日志显示 15 个子进程记录占满，仍遇到附加启动属性和进程类型限制，宿主以 125 结束。实际报告在 build/int-boot-process-budget/24C69-16-49ba11dea6dc4a1c8d93753391ef7c60/boot.json，原始启动日志 SHA-256 为 80db9443152a2bb033722e3ed2e581bbbcc3e42fdcbfcab4e2fd7784d0aa5a41。原版常驻服务和 SpringBoard 仍待运行验收。ARM64 这一改动未在真机运行。

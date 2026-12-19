@@ -2100,7 +2100,11 @@ public:
         loadDynamicRegion(paths);
         if (paths.init) ports.selfPid = 1;
         if (memory.supportsChildWait() && (paths.init || paths.systemChildren || !paths.spawnHelpers.empty())) {
-            children = paths.systemChildren ? paths.systemChildren : std::make_shared<system_process::Table>();
+            children = paths.systemChildren;
+            if (!children) {
+                auto limit = paths.bootProcessLimit ? paths.bootProcessLimit : system_process::Table::defaultProcessLimit;
+                children = std::make_shared<system_process::Table>(system_process::Handle{}, limit);
+            }
             if (!paths.init && !paths.systemChildren) application = &paths;
             processRoot = paths.sysroot;
             systemData = paths.systemData;
@@ -2162,7 +2166,7 @@ public:
             auto data = idroid::commpage::page(address == kCommpage, ports.kernel.memorySize,
                                                 bool(image.auth), memory.hasThreadPointer());
             if (address == kCommpage)
-                sysctls.configure(data, bool(image.auth), children || paths.systemPid ? system_process::Table::processLimit : 1,
+                sysctls.configure(data, bool(image.auth), children ? int32_t(children->limit()) : 1,
                                   paths.systemMode() ? &files : nullptr);
             reserve(address, kPage, 1, data, false);
         }

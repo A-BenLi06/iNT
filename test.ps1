@@ -11,10 +11,12 @@ param(
     [string]$TrustChain,
     [string]$BootSysroot,
     [string]$PortableZip,
-    [ValidateRange(1, 20)][int]$Repeat = 3
+    [ValidateRange(1, 20)][int]$Repeat = 3,
+    [ValidateRange(2, 64)][int]$BootProcessLimit
 )
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $false
+if ($BootProcessLimit -and -not $BootSysroot) { throw '-BootProcessLimit requires -BootSysroot' }
 foreach ($parameter in 'Sysroot', 'AidokuIpa', 'UtmIpa', 'CalculatorIpa', 'TrustSysroot', 'TrustChain', 'BootSysroot', 'PortableZip') {
     $value = Get-Variable -Name $parameter -ValueOnly
     if ($value) { Set-Variable -Name $parameter -Value ([IO.Path]::GetFullPath($value, $PWD.Path)) }
@@ -103,6 +105,7 @@ try {
         $originalBoot = @('tests/userspace.py', $BootSysroot, '--host', $hostFile,
                           '--evidence-dir', (Join-Path $report.FullName 'original-boot'),
                           '--timeout-ms', '180000', '--instruction-limit', '1500000000')
+        if ($BootProcessLimit) { $originalBoot += @('--boot-process-limit', "$BootProcessLimit") }
         Invoke-RegressionCase SystemBoot original-boot-checkpoint $originalBoot `
             @($hostFile, 'build/iuwp_phase3.dll', "$BootSysroot/sbin/launchd", "$BootSysroot/usr/lib/dyld") $bootIpcMissing
     }

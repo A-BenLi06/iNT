@@ -101,6 +101,7 @@ struct Mounts {
     };
     std::shared_ptr<ExecutionBudget> execBudget;
     std::shared_ptr<system_process::Table> systemChildren;
+    uint32_t bootProcessLimit = 0;
     std::shared_ptr<BootstrapEndpoint> systemBootstrap;
     std::shared_ptr<SharedEntry> registeredMemory;
     struct Signing {

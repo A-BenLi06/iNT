@@ -241,11 +241,12 @@ struct Child {
 };
 
 class Table {
-    struct IdentityCounters { LONG pid, auditVersion; };
+    struct IdentityCounters { LONG pid, auditVersion; uint32_t processLimit; };
     Handle job;
     Handle pidMapping;
     View pidView;
     std::vector<Child> children;
+    uint32_t processLimit;
 
     uint32_t allocateIdentity(LONG IdentityCounters::* field) {
         auto counters = static_cast<IdentityCounters*>(const_cast<void*>(pidView.get()));
@@ -266,16 +267,22 @@ class Table {
 
 public:
     static constexpr uint32_t initAuditVersion = 1;
-    static constexpr int32_t processLimit = 9; // Init plus all live descendants.
-    explicit Table(Handle inherited = {}) : pidMapping(std::move(inherited)) {
-        children.reserve(processLimit - 1);
+    static constexpr uint32_t defaultProcessLimit = 9; // Init plus all live descendants.
+    static constexpr uint32_t maximumProcessLimit = 64;
+    explicit Table(Handle inherited = {}, uint32_t limit = defaultProcessLimit)
+        : pidMapping(std::move(inherited)), processLimit(limit) {
         const bool nested = bool(pidMapping);
         if (!nested)
             pidMapping.reset(CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0, sizeof(IdentityCounters), nullptr));
         pidView.reset(MapViewOfFile(pidMapping.get(), FILE_MAP_WRITE, 0, 0, sizeof(IdentityCounters)));
         if (!pidView) throw std::runtime_error("cannot map guest process counter");
+        auto counters = static_cast<IdentityCounters*>(const_cast<void*>(pidView.get()));
+        if (nested) processLimit = counters->processLimit;
+        if (processLimit < 2 || processLimit > maximumProcessLimit)
+            throw std::runtime_error("invalid guest process limit");
+        children.reserve(processLimit - 1);
         if (nested) return;
-        *static_cast<IdentityCounters*>(const_cast<void*>(pidView.get())) = {1, initAuditVersion};
+        *counters = {1, initAuditVersion, processLimit};
         job.reset(CreateJobObjectW(nullptr, nullptr));
         JOBOBJECT_EXTENDED_LIMIT_INFORMATION config{};
         config.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_ACTIVE_PROCESS;
@@ -286,7 +293,7 @@ public:
     }
 
     uint32_t allocateAuditVersion() { return allocateIdentity(&IdentityCounters::auditVersion); }
-    bool full() const { return children.size() == processLimit - 1; }
+    uint32_t limit() const { return processLimit; }
     bool has(uint32_t pid) { return child(pid) != nullptr; }
     Result darwinRole(uint32_t pid) {
         auto record = child(pid);
@@ -401,7 +408,10 @@ public:
                   bool suspended, bool wantsBootstrap, const spawn_abi::Policy& policy, bool trace,
                   const std::shared_ptr<SharedEntry>& entry) {
         using namespace idroid::darwin;
-        if (full()) return {EAGAIN_, true};
+        if (children.size() >= processLimit - 1) {
+            if (trace) std::fprintf(stderr, " child-table-full=%zu/%u", children.size(), processLimit - 1);
+            return {EAGAIN_, true};
+        }
         std::filesystem::path target;
         std::string_view installedHash;
         if (application) {

@@ -491,11 +491,20 @@ class SystemRoot(unittest.TestCase):
             (folder / name).write_bytes(probe)
         data = self.root.parent / "data"
         data.mkdir()
-        p = subprocess.run([HOST, "--boot", "--sysroot", self.root, "--system-data", data,
-                            "--guest-env", "SPAWN_TREE=1", "--timeout-ms", "10000"],
-                           capture_output=True, timeout=15)
-        self.assertEqual((p.returncode, p.stdout, p.stderr), (0, b"", b""))
-        self.assertEqual((data / "spawn-tree").read_bytes(), struct.pack("<II", 3, 2))
+        marker = data / "spawn-tree"
+        for limit in (None, 2, 3):
+            with self.subTest(limit=limit):
+                if marker.exists():
+                    marker.unlink()
+                budget = [] if limit is None else ["--boot-process-limit", str(limit)]
+                p = subprocess.run([HOST, "--boot", "--sysroot", self.root, "--system-data", data,
+                                    *budget, "--guest-env", f"SPAWN_TREE={limit or 1}", "--timeout-ms", "10000"],
+                                   capture_output=True, timeout=15)
+                self.assertEqual((p.returncode, p.stdout, p.stderr), (0, b"", b""))
+                if limit == 2:
+                    self.assertFalse(marker.exists())
+                else:
+                    self.assertEqual(marker.read_bytes(), struct.pack("<II", 3, 2))
 
     def test_boot_child_execve(self):
         folder = self.root / "sbin"
