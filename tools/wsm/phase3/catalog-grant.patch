@@ -1,0 +1,148 @@
+--- a/session.rs
++++ b/session.rs
+@@ -1,11 +1,12 @@
+ //! Session transport. An authenticated connection owns exactly one Mach
+ //! namespace. No request carries a caller-selected task ID.
+ use std::env;
++use std::collections::BTreeMap;
+ use std::ffi::OsStr;
+ use std::io::{self, BufRead, BufReader, Read, Write};
+ use std::net::{Ipv4Addr, Shutdown, TcpListener, TcpStream};
+ use std::process::{Child, Command, Stdio};
+-use std::sync::{Arc, mpsc};
++use std::sync::{Arc, Mutex, mpsc};
+ use std::thread;
+ use std::time::Duration;
+ 
+@@ -84,7 +85,47 @@
+     }
+ }
+ 
+-fn serve_worker(mut reader: TcpStream, token: [u8; 16], kernel: Arc<Kernel>, access: Access) -> io::Result<()> {
++// The catalog owns this grant independently of the shared service listener.
++// Registration and retirement use the same lock so there is no gap between
++// accepting an endpoint and tracking the Mach task that received its rights.
++#[derive(Default)]
++struct ClientGrant {
++    connections: Mutex<GrantConnections>,
++}
++
++#[derive(Default)]
++struct GrantConnections {
++    revoked: bool,
++    active: BTreeMap<u64, TcpStream>,
++}
++
++impl ClientGrant {
++    fn attach(&self, kernel: &Kernel, access: Access, socket: TcpStream) -> io::Result<u64> {
++        let mut connections = self.connections.lock().unwrap();
++        if connections.revoked { return Err(io::Error::other("catalog client revoked")); }
++        let task = kernel.attach_worker(access);
++        connections.active.insert(task, socket);
++        Ok(task)
++    }
++
++    fn detach(&self, kernel: &Kernel, task: u64) {
++        let mut connections = self.connections.lock().unwrap();
++        kernel.detach(task);
++        connections.active.remove(&task);
++    }
++
++    fn revoke(&self, kernel: &Kernel) {
++        let mut connections = self.connections.lock().unwrap();
++        connections.revoked = true;
++        for (task, socket) in std::mem::take(&mut connections.active) {
++            kernel.revoke_task(task);
++            let _ = socket.shutdown(Shutdown::Both);
++        }
++    }
++}
++
++fn serve_worker(mut reader: TcpStream, token: [u8; 16], kernel: Arc<Kernel>, access: Access,
++                grant: Option<Arc<ClientGrant>>) -> io::Result<()> {
+     reader.set_read_timeout(Some(HANDSHAKE_TIMEOUT))?;
+     let mut supplied = [0u8; 16];
+     reader.read_exact(&mut supplied)?;
+@@ -95,7 +136,11 @@
+     reader.set_nodelay(true)?;
+     let mut writer = reader.try_clone()?;
+     let (tx, rx) = mpsc::sync_channel::<Request>(1);
+-    let task = kernel.attach_worker(access);
++    let task = if let Some(grant) = &grant {
++        grant.attach(&kernel, access, reader.try_clone()?)?
++    } else {
++        kernel.attach_worker(access)
++    };
+     // Always keep a read in progress, even during an unbounded semaphore wait
+     // or Mach receive. Killing a worker then closes the socket, detaches the
+     // task and wakes the blocked dispatch. Each worker issues one RPC at a time.
+@@ -117,7 +162,8 @@
+             }
+         }
+         drop(tx);
+-        kernel.detach(task);
++        if let Some(grant) = &grant { grant.detach(&kernel, task); }
++        else { kernel.detach(task); }
+     });
+     Ok(())
+ }
+@@ -128,6 +174,10 @@
+     listen_for(Arc::new(Kernel::default()), Access::Unrestricted)
+ }
+ fn listen_for(kernel: Arc<Kernel>, access: Access) -> io::Result<String> {
++    listen_with_grant(kernel, access, None)
++}
++
++fn listen_with_grant(kernel: Arc<Kernel>, access: Access, grant: Option<Arc<ClientGrant>>) -> io::Result<String> {
+     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+     let port = listener.local_addr()?.port();
+     let mut token = [0u8; 16];
+@@ -136,7 +186,8 @@
+         for stream in listener.incoming().flatten() {
+             let kernel = Arc::clone(&kernel);
+             let access = access.clone();
+-            let _ = thread::Builder::new().spawn(move || serve_worker(stream, token, kernel, access));
++            let grant = grant.clone();
++            let _ = thread::Builder::new().spawn(move || serve_worker(stream, token, kernel, access, grant));
+         }
+     })?;
+     Ok(format!("{port}:{:032x}", u128::from_be_bytes(token)))
+@@ -231,7 +282,7 @@
+             let stream = listener.try_clone().unwrap();
+             let worker = thread::spawn(move || {
+                 let (stream, _) = stream.accept().unwrap();
+-                serve_worker(stream, 1u128.to_be_bytes(), worker_kernel, Access::Unrestricted).unwrap();
++                serve_worker(stream, 1u128.to_be_bytes(), worker_kernel, Access::Unrestricted, None).unwrap();
+             });
+             if authenticated {
+                 let mut client = Connection::connect(&endpoint).unwrap();
+--- a/ipc/kernel.rs
++++ b/ipc/kernel.rs
+@@ -711,7 +711,13 @@
+     pub(crate) fn detach(&self, t: Id) {
+         self.detach_with_service(t, std::env::var("IUWP_KEEP_SERVICE").ok().as_deref());
+     }
++    pub(crate) fn revoke_task(&self, t: Id) {
++        self.detach_task(t, None, true);
++    }
+     fn detach_with_service(&self, t: Id, keep: Option<&str>) {
++        self.detach_task(t, keep, false);
++    }
++    fn detach_task(&self, t: Id, keep: Option<&str>, revoked: bool) {
+         let mut state = self.state.lock().unwrap();
+         if let Some(task) = state.tasks.remove(&t) {
+             let mut dead: Vec<_> = task
+@@ -721,6 +727,13 @@
+                 .filter_map(|r| r.receiver().ok())
+                 .collect();
+             for (&id, port) in &mut state.ports {
++                if revoked {
++                    port.queue.retain(|message| {
++                        if Id::from(message.sender) != t { return true; }
++                        dead.extend(message.receivers());
++                        false
++                    });
++                }
+                 if port.kernel_owner == Some(t) {
+                     dead.push(id)
+                 }

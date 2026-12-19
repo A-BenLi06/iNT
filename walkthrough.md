@@ -2818,3 +2818,9 @@ Windows 10 22H2 x64 与原版 iOS 27.3（24C69）上，复用 SceneLifecycleProb
 复核 Windows 10 x64 上的共享原版 trustd 试验。原版 24C69 工作进程保持离线，撤销一个仍存活的探针客户端后，已撤销的任务被拒，另一任务继续收到原版评估结果。Downloader 和 Aidoku 的四次实际 SSL 请求允许 Keychain 与网络取证，沿用各自的原版工作进程。临时 CA 未安装，四次均收到原版拒绝。生产共享与安装版本授权仍待接入。[共享撤销试验](https://github.com/A-BenLi06/iNT/commit/040c34729a4a2ccd5c50a10ebd94f475b7b52cf0) · [两款真实应用的私有通道证据](https://github.com/A-BenLi06/iNT/commit/2345206e0b6cff871c785c4b92eb636dff2d50b3)
 
 在合入 Explorer 文档投递的 bb7e33d 上复核 x64 宿主、客体 UIKit 桥和输入单测。复用已有客体对象时发现它们早于 IME 桥接口，从当前源码重编 ioswine 的三个对象后链接通过。合并宿主的子孙进程及版本读取冒烟通过，build/int-drop-integrated/merge-smoke.log SHA-256 为 9567d0c854a2664e209551efbef7a3b79e5f97eca8a44ed7ad1d16c8b81b9c24。宿主 SHA-256 为 e6d32f9646eedf45b5c59415ee1c5b484482101b7c01d1608d056c7b2fdf8b27，UIKit 桥为 44d99072db261b9c3ff7c0f095a0aaa2d518f039a63afb79cca32936ae5b1541。纵向的真实拖放及原位更新沿用同一桌面改动在本机的原始报告。
+
+## 2026-12-19 12:30:59 UTC+08:00
+
+为 WSM 受管目录增加通过启动器控制管道撤销单客户端的能力。目录的每个客户端端点单独跟踪已认证的传输和 Mach 任务。撤销关闭端点的后续认证，释放活跃客户端端口和未送达消息，再关闭传输以唤醒客户端。目录仍可独立撤销服务名称，其他授权客户端继续使用同一已登记工作进程。服务已收到的数据遵循各服务自己的生命周期。无效控制命令及控制管道关闭会清理目录。
+
+Windows 10 x64 通过 8 项 WSM Rust 定向测试。新用例验证同一个真实 Mach 接收端口上的两个已授权任务、组外查找拒绝、撤销后的重连拒绝、撤销任务的消息回收及同一工作端继续接收存活任务的消息。原版 iOS 27.3 24C69 Foundation 命名连接回归也通过，两个独立客户端 PID 30060 和 36508 完成对同一工作进程 PID 35024 的实际应答，未授权查找返回 113，既有单服务撤销和另一个 worker 的持续通信正常。`build/catalog-client-revoke-foundation/catalog.log` SHA-256 `b89fa0612b5683364aa16ff26341d273b78b2d0310629438cf104da6d88e9ff5`。本次为共享文本剪贴板提供目录权限基础，实际 IPA 的共享验收另行执行。
