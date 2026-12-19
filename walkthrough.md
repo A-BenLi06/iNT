@@ -2351,3 +2351,9 @@ Windows 10 x64 上，原版 24C69 固件在独立 guest /var 和客体禁网时�
 ## 2026-12-19 08:28:38 UTC+08:00 合入 Aidoku 客体提交与宿主合成事务的独立计数
 
 合入 c91b419 的标准基准输出。保留 Manager 唤回对照和原版 Aidoku 反向滚轮证据。反向共用布局候选未显示可重复收益，生产桥沿用原布局。标准入口在 Windows 10 x64 实跑 Aidoku，双向各 2 次客体提交对应 8 和 9 次成功的 DirectComposition 预览事务。合并后检查 Python 编译与入口帮助输出。客体滚动 30 FPS 待验收。
+
+## 2026-12-19 08:32:30 UTC+08:00 验证新版 x64 和 ARM64 Windows 便携包
+
+用干净的 c4b0b45 快照打包两种架构。Windows x64 宿主使用已验收的 Unicorn 翻译块匹配，ARM64 从固定源重新构建 Unicorn 并链接相同翻译宿主。两种 Manager 均使用提前唤回现有窗口的新入口。固件提取器与源码继续用已经核验的配对文件。
+
+x64 在 Windows 10 上从 Unicode 解压目录和限制到 System32 的 PATH 实跑。Manager 导入 TapLamp，包内 Python 与宿主打开同一安装并读回预期蓝色首帧。x64 的 574 项文件、15 个原生组件通过校验。ARM64 的 572 项文件、14 个原生组件通过 0xaa64 校验，真机待验收。两枚 ZIP 与报告在 build 下，摘要见 docs/PORTABLE.md。
