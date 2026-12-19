@@ -2770,3 +2770,13 @@ Windows 10 x64 主线构建通过。现有启动夹具验证基本与完整布�
 复核实验分支 83de38d 的同一原版 24C69 trustd。两个独立 PublicTrust 客体分别走 WSM 任务 101、102，工作端是任务 100。强退任务 101 对应的应用后，任务 102 仍完成另一轮原版评价。两个客户端离开后原版工作端退出 0。共享报告 SHA-256 为 20ffb451baeced0d4d8e3ba0dc4368b432cf5b54605e6d09e40dfc28f334466b。
 
 复核 c4308ee 的原版 Downloader 1.1.0 (2) 本机记录。现有私有 trustd 的实际评估三次拒绝测试证书，收到三个 ClientHello，TLS 完成数为零，原版应用正常退出并保存证书错误。报告 SHA-256 为 0ed9c98da25f9c45ad863770a0c0642fee747a53272d2946a886378b37247c7e。原版 UTM Remote 在此前的私有模式实测中已触发 Basic X.509。主线登记这两类证据，真实 IPA 共用生产实例与按客户端授权撤销待实现。
+
+## 2026-12-19 12:05:00 UTC+08:00 · 支持文件复制回退所需的 Darwin 扩展 stat
+
+原版 Aidoku 的备份导入进入 Foundation 文件复制，克隆回退后的 `lstat64_extended` 返回 ENOSYS。将 ARM64 的 `stat64_extended`、`lstat64_extended`、`fstat64_extended` 接到现有文件元数据和路径策略。请求扩展安全信息时，按 XNU 的无 Darwin filesec 分支写回 64 位零长度。保留现有路径、描述符、只读挂载和重解析点规则，NT ACL 仍由宿主执行。[XNU 的扩展 stat 实现](https://github.com/apple-oss-distributions/xnu/blob/main/bsd/vfs/vfs_syscalls.c)
+
+在 Windows 10 22H2 x64 重链 Unicorn 宿主并编译原有 `filepolicy` Mach-O。旧宿主在第一个新扩展调用断言退出 36，新宿主退出 0。覆盖三个入口、元数据一致、大小回写、无缓冲区时不访问大小指针、EFAULT、ENOENT、路径越界拒绝和无效描述符。验证日志 `build/stat-qa/filepolicy.log` 的 SHA-256 为 `ad30d49053934176cacf45b3544fa67b947babf4ae4fcbb1e950b75da5f20ddc`。未运行 ARM64 Windows。
+
+## 2026-12-19 12:06:16 UTC+08:00 合入 Foundation 文件复制需要的扩展 stat64
+
+复核并合入 d2806cb。三个 Darwin 扩展入口沿用现有客体元数据与路径校验，遇到没有 Darwin filesec 的客体挂载时写回零长度。Windows 10 x64 的更新版 filepolicy 夹具在原宿主复现 ENOSYS，在候选宿主通过元数据、缓冲区和越界拒绝。原版 Aidoku 的完整备份导入由下一轮应用实测确认。

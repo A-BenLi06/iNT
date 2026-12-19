@@ -29,6 +29,19 @@ int main(void) {
     word info[18] = {0};
     CHECK(call(339, fd, (word)info, 0, 0, 0, 0) == 0);
     CHECK(info[4] == 1699999998 && info[5] == 100000 && info[6] == 1700000000 && info[7] == 765432000);
+    word securitySize = 0x1122334455667788, securityBuffer = 0x55;
+    for (unsigned trap = 341; trap <= 343; ++trap) {
+        word file = trap == 343 ? (word)fd : path;
+        securitySize = ~0ul;
+        CHECK(call(trap, file, (word)info, (word)&securityBuffer, (word)&securitySize, 0, 0) == 0);
+        CHECK(securitySize == 0 && securityBuffer == 0x55 && info[6] == 1700000000);
+        CHECK(call(trap, file, (word)info, (word)&securityBuffer, 1, 0, 0) == -efault);
+        CHECK(call(trap, file, (word)info, 0, 1, 0, 0) == 0);
+    }
+    securitySize = 17;
+    CHECK(call(342, (word)"/Data/does-not-exist", (word)info, (word)&securityBuffer, (word)&securitySize, 0, 0) == -2);
+    CHECK(call(342, (word)"/App/../Data/prefs", (word)info, (word)&securityBuffer, (word)&securitySize, 0, 0) == -13);
+    CHECK(securitySize == 17);
     times[1].usec = 1000000;
     CHECK(call(138, path, (word)times, 0, 0, 0, 0) == -22);
     times[1].usec = 0;
@@ -43,6 +56,7 @@ int main(void) {
     CHECK(output(fd, "!", 1) == -ebadf);
     CHECK(call(6, fd, 0, 0, 0, 0, 0) == 0 && query(12, access) == -ebadf);
     CHECK(call(124, fd, 0644, 0, 0, 0, 0) == -ebadf);
+    CHECK(call(343, fd, (word)info, (word)&securityBuffer, (word)&securitySize, 0, 0) == -ebadf);
     check[2] = (word)"file-write-data";
     check[3] = 1;
     check[4] = path;
