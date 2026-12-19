@@ -11,6 +11,23 @@
 namespace iuwp {
 struct PointerPosition { float x, y; };
 
+// The window thread owns the visuals. The input consumer may trail it by
+// several moves or even a whole press with the same pointer ID.
+class ComposedPan {
+    std::atomic<uint64_t> shown{0};
+public:
+    void reset() { shown = 0; }
+    void painted(uint64_t press, const Frame& frame, int shift, bool composed) {
+        shown = composed && shift && frame.retainedFrame && !frame.recoveredRows &&
+                frame.edgeBand(shift).rows == std::abs(shift)
+            ? (press << 32) | frame.retainedFrame : 0;
+    }
+    uint32_t frameFor(uint64_t press) const {
+        auto value = shown.load();
+        return uint32_t(value >> 32) == uint32_t(press) ? uint32_t(value) : 0;
+    }
+};
+
 // Invert the centered, aspect-preserving fit in the window's client area.
 // As in ioswine's touch_input.c, ignore presses in the bars, but an active
 // contact can move and lift outside the frame without losing its release.

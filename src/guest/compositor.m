@@ -255,6 +255,13 @@ static UIScrollView *activeList(UIWindow *window) {
     return list;
 }
 
+extern _Bool iuwp_has_list_texture(uint32_t frame, void *layer);
+
+_Bool iuwp_composed_pan(void *win, uint32_t frame) {
+    UIScrollView *list = activeList(win);
+    return list && [list isDragging] && iuwp_has_list_texture(frame, [list layer]);
+}
+
 static char topKey;
 
 _Bool iuwp_wheel(void *win, const IuwpInput *event, _Bool refill) {

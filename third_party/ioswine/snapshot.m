@@ -206,6 +206,12 @@ static _Bool paintRows(CALayer *layer, unsigned char *pixels, unsigned width, un
 // successful snapshot lets an unchanged texture cross Mach as a reference.
 static unsigned char *retainedPixels;
 static uint32_t retainedWidth, retainedHeight, retainedCount, retainedFrame;
+// Guest-only identity check. Do not retain a view hierarchy or send any
+// Objective-C address to the compositor.
+static uintptr_t retainedList;
+_Bool iuwp_has_list_texture(uint32_t frame, void *layer) {
+    return frame && frame == retainedFrame && retainedList && retainedList == (uintptr_t)layer;
+}
 
 static _Bool retainWindows(void) {
     static int enabled = -1;
@@ -369,10 +375,12 @@ retry:
         IuwpImeCaret caret;
         _Bool hasCaret = screen && !preview && iuwp_ime_caret_hint && imeCaret(entries, count, bounds, &caret);
         unsigned layers = split ? count : 1;
+        retainedList = 0;
         // The next submission consumes the geometry even when rejected.
         if (screen && width <= IW_SCENE_MAX_DIM && height <= IW_SCENE_MAX_DIM && retainWindows()) {
             if (hasCaret) iuwp_stage_ime_caret(caret);
             if (submitRetained(pixels, width, height, layers, list, edges)) {
+                if (edges && !preview) retainedList = (uintptr_t)layer;
                 status = 0;
                 pixels = 0; // The retained snapshot now owns the allocation.
             }

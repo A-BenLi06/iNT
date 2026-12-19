@@ -4,6 +4,8 @@ Application Mode 默认运行单个 IPA，按需启动依赖服务，由 Windows
 
 宿主与客体的权限边界、现有测试及发行前待验收项见[开发预览权限边界](SECURITY_MODEL.md)。
 
+[Hybrid 执行与合成实验](HYBRID_EXPERIMENTS.md)记录区域编译、公共代码复用、Windows 图层事务和异步滚动的原型、测量与准入条件。
+
 | 层次 | 共用接口 | 现有实现与演进 |
 | --- | --- | --- |
 | Windows 产品层 | 启动、包和容器、窗口身份、文件与输入授权 | `tools/ipa.py`、`src/library`、`src/desktop.cpp`。保留已安装应用的数据目录和快捷方式身份。 |

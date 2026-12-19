@@ -108,6 +108,9 @@ typedef struct IuwpInput {
         uint16_t text[64];
 #endif
         float wheel;
+        // MOVE only. Last retained scene being previewed by DirectComposition
+        // for this press. Zero asks UIKit to render normally. No new wire bytes.
+        uint32_t composedListFrame;
     };
 } IuwpInput;
 

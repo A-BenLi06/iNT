@@ -243,6 +243,8 @@ struct Desktop {
     uint64_t currentPress = 0;
     PointerPosition latestPoint{};
     std::optional<PointerPosition> listStart;
+    ComposedPan composedPan;
+    bool asyncList = false, coveredMove = false;
     int shift = 0;
     struct WheelMotion {
         int from;
@@ -264,6 +266,8 @@ struct Desktop {
         wheelArmed = wheelFallback = false;
     }
     void endPreview() {
+        composedPan.reset();
+        coveredMove = false;
         listStart.reset();
         if (!wheelMotion && !shift) return;
         if (wheelMotion) {
@@ -363,6 +367,12 @@ struct Desktop {
         int limit = int(list.bottom - list.top) / 12;
         int delta = std::clamp(dy, -std::min(limit, int(list.up)), std::min(limit, int(list.down)));
         if (std::abs(dy) < 10) delta = 0;
+        if (asyncList) {
+            coveredMove = phase == IUWP_POINTER_MOVE && delta && delta == dy;
+            if (!coveredMove) composedPan.reset();
+            else if (shift == delta && !composedPan.frameFor(currentPress))
+                InvalidateRect(window, nullptr, FALSE);
+        }
         setShift(delta);
         if (phase == IUWP_POINTER_UP) {
             listStart.reset();
@@ -441,6 +451,7 @@ struct Desktop {
         HDC dc = BeginPaint(window, &ps);
         const auto bounds = viewport();
         bool composed = dc && composition.paint(window, bounds, image, shift, trace);
+        if (asyncList) composedPan.painted(currentPress, image, shift, composed && coveredMove);
         if (!composed) composition.hide(trace);
         bool hardware = !composed && dc && compositor.paint(window, dc, bounds, image, shift);
         if (trace && shift) {
@@ -909,7 +920,11 @@ struct Desktop {
         paths.pollInput = [this] {
             auto input = pointers.pollInput();
             if (input && input->key == IUWP_KEY_WHEEL) ++polledWheels;
-            if (input && !input->key) polledDrag.consume(input->pointer);
+            if (input && !input->key) {
+                polledDrag.consume(input->pointer);
+                if (asyncList && input->pointer.phase == IUWP_POINTER_MOVE)
+                    input->composedListFrame = composedPan.frameFor(polledDrag.press);
+            }
             return input;
         };
         if (!paths.home.empty() && !paths.runtime.empty()) {
@@ -929,6 +944,8 @@ struct Desktop {
         }
         frameTiming = std::find(paths.environment.begin(), paths.environment.end(), "IUWP_FRAME_TIMING=1")
                       != paths.environment.end();
+        asyncList = composition.enabled && std::find(paths.environment.begin(), paths.environment.end(),
+            "IUWP_ASYNC_LIST=1") != paths.environment.end();
         usesUIKit = !paths.runtime.empty();
         localPasteboard = usesUIKit && (paths.localPasteboard || paths.isolatedPasteboard);
         if (usesUIKit) paths.visibility = &scene;
@@ -969,6 +986,7 @@ struct Desktop {
                     picker = request;
                 }
                 if (!next.bgra.empty()) {
+                    composedPan.reset();
                     if (image.bgra.empty()) KillTimer(window, 1);
                     // UIKit can send smaller animation frames. Pointer positions
                     // are normalized to the viewport, which only changes shape

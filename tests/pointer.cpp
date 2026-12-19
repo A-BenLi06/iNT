@@ -17,6 +17,28 @@ static bool matches(const std::optional<IuwpInput>& event, uint32_t key, std::u1
 
 int main() {
     using namespace iuwp;
+    {
+        ComposedPan pan;
+        Frame list{1, 120, std::vector<uint8_t>(480), 1, {12, 108, 20, 16}};
+        list.retainedFrame = 7;
+        pan.painted(1, list, -5, true);
+        CHECK(!pan.frameFor(1)); // no edge texture
+        list.edges.resize(16 * 4);
+        pan.painted(1, list, -5, true);
+        CHECK(pan.frameFor(1) == 7 && !pan.frameFor(2));
+        pan.painted(1, list, 9, true);
+        CHECK(!pan.frameFor(1)); // outside the eight cached rows
+        pan.painted(1, list, 5, false);
+        CHECK(!pan.frameFor(1)); // bitmap fallback
+        list.recoveredRows = 8;
+        pan.painted(1, list, 5, true);
+        CHECK(!pan.frameFor(1)); // borrowed from a different generation
+        list.recoveredRows = 0;
+        pan.painted(2, list, 5, true);
+        CHECK(pan.frameFor(2) == 7);
+        pan.reset();
+        CHECK(!pan.frameFor(2));
+    }
     // Reversing a downward translation uncovers rows below the list.
     // Only four of the eight possible rows were visible in the old frame.
     {

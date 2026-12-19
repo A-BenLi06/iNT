@@ -2931,3 +2931,17 @@ Hybrid 的 WSM 目录记录每个客户端入口授权的服务。撤销时先�
 Windows 10 22H2 x64 离线重建会话服务与 DLL。八项现有定向 Rust 回归通过，包含共享服务撤销后的单方存续、最后一个授权退役及无关服务仍可查询。原版 Foundation + ioswine 夹具验证目录 PID 10324。撤销另一项服务后，公开通知路由继续使用 PID 38216 / WSM task 104。撤销其最后一个客户端凭据后，两个仍在运行的夹具客户端没有收到关闭指令，监督进程记录该 worker 已退出，目录随后退出 0。原版 iOS notifyd 的业务回复仍取决于原版 launchd 事件发布器的准备状态。
 
 本机记录 `build/int-notify-lifecycle/wsm-build.log` SHA-256 `c9f6830a909590daaf969381edc5c27ddb187003bd7d6a85a5bf8360dba05134`，`catalog-check.log` SHA-256 `7d90228aff6c9ca1fb39a13dfa64348410d12c79fdc65719e1c75fca8b511fdf`，`catalog/catalog.log` SHA-256 `d97885100497f050bcbb620a26de2d3632e7ac38f63753b8021a3abd25419ade`。
+
+## 2026-12-19 16:01:27 UTC+08:00 · Hybrid 区域编译和 Windows 异步合成实验
+
+把性能问题拆成两项独立验证。执行路径测试能否减少热点里的短块分派，图形路径测试能否在栅格化之前分开几何与内容变更。新增 [架构与复测记录](docs/HYBRID_EXPERIMENTS.md)，收录拟接入产品的流程、回退边界、每轮数字和局限。独立原型位于 `tools/experiments/`，未改变默认引擎与渲染方式。
+
+- X1 / X2 从本机 24C69 的 libobjcMsgSend 提取三块六条指令。生成独立块和合并区域，使用同一 x64 DLL 在新进程加载。390 组 Unicorn 状态及续跑对照、3 组越界和 2 组缓存失配检查通过。合成表深度 8 和 64 时，合并相对独立块快 2.30 和 2.31 倍。首次准备并执行约 1628 ms，复用与 Unicorn 新进程中位数为 39.13 和 41.66 ms。尚未验证真实应用收益。
+- X3 在隔离候选宿主按 ABI 接管受限 memmove。跨页、双向重叠及读写保护和缺页故障对照通过。原版 Aidoku 四轮设置页 RGB 一致，但抬手至提交耗时中位数增加 47.47%。约九成调用在进入回调后才被判定为太短。保留为负对照，后续在生成代码里判断是否值得原生调用。
+- X4 把真实 UIKit 固定层和列表子树的纹理及绘制记录经管道送给独立 D3D11 / Direct2D 进程。25 帧中 23 帧只传几何，另两帧分别初始化及更新内容。与整窗参考的全部 BGRA 字节一致。两轮中位栅格化耗时由 341.83 降至 104.83 ms，含启动和读回总耗时由 2435.50 降至 2168.98 ms。仅夹具提供内容失效信息。
+- X5 加入默认关闭的 `IUWP_ASYNC_LIST=1`。宿主通过 MOVE 已有空间确认当前按压和场景，客体核实正在拖动的列表图层后跳过已由合成器覆盖的中间快照。六轮原版 Aidoku 在设置、滚动到位和复原后逐像素一致，均正常退出。首次调试曾在减速期间反转被忽略，随后捕获到终态相差 1 像素。正式测试等待两个连续的稳定客体提交。候选三轮首次可见变化为 22.82、19.43 和 27.76 ms，约一秒的 WGC 变化帧为 52、35、60，对照均为 60。另用 X4 纹理在客体退出后只提交一次 DirectComposition 动画，复测三轮为 56.41、59.43、59.94 Hz。首次验证延迟 58.29 ms。未通过稳定 60 Hz 的准入标准。
+- X6 新增自有 ARM64 主线程指针夹具的陷阱适配实验。x64 经 Unicorn 验证强制读零时退出 10，正常时退出 0。Windows ARM64 PE 交叉构建和静态检查通过，真机与原版 IPA 尚待验收。
+
+Windows 10 22H2 x64、iOS 27.3 24C69、Aidoku 0.9 (4)。隔离构建 `build/arch-pan/iuwp.exe` 和 `iUWPUIKit.dylib`。指针、输入与 6 项窗口生命周期定向回归通过。期间有其他工作进程，最后一组 Aidoku 与本轮其他实验串行。WGC 仅采样核对过 PID 的测试窗口中央区域。完整复测入口和测量口径见架构文档。
+
+本机 `build/arch-layers/verification.json` SHA-256 为 `8e41c0817cb10e2464d50eea7924e5d926cd2b4285d5eaa254c9bf2f530999be`，同目录 `animation.json` 为 `721a7806c992f0f1c80ad35a15e80ab0842e319d05d972844dff345f3cbf0d56`。Aidoku 记录在 `build/arch-pan/{wgc,wgc-reverse,wgc-serial}/`，串行候选 `composed.json` 为 `da18a6c0895f8ff8484aab0875fe8f1cbb95fc5bf24d2f5fe67e4debf38c9503`。CPU、函数桥和 ARM64 记录分别为 `build/arch-region/verification.json`、`build/arch-bridge/results.json`、`build/arch-arm64/verification.json`。

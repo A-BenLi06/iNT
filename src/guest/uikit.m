@@ -8,6 +8,7 @@
 
 extern _Bool iuwp_capture_edges;
 extern _Bool iuwp_wheel(void *window, const IuwpInput *event, _Bool refill);
+extern _Bool iuwp_composed_pan(void *window, uint32_t frame);
 extern IuwpList iuwp_list_bounds(void *, double, unsigned, void **);
 extern IuwpList (*iuwp_list_hint)(void *, double, unsigned, void **);
 extern int iuwp_compose_windows(_Bool *animating, _Bool preview, _Bool yieldToWheel);
@@ -146,7 +147,7 @@ static void tick(CFRunLoopTimerRef timer, void *context) {
     static IuwpInput event;
     static _Bool pending, yieldedWheel;
     static _Bool deliveringKey;
-    static double nextRefresh, holdUntil, motionUntil;
+    static double nextRefresh, holdUntil, motionUntil, panUntil, panLimit;
     // A synchronous UIKit call can run a nested loop. Do not consume the
     // next key or expire a clipboard action while the first is in progress.
     if (deliveringKey) return;
@@ -227,7 +228,10 @@ static void tick(CFRunLoopTimerRef timer, void *context) {
                 needsFrame = 1;
                 return;
             }
-            if (event.pointer.phase == IUWP_POINTER_DOWN) moves = 0;
+            if (event.pointer.phase == IUWP_POINTER_DOWN) {
+                moves = 0;
+                panUntil = panLimit = 0;
+            }
             if (event.pointer.phase == IUWP_POINTER_MOVE) {
                 // Like ioswine touch.c, dispatch the queued history together.
                 // A slow bitmap capture between the first two moves can turn
@@ -253,6 +257,19 @@ static void tick(CFRunLoopTimerRef timer, void *context) {
                 }
                 if (!interactive || !contact || moves < 2) return;
                 if (!pending) {
+                    // UIKit still receives every input. Only defer the model
+                    // snapshot while the same list is moving on the host.
+                    // A pause, release or the hard deadline forces a redraw.
+                    if (event.composedListFrame && iuwp_composed_pan(window, event.composedListFrame)) {
+                        double now = CACurrentMediaTime();
+                        if (!panLimit) panLimit = now + 1.5;
+                        if (now < panLimit) {
+                            panUntil = now + .12;
+                            if (iuwp_frame_marker) frameMarker("composed-pan");
+                            return;
+                        }
+                    }
+                    panUntil = panLimit = 0;
                     // Preview a live pan once UIKit has seen the initial pair.
                     if (iuwp_frame_marker) frameMarker("preview");
                     // Keep needsFrame set for a full-size redraw if held.
@@ -310,6 +327,8 @@ static void tick(CFRunLoopTimerRef timer, void *context) {
             }
         }
         double start = interactive ? CACurrentMediaTime() : CFAbsoluteTimeGetCurrent();
+        if (contact && !status && start < panUntil && start < panLimit) return;
+        panUntil = panLimit = 0;
         if (interactive && contact && !moves && start < holdUntil) return;
         if (!needsFrame && status <= 0) {
             if (start < nextRefresh) return;
