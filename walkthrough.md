@@ -2953,3 +2953,15 @@ Windows 10 22H2 x64 用合并宿主和新 WSM 服务复跑原版 24C69 notifyd�
 `tests/notify.py` 使用既有 ARM64 链接器和系统符号表构建两种角色。监听进程通过原版 `notify_register_mach_port` 保持订阅，确认接收端口与通知 token，并回读状态。发布进程通过原版 libnotify 注册、设置、校验并发布值 4198461，随后取消订阅。两角色沿用 WSM Phase 4 固定 `cb2cbbded26cdb9eba9f19594ba439d95cacecbd` 的状态与订阅生命周期思路。Apple Libnotify 固定 `715d461778f6b93c821d99390a0078bd6f6d8c04` 的 `libnotify.c` 确认 Mach 通知消息 ID 等于注册 token。
 
 Windows 10 22H2 x64 上构建探针，使用只读 iOS 27.3 24C69、临时可写目录和禁网环境运行未授权负对照。原版 libnotify 经 `0x400000cf` 申请 `com.apple.system.notification_center`，返回 `NOTIFY_STATUS_SERVER_NOT_FOUND=9`，探针退出 30。ARM64 客体 SHA-256 `f7dba75f44a185d03f5ff2be43b55904bb9ce9db8a404bff74865e437798d6b0`。完整往返需原版 notifyd 收到发布器初始屏障并处理请求，目前尚未验证。
+
+## 2026-12-19 16:07:32 UTC+08:00 · 继承 Hybrid 通知服务的单一发送权
+
+宿主监督器可通过 `SessionIpc::copyNotificationService` 将已取得的通知服务发送权复制到同一 WSM 内核的新任务。应用的 `Mounts::notificationService` 只接受一次性管道授权，采用宿主分配的客体 PID 和审计代数，验证 PID、代数及 mobile 凭据的范围。通过经典和现代 bootstrap lookup 只解析 `com.apple.system.notification_center`。应用继续使用本地 bootstrap 命名空间和普通任务端口。管道及原始端口名称留在宿主，客体只获得局部发送权。服务销毁后旧端口失效，工作进程退出后由现有 WSM 任务回收自身状态。
+
+首次接管实测成功返回端口，原版 24C69 libxpc 随后在 `0x18059ef9c` 停止，原始诊断是 `request originated from a different execcnt`。验明正常服务查找回包的 `rec_execcnt` 原来固定为 1，而原版 libxpc 会对照自身 `TASK_AUDIT_TOKEN`。查找回复现使用同一份宿主审计代数，默认无专用代数时沿用 1。无修改 Apple 库。原始失败踪迹和指令对照在 `build/hybrid-foundation/earlier-execcnt.err`、`execcnt-disassembly.txt`。
+
+Windows 10 x64 正式宿主已重新构建，SHA-256 `6fb6247f5bd738c587eaec9c2449983428a77902cc14cb4175321ca4640c9c32`。既有 `trust_ports` 及其 `--hybrid-notify` 定向检查通过，覆盖授权缺席、错误调用方、PID/代数越界、非 mobile 身份、一次性接管、其他名称、公开登记拒绝、发送权释放后合法重查、进程退出与服务名失效。定向测试验证两个不同审计代数与实际收到的申请字段匹配。原版 libnotify 的基础未授权对照通过。
+
+同版只读固件和禁网配置下，临时测试启动器通过 Windows 显式继承的句柄注入单发送权。两次原版 CoreFoundation 验证使用独立 Windows 进程 PID 27752、37644，客体 PID/代数分别为 109/2、110/3，对应 WSM task 101、102。原版 libxpc 各自成功查找，同一个 WSM 测试接收队列收到 28 字节 `0x43464831` 请求。测试端通过一次性回复权返回 `0x43464832`，真实 `CFMachPort` 和 `CFRunLoop` 均回调并校验 nonce，宿主均退出 0。第二次在第一进程退出后执行。双进程记录 `build/hybrid-foundation/verification-pair.json`，SHA-256 `f5c15476a14af5f62c209b7c5f11340085710ea922d4b48e9443ca467bfb286c`。回显端仅用于验证传输。
+
+正式 Hybrid 启动器仍需从原版 launchd 的实际服务发布取得发送权，按安装版本授权，连接其生命周期及独立撤销。当前接管独占应用的 WSM 会话，不能与其他 WSM 服务组合。原版 notifyd 的初始屏障、真实状态与投递往返，以及 ARM64 宿主仍待验收。

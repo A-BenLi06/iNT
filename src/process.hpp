@@ -2203,10 +2203,22 @@ public:
             childTimeout = paths.timeoutMs;
         }
         if (paths.systemPid) ports.selfPid = paths.systemPid;
+        if (paths.notificationService) {
+            // The host supervisor may assign an application PID in the
+            // Hybrid namespace without taking the System Mode launch path.
+            if (paths.init || paths.systemPid || paths.systemParent || paths.isolatedPasteboard || paths.trustServer)
+                throw std::runtime_error("cannot combine notification grant with this launch profile");
+            ports.selfPid = paths.notificationService->identity.pid;
+        }
         sessionId = paths.init ? 0 : paths.systemParent ? paths.systemSession : 1;
         groupId = paths.init ? 0 : paths.systemParent ? paths.systemGroup : 1;
         membership = paths.membership;
         ports.kernel = {image.allImages, bool(image.auth), ports.selfPid};
+        if (paths.notificationService) {
+            if (!ports.adoptNotificationService(*paths.notificationService))
+                throw std::runtime_error("cannot attach inherited notification service");
+            uniqueInfo.version = int32_t(ports.kernel.auditVersion);
+        }
         if (paths.bootTrust && (paths.signing.flags & codesign::bootStatusPlatform)) {
             ports.enableIOKit();
             ports.kernel.trustedCodeHash = [trust = paths.bootTrust](Bytes bytes) {

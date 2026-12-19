@@ -965,7 +965,9 @@ class Ports {
     // and ipc.c. Service rights use ordinary descriptors. In particular a
     // lookup must not turn the listener into a kernel MIG destination.
     uint32_t serviceRight(const idroid::ipc::MsgArgs& m, uint32_t name, bool checkIn) {
-        auto body = checkIn ? launchd::checkInReply() : ioswine::xpc::reply(0, true, selfPid, 1);
+        // libxpc correlates rec_execcnt with the requesting task's audit token.
+        const auto execCount = kernel.auditVersion ? kernel.auditVersion : 1u;
+        auto body = checkIn ? launchd::checkInReply() : ioswine::xpc::reply(0, true, selfPid, execCount);
         uint32_t words[]{complexMessage | (18u << 8), 0, 0, m.local, 0, 0x20000000, 1, name, 0,
                          (checkIn ? moveReceive : moveSend) << 16};
         words[1] = uint32_t(sizeof words + body.size());
@@ -997,7 +999,7 @@ class Ports {
             return sharedService(m, true, *key);
         }
         bool checkIn = m.id == 0x40000325;
-        if (!checkIn && ((services.empty() && !session.hasServices()) ||
+        if (!checkIn && ((services.empty() && !session.hasServices() && !inheritedNotificationService) ||
                          (m.id != 0x40000324 && m.id != 0x400000cf))) return {};
         auto key = checkIn ? launchd::checkInName(body) : ioswine::xpc::lookupName(body);
         if (!key) {
@@ -1011,6 +1013,8 @@ class Ports {
             return sharedService(m, false, session.service);
         constexpr std::string_view notificationCenter = "com.apple.system.notification_center";
         constexpr std::string_view notifyListener = "org.iuwp.notifyd";
+        if (!checkIn && *key == notificationCenter && inheritedNotificationService)
+            return lookupInheritedNotification(m);
         if (!checkIn && *key == notificationCenter && session.routes(notifyListener)) {
             if (trace) std::fprintf(stderr, " bootstrap-lookup=%.*s", int(key->size()), key->data());
             return sharedService(m, false, notifyListener);
@@ -1756,6 +1760,35 @@ public:
         (registered ? kernel.registered[0] : kernel.bootstrapPort) = name;
         sessionPoll = Clock::now();
         if (trace) std::fprintf(stderr, "ipc=boot-adopt port=%x task=%u\n", name, session.call(SessionIpc::pid));
+    }
+
+    // The supervisor supplies a distinct, one-use endpoint copied from an
+    // actual send right. The guest's ordinary bootstrap slot stays local.
+    bool adoptNotificationService(NotificationEndpoint& grant) {
+        auto& endpoint = grant.endpoint;
+        const auto identity = grant.identity;
+        if (!NotificationEndpoint::validIdentity(identity) || identity.pid != selfPid ||
+            identity.uid != kernel.uid || identity.gid != kernel.gid) return false;
+        if (inheritedNotificationService || !endpoint.name || !endpoint.input ||
+            !endpoint.output || endpoint.attached || endpoint.input.get() == endpoint.output.get() ||
+            GetFileType(endpoint.input.get()) != FILE_TYPE_PIPE ||
+            GetFileType(endpoint.output.get()) != FILE_TYPE_PIPE) return false;
+        const auto name = create();
+        if (!name) return false;
+        if (!session.bootChild(endpoint)) {
+            destroy(name);
+            return false;
+        }
+        auto& port = ports.at(name);
+        port.shared = std::exchange(endpoint.name, 0u);
+        endpoint.attached.reset(); // The running application owns the task now.
+        port.transit = UINT32_MAX;
+        // Keep the supervised reference independently of visible guest urefs.
+        port.inFlight = 1;
+        inheritedNotificationService = name;
+        kernel.auditVersion = identity.version;
+        sessionPoll = Clock::now();
+        return true;
     }
 
     struct ExecPorts { bool bootstrap, registeredBootstrap, registeredMemory; };

@@ -47,6 +47,16 @@ struct BootstrapEndpoint {
     std::shared_ptr<void> attached{};
 };
 
+struct NotificationEndpoint {
+    BootstrapEndpoint endpoint;
+    BootAudit identity;
+
+    static bool validIdentity(BootAudit audit) {
+        return audit.pid > 1 && audit.pid <= INT32_MAX && audit.version && audit.version <= INT32_MAX &&
+               audit.uid == 501 && audit.gid == 501;
+    }
+};
+
 // Optional WSM IPC client. Only the private session launcher supplies both
 // environment settings. Do not search PATH or an application bundle for code.
 class SessionIpc {
@@ -175,6 +185,10 @@ public:
                                   identity.pid, identity.uid, identity.gid, identity.version);
         if (!childName) return {};
         return {std::move(childInput), std::move(childOutput), childName};
+    }
+    NotificationEndpoint copyNotificationService(uint32_t sendRight, BootAudit identity) {
+        if (!NotificationEndpoint::validIdentity(identity)) return {};
+        return {copyBootstrap(sendRight, identity), identity};
     }
     bool bootSession() const { return bootAudit != nullptr; }
     static bool bootExec(BootstrapEndpoint& endpoint, uint32_t version) {
