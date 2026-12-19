@@ -2792,3 +2792,7 @@ Windows 10 22H2 x64 完成构建。普通 execve、子进程嵌套启动及 WSM 
 扩展 stat 生效后，原版 Foundation 打开了 Aidoku 的 Inbox 文件及备份目标，但复制在 `flistxattr` 返回 ENOSYS 时中止。Apple copyfile 将 ENOTSUP 当作源或目标文件系统没有扩展属性能力，从而继续复制文件内容。客体 `flistxattr` 现在验证进程自己的描述符和 XNU 规定的无效选项，对现有文件返回 ENOTSUP，保持 EBADF 与非 vnode 的 EINVAL。宿主文件属性和 NT 流仍在客体 VFS 之外。[XNU 的 flistxattr](https://github.com/apple-oss-distributions/xnu/blob/main/bsd/vfs/vfs_syscalls.c) · [Apple copyfile 的读取回退](https://github.com/apple-oss-distributions/copyfile/blob/main/copyfile.c)
 
 Windows 10 x64 的原有 `filepolicy` 扩展测试覆盖两个缓冲区形态、无缓冲区写入、无权选项、kqueue 和已关闭描述符。仅有扩展 stat 的宿主退出 54，含此能力报告的应用集成宿主退出 0。`build/doc-open/xattr-filepolicy.log` 的 SHA-256 为 `be215ad91229343a35457e8a649dca5417ace4d5390599552cc5f8c459510557`。
+
+## 2026-12-19 12:14:25 UTC+08:00 · 对照 Unicorn 条件停止前的寄存器写回
+
+复用同轮宿主指令样本，184 个客体整数寄存器写回样本中 156 个紧邻停止字检查。按 TCG 活性信息试验正常路径保留寄存器、只在真正退出时补写。两次加载的正常路径从五次写回减到三次，生成块大小一致。读钩子、停止后仍可见的加载值、次读保护拒绝和六项现有回归通过。真实原版 Aidoku 排他四轮画面逐像素一致且正常关闭，点击至提交中位数从 10.752 秒增至 12.847 秒，两个顺序均变慢。撤回候选，保留原始记录、补丁和定向差分校验值于 docs/PERFORMANCE.md。
