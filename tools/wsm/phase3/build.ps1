@@ -1,10 +1,15 @@
 # SPDX-License-Identifier: GPL-3.0-only
 #requires -Version 7.3
-param([switch]$RuntimeOnly, [switch]$UpstreamTests, [string]$OutputDirectory)
+param([switch]$RuntimeOnly, [switch]$UpstreamTests, [string]$OutputDirectory,
+      [string]$ExportSource, [string]$RustBin, [string]$CargoHome)
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 $source = $PSScriptRoot
 if ($OutputDirectory) { $OutputDirectory = [IO.Path]::GetFullPath($OutputDirectory, $PWD.Path) }
+if ($ExportSource) {
+    $ExportSource = [IO.Path]::GetFullPath($ExportSource, $PWD.Path)
+    $RuntimeOnly = $true
+}
 $root = (Resolve-Path "$source/../../..").Path
 $dir = "$root/.cache/wsm-phase3"
 $probe = "$root/.cache/wsm-probe"
@@ -25,8 +30,9 @@ tar.exe -xf $archive -C "$dir/upstream" --strip-components 1
 
 $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
 & "$vs\Common7\Tools\Launch-VsDevShell.ps1" -Arch amd64 -HostArch amd64 -SkipAutomaticLocation | Out-Null
-$env:CARGO_HOME = "$dir/cargo-home"
-if (Test-Path "$probe/toolchain/bin/rustc.exe") { $env:PATH = "$probe/toolchain/bin;$env:PATH" }
+$env:CARGO_HOME = $CargoHome ? [IO.Path]::GetFullPath($CargoHome, $PWD.Path) : "$dir/cargo-home"
+if (!$RustBin -and (Test-Path "$probe/toolchain/bin/rustc.exe")) { $RustBin = "$probe/toolchain/bin" }
+if ($RustBin) { $env:PATH = "$(Resolve-Path -LiteralPath $RustBin);$env:PATH" }
 
 if ($UpstreamTests) {
     Set-Location "$dir/upstream"
@@ -44,16 +50,25 @@ Copy-Item "$source/*.rs","$source/Cargo.toml","$source/Cargo.lock" .
 foreach ($mod in 'ipc','ipc.rs','vm.rs','shared.rs','session.rs') {
     Copy-Item -Recurse -Force "../upstream/src/$mod" .
 }
-git -C $root apply --whitespace=error --directory=.cache/wsm-phase3/client "$source/sender.patch"
-git -C $root apply --whitespace=error --directory=.cache/wsm-phase3/client "$source/restart.patch"
-git -C $root apply --whitespace=error --directory=.cache/wsm-phase3/client "$source/managed.patch"
-git -C $root apply --whitespace=error --directory=.cache/wsm-phase3/client "$source/vectors.patch"
-git -C $root apply --whitespace=error --directory=.cache/wsm-phase3/client "$source/generation.patch"
-git -C $root apply --whitespace=error --directory=.cache/wsm-phase3/client "$source/private.patch"
-git -C $root apply --whitespace=error --directory=.cache/wsm-phase3/client "$source/catalog.patch"
-git -C $root apply --whitespace=error --directory=.cache/wsm-phase3/client "$source/boot.patch"
-git -C $root apply --whitespace=error --directory=.cache/wsm-phase3/client "$source/boot-audit.patch"
-git -C $root apply --whitespace=error --directory=.cache/wsm-phase3/client "$source/boot-audit-version.patch"
+$patches = @('sender', 'restart', 'managed', 'vectors', 'generation', 'private', 'catalog', 'boot',
+             'boot-audit', 'boot-audit-version')
+foreach ($patch in $patches) {
+    git -C $root apply --whitespace=error --directory=.cache/wsm-phase3/client "$source/$patch.patch"
+}
+if ($ExportSource) {
+    New-Item -ItemType Directory -Path $ExportSource, "$ExportSource/phase3", "$ExportSource/origins",
+        "$ExportSource/upstream/src/bin" | Out-Null
+    Copy-Item -Path '*.rs', 'Cargo.toml', 'Cargo.lock', 'ipc' -Recurse -Destination "$ExportSource/phase3"
+    Copy-Item -LiteralPath "$dir/upstream/src/bin/wsm-sessiond.rs" -Destination "$ExportSource/upstream/src/bin"
+    Copy-Item -LiteralPath $archive, "$dir/upstream/LICENSE" -Destination "$ExportSource/origins"
+    foreach ($patch in $patches) {
+        Copy-Item -LiteralPath "$source/$patch.patch" -Destination "$ExportSource/origins"
+    }
+    Copy-Item -LiteralPath "$source/README.md", "$source/build.ps1" -Destination "$ExportSource/origins"
+    [ordered]@{ revision = $rev; sha256 = $hash.ToLowerInvariant(); patches = $patches } |
+        ConvertTo-Json -Depth 3 | Set-Content -LiteralPath "$ExportSource/origins/wsm.json" -Encoding utf8
+    return
+}
 $env:CARGO_TARGET_DIR = "$dir/bin"
 cargo test --locked --lib --release -- maximum_protection restart_tests managed_endpoints managed_catalog invalid_token boot_bootstrap
 cargo build --locked --release

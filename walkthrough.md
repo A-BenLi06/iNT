@@ -2514,3 +2514,11 @@ Windows 10 x64 使用原版 iOS 27.3 24C69 和 Aidoku 0.9-4 四轮反向交替�
 ## 2026-12-19 10:12:11 UTC+08:00 合入 x64 Unicorn 的 64 位直达写入优化
 
 合入 38b3fe0。Windows 10 x64 重链合并后的主线。合并验证通过写回调同步中止、公共引擎异步计时中止和 System Mode 的同 PID SETEXEC。build/int-store-exit-merge/store-exit.log SHA-256 为 49c5e23549e1932c63cebb7fd93dfed4d8c619553a30f6a7c09c5c2f0885e847，setexec.log 为 011a3066e26f6be7ddebfab38af83974c03f2b1a75425a0a4ba3d603e309cd4e。统一差异补丁中的空行保留标准上下文标记。原版 Aidoku 两版各两轮，点击至设置页提交改善 6.0%，首帧提交改善 4.2%，两项均待达到 0.5 门槛。
+
+## 2026-12-19 10:14:30 UTC+08:00 · 打包 Windows x64 独立进程剪贴板
+
+新增可选的 `-IncludeIsolatedPasteboard`。使用现有 WSM Phase 3 守护进程、Rust 桥和 ARM64 客体 iUWPPasted。打包清单绑定三件套、对应源码和 notices 的 SHA-256，并检查 Windows x64 PE 与 ARM64 Mach-O 可执行头。普通包仍包含现有应用内实现，ARM64 明确拒绝独立组件选项。包外提供固件和探针 IPA。
+
+WSM 875f781 及本地桥为 GPL-3.0-only。保留固定 WSM tarball、十个适配补丁、实际构建的 Rust 源码、锁定的 17 个 Cargo crate 及原始许可、Windows 目标实际解析的 15 个 crate 清单和固定 Rust 标准库源码。客体保留 GPL-3.0-or-later 的 iNT 适配及 ioswine 6abc931 的 MIT 许可。先在源码封装目录内用本地依赖构建，再从 ZIP 解包到另一目录，以空 Cargo 缓存和 `--offline --locked` 重建全部三件套。重建成功，Mach-O 摘要因重建环境产生差异，本轮未验证逐位可重复。两份 Windows 二进制使用静态 CRT，`dumpbin` 只列 Windows 系统依赖。对应源码 ZIP 的 SHA-256 为 `b5748c684b86a5bec9561689a4db1c952e0799db0a9dce331cfa47ab57fa4de2`，离线重建日志 SHA-256 为 `a954bda04747701d0c03707e3e4630e9dd1b7c14bd520b7695b896998f7f4dab`。
+
+用 eabc3e8 的合并宿主及 Manager 生成本地候选 `build/iNT-portable-win-x64-pasteboard-eabc3e8.zip`，SHA-256 为 `2d6a44c48bcc1f98f1402865670f7d892ddaaa7889d094d220756ae65d39f2c8`。Windows 10 22H2 x64 实查 577 个包内文件与 16 个原生 PE 头，另验客体 Mach-O。只带 System32 PATH，使用临时应用库和原版 24C69 系统目录，解包版 Manager 导入 TapLamp 并正常关闭，原版 UIKit 首帧通过。包内 Python、IPA 启动器和宿主独立启动 WSM 私有剪贴板，原有来宾探针验证初始空板、Unicode、192 KiB 与 256 KiB 的跨进程数据及替换。未访问 Windows 剪贴板。验证日志 `build/portable-pasteboard-eabc3e8-qa.log` SHA-256 为 `36680a0a8e31f599158c2509feebf4dfe8c7ce7a1524f5b4d8a2124a4c88f403`。校验器拒绝源码摘要被修改的产物，普通 x64 与 ARM64 包通过既有静态检查。此轮未通过 Manager 的授权按钮切换模式。
