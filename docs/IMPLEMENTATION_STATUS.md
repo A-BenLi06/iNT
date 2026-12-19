@@ -24,11 +24,12 @@
 | 连续运行两小时 | Windows 10 x64 的 Aidoku 同一进程在 7,203.075 s 内完成 12 次标签切换并正常退出。13 个样本的两种界面摘要固定，最后 11 个样本的提交内存约 1,300 MiB、句柄数 513–515。见[性能记录](PERFORMANCE.md)。 | 多应用持续负载和 Windows ARM64 待复测。 |
 | GUI 运行环境与 IPA 管理 | Windows 10 x64 便携版 Manager 从完整 Apple iOS 27.3 24C69 IPSW 准备新运行目录，保存、重开并核验后通过 Manager 导入和操作原版 Calculator。Calculator 还通过 GUI 卸载、归档恢复及重新导入。通过 Manager 文件选择器和更新确认，将原版 FileManager 从 1.3.2 (26) 更新到 1.3.3 (27)，原快捷方式启动新版并读回同一文本与主题偏好。 | 原 Manager 窗口更新后的版本详情即时刷新，以及 Windows 11 和 Windows ARM64 实测。 |
 | 开始菜单及任务栏 | 便携 iNT Manager 的创建快捷方式界面保存 Unicode 链接，LibraryClient 在临时 Programs/iNT 写入另一枚。Windows Shell 启动原版 Calculator 并唤回同一窗口。两枚链接的目标、应用图标及安装 AppUserModelID 经 Shell 读回核对。 | 真实开始菜单界面、任务栏实际分组、不同物理 DPI 和安装升级后的快捷方式。 |
-| 鼠标 / 键盘 / 触摸 / 中文输入 | 原版 EditProbe 在 Windows 10 x64 私有桌面取得 UIKit 文本焦点，普通键盘输入产生实际编辑回调。早期人工测试已记录 Windows 拼音提交“你好”。 | 本轮私有桌面未激活输入法，当前版本的真实中文候选及组合提交仍待复测。真机触摸待验收。 |
+| 鼠标 / 键盘 / 触摸 / 中文输入 | 原版 EditProbe 在 Windows 10 x64 私有桌面取得 UIKit 文本焦点，普通键盘输入产生实际编辑回调。早期人工测试已记录 Windows 拼音提交“你好”。 | Windows 10 验收环境的私有桌面未激活拼音，断网 Windows 11 QA 为 en-US 配置。当前版本的真实中文候选及组合提交、真机触摸仍待验收。 |
 | 系统剪贴板 | Windows 10 x64 的私有窗口站通过真实 `CF_UNICODETEXT` 和剪贴板版本回归。断网 Hyper-V 的 Windows 11 24H2 x64 交互桌面中，前台 UIKit EditProbe 通过 Ctrl+V 和 Ctrl+C 往返 ASCII、中文及表情。选中安全文本字段后，Ctrl+C 保留 Windows 剪贴板原内容及版本。 | 快捷键排队后失焦的取消、独立进程剪贴板模式、Windows 10 交互桌面及 ARM64 真机。 |
 | 拖放及选择 | UIKit 文件、照片选择有定向探针。UIKit 窗口接收 Windows OLE 文件拖放并复制到应用私有的 `Documents/Inbox`。隔离桌面以真实 Windows Shell 数据对象验证 Unicode 文件、可编辑副本、仅复制和整组拒绝目录。 | 资源管理器交互式拖放、应用拖出及授权分享、UIKit 放置回调。 |
 | 用户故障诊断 | Manager 应用启动失败时显示最近的有界错误输出，原版共享缓存中的客体异常可附上库名和偏移。Windows 10 x64 便携版以空运行目录启动已安装的原版 Calculator 时，真实 Manager 对话框显示缺少 `/usr/lib/dyld`。随后核对原有运行环境配置仍在。 | 原版客体崩溃时的发行版错误展示及恢复入口。 |
-| Windows 10 x64 / Windows 11 x64 / ARM64 | Windows 10 x64 已验证解压自包含便携预览，并在隔离 PATH 下导入、启动和关闭样例。断网 Hyper-V 的 Windows 11 24H2 x64 使用同一便携包完成 Manager 导入及 NTFS 系统目录上的 EditProbe 首帧。ARM64 包含 14 项原生组件，PE 架构校验通过。 | Windows 11 物理设备与窗口矩阵，ARM64 真机，以及更多 DPI 和尺寸。 |
+| 窗口尺寸与 DPI | Windows 10 x64 的实际 Win32 窗口报告 144 DPI、Per-Monitor V2。TapLamp 的 1×、1.25×、1.5×、2× 客体倍率和八种客户区通过等比呈现、黑边拒绝和点击验证。原版 Calculator 在两个不同客户区之间缩放后保留数字并继续输入。 | 更多物理显示器 DPI、跨屏 DPI 切换和 Windows 11、ARM64 窗口矩阵。 |
+| Windows 10 x64 / Windows 11 x64 / ARM64 | Windows 10 x64 已验证解压自包含便携预览，并在隔离 PATH 下导入、启动和关闭样例。断网 Hyper-V 的 Windows 11 24H2 x64 使用同一便携包完成 Manager 导入及 NTFS 系统目录上的 EditProbe 首帧。ARM64 包含 14 项原生组件，PE 架构校验通过。 | Windows 11 物理设备、ARM64 真机，以及无开发工具的独立 ARM64 运行环境。 |
 
 ## 真实应用兼容性
 
