@@ -439,3 +439,18 @@ Windows 10 22H2 x64、Intel HD Graphics P530、iOS 27.3 24C69、原版 Aidoku 0.
 六轮设置页完整 RGB 一致，均正常退出。并行对照的交互中位数从 13.333 s 到 11.645 s，数值主要受第四轮原版影响。反序复核只观察到 205 ms（1.8%）的交互差值，候选首帧较慢。撤回紧凑布局候选。
 
 使用 `tests/aidoku_benchmark.py $sysroot $ipa --window-settings --compare $before --host $after --repeat 2` 复测。交换两个宿主并省略 `--repeat 2` 可复现单组反序。原始记录在独立工作树的 `build/tlb`。`aidoku-abba.log` SHA-256 为 `8626eee627502e8aaf13708621e8f23b3cba67bb67145b67330e967b7c0dd3d1`，`aidoku-reverse.log` 为 `3816faa8738dc96ae8eb41483ac2d719d862facf27498c4e1c65637ee3b47113`，候选差异 `compact-tlb-candidate.patch` 为 `d0c34eaab9a2db373ded548a171d769165f73b93b20596c9c3882f786f7fa8a7`。
+
+
+### 原版 Aidoku 设置页的 x64 生成指令采样
+
+在同一原版 Unicorn 基线用现有 Aidoku 窗口基准做一次宿主 PC 诊断。采样仅暂停本轮启动的进程的客体工作线程。按宿主 PC 读取其匿名可执行区当前指令，再用 x64 译码和 TCG 发射代码核对访问类别。抬手至首轮合成共 3,178 个宿主 PC 样本，1,153 个落在 JIT 可执行区，1,144 个有可解码指令。
+
+| x64 发射指令归类 | 样本 |
+| --- | ---: |
+| 翻译块入口预算字读取及写回 | 295 |
+| 翻译块入口退出标志读取 | 20 |
+| 内存操作后的退出比较 | 50 |
+| TLB 标记、掩码、表或宿主偏移读取 | 149 |
+| 识别到的索引数据访问 | 32 |
+
+其中 289 个命中同一条形态的 `mov ebx, [rbp-0xc]`。检查发射入口和 CPU 状态布局确认它读取翻译块入口的预算字。样本位置用于筛选优化，指令簇的独占耗时和新方案的实际收益待 A/B 确认。本次的设置页画面和正常退出检查通过，暂停、读码和并行任务影响墙钟。独立工作树原始 `build/tlb/aidoku-jit-instructions.json` 的 SHA-256 为 `463b580fb5932192e213e69b0a1df85aff43565faf4126eda9430fff840517ba`，汇总 `aidoku-jit-summary.log` 为 `6aba41a508a948a70f21fd376d33dae22a63de843d7d008a94b79f4dc0c89b20`。
