@@ -23,3 +23,9 @@ Import teamCreating/wsm main at 429c99477066133dc453f884d4fed467cc7fdd5f as a su
 将 iNT 的源码、构建入口和历史记录移到 iNT/。把平铺的 C++ 宿主拆成 runtime、execution、loader、darwin、ipc、vfs、network、security、services、windows，抽出 Memory、Mounts、执行入口和信任服务声明。增加跨模块循环检查。WSM 和 iNT 共用带版本锁的 Dynarmic 准备过程，独立编译原生桥。根入口负责构建、测试、启动和会话隔离。修正子目录下 Git 应用补丁时跳过带 diff 头的文件。
 
 实测确认挂载检查会拒绝经过目录连接的映像，已移除临时连接，改用实体构建目录和独立虚拟环境。Quick、SystemBoot 五组、共享 ABI、三后端示例、实验桥及两种 ARM64 交叉链接通过。WSM 的 243 项测试成功，1 项在 XPACI 报 UndefinedInsn，17 项忽略。上游缺少定制 vendor，保留原始断言。Windows ARM64 未真机执行。后续主项目使用以 teamCreating/WSApple 为 origin 的独立检出。
+
+## 2026-12-20 03:06:50 UTC+08:00 · 修复 Phase 5 图形桥的首次构建检查
+
+在固定的 reims-vgpu 85d71eb 上首次运行 wsm/scripts/build-vgpu.ps1，复现 Unexpected reims-vgpu Cargo.toml。原脚本只写了 37 位对象 ID，原始清单无法进入本地依赖替换分支。用上游文件和本机 git rev-parse HEAD:Cargo.toml 交叉核对，补齐缺少的 ce6。保留锁定提交、补丁后清单及客体资源校验。
+
+用 git hash-object 复算，原始清单为 9d5c63eb330b1509c0022ad7a9a6ce6fe3a1028b，替换两项 metal2vulkan 依赖后为 a829f7afe32f56e49f48f9af9bf33a3577c8d32e。重跑脚本已进入 Cargo 构建。图形测试与指令兼容性结果在后续预研记录中单列。

@@ -66,7 +66,7 @@ try {
     $manifest = (Resolve-Path 'target/reims-vgpu/Cargo.toml').Path
     $patched = 'a829f7afe32f56e49f48f9af9bf33a3577c8d32e'
     $actual = git -C target/reims-vgpu hash-object Cargo.toml
-    if ($actual -eq '9d5c63eb330b1509c0022ad7a9a6fe3a1028b') {
+    if ($actual -eq '9d5c63eb330b1509c0022ad7a9a6ce6fe3a1028b') {
         $contents = [IO.File]::ReadAllText($manifest)
         foreach ($crate in @('metal2vulkan','metal2vulkan-runtime')) {
             $gitDep = '{0} = {{ git = "https://github.com/steelbrain/metal2vulkan", rev = "{1}" }}' -f $crate,$metal
