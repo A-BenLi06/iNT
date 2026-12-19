@@ -3021,3 +3021,9 @@ FileManager 1.3.3 (27) 和 OpenNotes 0.1.0 (36) 在 Windows 10 22H2 x64 新安�
 本机 Windows 10 22H2 x64 配套构建宿主、WSM 会话守护进程和桥接 DLL。8 项 WSM 定向测试以及 `trust_ports` 和 `trust_ports --hybrid-notify` 通过。后者在两个同时持权的客体任务中撤销第一份授权，核对未投递请求清理、同步回复权通知和本地接收权存续，然后让第二个任务通过同一接收端口完成一次性回复。也验证空闲与接入前撤销，以及服务退役。
 
 原版 24C69 的 `notifyd-registration` 和 `notifyd-revoke` 使用本次配套二进制通过。该两项覆盖现有目录授权路径；继承授权的撤销由 Mach 夹具覆盖。报告在 `build/test-results/305729d0-7e1c-44c3-a644-ae21dfc3e0d4/results.json`。原版事件发布器就绪、通知状态与投递，以及 Manager 按安装版本持有租约仍待接通。
+
+## 2026-12-19 16:31:55 UTC+08:00 · 支持同名 Mach `COPY_SEND` 引用
+
+用原版 iOS 27.3 24C69 在 Hybrid 的独立通知会话中捕获 `0x40000193`。请求只包含 `stream=com.apple.notifyd.matching`。原版固件的通知服务描述以同一名称声明发布流。隔离原型用本会话的空订阅快照完成初始屏障。原版工作进程连接 Mach 通知通道，收到客户端请求 `1023` 并实际回复 `1123`，随后开始处理注册请求 `1027`。注册路径对已存在的本地发送权执行同名 `mach_port_insert_right`，处置为 `COPY_SEND`，现有内核返回 4，原版工作进程随后停止。原型及日志在本机 `build/notify-publisher/f96de09ae8e54b819aecc80bae518fe8`。
+
+同名 `COPY_SEND` 现在增加现有发送用户引用，同时保留原来的 make-send 计数。没有发送权的名称仍返回无效权利。适用路径包括普通端口、WSM 发送别名及已有的内核发送引用。Windows 10 22H2 x64 上编译并运行 `trust_ports` 和 `trust_ports --hybrid-notify` 通过。定向用例验证两份引用分别释放，最后保留原接收权。[XNU 的 Mach 端口接口](https://github.com/apple-oss-distributions/xnu/blob/main/osfmk/ipc/mach_port.c#L1543-L1584)

@@ -41,6 +41,26 @@ struct Guest {
 
 #define CHECK(expr) do { if (!(expr)) { std::fprintf(stderr, "line %d: %s\n", __LINE__, #expr); return 1; } } while (false)
 
+static int sameNameCopySend() {
+    using namespace idroid::ipc;
+    Guest guest;
+    iuwp::Ports app(123);
+    const auto task = app.trap(guest, M_task_self_trap, {});
+    const auto port = app.trap(guest, M_mach_reply_port, {});
+    constexpr auto insert = M__kernelrpc_mach_port_insert_right_trap;
+    constexpr auto drop = M__kernelrpc_mach_port_deallocate_trap;
+    constexpr auto type = M__kernelrpc_mach_port_type_trap;
+    CHECK(app.trap(guest, insert, {task, port, port, 19}) == 17);
+    CHECK(!app.trap(guest, insert, {task, port, port, 20}));
+    CHECK(!app.trap(guest, insert, {task, port, port, 19}));
+    CHECK(!app.trap(guest, drop, {task, port}));
+    CHECK(!app.trap(guest, type, {task, port, 0}) && guest.words[0] == (TYPE_SEND | TYPE_RECEIVE));
+    CHECK(!app.trap(guest, drop, {task, port}));
+    CHECK(!app.trap(guest, type, {task, port, 0}) && guest.words[0] == TYPE_RECEIVE);
+    CHECK(app.trap(guest, insert, {task, port, port, 19}) == 17);
+    return 0;
+}
+
 // A failed OOL mapping consumes the message but still delivers later descriptors.
 static int partialDelivery() {
     constexpr uint32_t vmError = 0x1000400c | 0x1000; // MACH_RCV_BODY_ERROR | MACH_MSG_VM_SPACE
@@ -370,6 +390,7 @@ static int hybridNotificationRight() {
 
 int main(int argc, char **argv) {
     if (argc == 2 && std::string_view(argv[1]) == "--hybrid-notify") return hybridNotificationRight();
+    CHECK(!sameNameCopySend());
     CHECK(!partialDelivery());
     CHECK(!trustAuditSnapshot());
     iuwp::trust::Channel channel;

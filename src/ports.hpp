@@ -2166,7 +2166,8 @@ public:
                 return guest.copyOut(a[2], &type, sizeof type) ? success : invalidAddress;
             }
             int64_t delta = -1;
-            if (number == M__kernelrpc_mach_port_mod_refs_trap && !a[2]) delta = int32_t(a[3]);
+            if (number == M__kernelrpc_mach_port_insert_right_trap && a[1] == a[2] && a[3] == copySend) delta = 1;
+            else if (number == M__kernelrpc_mach_port_mod_refs_trap && !a[2]) delta = int32_t(a[3]);
             else if (number != M__kernelrpc_mach_port_deallocate_trap) return invalidRight;
             int64_t refs = send->second + delta;
             if (refs < 0 || refs > 65535) return invalidArgument;
@@ -2197,11 +2198,12 @@ public:
             p.sends = uint32_t(refs);
             destroy(it->first);
         } else if (number == M__kernelrpc_mach_port_insert_right_trap) {
-            if (p.transit) return invalidRight;
-            if (a[1] != a[2] || a[3] != makeSend) return invalidArgument;
-            if (p.sends >= 65534) return shortage;
+            if (a[1] != a[2] || (a[3] != makeSend && a[3] != copySend)) return invalidArgument;
+            const bool make = a[3] == makeSend;
+            if (make ? bool(p.transit) : !p.sends) return invalidRight;
+            if (p.sends >= (make ? 65534u : 65535u)) return shortage;
             ++p.sends;
-            ++p.makeCount;
+            if (make) ++p.makeCount;
         } else if (number == M__kernelrpc_mach_port_deallocate_trap) {
             if (!p.sends) return invalidRight;
             --p.sends;
