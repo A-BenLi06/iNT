@@ -2638,3 +2638,13 @@ FileManager 的 Windows 应用、会话和工作进程 PID 依次为 30688、349
 Windows 10 x64 重建并通过六项相关回归。ARM64 客体实际以普通 execve 及普通 SETEXEC 在同一 Windows 工作进程中与父进程继续用标准 Mach 收发，并验证代数递增、无效的路径与本地端口回滚、只在一个槽保留、清空后再次替换及注册共享内存的原字节。最终定向报告 build/int-exec-boot-rights/controlled-rights.log SHA-256 为 825b48628d35b25af9338c888ea7dd2807ddefde3c330f2f9caf03c505229746。
 
 在同一只读原版 24C69 固件、独立 /var 和禁网下重跑。通过 tests/userspace.py 的 41 个证据检查点，达到原版 SpringBoard 启动请求。UserEventAgent、watchdogd 等受保护的同 PID 接力仍按策略拒绝。SpringBoard 仍处于附加属性验证。1.5B 指令预算结束时宿主退出 125。build/int-exec-boot-rights/24C69-e4f7eb67ae4b480b802432e03f10e777/startup.stderr.log SHA-256 为 40bd21665c5b8bef6c99c68bbe6d13dc795abe2a982c5caf133c651e63215a62。
+
+## 2026-12-19 11:01:44 UTC+08:00 · 验收本机微软拼音预编辑与 UIKit 提交
+
+Windows 10 22H2 x64 本机使用 iOS 27.3 24C69、现有微软拼音及临时 UIKit 窗口。诊断宿主基于 a08993e 的生产输入桥，仅记录当前窗口的 IME 消息。复用固定 ioswine EditProbe 的界面及真实 UIKit 文本控件，临时探针只增加目标字段的 UTF-8 字节对照。每枚扫描码发送前核对前台、焦点、窗口与本次进程。沿用窗口已激活的简体拼音，未调用切换路径。语言列表和键盘布局配置测试前后一致。
+
+真实键盘输入 `nihao` 后，Windows 报告开始组合、候选更新和 `ni'hao` 预编辑。按空格后，收到 `WM_IME_CHAR` 的 U+4F60 与 U+597D。原版 UIKit 的目标字段产生一次编辑回调，来宾对照 `e4bda0e5a5bd` 完全匹配，计 2 个 UTF-16 单元及 6 个 UTF-8 字节。PID 33632 正常退出 0。独立工作树 `build/ime-qa/run-abed4028b5394c0bb488ae958b0c89d0/verification.json` 的 SHA-256 为 `1d46a8c5135e0fbb120f46f30b2ab3173cecbb347b12fc6756503615f45bfe75`，同目录 `guest.log` 为 `a59b6dfc1c840095f5e96b937f8ec5e3eb787dfcd44a4ded35edd6f32465fbb6`。本轮确认 Windows 候选更新事件与提交字节，候选窗绘制位置和 UIKit 应用内标记文本仍待验证。未修改生产输入桥，诊断助手和测试材料留在本机。Win11 QA 虚拟机保持 Off。[Windows IME 组合消息](https://learn.microsoft.com/windows/win32/intl/processing-the-wm-ime-composition-message)
+
+## 2026-12-19 11:10:32 UTC+08:00 合入当前本机的微软拼音验收
+
+合入 203a751。复核本机真实窗口、微软拼音的预编辑、候选更新及原版 UIKit 一次中文编辑回调。测试文本的六个 UTF-8 字节匹配，宿主正常退出，语言与键盘布局配置前后一致。状态表持续跟踪候选窗位置、应用内标记文本和触摸输入。
