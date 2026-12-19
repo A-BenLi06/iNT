@@ -40,7 +40,10 @@ static int runSystemProcess(Mounts& paths, bool trace, std::span<const std::stri
     auto file = readMountedImage(pinned ? *pinned : program);
     auto image = parse(file, LoadMode::dynamic);
     image.trace = trace;
-    if (paths.init) paths.bootTrust = codesign::BootTrust::open(paths.sysroot);
+    if (paths.init) {
+        paths.bootTrust = codesign::BootTrust::open(paths.sysroot);
+        paths.systemAuditVersion = system_process::Table::initAuditVersion;
+    }
     if (paths.init || paths.systemPid) {
         auto checked = codesign::bootSigning(image, file, paths.bootTrust.get());
         paths.signing = std::move(checked.identity);
@@ -115,6 +118,8 @@ static int runSystemProcess(Mounts& paths, bool trace, std::span<const std::stri
         target.systemGroup = request.group;
         target.systemSession = request.session;
         target.systemLogin = request.login;
+        target.systemAuditVersion = paths.systemChildren->allocateAuditVersion();
+        if (!target.systemAuditVersion) return {EAGAIN_, true};
         next.request = std::move(request);
         pending.emplace(std::move(next));
         return {0};
@@ -131,7 +136,9 @@ static int runSystemProcess(Mounts& paths, bool trace, std::span<const std::stri
         replacementArgs = std::move(pending->request.args);
         args = replacementArgs;
         pending.reset();
-        if (identities) identities->publish(paths.signing);
+        if (paths.systemBootstrap && !SessionIpc::bootExec(*paths.systemBootstrap, paths.systemAuditVersion))
+            throw std::runtime_error("cannot advance inherited bootstrap audit version");
+        if (identities) identities->publish(paths.signing, paths.systemAuditVersion);
     }
 }
 
@@ -193,10 +200,11 @@ static int runSystemChild(int argc, wchar_t** argv) {
             length != sizeof state + fileBytes + state.textBytes) return 125;
         if (state.applicationChild) {
             if (state.parent <= 1 || state.trustMapping || state.bootstrapName || state.pidMapping ||
-                state.identityMapping || state.credentials.uid ||
+                state.identityMapping || state.credentials.uid || state.auditVersion ||
                 state.networkMode > uint32_t(NetworkMode::client)) return 125;
         } else if (!state.parent || state.parent >= state.pid || state.networkMode ||
-                   !state.pidMapping || !state.identityMapping) return 125;
+                   !state.pidMapping || !state.identityMapping ||
+                   state.auditVersion <= Table::initAuditVersion || state.auditVersion > INT32_MAX) return 125;
         inbox::Entry program;
         program.handle = reinterpret_cast<HANDLE>(state.executable);
         if (GetFileType(program.handle) != FILE_TYPE_DISK ||
@@ -247,6 +255,7 @@ static int runSystemChild(int argc, wchar_t** argv) {
         } else if (paths.sysroot.empty()) return 125;
         paths.systemPid = state.pid;
         paths.systemParent = state.parent;
+        paths.systemAuditVersion = state.auditVersion;
         paths.systemGroup = state.group;
         paths.systemSession = state.session;
         paths.systemSignalMask = state.signalMask;

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Simple inline MIG replies adapted from iDroid kernel/mig.cpp, 2026-12-16.
 #pragma once
+#include "session_ipc.hpp"
 #include "image.hpp"
 #include "display.hpp"
 #include "guest/present.h"
@@ -334,7 +335,7 @@ public:
     bool arm64e = false;
     // The iOS mobile account inside the guest. No Windows privileges are
     // inferred from these virtual credentials.
-    uint32_t uid = 501, gid = 501, pid = 0, parentPid = 1;
+    uint32_t uid = 501, gid = 501, pid = 0, parentPid = 1, auditVersion = 0;
     uint32_t bootstrapPort = bootstrap;
     // XNU host_special_ports.h reserves 0..7 for the kernel.
     static constexpr uint32_t lastKernelPort = 7;
@@ -655,8 +656,12 @@ public:
         auto capacity = field<uint32_t>(request.data() + 36);
         if (m.id == MIG_task_info_from_user && m.remote == kTaskName && flavor == 15) {
             if (capacity < 8) return response(m, invalidArgument);
-            // TASK_AUDIT_TOKEN. One audit session per guest process.
-            uint32_t info[] = {8, uid, uid, gid, uid, gid, pid, pid, 1};
+            // TASK_AUDIT_TOKEN. Boot credentials and version come from the host process table.
+            std::array<uint32_t, 9> info{8, uid, uid, gid, uid, gid, pid, pid, 1};
+            if (auditVersion) {
+                auto token = BootAudit{pid, uid, gid, auditVersion}.token();
+                std::ranges::copy(token, info.begin() + 1);
+            }
             return response(m, 0, info);
         }
         if (m.id == MIG_task_info_from_user && m.remote == kTaskName && flavor == 13) {

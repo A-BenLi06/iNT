@@ -321,28 +321,34 @@ static const char *identity_name(unsigned stage) {
     return stage == 0 ? "identity-before" : stage == 1 ? "identity-after" : 0;
 }
 
-static int query_der(unsigned pid, int expected, unsigned stage) {
+static int query_der_impl(unsigned pid, int expected, unsigned stage, const unsigned *token) {
     enum { der_entitlements = 16 };
     unsigned char blob[] = {
         0xfa, 0xde, 0x71, 0x72, 0, 0, 0, 23, 0x70, 0x0d, 2, 1, 1,
         0xb0, 8, 0x30, 6, 0x0c, 1, 'a', 1, 1, stage == 0 ? 0xff : 0
     };
     unsigned char data[sizeof blob + 1] = {0xa5};
+    long syscall = token ? 170 : 169;
     if (expected || stage == 3) {
-        return call(169, pid, der_entitlements, (word)data, sizeof data, 0, 0) == expected &&
+        return call(syscall, pid, der_entitlements, (word)data, sizeof data, (word)token, 0) == expected &&
             data[0] == 0xa5;
     }
-    if (call(169, pid, der_entitlements, (word)data, 7, 0, 0) != -34 || data[0] != 0xa5 ||
-        call(169, pid, der_entitlements, 1, sizeof blob, 0, 0) != -14 ||
-        call(169, pid, der_entitlements, (word)data, 8, 0, 0) != -34 ||
+    if (call(syscall, pid, der_entitlements, (word)data, 7, (word)token, 0) != -34 || data[0] != 0xa5 ||
+        call(syscall, pid, der_entitlements, 1, sizeof blob, (word)token, 0) != -14 ||
+        call(syscall, pid, der_entitlements, (word)data, 8, (word)token, 0) != -34 ||
         data[0] || data[1] || data[2] || data[3] || data[4] || data[5] || data[6] || data[7] != sizeof blob)
         return 0;
     data[sizeof blob] = 0xa5;
-    if (call(169, pid, der_entitlements, (word)data, sizeof data, 0, 0) || data[sizeof blob] != 0xa5)
+    if (call(syscall, pid, der_entitlements, (word)data, sizeof data, (word)token, 0) ||
+        data[sizeof blob] != 0xa5)
         return 0;
     for (unsigned i = 0; i < sizeof blob; ++i)
         if (data[i] != blob[i]) return 0;
     return 1;
+}
+
+static int query_der(unsigned pid, int expected, unsigned stage) {
+    return query_der_impl(pid, expected, stage, 0);
 }
 
 static int exec_identity_probe(long pid, int argc, char **argv, char **envp) {
@@ -353,9 +359,15 @@ static int exec_identity_probe(long pid, int argc, char **argv, char **envp) {
     if (!timer) return 90;
     if (pid == 1) {
         if (has_der) {
-            unsigned token[8] = {0, 0, 0, 0, 0, 1, 0, 1};
+            unsigned token[8];
             if (!query_der(0, 0, 3) || !query_der(999, -3, 3) ||
-                call(170, 1, 16, (word)token, sizeof token, (word)token, 0) != -78) return 100;
+                !task_audit_token(token) || !query_der_impl(1, 0, 3, token) ||
+                !query_der_impl(999, -3, 3, token) ||
+                call(170, 1, 16, 0, 0, 0, 0) != -22 ||
+                call(170, 1, 16, 0, 0, 1, 0) != -14 ||
+                call(170, 1, 2, 0, 0, (word)token, 0) != -45) return 100;
+            ++token[5];
+            if (!query_der_impl(1, -3, 3, token)) return 100;
         }
         for (unsigned i = 0; i < 3; ++i) {
             char stage[] = {(char)('0' + i), 0};
@@ -393,6 +405,13 @@ static int exec_identity_probe(long pid, int argc, char **argv, char **envp) {
     } else if (!same(argv[0], "after") || stage == '0') return 98;
     unsigned image = trusted && stage == '2' ? 0 : stage - '0';
     int der_error = !trusted ? -22 : tampered && stage == '1' ? -85 : 0;
+    if (has_der) {
+        unsigned token[8];
+        if (!task_audit_token(token) || token[5] != pid ||
+            !query_der_impl(0, trusted ? der_error : -1, image, token)) return 101;
+        ++token[7];
+        if (!query_der_impl(0, trusted ? -3 : -1, image, token)) return 101;
+    }
     if (!query_identity(0, identity_name(image), trusted) ||
         (has_der && (!query_der(0, der_error, image) || !query_der(1, -3, 3))) ||
         !identity_marker(stage, 'c', 1, timer) ||

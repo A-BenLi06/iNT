@@ -26,7 +26,11 @@ impl Pipe {
 
     pub(crate) fn serve_task(mut self, kernel: &Kernel, task: u64) {
         while let Ok(request) = read_frame(&mut self.0) {
-            if write_frame(&mut self.1, &kernel.dispatch(task, request)).is_err() {
+            let reply = match request {
+                Request::BootExec(version) => Reply::Value(kernel.exec_boot_audit(task, version)),
+                request => kernel.dispatch(task, request),
+            };
+            if write_frame(&mut self.1, &reply).is_err() {
                 break;
             }
         }

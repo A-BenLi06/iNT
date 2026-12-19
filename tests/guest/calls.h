@@ -21,3 +21,12 @@ static inline long call(long number, word a, word b, word c, word d, word e, wor
 static inline long output(int fd, const void *bytes, word length) {
     return call(4, fd, (word)bytes, length, 0, 0, 0);
 }
+
+static inline int task_audit_token(unsigned token[8]) {
+    unsigned task = call(-28, 0, 0, 0, 0, 0, 0), reply = call(-26, 0, 0, 0, 0, 0, 0);
+    unsigned msg[32] = {0x1513, 40, task, reply, 0, 3405, 0, 1, 15, 8};
+    if (call(-31, (word)msg, 3, 40, sizeof msg, reply, 0) ||
+        msg[5] != 3505 || msg[8] || msg[9] != 8) return 0;
+    for (unsigned i = 0; i < 8; ++i) token[i] = msg[10 + i];
+    return 1;
+}

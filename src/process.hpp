@@ -2042,6 +2042,8 @@ public:
                 foregroundApplication = paths.foregroundApplication;
                 ports.kernel.uid = credentials->uid;
                 ports.kernel.gid = credentials->gid;
+                ports.kernel.auditVersion = paths.systemAuditVersion;
+                uniqueInfo.version = int32_t(paths.systemAuditVersion);
             }
             processSigning = paths.signing;
             ports.kernel.parentPid = paths.systemParent;
@@ -2253,19 +2255,38 @@ public:
             }
             throw std::runtime_error(message);
         }
-        case B_csops: {
+        case B_csops: case B_csops_audittoken: {
             if (!processSigning) return {ENOSYS_, true};
             using system_process::SigningQuery;
             const auto query = static_cast<SigningQuery>(uint32_t(a[1]));
+            const bool audited = number == B_csops_audittoken;
+            if (audited) {
+                if (!ports.kernel.auditVersion) return {ENOSYS_, true};
+                if (!(processSigning->flags & codesign::bootStatusPlatform)) return {EPERM_, true};
+                if (!a[4]) return {EINVAL_, true};
+                if (query != SigningQuery::status && query != SigningQuery::identifier &&
+                    query != SigningQuery::derEntitlements) return {ENOTSUP_, true};
+            }
             if (query == SigningQuery::derEntitlements && !credentials) return {ENOTSUP_, true};
-            auto pid = uint32_t(a[0]);
+            const auto requestedPid = uint32_t(a[0]);
+            const auto pid = requestedPid ? requestedPid : ports.selfPid;
             system_process::QueryIdentity signing;
-            if (pid && pid != ports.selfPid) {
+            if (pid != ports.selfPid) {
                 if (!children) return {ESRCH_, true};
-                auto result = children->signing(pid, signing, query);
+                auto result = children->signing(pid, signing, query, audited);
                 if (result.error) return result;
             } else {
-                signing = system_process::QueryIdentity::from(*processSigning, query);
+                signing = system_process::QueryIdentity::from(*processSigning, query, ports.kernel.auditVersion);
+            }
+            if (audited) {
+                std::array<uint32_t, 8> token;
+                if (!copyIn(a[4], token.data(), sizeof token)) return {EFAULT_, true};
+                // As in XNU, these two fields are a lookup key. The supplied
+                // token never determines the caller's rights or the target's metadata.
+                if (!signing.auditVersion || token[5] != pid || token[7] != signing.auditVersion)
+                    return {ESRCH_, true};
+                if (!(signing.flags & codesign::bootStatusPlatform)) return {EPERM_, true};
+                if (ports.trace) std::fprintf(stderr, " audit-pid=%u audit-version=%u", pid, signing.auditVersion);
             }
             if (query == SigningQuery::status) {
                 if (a[3] < sizeof signing.flags) return {EINVAL_, true};

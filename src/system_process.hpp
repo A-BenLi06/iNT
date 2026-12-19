@@ -25,7 +25,7 @@ struct Startup {
     Mounts::Login login{};
     uint32_t posixCredentials = 0, foregroundApplication = 0;
     uint32_t registeredBootstrap = 0, nanoAllocator = 0;
-    uint32_t pid, parent, group, session;
+    uint32_t pid, parent, group, session, auditVersion;
     uint32_t arguments, environment, textBytes, timeout, descriptorCount, signalMask;
     uint32_t bootstrapName = 0, trustBytes = 0;
     uint32_t applicationChild = 0, networkMode = 0;
@@ -81,12 +81,13 @@ struct QueryIdentity {
     std::string identifier;
     uint32_t derEntitlementsError = idroid::darwin::EINVAL_;
     std::vector<uint8_t> derEntitlements{};
+    uint32_t auditVersion = 0;
 
-    static QueryIdentity from(const Mounts::Signing& signing, SigningQuery query) {
+    static QueryIdentity from(const Mounts::Signing& signing, SigningQuery query, uint32_t version) {
         return {signing.flags, uint32_t(signing.identifier.size()),
             query == SigningQuery::identifier ? signing.identifier : std::string{},
             signing.derEntitlementsError,
-            query == SigningQuery::derEntitlements ? signing.derEntitlements : std::vector<uint8_t>{}};
+            query == SigningQuery::derEntitlements ? signing.derEntitlements : std::vector<uint8_t>{}, version};
     }
 };
 
@@ -97,7 +98,7 @@ struct IdentityUpdates {
     static constexpr size_t maxIdentifier = 32 * 1024;
 
     struct Slot {
-        uint32_t flags, length, derError, derLength;
+        uint32_t flags, length, derError, derLength, auditVersion;
         std::array<char, maxIdentifier> identifier;
         std::array<uint8_t, Mounts::Signing::maxDerEntitlements> derEntitlements;
     };
@@ -109,12 +110,13 @@ struct IdentityUpdates {
                   std::atomic_ref<char>::is_always_lock_free &&
                   std::atomic_ref<uint8_t>::is_always_lock_free);
 
-    void publish(const Mounts::Signing& signing) {
+    void publish(const Mounts::Signing& signing, uint32_t version) {
         auto commit = std::atomic_ref(generation);
         const auto next = commit.load() + 1;
         auto& slot = slots[next % slots.size()];
         const auto size = signing.identifier.size();
         std::atomic_ref(slot.flags).store(signing.flags);
+        std::atomic_ref(slot.auditVersion).store(version);
         std::atomic_ref(slot.length).store(uint32_t(size));
         if (size <= slot.identifier.size())
             for (size_t i = 0; i < size; ++i)
@@ -141,6 +143,7 @@ struct IdentityUpdates {
             if (!current) return {0}; // The parent still has the original signing identity.
             const auto& slot = slots[current % slots.size()];
             const auto flags = load(slot.flags);
+            const auto version = load(slot.auditVersion);
             const auto size = load(slot.length);
             std::string identifier;
             if (query == SigningQuery::identifier && size <= slot.identifier.size()) {
@@ -161,7 +164,7 @@ struct IdentityUpdates {
                 }
             }
             if (load(generation) == current) {
-                output = {flags, size, std::move(identifier), derError, std::move(derEntitlements)};
+                output = {flags, size, std::move(identifier), derError, std::move(derEntitlements), version};
                 return {1};
             }
         }
@@ -204,7 +207,7 @@ struct CriticalExit {
 
 struct Child {
     Mounts::Membership membership;
-    uint32_t pid, group, session;
+    uint32_t pid, group, session, auditVersion;
     Handle process, suspendedThread;
     bool needsBootstrap;
     uint32_t crashBehavior;
@@ -237,13 +240,15 @@ struct Child {
 };
 
 class Table {
+    struct IdentityCounters { LONG pid, auditVersion; };
     Handle job;
     Handle pidMapping;
     View pidView;
     std::vector<Child> children;
 
-    uint32_t allocatePid() {
-        auto last = static_cast<volatile LONG*>(const_cast<void*>(pidView.get()));
+    uint32_t allocateIdentity(LONG IdentityCounters::* field) {
+        auto counters = static_cast<IdentityCounters*>(const_cast<void*>(pidView.get()));
+        auto last = &(counters->*field);
         LONG current = InterlockedCompareExchange(last, 0, 0);
         while (current > 0 && current < INT32_MAX) {
             auto previous = InterlockedCompareExchange(last, current + 1, current);
@@ -259,16 +264,17 @@ class Table {
     }
 
 public:
+    static constexpr uint32_t initAuditVersion = 1;
     static constexpr int32_t processLimit = 9; // Init plus all live descendants.
     explicit Table(Handle inherited = {}) : pidMapping(std::move(inherited)) {
         children.reserve(processLimit - 1);
         const bool nested = bool(pidMapping);
         if (!nested)
-            pidMapping.reset(CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0, sizeof(LONG), nullptr));
-        pidView.reset(MapViewOfFile(pidMapping.get(), FILE_MAP_WRITE, 0, 0, sizeof(LONG)));
+            pidMapping.reset(CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0, sizeof(IdentityCounters), nullptr));
+        pidView.reset(MapViewOfFile(pidMapping.get(), FILE_MAP_WRITE, 0, 0, sizeof(IdentityCounters)));
         if (!pidView) throw std::runtime_error("cannot map guest process counter");
         if (nested) return;
-        *static_cast<LONG*>(const_cast<void*>(pidView.get())) = 1;
+        *static_cast<IdentityCounters*>(const_cast<void*>(pidView.get())) = {1, initAuditVersion};
         job.reset(CreateJobObjectW(nullptr, nullptr));
         JOBOBJECT_EXTENDED_LIMIT_INFORMATION config{};
         config.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_ACTIVE_PROCESS;
@@ -278,6 +284,7 @@ public:
             throw std::runtime_error("cannot create system process job");
     }
 
+    uint32_t allocateAuditVersion() { return allocateIdentity(&IdentityCounters::auditVersion); }
     bool full() const { return children.size() == processLimit - 1; }
     bool has(uint32_t pid) { return child(pid) != nullptr; }
     Result darwinRole(uint32_t pid) {
@@ -295,15 +302,15 @@ public:
             return std::ranges::find(ids, id) != ids.end() && !record.exitCode();
         });
     }
-    Result signing(uint32_t pid, QueryIdentity& output, SigningQuery query) {
+    Result signing(uint32_t pid, QueryIdentity& output, SigningQuery query, bool requireLive = false) {
         auto record = child(pid);
-        if (!record) return {idroid::darwin::ESRCH_, true};
+        if (!record || (requireLive && record->exitCode())) return {idroid::darwin::ESRCH_, true};
         if (record->identityView) {
             auto updates = static_cast<const IdentityUpdates*>(record->identityView.get());
             auto result = updates->read(output, query);
             if (result.error || result.value) return result;
         }
-        output = QueryIdentity::from(record->signing, query);
+        output = QueryIdentity::from(record->signing, query, record->auditVersion);
         return {0};
     }
     std::optional<int> status(uint32_t pid) {
@@ -461,15 +468,16 @@ public:
             }
         }
         if (strings.size() > maxText) return {7, true}; // Darwin E2BIG.
-        state.pid = allocatePid();
-        if (!state.pid) return {EAGAIN_, true};
+        state.pid = allocateIdentity(&IdentityCounters::pid);
+        state.auditVersion = application ? 0 : allocateAuditVersion();
+        if (!state.pid || (!application && !state.auditVersion)) return {EAGAIN_, true};
         if (state.group == childIdentity) state.group = state.pid;
         if (state.session == childIdentity) state.session = state.pid;
         state.arguments = uint32_t(argv.size());
         state.environment = uint32_t(env.size());
         state.textBytes = uint32_t(strings.size());
         if (!Files::validBootFiles(descriptors)) return {EINVAL_, true};
-        BootAudit audit{state.pid, state.credentials.uid, state.credentials.gid};
+        BootAudit audit{state.pid, state.credentials.uid, state.credentials.gid, state.auditVersion};
         auto endpoint = wantsBootstrap ? grantBootstrap(audit) : BootstrapEndpoint{};
         const bool needsBootstrap = wantsBootstrap && !endpoint.name;
         if (needsBootstrap && !suspended) return {ENOTSUP_, true};
@@ -582,7 +590,7 @@ public:
         if (!CreateProcessW(host.c_str(), command.data(), nullptr, nullptr, TRUE, flags,
                             environment.data(), system, &startup.StartupInfo, &process)) return {EAGAIN_, true};
         Handle thread(process.hThread);
-        children.push_back({state.membership, state.pid, state.group, state.session, Handle(process.hProcess),
+        children.push_back({state.membership, state.pid, state.group, state.session, state.auditVersion, Handle(process.hProcess),
                             suspended ? std::move(thread) : Handle{}, needsBootstrap, policy.crashBehavior,
                             state.foregroundApplication != 0, std::move(signing), std::move(identityView)});
         if (trace) {

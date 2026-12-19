@@ -189,11 +189,22 @@ int main(int argc, char **argv, char **envp, char **apple) {
 
     // task_info(TASK_AUDIT_TOKEN) must report the same credentials as BSD.
     unsigned task = call(-28, 0, 0, 0, 0, 0, 0), reply = call(-26, 0, 0, 0, 0, 0, 0);
-    unsigned audit[32] = {19 | (21 << 8), 40, task, reply, 0, 3405, 0, 1, 15, 8};
-    if (call(-31, (word)audit, 3, 40, sizeof audit, reply, 0) ||
-        audit[5] != 3505 || audit[8] || audit[9] != 8 || audit[15] != pid) return 4;
-    for (int i = 11; i <= 14; ++i)
+    unsigned audit[8];
+    if (!task_audit_token(audit) || audit[5] != pid || !audit[7] ||
+        (init && (audit[0] != ~0u || audit[6]))) return 4;
+    for (int i = 1; i <= 4; ++i)
         if (audit[i] != uid) return 5;
+    if (init) {
+        unsigned receive = 0;
+        if (call(-16, task, 1, (word)&receive, 0, 0, 0) ||
+            call(-21, task, receive, receive, 20, 0, 0)) return 77;
+        unsigned message[32] = {19, 24, receive, 0, 0, 996};
+        if (call(-31, (word)message, 0x03000003, 24, sizeof message, receive, 0) ||
+            message[5] != 996 || message[7] != 52) return 77;
+        for (unsigned i = 0; i < 8; ++i)
+            if (message[11 + i] != audit[i]) return 77;
+        if (call(-25, task, receive, -1, 0, 0, 0)) return 77;
+    }
     // Only an ordinary app inherits the host's bootstrap service.
     unsigned bootstrap = get_special(task, reply, task_bootstrap);
     if (bootstrap == ~0u || (bootstrap == 0) != init) return 6;

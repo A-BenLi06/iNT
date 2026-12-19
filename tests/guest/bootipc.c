@@ -38,7 +38,13 @@ static int boot_audit(const unsigned *message, unsigned pid, unsigned uid, unsig
     return trailer[0] == 0 && trailer[1] == 52 &&
            trailer[3] == uid && trailer[4] == gid && trailer[5] == ~0u &&
            trailer[6] == uid && trailer[7] == gid && trailer[8] == uid && trailer[9] == gid &&
-           trailer[10] == pid && !trailer[11];
+           trailer[10] == pid && !trailer[11] && trailer[12];
+}
+
+static int audited_status(unsigned pid, const unsigned token[8], int expected) {
+    unsigned status = 0;
+    return call(170, pid, 0, (word)&status, sizeof status, (word)token, 0) == expected &&
+        status == (expected ? 0 : 0x24000003);
 }
 
 enum { child_uid = 501, child_gid = 20, advisory_group = 80 };
@@ -61,6 +67,9 @@ static void prepare_credentials(word *desc, word *attr, struct posix_credentials
 }
 
 static int check_child_credentials(unsigned pid) {
+    unsigned audit[8], after[8];
+    if (!task_audit_token(audit) || audit[0] != ~0u || audit[1] != child_uid || audit[2] != child_gid ||
+        audit[3] != child_uid || audit[4] != child_gid || audit[5] != pid || audit[6] || !audit[7]) return 20;
     if (call(24, 0, 0, 0, 0, 0, 0) != child_uid || call(25, 0, 0, 0, 0, 0, 0) != child_uid ||
         call(47, 0, 0, 0, 0, 0, 0) != child_gid || call(43, 0, 0, 0, 0, 0, 0) != child_gid ||
         call(81, 0, 0, 0, 0, 0, 0) != pid || call(310, 0, 0, 0, 0, 0, 0) != pid) return 20;
@@ -72,6 +81,8 @@ static int check_child_credentials(unsigned pid) {
     if (call(49, (word)login, sizeof login, 0, 0, 0, 0) || !same(login, "boot-audit") ||
         call(23, 0, 0, 0, 0, 0, 0) != -1 || call(181, 0, 0, 0, 0, 0, 0) != -1 ||
         call(80, 2, (word)groups, 0, 0, 0, 0) != -1) return 22;
+    if (!task_audit_token(after)) return 22;
+    for (unsigned i = 0; i < 8; ++i) if (audit[i] != after[i]) return 22;
 
     static word attr[32], desc[18];
     static struct posix_credentials cred = {.flags = 0x30000};
@@ -163,7 +174,8 @@ int main(int argc, char **args, char **env) {
     unsigned current = bootstrap(task, reply);
     if (current == ~0u) return 1;
     if (pid > 1) {
-        int use_credentials = argc == 2 && same(args[1], "credentials");
+        int after_exec = argc == 2 && same(args[1], "credentials-exec");
+        int use_credentials = after_exec || (argc == 2 && same(args[1], "credentials"));
         int via_slot = use_credentials || (argc == 2 && same(args[1], "registered"));
         if (use_credentials) {
             int error = check_child_credentials(pid);
@@ -177,10 +189,20 @@ int main(int argc, char **args, char **env) {
         if (!current || call(-76, task, current, (word)&type, 0, 0, 0) || type != (1u << 16) ||
             call(39, 0, 0, 0, 0, 0, 0) != 1) return 2;
         // A process ID in the Mach body must never select the sender.
-        unsigned request[32] = {0x1513, 28, current, reply, 0, 780, 1};
+        unsigned request[32] = {0x1513, 28, current, reply, 0, after_exec ? 782u : 780u, 1};
         if (call(-31, (word)request, audit_trailer | 0x103, 28, sizeof request, reply, 3000) ||
             request[5] != 781 || request[6] != pid + 80) return 3;
         if (!boot_audit(request, 1, 0, 0)) return 18;
+        if (use_credentials && !audited_status(1, request + 12, -3)) return 57;
+        if (use_credentials && !after_exec) {
+            char *volatile argv[3];
+            argv[0] = "boot-ipc-child";
+            argv[1] = "credentials-exec";
+            argv[2] = 0;
+            if (call(59, (word)"/sbin/missing", (word)argv, 0, 0, 0, 0) != -2) return 58;
+            call(59, (word)"/sbin/boot-ipc-child", (word)argv, 0, 0, 0, 0);
+            return 59;
+        }
         if (call(-18, task, current, 0, 0, 0, 0)) return 4;
         if (via_slot) {
             if (!set_registered(task, reply, 0) || registered(task, reply)) return 14;
@@ -258,11 +280,30 @@ int main(int argc, char **args, char **env) {
             request[2] == 0 || request[3] != receive || request[5] != 780 || request[6] != 1) return 7;
         if (!boot_audit(request, child, use_credentials ? child_uid : 0,
                         use_credentials ? child_gid : 0)) return 19;
+        unsigned old_token[8];
+        if (use_credentials) {
+            for (unsigned i = 0; i < 8; ++i) old_token[i] = request[12 + i];
+            if (!audited_status(child, old_token, 0)) return 60;
+            char identity[128], ordinary[128];
+            if (call(170, child, 11, (word)identity, sizeof identity, (word)old_token, 0) ||
+                call(169, child, 11, (word)ordinary, sizeof ordinary, 0, 0) ||
+                !identity[8] || !same(identity + 8, ordinary + 8)) return 61;
+        }
         unsigned response[] = {18, 28, request[2], 0, 0, 781, child + 80};
         if (call(-31, (word)response, 1, 28, 0, 0, 0) ||
             !call(-31, (word)response, 1, 28, 0, 0, 0)) return 8;
+        if (use_credentials) {
+            if (call(-31, (word)request, audit_trailer | 0x102, 0, sizeof request, receive, 3000) ||
+                request[2] == 0 || request[3] != receive || request[5] != 782 || request[6] != 1 ||
+                !boot_audit(request, child, child_uid, child_gid)) return 62;
+            if (request[19] <= old_token[7] || !audited_status(child, old_token, -3) ||
+                !audited_status(child, request + 12, 0)) return 63;
+            response[2] = request[2];
+            if (call(-31, (word)response, 1, 28, 0, 0, 0)) return 64;
+        }
         if (call(7, child, (word)&status, 0, 0, 0, 0) != child ||
             status != (37 << 8) || call(7, child, (word)&status, 1, 0, 0, 0) != -10) return 9;
+        if (use_credentials && !audited_status(child, request + 12, -3)) return 65;
     }
     if (use_registered) {
         if (!set_registered(task, reply, 0) || registered(task, reply) || bootstrap(task, reply) ||
