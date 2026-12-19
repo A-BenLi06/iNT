@@ -1,0 +1,289 @@
+--- a/ipc/kernel.rs
++++ b/ipc/kernel.rs
+@@ -19,12 +19,41 @@
+     services: BTreeMap<String, Id>,
+     // Only the session owner may designate a persistent bootstrap endpoint.
+-    parked: Option<Id>,
+-    managed: Option<String>,
+-    generation: u32,
++    parked: BTreeSet<Id>,
++    managed: BTreeMap<String, u32>,
+     stopped: bool,
+ }
++#[derive(Clone, Default)]
++pub(crate) enum Access {
++    #[default]
++    Unrestricted,
++    Client(Arc<[String]>),
++    Listener(String),
++}
++
++impl Access {
++    fn lookup(&self, name: &str) -> bool {
++        match self {
++            Self::Unrestricted => false,
++            Self::Client(names) => names.iter().any(|candidate| candidate == name),
++            Self::Listener(own) => own == name,
++        }
++    }
++
++    fn check_in(&self, name: &str) -> bool {
++        matches!(self, Self::Listener(own) if own == name)
++    }
++
++    fn single_service(&self) -> Option<&str> {
++        match self {
++            Self::Client(names) if names.len() == 1 => Some(&names[0]),
++            Self::Listener(own) => Some(own),
++            _ => None,
++        }
++    }
++}
++
+ #[derive(Default)]
+ struct Task {
+-    listener: bool,
++    access: Access,
+     space: Space,
+     // Keep the section alive until the receiver has opened its own view.
+@@ -324,4 +353,16 @@
+         stats
+     }
++    fn managed_port(&self, id: Id) -> bool {
++        self.managed.keys().any(|name| self.services.get(name) == Some(&id))
++    }
++
++    fn advance_generation(&mut self, id: Id) {
++        for (name, generation) in &mut self.managed {
++            if self.services.get(name) == Some(&id) {
++                *generation = generation.saturating_sub(1);
++            }
++        }
++    }
++
+     fn kill(&mut self, ids: impl IntoIterator<Item = Id>) {
+         let mut todo: Vec<_> = ids.into_iter().collect();
+@@ -330,10 +371,6 @@
+                 continue;
+             };
+-            if self.managed.as_ref().and_then(|key| self.services.get(key)) == Some(&id) {
+-                self.generation = self.generation.saturating_sub(1);
+-            }
+-            if self.parked == Some(id) {
+-                self.parked = None;
+-            }
++            self.advance_generation(id);
++            self.parked.remove(&id);
+             self.services.retain(|_, v| *v != id);
+             for msg in p.queue {
+@@ -412,9 +449,11 @@
+     }
+     fn simple(&mut self, t: Id, req: Request) -> Kr<u32> {
+-        if let Some(key) = &self.managed {
++        let access = &self.tasks[&t].access;
++        if !self.managed.is_empty() {
+             match &req {
+-                Request::CheckIn(name) if name != key || !self.tasks[&t].listener => return Err(INVALID_RIGHT),
++                Request::CheckIn(name) if !access.check_in(name) => return Err(INVALID_RIGHT),
+                 Request::Publish(..) => return Err(INVALID_RIGHT),
+-                Request::Lookup(name) if name != key => return Err(INVALID_NAME),
++                Request::Lookup(name) if !access.lookup(name) ||
++                    self.managed.get(name).copied().unwrap_or_default() == 0 => return Err(INVALID_NAME),
+                 Request::Lookup(name) if !self.services.contains_key(name) => {
+                     // A lookup creates a stable send destination. Only an
+@@ -422,5 +461,5 @@
+                     let id = self.port(Port::default());
+                     self.services.insert(name.clone(), id);
+-                    self.parked = Some(id);
++                    self.parked.insert(id);
+                 }
+                 _ => {}
+@@ -430,13 +469,15 @@
+         // a live worker must still hold this exact service receive right.
+         if let Request::ServiceGeneration(require_live) = req {
+-            let key = self.managed.as_ref().ok_or(INVALID_NAME)?;
++            let key = self.tasks[&t].access.single_service().ok_or(INVALID_NAME)?;
++            let generation = *self.managed.get(key).ok_or(INVALID_NAME)?;
++            if generation == 0 { return Err(INVALID_NAME); }
+             if require_live {
+                 let id = *self.services.get(key).ok_or(INVALID_NAME)?;
+-                if !self.tasks.values().any(|task| task.listener &&
++                if !self.tasks.values().any(|task| task.access.check_in(key) &&
+                     task.space.names.values().any(|r| r.receiver() == Ok(id))) {
+                     return Err(INVALID_RIGHT);
+                 }
+             }
+-            return Ok(self.generation);
++            return Ok(generation);
+         }
+         let s = self.space(t);
+@@ -515,11 +556,14 @@
+             }
+             Request::CheckIn(key) => {
++                if !self.managed.is_empty() && self.managed.get(&key).copied().unwrap_or_default() == 0 {
++                    return Err(INVALID_NAME);
++                }
+                 let id = match self.services.get(&key).copied() {
+-                    Some(id) if self.parked == Some(id) => {
++                    Some(id) if self.parked.contains(&id) => {
+                         // Never merge an existing send alias into a fresh host name.
+                         if self.space(t).names.values().any(|r| r.object() == Some(id)) {
+                             return Err(INVALID_RIGHT);
+                         }
+-                        self.parked = None;
++                        self.parked.remove(&id);
+                         id
+                     }
+@@ -611,6 +655,15 @@
+     pub(crate) fn manage(&self, name: String) {
+         let mut state = self.state.lock().unwrap();
+-        state.managed = Some(name);
+-        state.generation = u32::MAX;
++        state.managed.insert(name, u32::MAX);
++    }
++    pub(crate) fn retire_service(&self, name: &str) {
++        let mut state = self.state.lock().unwrap();
++        if let Some(generation) = state.managed.get_mut(name) {
++            *generation = 0;
++            if let Some(&id) = state.services.get(name) {
++                state.kill([id]);
++            }
++            self.changed.notify_all();
++        }
+     }
+     pub(crate) fn stop(&self) {
+@@ -618,8 +671,10 @@
+         self.changed.notify_all();
+     }
+-    pub(crate) fn wait_for_demand(&self) -> Option<Id> {
++    pub(crate) fn wait_for_demand(&self, service: &str) -> Option<Id> {
+         let mut state = self.state.lock().unwrap();
+         while !state.stopped {
+-            if let Some(msg) = state.parked.and_then(|id| state.ports[&id].queue.front()) {
++            if let Some(id) = state.services.get(service)
++                && state.parked.contains(id)
++                && let Some(msg) = state.ports[id].queue.front() {
+                 return Some(msg.sequence);
+             }
+@@ -632,11 +687,11 @@
+     }
+     pub(crate) fn attach(&self) -> Id {
+-        self.attach_worker(false)
+-    }
+-    pub(crate) fn attach_worker(&self, listener: bool) -> Id {
++        self.attach_worker(Access::Unrestricted)
++    }
++    pub(crate) fn attach_worker(&self, access: Access) -> Id {
+         let mut state = self.state.lock().unwrap();
+         let t = state.next_task + 100;
+         state.next_task += 1;
+-        let mut task = Task { listener, ..Default::default() };
++        let mut task = Task { access, ..Default::default() };
+         for name in [0x103, 0x203, 0x303, 0x403, 0x503] {
+             let id = state.port(Port {
+@@ -675,13 +730,19 @@
+             // destroy its per-connection receive rights as usual. Dropping
+             // the last task also drains undelivered transfers and mappings.
++            let persistent = if state.managed.is_empty() { keep } else {
++                match &task.access {
++                    Access::Listener(name) => Some(name.as_str()),
++                    _ => None,
++                }
++            };
+             if state.tasks.is_empty() {
+-                dead.extend(state.parked.take());
+-            } else if let Some(key) = state.managed.as_deref().or(keep)
++                dead.extend(std::mem::take(&mut state.parked));
++            } else if let Some(key) = persistent
+                 && let Some(&id) = state.services.get(key)
+                 && dead.contains(&id)
+             {
+                 dead.retain(|&other| other != id);
+-                state.generation = state.generation.saturating_sub(1);
+-                state.parked = Some(id);
++                state.advance_generation(id);
++                state.parked.insert(id);
+             }
+             state.kill(dead);
+--- a/ipc/kernel/queue.rs
++++ b/ipc/kernel/queue.rs
+@@ -119,4 +119,7 @@
+             if reply != 0 {
+                 let right = space.take(reply, local).map_err(|_| 0x10000009u32)?;
++                // Bootstrap rights are scoped to their authenticated
++                // endpoints. Ordinary task ports and reply rights transfer.
++                if state.managed_port(right.id) { return Err(SEND_INVALID_RIGHT); }
+                 new_bits |= right.kind as u32;
+                 transfers.push((8, right));
+@@ -134,4 +137,5 @@
+                     .take(source, disposition)
+                     .map_err(|_| SEND_INVALID_RIGHT)?;
++                if state.managed_port(right.id) { return Err(SEND_INVALID_RIGHT); }
+                 b[off + 10] = right.kind;
+                 transfers.push((off, right));
+--- a/ipc.rs
++++ b/ipc.rs
+@@ -4,5 +4,5 @@
+ mod message;
+ use crate::{session::Connection, shared::SharedMapping, vm::VmSpace};
+-pub(crate) use kernel::Kernel;
++pub(crate) use kernel::{Access, Kernel};
+ use serde::{Deserialize, Serialize};
+ use std::sync::Arc;
+--- a/session.rs
++++ b/session.rs
+@@ -12,5 +12,5 @@
+ use serde::{Serialize, de::DeserializeOwned};
+
+-use crate::ipc::{Kernel, Reply, Request};
++use crate::ipc::{Access, Kernel, Reply, Request};
+
+ const SESSION_ENV: &str = "WSM_SESSION";
+@@ -85,5 +85,5 @@
+ }
+
+-fn serve_worker(mut reader: TcpStream, token: [u8; 16], kernel: Arc<Kernel>, listener: bool) -> io::Result<()> {
++fn serve_worker(mut reader: TcpStream, token: [u8; 16], kernel: Arc<Kernel>, access: Access) -> io::Result<()> {
+     reader.set_read_timeout(Some(HANDSHAKE_TIMEOUT))?;
+     let mut supplied = [0u8; 16];
+@@ -96,5 +96,5 @@
+     let mut writer = reader.try_clone()?;
+     let (tx, rx) = mpsc::sync_channel::<Request>(1);
+-    let task = kernel.attach_worker(listener);
++    let task = kernel.attach_worker(access);
+     // Always keep a read in progress, even during an unbounded semaphore wait
+     // or Mach receive. Killing a worker then closes the socket, detaches the
+@@ -126,7 +126,7 @@
+ // standalone wsm-sessiond binary or a single-command wsm run invocation.
+ fn listen() -> io::Result<String> {
+-    listen_for(Arc::new(Kernel::default()), false)
+-}
+-fn listen_for(kernel: Arc<Kernel>, service: bool) -> io::Result<String> {
++    listen_for(Arc::new(Kernel::default()), Access::Unrestricted)
++}
++fn listen_for(kernel: Arc<Kernel>, access: Access) -> io::Result<String> {
+     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+     let port = listener.local_addr()?.port();
+@@ -136,5 +136,6 @@
+         for stream in listener.incoming().flatten() {
+             let kernel = Arc::clone(&kernel);
+-            let _ = thread::Builder::new().spawn(move || serve_worker(stream, token, kernel, service));
++            let access = access.clone();
++            let _ = thread::Builder::new().spawn(move || serve_worker(stream, token, kernel, access));
+         }
+     })?;
+@@ -145,4 +146,7 @@
+ /// token. The parent keeps stdin open until all workers have finished.
+ pub fn serve() -> io::Result<()> {
++    if env::args_os().nth(1).as_deref() == Some(OsStr::new("--catalog")) {
++        return managed::serve_catalog();
++    }
+     if env::args_os().nth(1).as_deref() == Some(OsStr::new("--service")) {
+         return managed::serve();
+@@ -228,5 +232,5 @@
+             let worker = thread::spawn(move || {
+                 let (stream, _) = stream.accept().unwrap();
+-                serve_worker(stream, 1u128.to_be_bytes(), worker_kernel, false).unwrap();
++                serve_worker(stream, 1u128.to_be_bytes(), worker_kernel, Access::Unrestricted).unwrap();
+             });
+             if authenticated {

@@ -1,0 +1,928 @@
+diff --git a/qemu/accel/tcg/cputlb.c b/qemu/accel/tcg/cputlb.c
+--- a/qemu/accel/tcg/cputlb.c
++++ b/qemu/accel/tcg/cputlb.c
+@@ -220,5 +220,5 @@
+ {
+     CPUTLBDesc *desc = &env_tlb(env)->d[mmu_idx];
+-    CPUTLBDescFast *fast = &env_tlb(env)->f[mmu_idx];
++    CPUTLBDescFast *fast = &env_tlb(env)->f[TLB_FAST_IDX(mmu_idx)];
+
+     tlb_mmu_resize_locked(env->uc, desc, fast, now);
+@@ -258,5 +258,5 @@
+
+     for (i = 0; i < NB_MMU_MODES; i++) {
+-        tlb_mmu_init(&env_tlb(env)->d[i], &env_tlb(env)->f[i], now);
++        tlb_mmu_init(&env_tlb(env)->d[i], &env_tlb(env)->f[TLB_FAST_IDX(i)], now);
+     }
+ }
+@@ -705,8 +705,8 @@
+     for (mmu_idx = 0; mmu_idx < NB_MMU_MODES; mmu_idx++) {
+         unsigned int i;
+-        unsigned int n = tlb_n_entries(&env_tlb(env)->f[mmu_idx]);
++        unsigned int n = tlb_n_entries(&env_tlb(env)->f[TLB_FAST_IDX(mmu_idx)]);
+
+         for (i = 0; i < n; i++) {
+-            tlb_reset_dirty_range_locked(uc, &env_tlb(env)->f[mmu_idx].table[i],
++            tlb_reset_dirty_range_locked(uc, &env_tlb(env)->f[TLB_FAST_IDX(mmu_idx)].table[i],
+                                          start1, length);
+         }
+@@ -729,9 +729,15 @@
+     for (mmu_idx = 0; mmu_idx < NB_MMU_MODES; mmu_idx++) {
+         unsigned int i;
+-        unsigned int n = tlb_n_entries(&env_tlb(env)->f[mmu_idx]);
+-
+-        for (i = 0; i < n; i++) {
+-            tlb_reset_dirty_range_by_vaddr_locked(uc, &env_tlb(env)->f[mmu_idx].table[i],
+-                                                  start1, length);
++        /* The main TLB is direct mapped. Visit only the slots for
++         * pages covered by the new TB, including a possible second page.
++         * The victim array below is associative and still needs a scan. */
++        target_ulong offset = 0;
++        while (offset < length) {
++            CPUTLBEntry *entry = tlb_entry(env, mmu_idx, start1 + offset);
++            tlb_reset_dirty_range_by_vaddr_locked(uc, entry, start1, length);
++            if (length - offset <= TARGET_PAGE_SIZE) {
++                break;
++            }
++            offset += TARGET_PAGE_SIZE;
+         }
+
+@@ -1111,5 +1117,5 @@
+         if (cmp == page) {
+             /* Found entry in victim tlb, swap tlb and iotlb.  */
+-            CPUTLBEntry tmptlb, *tlb = &env_tlb(env)->f[mmu_idx].table[index];
++            CPUTLBEntry tmptlb, *tlb = &env_tlb(env)->f[TLB_FAST_IDX(mmu_idx)].table[index];
+
+             copy_tlb_helper_locked(&tmptlb, tlb);
+@@ -1179,5 +1185,10 @@
+         *hostp = p;
+     }
+-    return qemu_ram_addr_from_host_nofail(env->uc, p);
++    /*
++     * tlb_set_page_with_attrs stores ram_addr_t - vaddr_page for RAM.
++     * The victim TLB swaps this entry along with the address translation.
++     * Reuse it after the access checks instead of scanning all RAMBlocks.
++     */
++    return env_tlb(env)->d[mmu_idx].iotlb[index].addr + addr;
+ }
+
+diff --git a/qemu/target/arm/pauth_helper.c b/qemu/target/arm/pauth_helper.c
+--- a/qemu/target/arm/pauth_helper.c
++++ b/qemu/target/arm/pauth_helper.c
+@@ -111,34 +111,15 @@
+ }
+-
++
+-static int rot_cell(int cell, int n)
+-{
+-    /* 4-bit rotate left by n.  */
+-    cell |= cell << 4;
+-    return extract32(cell, 4 - n, 4);
+-}
+-
+ static uint64_t pac_mult(uint64_t i)
+ {
+-    uint64_t o = 0;
+-    int b;
+-
+-    for (b = 0; b < 4 * 4; b += 4) {
+-        int i0, i4, i8, ic, t0, t1, t2, t3;
+-
+-        i0 = extract64(i, b, 4);
+-        i4 = extract64(i, b + 4 * 4, 4);
+-        i8 = extract64(i, b + 8 * 4, 4);
+-        ic = extract64(i, b + 12 * 4, 4);
+-
+-        t0 = rot_cell(i8, 1) ^ rot_cell(i4, 2) ^ rot_cell(i0, 1);
+-        t1 = rot_cell(ic, 1) ^ rot_cell(i4, 1) ^ rot_cell(i0, 2);
+-        t2 = rot_cell(ic, 2) ^ rot_cell(i8, 1) ^ rot_cell(i0, 1);
+-        t3 = rot_cell(ic, 1) ^ rot_cell(i8, 2) ^ rot_cell(i4, 1);
+-
+-        o |= (uint64_t)t3 << b;
+-        o |= (uint64_t)t2 << (b + 4 * 4);
+-        o |= (uint64_t)t1 << (b + 8 * 4);
+-        o |= (uint64_t)t0 << (b + 12 * 4);
+-    }
+-    return o;
++    /*
++     * Apply QEMU's original cell rotations to all 16 nibbles at once.
++     * Each output row is the XOR of its two neighbours rotated by one
++     * and the opposite row rotated by two. Rows are 16 bits apart.
++     */
++    uint64_t one = ((i & 0x7777777777777777ULL) << 1)
++                 | ((i & 0x8888888888888888ULL) >> 3);
++    uint64_t two = ((i & 0x3333333333333333ULL) << 2)
++                 | ((i & 0xccccccccccccccccULL) >> 2);
++    return rol64(one, 16) ^ rol64(one, 48) ^ rol64(two, 32);
+ }
+@@ -176,36 +176,4 @@
+ }
+
+-static uint64_t tweak_cell_inv_rot(uint64_t cell)
+-{
+-    return ((cell << 1) & 0xf) | ((cell & 1) ^ (cell >> 3));
+-}
+-
+-static uint64_t tweak_inv_shuffle(uint64_t i)
+-{
+-    uint64_t o = 0;
+-
+-    o |= tweak_cell_inv_rot(extract64(i, 48, 4));
+-    o |= extract64(i, 52, 4) << 4;
+-    o |= extract64(i, 20, 4) << 8;
+-    o |= extract64(i, 24, 4) << 12;
+-
+-    o |= extract64(i,  0, 4) << 16;
+-    o |= extract64(i,  4, 4) << 20;
+-    o |= tweak_cell_inv_rot(extract64(i,  8, 4)) << 24;
+-    o |= extract64(i, 12, 4) << 28;
+-
+-    o |= tweak_cell_inv_rot(extract64(i, 28, 4)) << 32;
+-    o |= tweak_cell_inv_rot(extract64(i, 60, 4)) << 36;
+-    o |= tweak_cell_inv_rot(extract64(i, 56, 4)) << 40;
+-    o |= tweak_cell_inv_rot(extract64(i, 16, 4)) << 44;
+-
+-    o |= extract64(i, 32, 4) << 48;
+-    o |= extract64(i, 36, 4) << 52;
+-    o |= extract64(i, 40, 4) << 56;
+-    o |= tweak_cell_inv_rot(extract64(i, 44, 4)) << 60;
+-
+-    return o;
+-}
+-
+ static uint64_t pauth_computepac(uint64_t data, uint64_t modifier,
+                                  ARMPACKey key)
+@@ -225,4 +193,7 @@
+     uint64_t key0 = key.hi, key1 = key.lo;
+     uint64_t workingval, runningmod, roundkey, modk0;
++    /* The reverse rounds consume the forward modifiers in reverse order.
++     * Keep these five values local to the computation. */
++    uint64_t modifiers[5];
+     int i;
+
+@@ -240,4 +211,5 @@
+         }
+         workingval = pac_sub(workingval);
++        modifiers[i] = runningmod;
+         runningmod = tweak_shuffle(runningmod);
+     }
+@@ -262,5 +234,5 @@
+             workingval = pac_cell_inv_shuffle(workingval);
+         }
+-        runningmod = tweak_inv_shuffle(runningmod);
++        runningmod = modifiers[4 - i];
+         roundkey = key1 ^ runningmod;
+         workingval ^= RC[4 - i];
+@@ -274,2 +274,38 @@
+
++#ifdef HOST_I386
++#include "pauth-ssse3.h"
++#endif
++
++/* Cache only the pure computation. Extension checks, comparison and
++ * authentication failure handling still run for every instruction. */
++static uint64_t pauth_cached(CPUARMState *env, uint64_t data,
++                             uint64_t modifier, ARMPACKey key)
++{
++    ARMCPU *cpu = container_of(env, ARMCPU, env);
++    uint64_t hash = (data ^ rol64(modifier, 17)) * 0x9e3779b97f4a7c15ULL;
++    struct PAuthMemo *slot = &cpu->pauth_memo[hash >> 52];
++    if (!slot->valid || slot->data != data || slot->modifier != modifier ||
++        slot->lo != key.lo || slot->hi != key.hi) {
++        uint64_t result;
++#ifdef HOST_I386
++        if (!cpu->pauth_checked) {
++            unsigned a, b, c, d;
++            cpu->pauth_ssse3 = __get_cpuid(1, &a, &b, &c, &d) && (c & bit_SSSE3);
++            cpu->pauth_checked = true;
++        }
++        if (cpu->pauth_ssse3) {
++            result = pauth_ssse3(data, modifier, key);
++        } else
++#endif
++        {
++            result = pauth_computepac(data, modifier, key);
++        }
++        *slot = (struct PAuthMemo) {
++            data, modifier, key.lo, key.hi,
++            result, true
++        };
++    }
++    return slot->result;
++}
++
+ static uint64_t pauth_addpac(CPUARMState *env, uint64_t ptr, uint64_t modifier,
+@@ -294,3 +312,3 @@
+
+-    pac = pauth_computepac(ext_ptr, modifier, *key);
++    pac = pauth_cached(env, ext_ptr, modifier, *key);
+
+@@ -339,3 +357,3 @@
+     orig_ptr = pauth_original_ptr(ptr, param);
+-    pac = pauth_computepac(orig_ptr, modifier, *key);
++    pac = pauth_cached(env, orig_ptr, modifier, *key);
+     bot_bit = 64 - param.tsz;
+@@ -368,5 +368,5 @@
+ }
+
+-static void pauth_check_trap(CPUARMState *env, int el, uintptr_t ra)
++static int pauth_trap_target(CPUARMState *env, int el)
+ {
+     if (el < 2 && arm_feature(env, ARM_FEATURE_EL2)) {
+@@ -379,11 +379,20 @@
+         /* FIXME: ARMv8.3-NV: HCR_NV trap takes precedence for ERETA[AB].  */
+         if (trap) {
+-            pauth_trap(env, 2, ra);
++            return 2;
+         }
+     }
+     if (el < 3 && arm_feature(env, ARM_FEATURE_EL3)) {
+         if (!(env->cp15.scr_el3 & SCR_API)) {
+-            pauth_trap(env, 3, ra);
++            return 3;
+         }
++    }
++    return 0;
++}
++
++static void pauth_check_trap(CPUARMState *env, int el, uintptr_t ra)
++{
++    int target = pauth_trap_target(env, el);
++    if (target) {
++        pauth_trap(env, target, ra);
+     }
+ }
+@@ -493,2 +502,27 @@
+     return pauth_strip(env, a, true);
+ }
++
++/* Only for the loader's separate, configured EL0 CPU. No emulation
++ * loop is active here, so reject trapping states before calling the same
++ * helpers that TCG emits for the nine supported instructions. */
++int iuwp_loader_pauth(uc_engine *uc, unsigned slot, uint64_t x, uint64_t y,
++                      uint64_t *out)
++{
++    CPUARMState *env = uc->cpu->env_ptr;
++    if (arm_current_el(env) != 0 || pauth_trap_target(env, 0)) {
++        return 0;
++    }
++    switch (slot) {
++    case 0: *out = HELPER(pacia)(env, x, y); break;
++    case 1: *out = HELPER(pacib)(env, x, y); break;
++    case 2: *out = HELPER(pacda)(env, x, y); break;
++    case 3: *out = HELPER(pacdb)(env, x, y); break;
++    case 4: *out = HELPER(autia)(env, x, y); break;
++    case 5: *out = HELPER(autib)(env, x, y); break;
++    case 6: *out = HELPER(autda)(env, x, y); break;
++    case 7: *out = HELPER(autdb)(env, x, y); break;
++    case 8: *out = HELPER(pacga)(env, x, y); break;
++    default: return 0;
++    }
++    return 1;
++}
+diff --git a/qemu/target/arm/cpu.h b/qemu/target/arm/cpu.h
+--- a/qemu/target/arm/cpu.h
++++ b/qemu/target/arm/cpu.h
+@@ -924,2 +924,11 @@
+     struct ARMCPUClass cc;
++
++    /* Per engine, outside CPUARMState so guest context switches stay small. */
++    struct PAuthMemo {
++        uint64_t data, modifier, lo, hi, result;
++        bool valid;
++    } pauth_memo[4096];
++#ifdef HOST_I386
++    bool pauth_checked, pauth_ssse3;
++#endif
+ };
+diff --git a/qemu/include/hw/core/cpu.h b/qemu/include/hw/core/cpu.h
+--- a/qemu/include/hw/core/cpu.h
++++ b/qemu/include/hw/core/cpu.h
+@@ -172,3 +172,5 @@
+
+-#define TB_JMP_CACHE_BITS 12
++/* UIKit and SwiftUI switch frequently between shared-cache images.
++ * Keep more page groups in the per-CPU translation fast path. */
++#define TB_JMP_CACHE_BITS 15
+ #define TB_JMP_CACHE_SIZE (1 << TB_JMP_CACHE_BITS)
+diff --git a/qemu/include/exec/tb-hash.h b/qemu/include/exec/tb-hash.h
+--- a/qemu/include/exec/tb-hash.h
++++ b/qemu/include/exec/tb-hash.h
+@@ -25,25 +25,19 @@
+ #include "qemu/xxhash.h"
+
+-/* Only the bottom TB_JMP_PAGE_BITS of the jump cache hash bits vary for
+-   addresses on the same page.  The top bits are the same.  This allows
+-   TLB invalidation to quickly clear a subset of the hash table.  */
+-#define TB_JMP_PAGE_BITS (TB_JMP_CACHE_BITS / 2)
+-#define TB_JMP_PAGE_SIZE (1 << TB_JMP_PAGE_BITS)
+-#define TB_JMP_ADDR_MASK (TB_JMP_PAGE_SIZE - 1)
+-#define TB_JMP_PAGE_MASK (TB_JMP_CACHE_SIZE - TB_JMP_PAGE_SIZE)
+-
+-static inline unsigned int tb_jmp_cache_hash_page(struct uc_struct *uc, target_ulong pc)
++/* A64 instructions are four-byte aligned. Fold the PC into the cache
++ * index in word units so adjacent branches in a large shared-cache page
++ * do not all compete for a small subset of the jump cache. */
++static inline unsigned int tb_jmp_cache_hash_func(struct uc_struct *uc, target_ulong pc)
+ {
+-    target_ulong tmp;
+-    tmp = pc ^ (pc >> (TARGET_PAGE_BITS - TB_JMP_PAGE_BITS));
+-    return (tmp >> (TARGET_PAGE_BITS - TB_JMP_PAGE_BITS)) & TB_JMP_PAGE_MASK;
++    return ((pc >> 2) ^ (pc >> 17) ^ (pc >> 32)) & (TB_JMP_CACHE_SIZE - 1);
+ }
+
+-static inline unsigned int tb_jmp_cache_hash_func(struct uc_struct *uc, target_ulong pc)
++/* Page offsets affect only the low (page_bits - 2) index bits. A page
++ * invalidation must cover the corresponding aligned range, even if the
++ * index at the page base is not the first entry in that range. */
++static inline unsigned int tb_jmp_cache_page_slots(struct uc_struct *uc)
+ {
+-    target_ulong tmp;
+-    tmp = pc ^ (pc >> (TARGET_PAGE_BITS - TB_JMP_PAGE_BITS));
+-    return (((tmp >> (TARGET_PAGE_BITS - TB_JMP_PAGE_BITS)) & TB_JMP_PAGE_MASK)
+-           | (tmp & TB_JMP_ADDR_MASK));
++    return TARGET_PAGE_BITS >= TB_JMP_CACHE_BITS + 2
++        ? TB_JMP_CACHE_SIZE : 1u << (TARGET_PAGE_BITS - 2);
+ }
+
+diff --git a/qemu/accel/tcg/translate-all.c b/qemu/accel/tcg/translate-all.c
+--- a/qemu/accel/tcg/translate-all.c
++++ b/qemu/accel/tcg/translate-all.c
+@@ -885,10 +885,8 @@
+         if (left && base >= left && base < right) {
+             // It's our region
+-            uint8_t* base_end = base + COMMIT_COUNT * 4096;
+-            uint32_t size = COMMIT_COUNT * 4096;
+-            if (base_end >= right) {
+-                size = base_end - base;
+-                // whoops, we are almost run out of memory! Commit all instead
+-            }
++            /* A small helper buffer or the last batch of a large one
++             * may have less than a full commit left in the reservation. */
++            size_t remaining = (size_t)(right - base);
++            size_t size = MIN(remaining, COMMIT_COUNT * 4096u);
+             if (VirtualAlloc(base, size, MEM_COMMIT, PAGE_EXECUTE_READWRITE)) {
+                 return EXCEPTION_CONTINUE_EXECUTION;
+@@ -2147,9 +2145,8 @@
+ static void tb_jmp_cache_clear_page(CPUState *cpu, target_ulong page_addr)
+ {
+-    unsigned int i, i0 = tb_jmp_cache_hash_page(cpu->uc, page_addr);
+-
+-    for (i = 0; i < TB_JMP_PAGE_SIZE; i++) {
+-        cpu->tb_jmp_cache[i0 + i] = NULL;
+-    }
++    unsigned int slots = tb_jmp_cache_page_slots(cpu->uc);
++    unsigned int hash = tb_jmp_cache_hash_func(cpu->uc, page_addr);
++    unsigned int first = hash & ~(slots - 1);
++    memset(&cpu->tb_jmp_cache[first], 0, slots * sizeof(cpu->tb_jmp_cache[0]));
+ }
+
+diff --git a/include/uc_priv.h b/include/uc_priv.h
+--- a/include/uc_priv.h
++++ b/include/uc_priv.h
+@@ -363,4 +363,6 @@
+     struct list hooks_to_del;
+     int hooks_count[UC_HOOK_MAX];
++    bool iuwp_budget;
++    uint64_t iuwp_cache_base, iuwp_cache_end;
+
+     // hook to count number of instructions for uc_emu_start()
+diff --git a/qemu/include/exec/cpu-defs.h b/qemu/include/exec/cpu-defs.h
+--- a/qemu/include/exec/cpu-defs.h
++++ b/qemu/include/exec/cpu-defs.h
+@@ -215,7 +215,16 @@
+ } CPUTLB;
+
++/* Place the A64 EL0 fast descriptor (index 0) nearest env. On x64
++ * both mask and table then fit signed byte displacements. Keep the
++ * logical MMU index unchanged for the full descriptor and IOTLB. */
++#ifdef HOST_I386
++#define TLB_FAST_IDX(idx) (NB_MMU_MODES - 1 - (idx))
++#else
++#define TLB_FAST_IDX(idx) (idx)
++#endif
++
+ /* This will be used by TCG backends to compute offsets.  */
+ #define TLB_MASK_TABLE_OFS(IDX) \
+-    ((int)offsetof(ArchCPU, neg.tlb.f[IDX]) - (int)offsetof(ArchCPU, env))
++    ((int)offsetof(ArchCPU, neg.tlb.f[TLB_FAST_IDX(IDX)]) - (int)offsetof(ArchCPU, env))
+
+ /*
+@@ -226,4 +235,5 @@
+     CPUTLB tlb;
+     IcountDecr icount_decr;
++    uint32_t iuwp_budget;
+ } CPUNegativeOffsetState;
+
+diff --git a/qemu/accel/tcg/translator.c b/qemu/accel/tcg/translator.c
+--- a/qemu/accel/tcg/translator.c
++++ b/qemu/accel/tcg/translator.c
+@@ -17,3 +17,14 @@
+ #include <uc_priv.h>
+
++/* Install after CPU creation and before translating application code.
++ * Like icount_decr, the budget belongs to the CPU, not a guest context. */
++uint32_t *iuwp_attach_budget(uc_engine *uc, uint32_t seed,
++                             uint64_t cache_base, uint64_t cache_end)
++{
++    uc->iuwp_cache_base = cache_base;
++    uc->iuwp_cache_end = cache_end;
++    uc->iuwp_budget = true;
++    cpu_neg(uc->cpu)->iuwp_budget = seed;
++    return &cpu_neg(uc->cpu)->iuwp_budget;
++}
+ /* Pairs with tcg_clear_temp_count.
+@@ -41,4 +52,6 @@
+     TCGOp *prev_op = NULL;
+     bool block_hook = false;
++    TCGOp *budget_charge = NULL;
++    TCGLabel *budget_ok = NULL;
+
+     /* Initialize DisasContext */
+@@ -76,13 +89,53 @@
+     if (HOOK_EXISTS_BOUNDED(uc, UC_HOOK_BLOCK, tb->pc)) {
+-        ops->pc_sync(db, cpu);
++        if (uc->iuwp_budget && uc->hooks_count[UC_HOOK_BLOCK_IDX] == 1) {
++            /* Two 15-bit counters, with bit 15 of each half reserved
++             * for overflow. Enter the normal callback before executing
++             * a block which would exceed either allowance. */
++            intptr_t offset = (intptr_t)offsetof(ArchCPU, neg.iuwp_budget) -
++                              (intptr_t)offsetof(ArchCPU, env);
++            TCGv_i32 value = tcg_temp_new_i32(tcg_ctx);
++            TCGv_i32 charge = tcg_const_i32(tcg_ctx, 0xf8f8f8f8);
++            budget_charge = tcg_last_op(tcg_ctx);
++            budget_ok = gen_new_label(tcg_ctx);
++            tcg_gen_ld_i32(tcg_ctx, value, tcg_ctx->cpu_env, offset);
++            tcg_gen_add_i32(tcg_ctx, value, value, charge);
++            tcg_gen_st_i32(tcg_ctx, value, tcg_ctx->cpu_env, offset);
++            /* Fold Unicorn's exit sign bit into the overflow test.
++             * The helper rechecks exit after the budget callback. */
++            TCGv_i32 exit_flag = tcg_temp_new_i32(tcg_ctx);
++            /* Loading just the upper half puts the exit sign at bit 15.
++             * The final mask already tests it for instruction overflow. */
++            tcg_gen_ld16u_i32(tcg_ctx, exit_flag, tcg_ctx->cpu_env,
++                              (intptr_t)offsetof(ArchCPU, neg.icount_decr.u16.high) -
++                              (intptr_t)offsetof(ArchCPU, env));
++            tcg_gen_or_i32(tcg_ctx, value, value, exit_flag);
++            tcg_temp_free_i32(tcg_ctx, exit_flag);
++            tcg_gen_andi_i32(tcg_ctx, value, value, 0x80008000u);
++            tcg_gen_brcondi_i32(tcg_ctx, TCG_COND_EQ, value, 0, budget_ok);
++            tcg_temp_free_i32(tcg_ctx, charge);
++            tcg_temp_free_i32(tcg_ctx, value);
++        }
++        /* The inline path has no block callback. Sync the guest PC
++         * when the budget, exit or ordinary hook needs it. */
++        ops->pc_sync(db, cpu);
+         prev_op = tcg_last_op(tcg_ctx);
+         block_hook = true;
+-        gen_uc_tracecode(tcg_ctx, 0xf8f8f8f8, UC_HOOK_BLOCK_IDX, uc, db->pc_first);
++        if (budget_ok) {
++            /* As with gen_uc_tracecode, patch the first movi below
++             * once the final size of this block is known. */
++            TCGv_i32 size = tcg_const_i32(tcg_ctx, 0xf8f8f8f8);
++            gen_helper_iuwp_poll(tcg_ctx, tcg_ctx->cpu_env, size);
++            tcg_temp_free_i32(tcg_ctx, size);
++            gen_set_label(tcg_ctx, budget_ok);
++        } else {
++            gen_uc_tracecode(tcg_ctx, 0xf8f8f8f8, UC_HOOK_BLOCK_IDX, uc, db->pc_first);
++        }
+     }
+
+     // tcg_dump_ops(tcg_ctx, false, "translator loop");
+
+-    /* Start translating.  */
+-    gen_tb_start(tcg_ctx, db->tb);
++    if (!budget_ok) {
++        gen_tb_start(tcg_ctx, db->tb);
++    }
+     // tcg_dump_ops(tcg_ctx, false, "tb start");
+
+@@ -168,4 +220,8 @@
+
+         tcg_op->args[1] = db->tb->size;
++        if (budget_charge) {
++            uint32_t insns = db->tb->size / 4;
++            budget_charge->args[1] = (1u << 16) | (insns ? insns : 1);
++        }
+     }
+ }
+diff --git a/qemu/include/tcg/tcg-opc.h b/qemu/include/tcg/tcg-opc.h
+--- a/qemu/include/tcg/tcg-opc.h
++++ b/qemu/include/tcg/tcg-opc.h
+@@ -48,4 +48,5 @@
+
+ DEF(mb, 0, 0, 1, 0)
++DEF(iuwp_check_exit, 0, 0, 0, TCG_OPF_SIDE_EFFECTS)
+
+ DEF(mov_i32, 1, 1, 0, TCG_OPF_NOT_PRESENT)
+diff --git a/qemu/tcg/tcg-op.c b/qemu/tcg/tcg-op.c
+--- a/qemu/tcg/tcg-op.c
++++ b/qemu/tcg/tcg-op.c
+@@ -2853,4 +2853,9 @@
+ void check_exit_request(TCGContext *tcg_ctx)
+ {
++    if (tcg_ctx->uc->iuwp_budget && !tcg_ctx->uc->no_exit_request &&
++        !tcg_ctx->delay_slot_flag) {
++        tcg_emit_op(tcg_ctx, INDEX_op_iuwp_check_exit);
++        return;
++    }
+     // Unicorn:
+     //   For ARM IT block, we couldn't exit in the middle of the
+diff --git a/qemu/accel/tcg/tcg-runtime.h b/qemu/accel/tcg/tcg-runtime.h
+--- a/qemu/accel/tcg/tcg-runtime.h
++++ b/qemu/accel/tcg/tcg-runtime.h
+@@ -261,3 +261,5 @@
+ DEF_HELPER_FLAGS_5(gvec_bitsel, TCG_CALL_NO_RWG, void, ptr, ptr, ptr, ptr, i32)
+
++DEF_HELPER_1(iuwp_exit, void, env)
++DEF_HELPER_2(iuwp_poll, void, env, i32)
+ DEF_HELPER_2(check_exit_request, void, ptr, i32)
+\ No newline at end of file
+diff --git a/qemu/accel/tcg/tcg-runtime.c b/qemu/accel/tcg/tcg-runtime.c
+--- a/qemu/accel/tcg/tcg-runtime.c
++++ b/qemu/accel/tcg/tcg-runtime.c
+@@ -146,5 +146,5 @@
+ }
+
+-void *HELPER(lookup_tb_ptr)(CPUArchState *env)
++static __attribute__((noinline)) void *iuwp_lookup_slow(CPUArchState *env)
+ {
+     CPUState *cpu = env_cpu(env);
+@@ -159,4 +159,23 @@
+     }
+     return tb->tc.ptr;
++}
++
++/* Keep the common hit a leaf function. On a miss let Unicorn handle
++ * dynamic flags, the full table, cache refill and the exit trampoline. */
++void *HELPER(lookup_tb_ptr)(CPUArchState *env)
++{
++    uint32_t flags = env->hflags;
++    if (likely(iuwp_static_a64(env, flags))) {
++        CPUState *cpu = env_cpu(env);
++        target_ulong pc = env->pc;
++        unsigned hash = tb_jmp_cache_hash_func(env->uc, pc);
++        TranslationBlock *tb = cpu->tb_jmp_cache[hash];
++        uint32_t cf = (curr_cflags() & ~CF_CLUSTER_MASK) |
++                      ((uint32_t)cpu->cluster_index << CF_CLUSTER_SHIFT);
++        if (likely(iuwp_tb_match(cpu, tb, pc, 0, flags, cf))) {
++            return tb->tc.ptr;
++        }
++    }
++    return iuwp_lookup_slow(env);
+ }
+
+@@ -166,23 +185,41 @@
+ }
+
++static void QEMU_NORETURN finish_exit_request(uc_engine *uc, uintptr_t pc)
++{
++    if (uc->nested_level == 1) {
++        tb_exec_unlock(uc);
++    }
++    uc->cpu->tcg_exit_req = 0;
++    if (uc->skip_sync_pc_on_exit) {
++        uc->skip_sync_pc_on_exit = false;
++        cpu_loop_exit(uc->cpu);
++    }
++    cpu_loop_exit_restore(uc->cpu, pc);
++}
++
++/* Only installed for the single, fixed iUWP block hook. pc_sync has
++ * already stored the entry PC. Preserve the order of hook and exit. */
++void HELPER(iuwp_poll)(CPUArchState *env, uint32_t size)
++{
++    uc_engine *uc = env->uc;
++    if (cpu_neg(uc->cpu)->iuwp_budget & 0x80008000u) {
++        struct hook *hook = uc->hook[UC_HOOK_BLOCK_IDX].head->data;
++        ((uc_cb_hookcode_t)hook->callback)(uc, env->pc, size, hook->user_data);
++    }
++    if (cpu_loop_exit_requested(uc->cpu)) {
++        finish_exit_request(uc, GETPC());
++    }
++}
++
++void HELPER(iuwp_exit)(CPUArchState *env)
++{
++    finish_exit_request(env->uc, GETPC());
++}
++
+ void HELPER(check_exit_request)(void *p, uint32_t in_delay_slot) {
+     uc_engine *uc = p;
+
+     if (cpu_loop_exit_requested(uc->cpu) && !in_delay_slot) {
+-        // There are stil something we have to before exiting to be compatible with previous behaviors
+-
+-        // from cpu_tb_exec
+-        if (uc->nested_level == 1) {
+-            // Only unlock (allow writing to JIT area) if we are the outmost uc_emu_start
+-            tb_exec_unlock(uc);
+-        }
+-        uc->cpu->tcg_exit_req = 0;
+-
+-        if (uc->skip_sync_pc_on_exit) {
+-            uc->skip_sync_pc_on_exit = false;
+-            cpu_loop_exit(uc->cpu);
+-        } else {
+-            cpu_loop_exit_restore(uc->cpu, GETPC());
+-        }
++        finish_exit_request(uc, GETPC());
+     }
+-}
+\ No newline at end of file
++}
+diff --git a/qemu/tcg/tcg.c b/qemu/tcg/tcg.c
+--- a/qemu/tcg/tcg.c
++++ b/qemu/tcg/tcg.c
+@@ -1162,4 +1162,5 @@
+     case INDEX_op_br:
+     case INDEX_op_mb:
++    case INDEX_op_iuwp_check_exit:
+     case INDEX_op_insn_start:
+     case INDEX_op_exit_tb:
+@@ -3557,4 +3558,42 @@
+ #endif
+
++/* A64 memory operations may still have live temporaries. The common
++ * path neither ends the basic block nor clobbers call registers. Only
++ * the non-returning exit path uses the host calling convention. */
++static void iuwp_check_exit(TCGContext *s)
++{
++    intptr_t offset = (intptr_t)offsetof(ArchCPU, neg.icount_decr.u32) -
++                      (intptr_t)offsetof(ArchCPU, env);
++    tcg_insn_unit *skip;
++
++    sync_globals(s, s->reserved_regs);
++#if defined(HOST_I386)
++    tcg_out_modrm_offset(s, OPC_ARITH_EvIb, ARITH_CMP, TCG_AREG0, offset);
++    tcg_out8(s, 0);
++    tcg_out8(s, OPC_JCC_short + JCC_JNS);
++    skip = s->code_ptr;
++    tcg_out8(s, 0);
++#elif defined(HOST_AARCH64)
++    tcg_out_ld(s, TCG_TYPE_I32, TCG_REG_TMP, TCG_AREG0, offset);
++    tcg_out_cmp(s, TCG_TYPE_I32, TCG_REG_TMP, 0, true);
++    skip = s->code_ptr;
++    tcg_out_insn(s, 3202, B_C, TCG_COND_GE, 0);
++#else
++#error Unsupported iUWP host
++#endif
++    tcg_out_mov(s, TCG_TYPE_PTR, tcg_target_call_iarg_regs[0], TCG_AREG0);
++    tcg_out_call(s, (tcg_insn_unit *)HELPER(iuwp_exit));
++#if defined(HOST_I386)
++    if (s->code_ptr - skip - 1 > 127) {
++        tcg_abort();
++    }
++    *skip = s->code_ptr - skip - 1;
++#elif defined(HOST_AARCH64)
++    if (!reloc_pc19(skip, s->code_ptr)) {
++        tcg_abort();
++    }
++#endif
++}
++
+ static void tcg_reg_alloc_call(TCGContext *s, TCGOp *op)
+ {
+@@ -3808,4 +3847,7 @@
+             tcg_reg_alloc_bb_end(s, s->reserved_regs);
+             tcg_out_label(s, arg_label(op->args[0]), s->code_ptr);
++            break;
++        case INDEX_op_iuwp_check_exit:
++            iuwp_check_exit(s);
+             break;
+         case INDEX_op_call:
+diff --git a/qemu/include/exec/tb-lookup.h b/qemu/include/exec/tb-lookup.h
+--- a/qemu/include/exec/tb-lookup.h
++++ b/qemu/include/exec/tb-lookup.h
+@@ -17,4 +17,27 @@
+ #include "exec/tb-hash.h"
+
++/* The A64 indirect branch helper can use its env argument directly.
++ * Keep the dynamic-state guard and the entire cache key common to both
++ * callers. The full lookup handles single stepping and branch types. */
++static inline bool iuwp_static_a64(CPUArchState *env, uint32_t flags)
++{
++#if defined(TARGET_AARCH64) && !defined(CONFIG_DEBUG_TCG)
++    return FIELD_EX32(flags, TBFLAG_ANY, AARCH64_STATE) &&
++           !FIELD_EX32(flags, TBFLAG_ANY, SS_ACTIVE) &&
++           !FIELD_EX32(flags, TBFLAG_A64, BTYPE) && !env->btype;
++#else
++    return false;
++#endif
++}
++
++static inline bool iuwp_tb_match(CPUState *cpu, TranslationBlock *tb,
++                                 target_ulong pc, target_ulong cs_base,
++                                 uint32_t flags, uint32_t cf_mask)
++{
++    return tb && tb->pc == pc && tb->cs_base == cs_base &&
++           tb->flags == flags && tb->trace_vcpu_dstate == *cpu->trace_dstate &&
++           (tb_cflags(tb) & (CF_HASH_MASK | CF_INVALID)) == cf_mask;
++}
++
+ /* Might cause an exception, so have a longjmp destination ready */
+ static inline TranslationBlock *
+@@ -26,5 +49,11 @@
+     uint32_t hash;
+
+-    cpu_get_tb_cpu_state(env, pc, cs_base, flags);
++    if (likely(iuwp_static_a64(env, env->hflags))) {
++        *pc = env->pc;
++        *cs_base = 0;
++        *flags = env->hflags;
++    } else {
++        cpu_get_tb_cpu_state(env, pc, cs_base, flags);
++    }
+     hash = tb_jmp_cache_hash_func(env->uc, *pc);
+     tb = cpu->tb_jmp_cache[hash];
+@@ -33,10 +62,5 @@
+     cf_mask |= ((uint32_t)cpu->cluster_index) << CF_CLUSTER_SHIFT;
+
+-    if (likely(tb &&
+-               tb->pc == *pc &&
+-               tb->cs_base == *cs_base &&
+-               tb->flags == *flags &&
+-               tb->trace_vcpu_dstate == *cpu->trace_dstate &&
+-               (tb_cflags(tb) & (CF_HASH_MASK | CF_INVALID)) == cf_mask)) {
++    if (likely(iuwp_tb_match(cpu, tb, *pc, *cs_base, *flags, cf_mask))) {
+         return tb;
+     }
+diff --git a/qemu/target/arm/translate-a64.c b/qemu/target/arm/translate-a64.c
+--- a/qemu/target/arm/translate-a64.c
++++ b/qemu/target/arm/translate-a64.c
+@@ -329,4 +329,11 @@
+-    /* Only link tbs from inside the same guest page */
++    /* The iUWP dyld cache has fixed virtual-to-physical slots for the
++     * lifetime of the engine. The host unlinks translated blocks before
++     * revoking execute permission. Keep the page rule everywhere else. */
+     if ((s->base.tb->pc & TARGET_PAGE_MASK) != (dest & TARGET_PAGE_MASK)) {
++        if (s->base.tb->pc >= uc->iuwp_cache_base &&
++            s->base.tb->pc < uc->iuwp_cache_end &&
++            dest >= uc->iuwp_cache_base && dest < uc->iuwp_cache_end) {
++            return true;
++        }
+         return false;
+     }
+@@ -1383,5 +1390,28 @@
+         /* genuinely conditional branches */
+         TCGLabel *label_match = gen_new_label(tcg_ctx);
+-        arm_gen_test_cc(tcg_ctx, cond, label_match);
++        /* CMP immediate leaves Rn intact. For the very next instruction
++         * in this block, compare Rn directly instead of reconstructing
++         * signed relations from NZCV. Keep the flag writes for both exits. */
++        if (s->iuwp_cmp_next == s->base.num_insns &&
++            (cond < 4 || cond >= 8) &&
++            !HOOK_EXISTS_BOUNDED(s->uc, UC_HOOK_CODE, s->pc_curr)) {
++            static const TCGCond relations[] = {
++                TCG_COND_EQ, TCG_COND_NE, TCG_COND_GEU, TCG_COND_LTU,
++                TCG_COND_GTU, TCG_COND_LEU, TCG_COND_GE, TCG_COND_LT,
++                TCG_COND_GT, TCG_COND_LE
++            };
++            TCGCond rel = relations[cond < 4 ? cond : cond - 4];
++            TCGv_i64 rn = cpu_reg_sp(s, s->iuwp_cmp_rn);
++            if (s->iuwp_cmp_sf) {
++                tcg_gen_brcondi_i64(tcg_ctx, rel, rn, s->iuwp_cmp_imm, label_match);
++            } else {
++                TCGv_i32 w = tcg_temp_new_i32(tcg_ctx);
++                tcg_gen_extrl_i64_i32(tcg_ctx, w, rn);
++                tcg_gen_brcondi_i32(tcg_ctx, rel, w, s->iuwp_cmp_imm, label_match);
++                tcg_temp_free_i32(tcg_ctx, w);
++            }
++        } else {
++            arm_gen_test_cc(tcg_ctx, cond, label_match);
++        }
+         gen_goto_tb(s, 0, s->base.pc_next);
+         gen_set_label(tcg_ctx, label_match);
+@@ -1510,4 +1540,12 @@
+     tcg_gen_movi_i64(tcg_ctx, tcg_ctx->cpu_exclusive_addr, -1);
+ }
++
++/* Same state change as gen_clrex, only between emulation runs. The
++ * scheduler calls this after restoring the incoming thread's context. */
++void iuwp_clrex(uc_engine *uc)
++{
++    CPUARMState *env = uc->cpu->env_ptr;
++    env->exclusive_addr = UINT64_MAX;
++}
+
+ /* CLREX, DSB, DMB, ISB */
+@@ -3956,3 +3994,9 @@
+     tcg_result = tcg_temp_new_i64(tcg_ctx);
++    if (setflags && sub_op && rd == 31 && s->uc->iuwp_budget) {
++        s->iuwp_cmp_next = s->base.num_insns + 1;
++        s->iuwp_cmp_rn = rn;
++        s->iuwp_cmp_sf = is_64bit;
++        s->iuwp_cmp_imm = imm;
++    }
+     if (!setflags) {
+         if (sub_op) {
+@@ -3962,5 +4006,14 @@
+             tcg_gen_addi_i64(tcg_ctx, tcg_result, tcg_rn, imm);
+         }
++    } else if (imm == 0) {
++        /* CMP #0 (including objc_msgSend), SUBS and ADDS preserve the
++         * operand at the selected width. There is no signed overflow,
++         * and subtracting zero always sets the no-borrow flag. */
++        tcg_gen_mov_i64(tcg_ctx, tcg_result, tcg_rn);
++        gen_logic_CC(tcg_ctx, is_64bit, tcg_result);
++        if (sub_op) {
++            tcg_gen_movi_i32(tcg_ctx, tcg_ctx->cpu_CF, 1);
++        }
+     } else {
+         TCGv_i64 tcg_imm = tcg_const_i64(tcg_ctx, imm);
+         if (sub_op) {
+@@ -14629,3 +14682,4 @@
+     dc->aarch64 = 1;
++    dc->iuwp_cmp_next = 0;
+     /* If we are coming from secure EL0 in a system with a 32-bit EL3, then
+      * there is no secure EL1, so we route exceptions to EL3.
+diff --git a/qemu/target/arm/translate.h b/qemu/target/arm/translate.h
+--- a/qemu/target/arm/translate.h
++++ b/qemu/target/arm/translate.h
+@@ -15,3 +15,7 @@
+     target_ulong pc_curr;
++    int iuwp_cmp_next;
++    unsigned iuwp_cmp_rn;
++    bool iuwp_cmp_sf;
++    uint32_t iuwp_cmp_imm;
+     target_ulong page_start;
+     uint32_t insn;
+diff --git a/qemu/tcg/i386/tcg-target.inc.c b/qemu/tcg/i386/tcg-target.inc.c
+--- a/qemu/tcg/i386/tcg-target.inc.c
++++ b/qemu/tcg/i386/tcg-target.inc.c
+@@ -1759,8 +1759,4 @@
+     tcg_out_modrm_offset(s, OPC_CMP_GvEv + trexw, r1, r0, which);
+
+-    /* Prepare for both the fast path add of the tlb addend, and the slow
+-       path function argument setup.  */
+-    tcg_out_mov(s, ttype, r1, addrlo);
+-
+     // Unicorn: fast path if hookmem is not enable
+     if (!tcg_uc_has_hookmem(s))
+@@ -1785,6 +1781,9 @@
+     /* TLB Hit.  */
+
+-    /* add addend(r0), r1 */
+-    tcg_out_modrm_offset(s, OPC_ADD_GvEv + hrexw, r1, r0,
++    /* The iUWP x64 build always translates 64-bit addresses. Keep the
++     * addend in L1 and use the original address as the SIB index. The L
++     * constraint excludes both scratch registers from address inputs. */
++    QEMU_BUILD_BUG_ON(TCG_TARGET_REG_BITS != 64 || TARGET_LONG_BITS != 64);
++    tcg_out_modrm_offset(s, OPC_MOVL_GvEv + hrexw, r1, r0,
+                          offsetof(CPUTLBEntry, addend));
+ }
+@@ -1854,5 +1853,5 @@
+     } else {
+         tcg_out_mov(s, TCG_TYPE_PTR, tcg_target_call_iarg_regs[0], TCG_AREG0);
+-        /* The second argument is already loaded with addrlo.  */
++        tcg_out_mov(s, TCG_TYPE_I64, TCG_REG_L1, l->addrlo_reg);
+         tcg_out_movi(s, TCG_TYPE_I32, tcg_target_call_iarg_regs[2], oi);
+         tcg_out_movi(s, TCG_TYPE_PTR, tcg_target_call_iarg_regs[3],
+@@ -1949,5 +1948,5 @@
+     } else {
+         tcg_out_mov(s, TCG_TYPE_PTR, tcg_target_call_iarg_regs[0], TCG_AREG0);
+-        /* The second argument is already loaded with addrlo.  */
++        tcg_out_mov(s, TCG_TYPE_I64, TCG_REG_L1, l->addrlo_reg);
+         tcg_out_mov(s, (s_bits == MO_64 ? TCG_TYPE_I64 : TCG_TYPE_I32),
+                     tcg_target_call_iarg_regs[2], l->datalo_reg);
+@@ -2098,5 +2097,5 @@
+
+     /* TLB Hit.  */
+-    tcg_out_qemu_ld_direct(s, datalo, datahi, TCG_REG_L1, -1, 0, 0, is64, opc);
++    tcg_out_qemu_ld_direct(s, datalo, datahi, TCG_REG_L1, addrlo, 0, 0, is64, opc);
+
+     /* Record the current context of a load into ldst label */
+@@ -2208,5 +2207,5 @@
+
+     /* TLB Hit.  */
+-    tcg_out_qemu_st_direct(s, datalo, datahi, TCG_REG_L1, -1, 0, 0, opc);
++    tcg_out_qemu_st_direct(s, datalo, datahi, TCG_REG_L1, addrlo, 0, 0, opc);
+
+     /* Record the current context of a store into ldst label */
+diff --git a/qemu/include/exec/cpu_ldst.h b/qemu/include/exec/cpu_ldst.h
+--- a/qemu/include/exec/cpu_ldst.h
++++ b/qemu/include/exec/cpu_ldst.h
+@@ -102,5 +102,5 @@
+     struct uc_struct *uc = env->uc;
+ #endif
+-    uintptr_t size_mask = env_tlb(env)->f[mmu_idx].mask >> CPU_TLB_ENTRY_BITS;
++    uintptr_t size_mask = env_tlb(env)->f[TLB_FAST_IDX(mmu_idx)].mask >> CPU_TLB_ENTRY_BITS;
+
+     return (addr >> TARGET_PAGE_BITS) & size_mask;
+@@ -111,5 +111,5 @@
+                                      target_ulong addr)
+ {
+-    return &env_tlb(env)->f[mmu_idx].table[tlb_index(env, mmu_idx, addr)];
++    return &env_tlb(env)->f[TLB_FAST_IDX(mmu_idx)].table[tlb_index(env, mmu_idx, addr)];
+ }
+
+diff --git a/qemu/target/arm/unicorn_aarch64.c b/qemu/target/arm/unicorn_aarch64.c
+--- a/qemu/target/arm/unicorn_aarch64.c
++++ b/qemu/target/arm/unicorn_aarch64.c
+@@ -40,5 +40,5 @@
+     for (i = 0; i < NB_MMU_MODES; i++) {
+         desc = &(d[i]);
+-        fast = &(f[i]);
++        fast = &(f[TLB_FAST_IDX(i)]);
+         g_free(desc->iotlb);
+         g_free(fast->table);

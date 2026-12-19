@@ -1,0 +1,156 @@
+diff --git a/qemu/target/arm/helper.c b/qemu/target/arm/helper.c
+index 5e6b592..5a6bf5f 100644
+--- a/qemu/target/arm/helper.c
++++ b/qemu/target/arm/helper.c
+@@ -9829,67 +9829,58 @@ static int aa64_va_parameter_tbid(uint64_t tcr, ARMMMUIdx mmu_idx)
+     }
+ }
+
+-ARMVAParameters aa64_va_parameters(CPUARMState *env, uint64_t va,
+-                                   ARMMMUIdx mmu_idx, bool data)
++/* Address geometry shared by the page walker and pointer authentication.
++ * Bit 55 determines the range when the translation regime has two. */
++static inline ARMVAParameters aa64_va_layout(uint64_t tcr, uint64_t va,
++                                             ARMMMUIdx mmu_idx, bool data)
+ {
+-    uint64_t tcr = regime_tcr(env, mmu_idx)->raw_tcr;
+-    bool epd, hpd, using16k, using64k;
+-    int select, tsz, tbi;
++    int select = regime_has_2_ranges(mmu_idx) && extract64(va, 55, 1);
++    int tsz = extract32(tcr, select ? 16 : 0, 6);
++    int tbi = aa64_va_parameter_tbi(tcr, mmu_idx);
+
+-    if (!regime_has_2_ranges(mmu_idx)) {
+-        select = 0;
+-        tsz = extract32(tcr, 0, 6);
+-        using64k = extract32(tcr, 14, 1);
+-        using16k = extract32(tcr, 15, 1);
+-        if (mmu_idx == ARMMMUIdx_Stage2) {
+-            /* VTCR_EL2 */
+-            hpd = false;
+-        } else {
+-            hpd = extract32(tcr, 24, 1);
+-        }
+-        epd = false;
+-    } else {
+-        /*
+-         * Bit 55 is always between the two regions, and is canonical for
+-         * determining if address tagging is enabled.
+-         */
+-        select = extract64(va, 55, 1);
+-        if (!select) {
+-            tsz = extract32(tcr, 0, 6);
+-            epd = extract32(tcr, 7, 1);
+-            using64k = extract32(tcr, 14, 1);
+-            using16k = extract32(tcr, 15, 1);
+-            hpd = extract64(tcr, 41, 1);
+-        } else {
+-            int tg = extract32(tcr, 30, 2);
+-            using16k = tg == 1;
+-            using64k = tg == 3;
+-            tsz = extract32(tcr, 16, 6);
+-            epd = extract32(tcr, 23, 1);
+-            hpd = extract64(tcr, 42, 1);
+-        }
+-    }
+     tsz = MIN(tsz, 39);  /* TODO: ARMv8.4-TTST */
+     tsz = MAX(tsz, 16);  /* TODO: ARMv8.2-LVA  */
+-
+-    /* Present TBI as a composite with TBID.  */
+-    tbi = aa64_va_parameter_tbi(tcr, mmu_idx);
+     if (!data) {
+         tbi &= ~aa64_va_parameter_tbid(tcr, mmu_idx);
+     }
+-    tbi = (tbi >> select) & 1;
+-
+     return (ARMVAParameters) {
+         .tsz = tsz,
+         .select = select,
+-        .tbi = tbi,
+-        .epd = epd,
+-        .hpd = hpd,
+-        .using16k = using16k,
+-        .using64k = using64k,
++        .tbi = (tbi >> select) & 1,
+     };
+ }
+
++ARMVAParameters aa64_pauth_va_parameters(CPUARMState *env, uint64_t va,
++                                         ARMMMUIdx mmu_idx, bool data)
++{
++    return aa64_va_layout(regime_tcr(env, mmu_idx)->raw_tcr, va, mmu_idx, data);
++}
++
++ARMVAParameters aa64_va_parameters(CPUARMState *env, uint64_t va,
++                                   ARMMMUIdx mmu_idx, bool data)
++{
++    uint64_t tcr = regime_tcr(env, mmu_idx)->raw_tcr;
++    ARMVAParameters p = aa64_va_layout(tcr, va, mmu_idx, data);
++
++    if (p.select) {
++        int tg = extract32(tcr, 30, 2);
++        p.using16k = tg == 1;
++        p.using64k = tg == 3;
++        p.epd = extract32(tcr, 23, 1);
++        p.hpd = extract64(tcr, 42, 1);
++    } else {
++        p.using64k = extract32(tcr, 14, 1);
++        p.using16k = extract32(tcr, 15, 1);
++        if (regime_has_2_ranges(mmu_idx)) {
++            p.epd = extract32(tcr, 7, 1);
++            p.hpd = extract64(tcr, 41, 1);
++        } else if (mmu_idx != ARMMMUIdx_Stage2) {
++            p.hpd = extract32(tcr, 24, 1);
++        }
++    }
++    return p;
++}
++
+ static ARMVAParameters aa32_va_parameters(CPUARMState *env, uint32_t va,
+                                           ARMMMUIdx mmu_idx)
+ {
+diff --git a/qemu/target/arm/internals.h b/qemu/target/arm/internals.h
+index 5bb1ad0..4f02084 100644
+--- a/qemu/target/arm/internals.h
++++ b/qemu/target/arm/internals.h
+@@ -1174,6 +1174,9 @@ typedef struct ARMVAParameters {
+
+ ARMVAParameters aa64_va_parameters(CPUARMState *env, uint64_t va,
+                                    ARMMMUIdx mmu_idx, bool data);
++/* Only tsz, select and tbi are populated. */
++ARMVAParameters aa64_pauth_va_parameters(CPUARMState *env, uint64_t va,
++                                         ARMMMUIdx mmu_idx, bool data);
+
+ static inline int exception_target_el(CPUARMState *env)
+ {
+diff --git a/qemu/target/arm/pauth_helper.c b/qemu/target/arm/pauth_helper.c
+index 71042d1..2cbb76d 100644
+--- a/qemu/target/arm/pauth_helper.c
++++ b/qemu/target/arm/pauth_helper.c
+@@ -265,7 +265,7 @@ static uint64_t pauth_addpac(CPUARMState *env, uint64_t ptr, uint64_t modifier,
+                              ARMPACKey *key, bool data)
+ {
+     ARMMMUIdx mmu_idx = arm_stage1_mmu_idx(env);
+-    ARMVAParameters param = aa64_va_parameters(env, ptr, mmu_idx, data);
++    ARMVAParameters param = aa64_pauth_va_parameters(env, ptr, mmu_idx, data);
+     uint64_t pac, ext_ptr, ext, test;
+     int bot_bit, top_bit;
+
+@@ -321,7 +321,7 @@ static uint64_t pauth_auth(CPUARMState *env, uint64_t ptr, uint64_t modifier,
+                            ARMPACKey *key, bool data, int keynumber)
+ {
+     ARMMMUIdx mmu_idx = arm_stage1_mmu_idx(env);
+-    ARMVAParameters param = aa64_va_parameters(env, ptr, mmu_idx, data);
++    ARMVAParameters param = aa64_pauth_va_parameters(env, ptr, mmu_idx, data);
+     int bot_bit, top_bit;
+     uint64_t pac, orig_ptr, test;
+
+@@ -345,7 +345,7 @@ static uint64_t pauth_auth(CPUARMState *env, uint64_t ptr, uint64_t modifier,
+ static uint64_t pauth_strip(CPUARMState *env, uint64_t ptr, bool data)
+ {
+     ARMMMUIdx mmu_idx = arm_stage1_mmu_idx(env);
+-    ARMVAParameters param = aa64_va_parameters(env, ptr, mmu_idx, data);
++    ARMVAParameters param = aa64_pauth_va_parameters(env, ptr, mmu_idx, data);
+
+     return pauth_original_ptr(ptr, param);
+ }

@@ -1,0 +1,51 @@
+--- a/ipc/kernel.rs
++++ b/ipc/kernel.rs
+@@ -691,4 +691,7 @@
+     pub(crate) fn attach_worker(&self, access: Access) -> Id {
+         let mut state = self.state.lock().unwrap();
++        Self::attach_locked(&mut state, access)
++    }
++    fn attach_locked(state: &mut State, access: Access) -> Id {
+         let t = state.next_task + 100;
+         state.next_task += 1;
+@@ -751,2 +754,28 @@
+     }
++    // Validate all COPY_SEND rights before allocating a child. Creation and
++    // both grants occur under one lock, without moving the parent's rights.
++    pub(crate) fn bootstrap_child(
++        &self, parent: Id, send: u32, second: u32,
++    ) -> Kr<(Id, u32, u32)> {
++        let mut state = self.state.lock().unwrap();
++        if state.stopped || !state.tasks.contains_key(&parent) {
++            return Err(INVALID_RIGHT);
++        }
++        let mut copy = |name| -> Kr<Transfer> {
++            let transfer = state.space(parent).take(name, 19)?;
++            let port = state.ports.get(&transfer.id).ok_or(INVALID_RIGHT)?;
++            if port.kernel_owner.is_some() {
++                return Err(INVALID_RIGHT);
++            }
++            Ok(transfer)
++        };
++        let transfer = copy(send)?;
++        let extra = if second == 0 { None } else { Some(copy(second)?) };
++        let child = Self::attach_locked(&mut state, Access::Unrestricted);
++        let space = state.space(child);
++        let name = space.grant(transfer);
++        let alias = extra.map_or(0, |right| space.grant(right));
++        Ok((child, name, alias))
++    }
++
+     pub(crate) fn dispatch(&self, t: Id, req: Request) -> Reply {
+--- a/ipc.rs
++++ b/ipc.rs
+@@ -107,2 +107,9 @@
+     }
++    pub(crate) fn local_task(&self) -> Option<(Arc<Kernel>, u64)> {
++        match &self.service {
++            Service::Local(kernel, task) => Some((kernel.clone(), *task)),
++            _ => None,
++        }
++    }
++
+     pub fn from_env() -> Result<Self, String> {

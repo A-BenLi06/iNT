@@ -1,0 +1,50 @@
+--- a/ipc.rs
++++ b/ipc.rs
+@@ -47,2 +47,4 @@
+ pub(crate) struct Packet {
++    #[serde(default, skip_serializing_if = "Vec::is_empty")]
++    aux: Vec<u8>,
+     bytes: Vec<u8>,
+@@ -243,2 +245,11 @@
+     ) -> u32 {
++        self.mach_msg_aux(vm, send, send_size, recv, recv_size, recv_name, options, timeout_ms, &mut Vec::new())
++    }
++
++    #[allow(clippy::too_many_arguments)]
++    pub(crate) fn mach_msg_aux(
++        &mut self, vm: &mut VmSpace, send: u64, send_size: u32,
++        recv: u64, recv_size: u32, recv_name: u32, options: u64,
++        timeout_ms: u32, aux: &mut Vec<u8>,
++    ) -> u32 {
+         self.last_sender = 0;
+@@ -249,3 +260,3 @@
+             let timeout = (options & 0x10 != 0).then_some(timeout_ms);
+-            if let Err(e) = self.send(vm, send, send_size as usize, timeout) {
++            if let Err(e) = self.send(vm, send, send_size as usize, timeout, std::mem::take(aux)) {
+                 return e;
+@@ -261,3 +272,4 @@
+             )) {
+-                Reply::Message(packet, sender) => {
++                Reply::Message(mut packet, sender) => {
++                    *aux = std::mem::take(&mut packet.aux);
+                     let result = message::copy_out(vm, recv, packet);
+@@ -287,3 +299,3 @@
+
+-    fn send(&mut self, vm: &mut VmSpace, addr: u64, size: usize, timeout: Option<u32>) -> Kr<()> {
++    fn send(&mut self, vm: &mut VmSpace, addr: u64, size: usize, timeout: Option<u32>, aux: Vec<u8>) -> Kr<()> {
+         if size < 24 {
+@@ -295,2 +307,3 @@
+         let mut packet = Packet {
++            aux,
+             bytes: vec![0; size],
+--- a/ipc/kernel/queue.rs
++++ b/ipc/kernel/queue.rs
+@@ -78,2 +78,8 @@
+         let until = deadline(timeout);
++        let aux = &packet.aux;
++        if !aux.is_empty() && (!(8..=1024).contains(&aux.len())
++            || word(aux, 0) as usize != aux.len() || word(aux, 4) != 0)
++        {
++            return Err(BAD_HEADER);
++        }
+         let descriptors = message::descriptors(&packet.bytes)?;

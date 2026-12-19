@@ -1,0 +1,466 @@
+{
+  "schema": 1,
+  "evidence_kind": "third_party_releases",
+  "apps": {
+    "aidoku": {
+      "bundle_id": "app.aidoku.Aidoku",
+      "release": "0.9-4",
+      "ipa_sha256": "473e28cda194e57434f2a9e3ad26abbc8f9c18784047eb0e931a51b47df8970c",
+      "source": "https://github.com/Aidoku/Aidoku/releases/tag/v0.9-4",
+      "grade": "B",
+      "runtime": "iOS 27.3 24C69",
+      "host": "Windows 10 x64",
+      "cpu": "Unicorn",
+      "graphics": "CPU snapshot with optional retained UIWindow textures and Direct2D",
+      "services": [
+        "UIKit",
+        "Foundation",
+        "SQLite",
+        "network"
+      ],
+      "permissions": [
+        "loopback for local HTTP fixture",
+        "private app data"
+      ],
+      "verified": [
+        "first frame",
+        "settings",
+        "local and loopback HTTP book source",
+        "reading progress and relaunch",
+        "parallel windows and survival after UTM Remote force exit"
+      ],
+      "known_issues": [
+        "cold start and click exceed release targets",
+        "public sync and actual scroll FPS unverified"
+      ],
+      "performance": "PERFORMANCE.md",
+      "evidence": [
+        "704fb25",
+        "23f5ed3",
+        "366ad42"
+      ]
+    },
+    "utm": {
+      "bundle_id": "com.utmapp.UTM-Remote",
+      "release": "5.0.9-2",
+      "build": "132",
+      "ipa_sha256": "1b0911ebb7675312518c6e592a9d8d478688f893b5d500125ed2d5d434f69c0b",
+      "source": "https://github.com/utmapp/UTM/releases/tag/v5.0.9-2",
+      "grade": "C",
+      "runtime": "iOS 27.3 24C69",
+      "host": "Windows 10 x64",
+      "cpu": "Unicorn",
+      "graphics": "UIKit local CAContext and CPU snapshot",
+      "services": [
+        "Foundation",
+        "UIKit",
+        "DNS-SD",
+        "original trustd for Basic X.509 during PKCS#12 import",
+        "process-local software identity storage",
+        "DNSServiceResolve for an explicitly configured loopback provider"
+      ],
+      "permissions": [
+        "network off for first frame and parallel test",
+        "explicit loopback provider for discovery and local TLS fixture"
+      ],
+      "verified": [
+        "first frame",
+        "manual connection editor and hostname input",
+        "actual loopback discovery and populated connection editor",
+        "parallel window and forced exit",
+        "official client generates an RSA-4096 key and imports its PKCS#12 identity with Security and original trustd",
+        "official client registers both the certificate and private key",
+        "official client receives Bonjour resolution with the live loopback listener's SRV port and original TXT",
+        "official client resolves localhost on virtual lo0 and opens a real loopback TCP connection",
+        "local listener negotiates TLS 1.3 and the official client displays its host fingerprint confirmation"
+      ],
+      "known_issues": [
+        "the isolated trustd bridge rejects TLS networking analytics independently of certificate evaluation",
+        "identity storage lasts only for the guest process and copied identities require a query without a policy filter",
+        "UTM server protocol, peer approval, and configuration persistence remain unverified"
+      ],
+      "performance": {
+        "startup_seconds": [
+          13.303,
+          17.631,
+          15.436
+        ]
+      },
+      "evidence": [
+        "4ba0e61",
+        "bc34d7b",
+        "0285d8f",
+        "16aec78",
+        "366ad42",
+        ".cache/roadmap-app002/utm-native-import.log",
+        ".cache/roadmap-app002/utm-native-import.png",
+        ".cache/roadmap-app002/utm-native-identity.log",
+        ".cache/roadmap-app002/utm-native-identity.png",
+        ".cache/roadmap-app002/utm-native-resolve.log",
+        ".cache/roadmap-app002/utm-native-resolve.png",
+        ".cache/roadmap-app002/utm-native-addrinfo.log",
+        ".cache/roadmap-app002/utm-native-loopaddr.log",
+        ".cache/roadmap-app002/utm-native-connectx.log",
+        ".cache/roadmap-app002/utm-native-tls.log",
+        ".cache/roadmap-app002/utm-native-tls-listener.log",
+        ".cache/roadmap-app002/utm-native-tls.png",
+        ".cache/roadmap-app002/utm-native-trust-op.log",
+        ".cache/roadmap-app002/utm-native-trust-op-listener.log",
+        ".cache/roadmap-app002/utm-native-trust-op.png"
+      ]
+    },
+    "yattee": {
+      "bundle_id": "stream.yattee.app",
+      "release": "2.0.0-beta.278",
+      "build": "278",
+      "ipa_sha256": "144be06eed90a11b38a8866e9d236a4e4580777dc5b594857d9ade84981f94c1",
+      "source": "https://github.com/yattee/yattee/releases/tag/2.0.0-beta.278",
+      "grade": "D",
+      "runtime": "iOS 27.3 24C69",
+      "host": "Windows 10 x64",
+      "cpu": "Unicorn",
+      "graphics": "first frame unverified",
+      "services": [
+        "CloudKit and securityd observed",
+        "GnuTLS random devices"
+      ],
+      "permissions": [
+        "network off"
+      ],
+      "verified": [
+        "official original IPA digest and offline preflight",
+        "random device open"
+      ],
+      "known_issues": [
+        "csops_audittoken STATUS/DER and CloudKit failure before first frame"
+      ],
+      "evidence": [
+        "8273601"
+      ]
+    },
+    "ish": {
+      "bundle_id": "app.ish.iSH",
+      "release": "494",
+      "ipa_sha256": "74b22a209340c5dc6e94975d8c07e4814ae2299dfe0b62cfa22640090d80f36c",
+      "grade": "U",
+      "verified": [
+        "offline package and provisioning inspection"
+      ],
+      "known_issues": [
+        "sample provisioning expired",
+        "runtime unverified"
+      ],
+      "evidence": [
+        "tests/ish.py"
+      ]
+    },
+    "speedynote": {
+      "bundle_id": "org.speedynote.speedynote",
+      "release": "1.6.3",
+      "build": "1.6.3",
+      "ipa_sha256": "6902b1bbb55ffe455bdb8fe588b67e65103e5beaaf5e93a39d67ebf67528498d",
+      "source": "https://github.com/alpha-liu-01/SpeedyNote/releases/tag/v1.6.3",
+      "grade": "D",
+      "runtime": "iOS 27.3 24C69",
+      "host": "Windows 10 x64",
+      "cpu": "Unicorn",
+      "graphics": "UIKit bridge receives frames, but the Qt Metal-backed window is black",
+      "services": [
+        "Qt 6.9.3",
+        "UIKit",
+        "UTF-8 locale",
+        "Darwin anonymous pipes",
+        "Metal / IOSurface"
+      ],
+      "permissions": [
+        "network off",
+        "temporary app store"
+      ],
+      "verified": [
+        "official ARM64 release and digest",
+        "original SystemVersion.plist recognized",
+        "original UTF-8 LC_CTYPE read and locale warning cleared",
+        "hw.machine identification succeeds and startup passes the previous libunwind trap",
+        "Qt thread event dispatchers initialize after both pipe calls succeed",
+        "frame capture through eight further updates and clean foreground shutdown"
+      ],
+      "known_issues": [
+        "first and later captures are all black; Metal IOMainPort and IOSurface event registration fail",
+        "document editing and persistence unverified"
+      ],
+      "evidence": [
+        "6f91554",
+        "6293bc1",
+        ".cache/roadmap-app004/base-next.log",
+        ".cache/roadmap-app004/machine-next.log",
+        ".cache/roadmap-app004/pipe-wait.log",
+        ".cache/roadmap-app004/pipe-wait.bmp"
+      ]
+    },
+    "calculator": {
+      "bundle_id": "com.c12n.calculator",
+      "release": "1.1.1",
+      "build": "3",
+      "ipa_sha256": "7c309a4575f10f05f0a97e6e4459182d68256620759dcacd5e93c98d1fadc662",
+      "source": "https://github.com/c12n/swiftui-calculator/releases/tag/v1.1.1",
+      "grade": "B",
+      "runtime": "iOS 27.3 24C69",
+      "host": "Windows 10 x64",
+      "cpu": "Unicorn",
+      "graphics": "SwiftUI / UIKit CPU snapshot and Win32 window",
+      "services": [
+        "SwiftUI",
+        "Foundation UserDefaults"
+      ],
+      "permissions": [
+        "network off",
+        "isolated test app container"
+      ],
+      "verified": [
+        "maintainer IPA matches GitHub release SHA-256 and installed executable matches original",
+        "real ARM64 iOS application renders the calculator and handles guest taps",
+        "entering 23 + 19 on the calculator renders 42 and writes one history entry",
+        "after clean shutdown, a new guest process reopens the same history entry with the exact value 42",
+        "native Win32 mouse messages compute 2 + 3 = 5, with the same exact history value visible after closing and reopening in a different host process"
+      ],
+      "known_issues": [
+        "operator buttons lack the expected Liquid Glass tint in the CPU capture",
+        "UIKit scene-state archive write returns EACCES",
+        "converter, haptics and Windows ARM64 remain unverified for this app"
+      ],
+      "evidence": [
+        "d20edc8",
+        ".cache/roadmap-calculator/calculator-first.png",
+        ".cache/roadmap-calculator/calculator-computed.png",
+        ".cache/roadmap-calculator/calculator-reopened.png",
+        ".cache/roadmap-calculator/calculator-replay.log",
+        ".cache/roadmap-calculator/calculator-window-result.png",
+        ".cache/roadmap-calculator/calculator-window-history.png",
+        ".cache/roadmap-calculator/calculator-window-suite.log"
+      ]
+    },
+    "blindrss": {
+      "bundle_id": "org.serrebidev.BlindRSS",
+      "release": "0.1.36",
+      "build": "36",
+      "ipa_sha256": "5c526270d70b112b5fb72c3d3b8a8663cafb65ad5da78593f74c041403423893",
+      "source": "https://github.com/serrebidev/BlindRSS-iOS/releases/tag/v0.1.36",
+      "grade": "C",
+      "runtime": "iOS 27.3 24C69",
+      "host": "Windows 10 x64",
+      "cpu": "Unicorn",
+      "graphics": "UIKit local CAContext and CPU snapshot",
+      "services": ["UIKit", "SwiftUI", "SwiftData", "loopback URLSession"],
+      "permissions": ["loopback for the fixture RSS feed", "network off on relaunch", "private app data"],
+      "verified": [
+        "original app displays the feed library and accepts a local subscription through the Win32 window",
+        "the local HTTP server records the original app's feed request and sends HTTP 200",
+        "SwiftData persists the feed and article, and the article list reappears on offline relaunch"
+      ],
+      "known_issues": [
+        "opening the article with defaults hits an original ImagePlayground BRK",
+        "navigating farther through Settings exhausted the previous 256 MiB resident cache budget",
+        "the full reader, audio and ARM64 host remain unverified"
+      ],
+      "evidence": [
+        "4e338ac",
+        "build/blindrss-actions/loopback/requests.log",
+        "build/blindrss-actions/loopback/04-article-list.png",
+        "build/blindrss-actions/loopback/windows/stderr.log",
+        "build/blindrss-actions/reopen/05-offline-relaunch.png",
+        "build/blindrss-actions/reopen/stderr.log"
+      ]
+    },
+    "blindrss_016": {
+      "bundle_id": "org.serrebidev.BlindRSS",
+      "release": "0.1.16",
+      "build": "16",
+      "ipa_sha256": "c3b8d478ce65a3efb19aa7b90c4c59cb663230b0d21c41dadce77f8ce065f9bd",
+      "source": "https://github.com/serrebidev/BlindRSS-iOS/releases/tag/v0.1.16",
+      "grade": "B",
+      "runtime": "iOS 27.3 24C69",
+      "host": "Windows 10 x64",
+      "cpu": "Unicorn",
+      "graphics": "UIKit local CAContext and CPU snapshot",
+      "services": ["SwiftUI", "SwiftData", "loopback URLSession"],
+      "permissions": ["loopback for the fixture RSS feed", "network off on relaunch", "private app data"],
+      "verified": [
+        "Win32 input adds the RSS URL and the local fixture serves the original app's request",
+        "the application displays the article body and persists read state",
+        "a fresh guest process displays the same article and read state offline"
+      ],
+      "known_issues": [
+        "the first run reached 16,567 cache pages and requires the larger original-dyld cache budget",
+        "podcast audio and Windows ARM64 remain unverified"
+      ],
+      "evidence": [
+        "build/blindrss-actions/full-budget-16/requests.log",
+        "build/blindrss-actions/full-budget-16/windows/stderr.log",
+        "build/blindrss-actions/full-budget-16/06-reader.png",
+        "build/blindrss-actions/restore-clean-16/09-restored-list.png",
+        "build/blindrss-actions/restore-clean-16/10-restored-reader.png"
+      ]
+    },
+    "classipod": {
+      "bundle_id": "com.adeeteya.classipod",
+      "release": "2.1.0",
+      "build": "27",
+      "ipa_sha256": "cc5688ad22dfa6114dd158a355870973ee720a63baa4d4df7ceadff3d455f35f",
+      "source": "https://github.com/adeeteya/Classipod/releases/tag/2.1.0",
+      "grade": "D",
+      "runtime": "iOS 27.3 24C69",
+      "host": "Windows 10 x64",
+      "cpu": "Unicorn",
+      "graphics": "original Flutter Metal initialization; first frame unverified",
+      "services": [
+        "Flutter 3.47.5",
+        "IOKit host_get_io_main",
+        "Metal"
+      ],
+      "permissions": [
+        "network off",
+        "isolated test app container"
+      ],
+      "verified": [
+        "maintainer IPA matches release metadata and the separate published SHA-256",
+        "installed Runner and Flutter binaries match the original release bytes",
+        "original dyld maps Flutter and reaches Metal initialization"
+      ],
+      "known_issues": [
+        "Metal reports IOMainPort failure after mach_host request 205 and the guest stops at BRK before a frame",
+        "local folder indexing, playback and folder persistence remain unverified"
+      ],
+      "evidence": [
+        "ff144b0",
+        ".cache/roadmap-classipod/classipod-first.log"
+      ]
+    },
+    "filemanager": {
+      "bundle_id": "com.xsxs18.FileManager",
+      "release": "1.3.3",
+      "build": "27",
+      "ipa_sha256": "f2a87e96163ea0b581b15efe54d143d83547c18332cba24a5f8cec81274760d1",
+      "source": "https://github.com/xsxs18-dev/FileManager/releases/tag/build-27",
+      "grade": "B",
+      "runtime": "iOS 27.3 24C69",
+      "host": "Windows 10 x64",
+      "cpu": "Unicorn",
+      "graphics": "SwiftUI / UIKit in an isolated Win32 window",
+      "services": [
+        "Foundation FileManager",
+        "private Documents/Vault",
+        "UIKit pointer and text input"
+      ],
+      "permissions": [
+        "network off",
+        "isolated test app container"
+      ],
+      "verified": [
+        "maintainer release SHA-256, ARM64 preflight and byte-for-byte installed executable",
+        "Win32 mouse and WM_CHAR create a named folder containing a text file",
+        "first guest saves the actual UTF-8 bytes and closes with exit zero",
+        "a new guest process shows the folder and opens the original text in its editor",
+        "the second guest edits and saves the text, and closes with exit zero"
+      ],
+      "known_issues": [
+        "document import, PDF, Quick Look, file protection, sharing and Windows ARM64 remain unverified"
+      ],
+      "evidence": [
+        "88d62b6",
+        ".cache/roadmap-filemanager/create/typedfile.png",
+        ".cache/roadmap-filemanager/create/savedlisting.png",
+        ".cache/roadmap-filemanager/reopen/restoredroot.png",
+        ".cache/roadmap-filemanager/reopen/restoredtext.png",
+        ".cache/roadmap-filemanager/reopen/editedtext.png",
+        ".cache/roadmap-filemanager/reopen/stderr.log"
+      ]
+    },
+    "opennotes": {
+      "bundle_id": "fr.catnotes.app",
+      "release": "0.1.0",
+      "build": "36",
+      "ipa_sha256": "e56b2c8e55f5ccf1a226340a45414e444536e4a79a40ff9bc9fc84c82d1b8bc1",
+      "source": "https://github.com/edouaz/OpenNotes/releases/tag/v0.1.0-prototype.36",
+      "grade": "B",
+      "runtime": "iOS 27.3 24C69",
+      "host": "Windows 10 x64",
+      "cpu": "Unicorn",
+      "graphics": "SwiftUI / UIKit in a Win32 window",
+      "services": [
+        "local Foundation FileManager",
+        "application-private notebook JSON",
+        "UIKit pointer and text input"
+      ],
+      "permissions": [
+        "network off",
+        "isolated test app container"
+      ],
+      "verified": [
+        "maintainer release SHA-256, ARM64 preflight and unchanged installed executable",
+        "Win32 mouse input and WM_CHAR create a titled notebook with one grid page",
+        "original app saves the notebook and opens its grid page in a new host process",
+        "the reopened library displays the exact title and page count, and closes with exit zero",
+        "Add page creates a second distinct page and a new host process displays the two-page notebook",
+        "the original Text box action saves real page content and a new process renders the exact same text pixels"
+      ],
+      "known_issues": [
+        "the first test window reached its execution budget during close after the notebook was saved",
+        "the finger-writing menu closes after a click, while the preference stays unset and the drawing remains empty",
+        "share extension, cloud sync and Windows ARM64 remain unverified"
+      ],
+      "evidence": [
+        "2f731bb",
+        ".cache/roadmap-opennotes/create-notebook/library.png",
+        ".cache/roadmap-opennotes/create-notebook/paper.png",
+        ".cache/roadmap-opennotes/reopen-notebook/notebook.png",
+        ".cache/roadmap-opennotes/reopen-notebook/persisted.png",
+        ".cache/roadmap-opennotes/finger-draw/menuagain.png",
+        ".cache/roadmap-opennotes/reopen-edited-notebook/library.png",
+        ".cache/roadmap-opennotes/reopen-edited.log",
+        ".cache/roadmap-opennotes/add-content/textdrawn.png",
+        ".cache/roadmap-opennotes/verify-content/restored-content.png"
+      ]
+    },
+    "downloader": {
+      "bundle_id": "com.c12n.downloadmanager",
+      "release": "1.1.0",
+      "build": "2",
+      "ipa_sha256": "98f1adb3527f07152ab504ddf6ba5fd3218f6a88718365bca4d93b1e39867e17",
+      "source": "https://github.com/c12n/downloader/releases/tag/v1.1.0",
+      "grade": "B",
+      "runtime": "iOS 27.3 24C69 with original Foundation.framework resources",
+      "host": "Windows 10 x64",
+      "cpu": "Unicorn",
+      "graphics": "SwiftUI / UIKit in an isolated Win32 window",
+      "services": [
+        "Foundation ByteCountFormatter and original FileSizeFormatting.loctable",
+        "foreground URLSession",
+        "private Documents/Downloads"
+      ],
+      "permissions": [
+        "loopback for controlled HTTP fixture",
+        "network off for offline relaunch",
+        "isolated test app container"
+      ],
+      "verified": [
+        "maintainer IPA release, ARM64 iOS 17 preflight and unchanged installed executable",
+        "Win32 mouse and WM_CHAR enter a controlled URL in the original Add download sheet",
+        "foreground URLSession receives one successful HEAD and four disjoint HTTP 206 responses covering the complete fixture",
+        "the guest shows Done and 100%, and the merged 1310720-byte export has the fixture SHA-256",
+        "a new offline process renders the same completed item and retains the unchanged file, and both processes exit zero"
+      ],
+      "known_issues": [
+        "existing lightweight system directories need the original Foundation framework resources for this file-size format",
+        "the WKWebView browser, internet HTTPS, background transfers in later releases and Windows ARM64 remain unverified"
+      ],
+      "evidence": [
+        "88d62b6",
+        ".cache/roadmap-downloader/transfer/stderr.log",
+        ".cache/roadmap-downloader/control-download/requests.log",
+        ".cache/roadmap-downloader/control-download/again.png",
+        ".cache/roadmap-downloader/control-download/finished.png",
+        ".cache/roadmap-downloader/offline-reopen/restored.png"
+      ]
+    }
+  }
+}

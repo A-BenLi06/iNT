@@ -1,0 +1,14 @@
+--- !tapi-tbd
+tbd-version: 4
+targets: [ arm64-ios ]
+install-name: '/usr/lib/libSystem.B.dylib'
+exports:
+  - targets: [ arm64-ios ]
+    symbols: [ _open, _close, _read, _write, _rename, _unlink, _pthread_main_np,
+               __dispatch_source_type_vnode, _dispatch_source_create, _dispatch_get_global_queue,
+               _dispatch_source_get_handle, _dispatch_source_get_mask, _dispatch_source_get_data,
+               _dispatch_source_set_registration_handler_f, _dispatch_source_set_event_handler_f,
+               _dispatch_source_set_cancel_handler_f, _dispatch_source_cancel, _dispatch_set_context,
+               _dispatch_resume, _dispatch_release, _dispatch_time, _dispatch_semaphore_create,
+               _dispatch_semaphore_signal, _dispatch_semaphore_wait ]
+...

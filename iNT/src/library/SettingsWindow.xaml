@@ -1,0 +1,33 @@
+<Window x:Class="Iuwp.Library.SettingsWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="{StaticResource Settings}" Style="{StaticResource Shell}" SizeToContent="Height" Width="550"
+        WindowStartupLocation="CenterOwner" ResizeMode="NoResize" ShowInTaskbar="False">
+  <StackPanel Margin="26,22,26,24">
+    <TextBlock Text="{StaticResource AppsDirectory}" FontWeight="SemiBold"/>
+    <DockPanel Margin="0,8,0,20">
+      <Button DockPanel.Dock="Right" Click="BrowseLibrary" Content="{StaticResource Browse}" Margin="8,0,0,0"/>
+      <TextBox x:Name="LibraryPath" VerticalContentAlignment="Center" Padding="7,0" BorderBrush="{StaticResource Line}"/>
+    </DockPanel>
+    <TextBlock Text="{StaticResource SysDirectory}" FontWeight="SemiBold"/>
+    <DockPanel Margin="0,8,0,16">
+      <Button x:Name="BrowseSystemButton" DockPanel.Dock="Right" Click="BrowseSystem" Content="{StaticResource Browse}" Margin="8,0,0,0"/>
+      <TextBox x:Name="SystemPath" TextChanged="SystemPathChanged" VerticalContentAlignment="Center" Padding="7,0" BorderBrush="{StaticResource Line}"/>
+    </DockPanel>
+    <DockPanel Margin="0,0,0,12">
+      <StackPanel DockPanel.Dock="Right" HorizontalAlignment="Right" VerticalAlignment="Top">
+        <Button x:Name="CheckSystemButton" Click="CheckSystem" Content="{StaticResource CheckSystem}"/>
+        <Button x:Name="PrepareButton" Click="PrepareSystem" Content="{StaticResource PrepareSystem}"
+                Margin="0,6,0,0" ToolTipService.ShowOnDisabled="True"/>
+      </StackPanel>
+      <TextBlock x:Name="SystemCheckStatus" TextWrapping="Wrap"
+                 Margin="0,0,8,0" Style="{StaticResource Label}" FontSize="13" AutomationProperties.LiveSetting="Polite"/>
+    </DockPanel>
+    <TextBlock Text="{StaticResource SettingsHint}" TextWrapping="Wrap" Style="{StaticResource Label}" FontSize="13"/>
+    <TextBlock Text="{StaticResource Trust}" TextWrapping="Wrap" Style="{StaticResource Label}" Margin="0,6,0,0" FontSize="13"/>
+    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,24,0,0">
+      <Button x:Name="CancelButton" IsCancel="True" Click="Cancel" MinWidth="90" Margin="0,0,10,0" Content="{StaticResource Cancel}"/>
+      <Button x:Name="SaveButton" Style="{StaticResource Primary}" IsDefault="True" Click="Save" MinWidth="90" Content="{StaticResource Save}"/>
+    </StackPanel>
+  </StackPanel>
+</Window>

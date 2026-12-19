@@ -1,0 +1,9 @@
+--- !tapi-tbd
+tbd-version: 4
+targets: [ arm64-ios ]
+install-name: '/usr/lib/libSystem.B.dylib'
+exports:
+  - targets: [ arm64-ios ]
+    symbols: [ _pthread_create, _pthread_join, _pthread_self, _pthread_main_np, _write,
+               _pthread_mach_thread_np, _pthread_threadid_np ]
+...

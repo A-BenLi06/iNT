@@ -1,0 +1,27 @@
+[package]
+name = "iuwp-phase3"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-only"
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+path = "bridge.rs"
+
+[[bin]]
+name = "phase3-sessiond"
+path = "daemon.rs"
+
+[[bin]]
+name = "verify"
+path = "verify.rs"
+
+[dependencies]
+getrandom = "0.4"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation", "Win32_Security", "Win32_System_Memory", "Win32_System_Threading",
+    "Win32_System_JobObjects"
+] }
