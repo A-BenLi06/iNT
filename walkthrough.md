@@ -2720,3 +2720,11 @@ Windows 10 x64 构建通过。默认及显式 2、3 上限的嵌套夹具通过�
 原版 24C69 的 dyld 曾对 PID 1 和各个子进程发出 PROC_INFO_CALL_SET_DYLD_IMAGES 并收到 ENOTSUP。现复用已解析的加载器映像信息，允许本客体 PID 在已有映像表的基础上更新一次，随后由 TASK_DYLD_INFO 返回最新范围。拒绝跨 PID、空地址、地址求和溢出及重复更新。登记只保存来宾地址与长度。复用 XNU 的状态规则和已有 iDroid/MIG 夹具，新的进程映像按现有初始化路径重置该状态。[XNU proc_info](https://github.com/apple-oss-distributions/xnu/blob/main/bsd/kern/proc_info.c) · [XNU task_set_dyld_info](https://github.com/apple-oss-distributions/xnu/blob/main/osfmk/kern/task.c)
 
 Windows 10 x64 的三个定向 dyld 夹具通过，保留 TASK_DYLD_INFO 旧布局和任务名字端口原有权限。日志 build/int-dyld-registration/dyld-abi.log SHA-256 为 bcebc09df9a8784e3eaa3f1f94c7e28fd71a6b94dd14098e5a54774f7d9d9538。原版 24C69 的 PID 1、fsck 和 mount 读到登记成功。禁网与独立 /var 下，16 进程、15 亿指令预算完成全部 42 个检查点，运行码 125，外层未超时。build/int-dyld-registration/24C69-ad815a3aa3334aa6b6c60e91b77dcf5b/boot.json 的 SHA-256 为 fea486a581a3603921a12a862ac185276f4669c4e98bb04079b712eef2c15e55，原始启动日志摘要为 95aeb6c4ffa67fd0bdc26a336f32ca2ecb5ea1577b7a2d7df5af2e83a849e6da。原版常驻服务与图形会话仍待运行。ARM64 翻译宿主交叉链接并核对 PE 0xaa64，未上真机。
+
+## 2026-12-19 11:42:04 UTC+08:00 · 对照 x64 栈成对读取的共享 TLB 查询
+
+根据原版 Aidoku 设置页的客体指令样本，试验为对齐的普通标量栈 LDP 共用一次 TLB 查询，保留两次独立读取和逐次检查的慢路径。标准 Unicorn x64 构建通过。直接探针验证对齐、跨 16 KiB 页、次读拒绝后保持两个目标寄存器和 SP，以及原有读取钩子的次序。候选另通过六项现有运行时回归。四轮原版设置页像素一致且正常退出，抬手至提交中位数从 10.945 秒降至 10.593 秒，首帧中位数由 12.736 秒增至 12.956 秒，两种顺序的设置页峰值提交量分别减少 11.2 MiB 和 8.7 MiB。实验源码归档在独立构建目录，运行时不引入开关。记录逐轮结果、校验值及下一步宿主和客体时间关联方案于 docs/PERFORMANCE.md。
+
+## 2026-12-19 11:44:39 UTC+08:00 合入 Aidoku 栈成对读取性能记录
+
+核对 15f0c86 的四轮原版对照和完整 RGB。候选的设置页点击至提交中位数从 10.945 秒降至 10.593 秒，峰值提交少 8.7–11.2 MiB。首帧中位数增加 220 毫秒，两组对照方向相反。主线合入原始测量和可重建候选的记录，日常用户性能门槛仍待验收。
