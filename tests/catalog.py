@@ -1,5 +1,6 @@
 """Exercise the desktop library CLI using disposable, unlaunched ARM64 IPAs."""
 import base64
+from contextlib import contextmanager
 import io
 import json
 from pathlib import Path
@@ -8,6 +9,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+from threading import Barrier, Event
 import unittest
 from unittest import mock
 import zipfile
@@ -117,6 +119,110 @@ class Catalog(unittest.TestCase):
         self.assertFalse(starts_service(first))
         starts_service(first, visual=transfer, denied=True)
         self.assertEqual(marker.read_bytes(), b"persistent contents")
+
+        # Reauthorizing an update cannot activate the earlier version's
+        # catalog endpoint, even while the old launch still owns its grant.
+        self.cli("pasteboard-default", "--mode", "isolated", first)
+        with (mock.patch.object(ipa, "native_machine", return_value=0x8664),
+              mock.patch.object(ipa, "stage_uikit"),
+              mock.patch.object(ipa, "launch_host") as start):
+            with self.assertRaisesRegex(ValueError, "saved isolated pasteboard grant changed"):
+                ipa.run(self.library, first, [], None, sysroot=Path("ios"), window=True, auto_uikit=True,
+                        catalog_pasteboard=ipa.CatalogPasteboard(version, {}))
+            start.assert_not_called()
+
+    def test_pasteboard_catalog_waits_for_cancelled_apps_before_closing(self):
+        launches = {"org.example.first": {}, "org.example.second": {}}
+        versions = dict(zip(launches, ("a" * 32, "b" * 32)))
+        running = Barrier(3)
+        service_alive = Event()
+        closed = []
+
+        @contextmanager
+        def catalog(_system, grants, _trace):
+            service_alive.set()
+            try:
+                yield {identifier: ipa.CatalogPasteboard(version, {}) for identifier, version in grants.items()}, mock.Mock()
+            finally:
+                service_alive.clear()
+
+        def application(_library, identifier, *_args, catalog_cancel, **_kwargs):
+            running.wait(timeout=5)
+            if not catalog_cancel.wait(timeout=5) or not service_alive.is_set():
+                raise AssertionError("group service stopped before its application")
+            closed.append(identifier)
+            return 0
+
+        def cancel(*_args, **_kwargs):
+            running.wait(timeout=5)
+            raise KeyboardInterrupt
+
+        with (mock.patch.object(ipa, "native_machine", return_value=0x8664),
+              mock.patch.object(ipa, "check_library"),
+              mock.patch.object(ipa, "isolated_pasteboard_version", side_effect=lambda _lib, key: versions[key]),
+              mock.patch.object(ipa, "pasteboard_catalog", side_effect=catalog),
+              mock.patch.object(ipa, "run", side_effect=application),
+              mock.patch.object(ipa, "wait", side_effect=cancel)):
+            with self.assertRaises(KeyboardInterrupt):
+                ipa.run_pasteboard_group(self.library, Path("ios"), launches)
+        self.assertCountEqual(closed, launches)
+        self.assertFalse(service_alive.is_set())
+
+    def test_failed_pasteboard_launch_leaves_the_other_app_running(self):
+        first, second = "org.example.first", "org.example.second"
+        versions = {first: "a" * 32, second: "b" * 32}
+        retired = []
+        withdrew_first = Event()
+
+        def retire(identifier):
+            retired.append(identifier)
+            if identifier == first:
+                withdrew_first.set()
+
+        @contextmanager
+        def catalog(_system, grants, _trace):
+            yield {identifier: ipa.CatalogPasteboard(version, {}) for identifier, version in grants.items()}, retire
+
+        def application(_library, identifier, *_args, catalog_cancel, **_kwargs):
+            if identifier == first:
+                raise ValueError("fixture launch failed")
+            self.assertTrue(withdrew_first.wait(timeout=5))
+            self.assertFalse(catalog_cancel.is_set())
+            return 0
+
+        with (mock.patch.object(ipa, "native_machine", return_value=0x8664),
+              mock.patch.object(ipa, "check_library"),
+              mock.patch.object(ipa, "isolated_pasteboard_version", side_effect=lambda _lib, key: versions[key]),
+              mock.patch.object(ipa, "pasteboard_catalog", side_effect=catalog),
+              mock.patch.object(ipa, "run", side_effect=application)):
+            with self.assertRaisesRegex(ValueError, "fixture launch failed"):
+                ipa.run_pasteboard_group(self.library, Path("ios"), dict.fromkeys(versions, {}))
+        self.assertEqual(retired, [first, second])
+
+    def test_pasteboard_catalog_rejects_invalid_response_before_launch(self):
+        worker = self.library / "worker"
+        self.library.mkdir(exist_ok=True)
+        worker.write_bytes(b"pasted fixture")
+        launches = {"org.example.first": {}, "org.example.second": {}}
+        versions = dict(zip(launches, ("a" * 32, "b" * 32)))
+        stopped = Event()
+
+        @contextmanager
+        def daemon(*_args, **_kwargs):
+            try:
+                yield {}, b"{}", io.BytesIO()
+            finally:
+                stopped.set()
+
+        with (mock.patch.object(ipa, "native_machine", return_value=0x8664),
+              mock.patch.object(ipa, "isolated_pasteboard_version", side_effect=lambda _lib, key: versions[key]),
+              mock.patch.object(ipa, "pasteboard_components", return_value=(Path("sessiond.exe"), worker)),
+              mock.patch.object(ipa, "pasteboard_daemon", side_effect=daemon),
+              mock.patch.object(ipa, "run") as launch):
+            with self.assertRaisesRegex(RuntimeError, "pasteboard catalog startup failed"):
+                ipa.run_pasteboard_group(self.library, Path("ios"), launches)
+            launch.assert_not_called()
+        self.assertTrue(stopped.is_set())
 
     def test_private_group(self):
         identifier, name = "org.example.groups", "group.app.ish.iSH"

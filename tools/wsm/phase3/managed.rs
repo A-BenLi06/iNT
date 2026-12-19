@@ -2,6 +2,7 @@
 //! Explicitly configured desktop services in a shared WSM session.
 use super::*;
 use std::collections::{BTreeMap, BTreeSet};
+use std::io::BufRead;
 use std::time::Instant;
 
 const MAX_SERVICES: usize = 16;
@@ -142,7 +143,7 @@ pub(super) fn serve_catalog() -> io::Result<()> {
     // credentials stay in the children created by the supervisor.
     writeln!(io::stdout(), "{}", serde_json::to_string(&endpoints)?)?;
     io::stdout().flush()?;
-    stop_on_stdin(&kernel)?;
+    catalog_control(&kernel)?;
     for worker in workers {
         worker.join().map_err(|_| io::Error::other("managed supervisor panicked"))?;
     }
@@ -180,6 +181,28 @@ fn stop_on_stdin(kernel: &Arc<Kernel>) -> io::Result<()> {
     Ok(())
 }
 
+// Only the trusted coordinator owns this pipe. EOF or an invalid command
+// shuts down the catalog. Retiring a name also invalidates existing rights.
+fn catalog_control(kernel: &Arc<Kernel>) -> io::Result<()> {
+    let kernel = kernel.clone();
+    thread::Builder::new().spawn(move || {
+        let stdin = io::stdin();
+        let mut input = stdin.lock();
+        let mut line = Vec::new();
+        loop {
+            line.clear();
+            // "retire " + up to 127 ASCII bytes + newline.
+            if input.by_ref().take(135).read_until(b'\n', &mut line).is_err() { break; }
+            let Some(name) = line.strip_prefix(b"retire ").and_then(|line| line.strip_suffix(b"\n"))
+                .and_then(|name| std::str::from_utf8(name).ok()).filter(|name| valid_name(name))
+                else { break; };
+            if !kernel.retire_service(name) { break; }
+        }
+        kernel.stop();
+    })?;
+    Ok(())
+}
+
 fn supervise(kernel: &Kernel, name: &str, mut command: Command, legacy: bool) -> io::Result<()> {
     let mut failures = 0;
     let mut pending = None;
@@ -208,16 +231,18 @@ fn supervise(kernel: &Kernel, name: &str, mut command: Command, legacy: bool) ->
         let status = loop {
             match child.try_wait() {
                 Ok(Some(status)) => break status,
-                Ok(None) if !kernel.stopped() => thread::sleep(Duration::from_millis(50)),
+                Ok(None) if kernel.active_service(name) => thread::sleep(Duration::from_millis(50)),
                 result => {
                     let _ = child.kill();
-                    child.wait()?;
+                    let status = child.wait()?;
                     result?;
-                    return Ok(());
+                    break status;
                 }
             }
         };
-        eprintln!("service-exit pid={} code={}", child.id(), status.code().unwrap_or(-1));
+        let exited = format!("service-exit pid={} code={}\n", child.id(), status.code().unwrap_or(-1));
+        let _ = io::stderr().lock().write_all(exited.as_bytes());
+        if !kernel.active_service(name) { break; }
         if status.success() || start.elapsed() >= Duration::from_secs(10) {
             failures = 0;
         } else {

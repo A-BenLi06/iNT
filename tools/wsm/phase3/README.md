@@ -12,9 +12,19 @@ pwsh -NoProfile -File tools/wsm/phase3/build.ps1 -RuntimeOnly -OutputDirectory b
 
 守护进程在启动管道返回客户端 ID 到会话凭据的 JSON 字典。协调器将对应凭据作为 `WSM_SESSION` 传给授权宿主，并在其 `IUWP_IPC_SERVICES` 中列出要经 WSM 查询的逗号分隔名称。名称列表仅控制路由，权限来自服务端按凭据绑定的授权。普通应用库启动会剥离这些环境变量。监听端凭据只发给各自受管进程。仅能登记自己的名称。已登记服务端口的权利仅限登记与授权查询产生，其他会话端口和一次性回复权仍可按既有 Mach 规则传递。符号 `phase3_named_service` 需要配套更新 DLL 和宿主。
 
-第一个排队请求触发相应服务启动。崩溃时只回收该服务自己的连接，必要时由同名实例重新接收。如果服务启动预算耗尽，撤销该服务端口和后续查询。其他名字保有各自的任务、队列和代次。协调器关闭守护进程标准输入后回收子进程。旧 `--service` 客户端及剪贴板监督方式仍使用原单行凭据协议。当前授权使用可信启动协调器的会话凭据，未与 Windows 或跨用户凭据绑定。
+第一个排队请求触发相应服务启动。崩溃时只回收该服务自己的连接，必要时由同名实例重新接收。如果服务启动预算耗尽，撤销该服务端口和后续查询。其他名字保有各自的任务、队列和代次。可信协调器可经标准输入发送一行 `retire 服务名`，撤销该名称、已有发送权和待处理消息并回收对应工作进程。关闭标准输入会回收整个目录的工作进程。旧 `--service` 客户端及剪贴板监督方式仍使用原单行凭据协议。当前授权使用可信启动协调器的会话凭据，未与 Windows 或跨用户凭据绑定。
 
-使用 `tests/named_session.py <sysroot> --catalog` 复测两个独立的原版 Foundation NSXPCListener 工作进程、共享服务及未授权查询。使用 `--on-demand` 复测旧单服务接口。
+使用 `tests/named_session.py <sysroot> --catalog` 复测原版 Foundation 的请求与回复、客户授权、撤销和其他服务继续运行。使用 `--on-demand` 复测旧单服务接口。
+
+### 成组启动已授权的桌面应用
+
+在 Manager 为每个待启动应用的当前安装版本选择「独立进程」剪贴板模式，再以可信 Windows 启动器传入已安装的 Bundle ID。
+
+```powershell
+python tools/ipa.py run-pasteboard-group --sysroot .cache/sysroot com.xsxs18.FileManager fr.catnotes.app
+```
+
+成组启动适用于 2–16 个不同应用，沿用标准 x64 宿主和安装库。一个监督器在应用请求通用板时按需启动对应的 pasted 工作进程。各工作进程使用独立的服务名、持有者和来宾剪贴板。单独打开应用并选择「独立进程」时，由单服务监督器负责。运行中撤销保存的权限或切换安装版本时，启动器下次检查会撤销相应名称和工作进程。其余应用继续运行。目录的应用和 pasted 工作进程以禁网模式启动。按 Ctrl+C 时，启动器先通过正常的 Win32 窗口关闭流程结束应用，再结束服务监督器。没有窗口或无法在关闭期限内结束的宿主由启动器回收。[Windows 进程组说明](https://learn.microsoft.com/en-us/windows/win32/procthread/process-creation-flags)
 
 ### 独立 trustd 的专用会话
 

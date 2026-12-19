@@ -134,39 +134,47 @@
 +                        self.parked.remove(&id);
                          id
                      }
-@@ -611,6 +655,15 @@
+@@ -611,6 +655,19 @@
      pub(crate) fn manage(&self, name: String) {
          let mut state = self.state.lock().unwrap();
 -        state.managed = Some(name);
 -        state.generation = u32::MAX;
 +        state.managed.insert(name, u32::MAX);
 +    }
-+    pub(crate) fn retire_service(&self, name: &str) {
++    pub(crate) fn retire_service(&self, name: &str) -> bool {
 +        let mut state = self.state.lock().unwrap();
-+        if let Some(generation) = state.managed.get_mut(name) {
-+            *generation = 0;
-+            if let Some(&id) = state.services.get(name) {
-+                state.kill([id]);
-+            }
-+            self.changed.notify_all();
++        let Some(generation) = state.managed.get_mut(name) else { return false; };
++        *generation = 0;
++        if let Some(&id) = state.services.get(name) {
++            state.kill([id]);
 +        }
++        self.changed.notify_all();
++        true
++    }
++    pub(crate) fn active_service(&self, name: &str) -> bool {
++        let state = self.state.lock().unwrap();
++        !state.stopped && state.managed.get(name).is_some_and(|generation| *generation != 0)
      }
      pub(crate) fn stop(&self) {
-@@ -618,8 +671,10 @@
+@@ -618,8 +675,10 @@
          self.changed.notify_all();
      }
 -    pub(crate) fn wait_for_demand(&self) -> Option<Id> {
 +    pub(crate) fn wait_for_demand(&self, service: &str) -> Option<Id> {
          let mut state = self.state.lock().unwrap();
-         while !state.stopped {
+-        while !state.stopped {
 -            if let Some(msg) = state.parked.and_then(|id| state.ports[&id].queue.front()) {
++        while !state.stopped && state.managed.get(service).is_some_and(|generation| *generation != 0) {
 +            if let Some(id) = state.services.get(service)
 +                && state.parked.contains(id)
 +                && let Some(msg) = state.ports[id].queue.front() {
                  return Some(msg.sequence);
              }
-@@ -632,11 +687,11 @@
+@@ -629,14 +688,11 @@
      }
+-    pub(crate) fn stopped(&self) -> bool {
+-        self.state.lock().unwrap().stopped
+-    }
      pub(crate) fn attach(&self) -> Id {
 -        self.attach_worker(false)
 -    }
@@ -181,7 +189,7 @@
 +        let mut task = Task { access, ..Default::default() };
          for name in [0x103, 0x203, 0x303, 0x403, 0x503] {
              let id = state.port(Port {
-@@ -675,13 +730,19 @@
+@@ -675,13 +731,19 @@
              // destroy its per-connection receive rights as usual. Dropping
              // the last task also drains undelivered transfers and mappings.
 +            let persistent = if state.managed.is_empty() { keep } else {
