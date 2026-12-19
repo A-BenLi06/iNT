@@ -2832,3 +2832,11 @@ Windows 10 x64 通过 8 项 WSM Rust 定向测试。新用例验证同一个真�
 Windows 10 x64、Unicorn、iOS 27.3 24C69。17 项应用目录和 8 项 WSM 定向测试通过，x64 宿主和客体 worker 构建通过。原版 FileManager 1.3.3 (27) Windows PID 19468 / WSM task 100 与 OpenNotes 0.1.0 (36) PID 33612 / task 102 通过同一目录 PID 24348，按需启动唯一 iNT 剪贴板 worker PID 36048 / task 101。FileManager 的真实编辑器写入已知文本，OpenNotes 经原版 XPC 收到 912 B 元数据和 204 B 文本回复，并插入自己的编辑器。撤掉 FileManager 已保存的授权时两个应用与 worker 均活跃，目录在日志第 376445 行确认撤销，随后有意强退该测试客户端，退出码 23。OpenNotes 从第 473230 行开始继续发出新请求，经同一 worker 再获 912 B 和 224 B 原版 Foundation 回复。撤销后的旧授权重新启动被拒，返回 125。
 
 FileManager 私有文档读回 `iNT text shared from FileManager writer remains private`。OpenNotes 保存 `iNT text shared from FileManager received in OpenNotes`，原有笔记 `iNT note body 36` 保留。OpenNotes 帧捕获的 UIKit 关闭握手报错，保存已通过文件核对，两个应用、目录和唯一 worker 均已退出。共享链路和回收已验证，正常的交互窗口关闭仍待单独验证。报告 `build/shared-real-pasteboard/bce1e2cd4f1f48529c6c9ea5898e810d/verification.json` SHA-256 `4c5571291b7d1809bc9d5ac428ab4ebe72d0530aaa9d3272ecc55c65517ffc2c`，同目录 `catalog.log` SHA-256 `d244c01a04e94a44ba1a5b3b5352e6336cac46ef3372d30eb5c78ca42d395b2a`。仍需 Manager 共享授权、Apple 原版守护进程与 ARM64 真机验证。
+
+## 2026-12-19 13:00:18 UTC+08:00
+
+对照首次双应用共享运行的 OpenNotes 帧捕获关闭报错。实测日志确认应用正文和 `fr.catnotes.app.plist` 均在后台场景投递前成功原子重命名。场景投递后 UIKit 收到后台通知，但直到捕获关闭超时，没有发出显示桥消息 8（`IUWP_POLL_BACKGROUND`），也未进入偏好写回检查。剪贴板 IPC 仅有已结束连接的端口回收，目录在关闭超时之后才撤销 OpenNotes 的授权并回收 worker。按客体 24 MHz 单调时钟折算，从最后一帧提交记录到首次后台场景投递约 8.18 秒，到实际后台通知约 9.35 秒，已经消耗了从最后一帧开始计入的 12 秒关闭预算中的大部分。此前私有双应用成功记录到后台通知约 0.35 秒，并完成偏好检查、终止调用和客体退出 0。
+
+在 Windows 10 x64 同一候选宿主和原版 24C69 上，用相同 OpenNotes 0.1.0 安装数据、输入和关闭参数逐一复测单一活跃 OpenNotes 客户端。私有 PID 15196 与共享目录 PID 18124 均按需运行剪贴板 worker 并返回实际请求。两轮各有 20 次背景轮询，无偏好等待，明确记录 `iUWPUIKit terminate`，客体与宿主均退出 0，服务随后回收。两轮均保存 `OpenNotes clipboard close control` 并保留原有笔记。未改变关闭超时、应用行为或授权。此对照未重现共享路径的关闭失败，另按原双应用撤销条件复验。
+
+对照报告 `build/clipboard-close-control/a9be214cb1984a4187d619b3da45961d/private/verification.json` SHA-256 `71465d807adabaf23c78cdce202899edcf1cfabb24c53914fbe656f281655871`、`shared/verification.json` SHA-256 `2e75bc3fc4dbeb08db5006e4c2edc1240702b398374eb7c174731a526752d304`。原双应用日志为 `build/shared-real-pasteboard/bce1e2cd4f1f48529c6c9ea5898e810d/catalog.log`，后台通知和超时分别为 521510、522902 行。
