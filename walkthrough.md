@@ -2824,3 +2824,11 @@ Windows 10 22H2 x64 与原版 iOS 27.3（24C69）上，复用 SceneLifecycleProb
 为 WSM 受管目录增加通过启动器控制管道撤销单客户端的能力。目录的每个客户端端点单独跟踪已认证的传输和 Mach 任务。撤销关闭端点的后续认证，释放活跃客户端端口和未送达消息，再关闭传输以唤醒客户端。目录仍可独立撤销服务名称，其他授权客户端继续使用同一已登记工作进程。服务已收到的数据遵循各服务自己的生命周期。无效控制命令及控制管道关闭会清理目录。
 
 Windows 10 x64 通过 8 项 WSM Rust 定向测试。新用例验证同一个真实 Mach 接收端口上的两个已授权任务、组外查找拒绝、撤销后的重连拒绝、撤销任务的消息回收及同一工作端继续接收存活任务的消息。原版 iOS 27.3 24C69 Foundation 命名连接回归也通过，两个独立客户端 PID 30060 和 36508 完成对同一工作进程 PID 35024 的实际应答，未授权查找返回 113，既有单服务撤销和另一个 worker 的持续通信正常。`build/catalog-client-revoke-foundation/catalog.log` SHA-256 `b89fa0612b5683364aa16ff26341d273b78b2d0310629438cf104da6d88e9ff5`。本次为共享文本剪贴板提供目录权限基础，实际 IPA 的共享验收另行执行。
+
+## 2026-12-19 12:50:27 UTC+08:00
+
+新增 `run-pasteboard-group --share-text-version APP=VERSION`，为明确指定的两个当前安装版本启用一个临时的共享普通文本剪贴板。两份安装须分别保存独立进程授权，版本取自 `list` 的 `launchVersion`。组启动时再次核对版本及授权，存续期间经 WSM 控制管道单独撤销失效客户端。内核完成撤销后记录确认。使用现有 ioswine 派生的 iNT 剪贴板 worker、原版 Foundation NSXPC 和 Pasteboard.framework。只有受限的普通纯文本板共用，具名板按连接隔离。每个文本 provider 与原写入任务身份核对。工作进程禁网。默认每应用独立剪贴板继续保留，不共享信任或 Keychain 状态。共享授权入口目前是 CLI，Manager 尚无对应按钮。
+
+Windows 10 x64、Unicorn、iOS 27.3 24C69。17 项应用目录和 8 项 WSM 定向测试通过，x64 宿主和客体 worker 构建通过。原版 FileManager 1.3.3 (27) Windows PID 19468 / WSM task 100 与 OpenNotes 0.1.0 (36) PID 33612 / task 102 通过同一目录 PID 24348，按需启动唯一 iNT 剪贴板 worker PID 36048 / task 101。FileManager 的真实编辑器写入已知文本，OpenNotes 经原版 XPC 收到 912 B 元数据和 204 B 文本回复，并插入自己的编辑器。撤掉 FileManager 已保存的授权时两个应用与 worker 均活跃，目录在日志第 376445 行确认撤销，随后有意强退该测试客户端，退出码 23。OpenNotes 从第 473230 行开始继续发出新请求，经同一 worker 再获 912 B 和 224 B 原版 Foundation 回复。撤销后的旧授权重新启动被拒，返回 125。
+
+FileManager 私有文档读回 `iNT text shared from FileManager writer remains private`。OpenNotes 保存 `iNT text shared from FileManager received in OpenNotes`，原有笔记 `iNT note body 36` 保留。OpenNotes 帧捕获的 UIKit 关闭握手报错，保存已通过文件核对，两个应用、目录和唯一 worker 均已退出。共享链路和回收已验证，正常的交互窗口关闭仍待单独验证。报告 `build/shared-real-pasteboard/bce1e2cd4f1f48529c6c9ea5898e810d/verification.json` SHA-256 `4c5571291b7d1809bc9d5ac428ab4ebe72d0530aaa9d3272ecc55c65517ffc2c`，同目录 `catalog.log` SHA-256 `d244c01a04e94a44ba1a5b3b5352e6336cac46ef3372d30eb5c78ca42d395b2a`。仍需 Manager 共享授权、Apple 原版守护进程与 ARM64 真机验证。

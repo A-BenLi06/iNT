@@ -13,6 +13,7 @@ typedef void (^ItemReply)(NSData *, PBSecurityScopedURLWrapper *, PBResponseMeta
 @interface IUWPSavedBoard : NSObject
 @property(nonatomic,strong) PBItemCollection *collection;
 @property(nonatomic,strong) NSXPCConnection *provider;
+@property(nonatomic) int writer;
 @end
 @implementation IUWPSavedBoard
 - (void)dealloc { [_provider invalidate]; }
@@ -37,12 +38,24 @@ static BOOL plainText(PBItem *item) {
 static NSXPCListener *listener;
 enum { general = 0, boardCount = 1 + 16 };
 
+@interface IUWPSharedGeneral : NSObject
+@property(nonatomic,strong) IUWPSavedBoard *board;
+@property(nonatomic) long changes;
+@property(nonatomic) unsigned long long state;
+@end
+@implementation IUWPSharedGeneral
+@end
+
 @interface IUWPPasted : NSObject {
     NSXPCConnection *peer;
     int ownerPid;
     IUWPSavedBoard *boards[boardCount];
     unsigned long long state;
+    IUWPSharedGeneral *sharedGeneral;
+    BOOL live;
 }
+- (void)useSharedGeneral:(IUWPSharedGeneral *)shared owner:(int)pid;
+- (void)disconnectSharedPeer;
 @end
 
 @implementation IUWPPasted
@@ -72,6 +85,23 @@ enum { general = 0, boardCount = 1 + 16 };
 
 - (void)helloCompletionBlock:(void (^)(void))reply { reply(); }
 
+- (void)useSharedGeneral:(IUWPSharedGeneral *)shared owner:(int)pid {
+    sharedGeneral = shared;
+    ownerPid = pid;
+    live = YES;
+}
+
+- (void)disconnectSharedPeer {
+    @synchronized (sharedGeneral) {
+        live = NO;
+        if (sharedGeneral.board.writer == ownerPid) {
+            sharedGeneral.board = nil;
+            ++sharedGeneral.changes;
+            ++sharedGeneral.state;
+        }
+    }
+}
+
 - (unsigned)slotForName:(NSString *)name create:(BOOL)create {
     if (!name.length || name.length > 256) return boardCount;
     if ([PBGeneralPasteboardName isEqualToString:name]) return general;
@@ -87,6 +117,22 @@ enum { general = 0, boardCount = 1 + 16 };
 - (void)pasteboardWithName:(NSString *)name createIfNeeded:(BOOL)create completionBlock:(LookupReply)reply {
     unsigned slot = [self slotForName:name create:create];
     if (slot == boardCount) { reply(nil, PBPasteboardNameNotAvailableError(name, nil)); return; }
+    if (slot == general && sharedGeneral) {
+        PBItemCollection *collection;
+        @synchronized (sharedGeneral) {
+            if (live && !sharedGeneral.board && create) {
+                IUWPSavedBoard *board = [IUWPSavedBoard new];
+                board.collection = [PBItemCollection new];
+                board.collection.name = name;
+                board.collection.persistent = YES;
+                board.collection.changeCount = sharedGeneral.changes;
+                if (board.collection) sharedGeneral.board = board;
+            }
+            collection = live ? sharedGeneral.board.collection : nil;
+        }
+        reply(collection, collection ? nil : PBPasteboardNameNotAvailableError(name, nil));
+        return;
+    }
     if (!boards[slot]) {
         IUWPSavedBoard *board = [IUWPSavedBoard new];
         board.collection = [PBItemCollection new];
@@ -116,6 +162,26 @@ enum { general = 0, boardCount = 1 + 16 };
         next.provider = connectProvider(endpoint, ownerPid);
         if (!next.provider) { reply(nil, PBNotAuthorizedError(nil)); return; }
     }
+    if (slot == general && sharedGeneral) {
+        PBSaveResponse *response = nil;
+        @synchronized (sharedGeneral) {
+            if (live && next) {
+                long count = sharedGeneral.changes + 1;
+                response = [[PBSaveResponse alloc] initWithNotificationState:sharedGeneral.state + 1
+                                                                    changeCount:count sharingToken:nil];
+                if (response) {
+                    collection.changeCount = count;
+                    next.collection = collection;
+                    next.writer = items ? ownerPid : 0;
+                    sharedGeneral.board = next;
+                    sharedGeneral.changes = count;
+                    ++sharedGeneral.state;
+                }
+            }
+        }
+        reply(response, response ? nil : PBNotAuthorizedError(nil));
+        return;
+    }
     long count = boards[slot].collection.changeCount + 1;
     PBSaveResponse *response = [[PBSaveResponse alloc] initWithNotificationState:state + 1
                                                                     changeCount:count sharingToken:nil];
@@ -134,6 +200,9 @@ enum { general = 0, boardCount = 1 + 16 };
     (void)auth; (void)owner; (void)context;
     unsigned slot = [self slotForName:name create:NO];
     IUWPSavedBoard *board = slot == boardCount ? nil : boards[slot];
+    if (slot == general && sharedGeneral) {
+        @synchronized (sharedGeneral) { board = live ? sharedGeneral.board : nil; }
+    }
     if (!board.provider || ![board.collection.UUID isEqual:uuid] || index >= board.collection.items.count) {
         reply(nil, nil, nil, PBNotAuthorizedError(nil)); return;
     }
@@ -177,10 +246,68 @@ enum { general = 0, boardCount = 1 + 16 };
 @end
 
 #ifdef IUWP_PASTED_WORKER
-int main(void) {
+// Only catalog clients can reach this listener. Keep named boards per
+// connection. The ordinary text board still authenticates the writer.
+@interface IUWPSharedPasted : NSObject {
+    NSXPCConnection *connections[2];
+    int identities[2];
+}
+@property(nonatomic,strong) IUWPSharedGeneral *board;
+- (void)removeConnection:(NSXPCConnection *)connection atIndex:(unsigned)slot;
+@end
+
+@implementation IUWPSharedPasted
+- (void)removeConnection:(NSXPCConnection *)connection atIndex:(unsigned)slot {
+    @synchronized (self) {
+        if (connections[slot] == connection) {
+            connections[slot] = nil;
+            identities[slot] = 0;
+        }
+    }
+}
+
+- (BOOL)listener:(NSXPCListener *)sender shouldAcceptNewConnection:(NSXPCConnection *)connection {
+    if (sender != listener || !connection || !self.board) return NO;
+    int pid = connection.processIdentifier;
+    NSXPCInterface *interface = PBNewClientToServerXPCInterface();
+    IUWPPasted *client = [IUWPPasted new];
+    if (pid <= 1 || !interface || !client) return NO;
+    unsigned slot = 2;
+    @synchronized (self) {
+        for (unsigned i = 0; i < 2; ++i) {
+            if (identities[i] == pid) return NO;
+            if (!connections[i] && slot == 2) slot = i;
+        }
+        if (slot == 2) return NO;
+        connections[slot] = connection;
+        identities[slot] = pid;
+    }
+    [client useSharedGeneral:self.board owner:pid];
+    __weak IUWPSharedPasted *owner = self;
+    __weak NSXPCConnection *connected = connection;
+    [connection setInvalidationHandler:^{
+        [client disconnectSharedPeer];
+        [owner removeConnection:connected atIndex:slot];
+    }];
+    [connection setExportedInterface:interface];
+    [connection setExportedObject:client];
+    [connection resume];
+    return YES;
+}
+@end
+
+int main(int argc, char **argv) {
+    extern int strcmp(const char *, const char *);
     @autoreleasepool {
-        static IUWPPasted *service;
-        service = [IUWPPasted new];
+        static id service;
+        if (argc == 2 && !strcmp(argv[1], "--shared-text")) {
+            IUWPSharedPasted *shared = [IUWPSharedPasted new];
+            shared.board = [IUWPSharedGeneral new];
+            if (!shared.board) return 1;
+            service = shared;
+        } else if (argc == 1) {
+            service = [IUWPPasted new];
+        } else return 1;
         listener = [[NSXPCListener alloc] initWithMachServiceName:@"org.iuwp.private-pasted"];
         if (!listener || !service) return 1;
         [listener setDelegate:service];

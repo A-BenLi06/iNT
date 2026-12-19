@@ -864,16 +864,22 @@ def pasteboard_session(sysroot, trace):
 
 
 @contextmanager
-def pasteboard_catalog(sysroot, versions, trace):
+def pasteboard_catalog(sysroot, versions, trace, *, shared_text=False):
     daemon, worker = pasteboard_components()
     with tempfile.TemporaryDirectory(prefix="iuwp-pasted-catalog-") as tmp:
         root = Path(tmp)
         program = pasteboard_program(worker, root)
-        names = {version: f"{PRIVATE_PASTEBOARD}.{version}" for version in versions.values()}
+        names = {version: PRIVATE_PASTEBOARD if shared_text else f"{PRIVATE_PASTEBOARD}.{version}"
+                 for version in versions.values()}
+        if shared_text:
+            services = [{"name": PRIVATE_PASTEBOARD,
+                         "arguments": [*pasteboard_arguments(sysroot, root / "data", program, trace), "--shared-text"]}]
+        else:
+            services = [{"name": name, "arguments": pasteboard_arguments(sysroot, root / version, program, trace)}
+                        for version, name in names.items()]
         manifest = root / "catalog.json"
         manifest.write_text(json.dumps({
-            "services": [{"name": name, "arguments": pasteboard_arguments(sysroot, root / version, program, trace)}
-                         for version, name in names.items()],
+            "services": services,
             "clients": [{"id": version, "services": [name]} for version, name in names.items()],
         }), encoding="ascii")
         with pasteboard_daemon([daemon, "--catalog", manifest], trace, catalog=True) as (env, response, commands):
@@ -886,8 +892,10 @@ def pasteboard_catalog(sysroot, versions, trace):
                     or len(set(endpoints.values())) != len(names)):
                 raise RuntimeError("pasteboard catalog startup failed")
             def retire(identifier):
+                version = versions[identifier]
+                control = f"revoke {version}" if shared_text else f"retire {names[version]}"
                 try:
-                    commands.write(f"retire {names[versions[identifier]]}\n".encode("ascii"))
+                    commands.write(f"{control}\n".encode("ascii"))
                     commands.flush()
                 except BrokenPipeError:
                     pass  # The supervisor has already left this catalog.
@@ -904,7 +912,7 @@ def isolated_pasteboard_version(library, identifier):
     return version if pasteboard_default(home, version) == "isolated" else None
 
 
-def run_pasteboard_group(library, sysroot, launches, *, trace=False):
+def run_pasteboard_group(library, sysroot, launches, *, trace=False, shared_versions=None):
     """Start independently authorized installed apps under one service supervisor."""
     if native_machine() != 0x8664:
         raise ValueError("the pasteboard catalog requires the default Windows x64 host")
@@ -919,10 +927,13 @@ def run_pasteboard_group(library, sysroot, launches, *, trace=False):
         versions[identifier] = version
     if len(set(versions.values())) != len(launches):
         raise ValueError("duplicate installed versions in the pasteboard catalog")
+    if shared_versions is not None and (len(versions) != 2 or versions != shared_versions):
+        raise ValueError("shared text requires two explicitly selected current installation versions")
 
     cancel = Event()
+    catalog_options = {"shared_text": True} if shared_versions is not None else {}
     with ThreadPoolExecutor(max_workers=len(launches)) as pool, pasteboard_catalog(
-            sysroot, versions, trace) as (grants, retire):
+            sysroot, versions, trace, **catalog_options) as (grants, retire):
         try:
             active = set(launches)
             tasks = {pool.submit(run, library, identifier, [], None, sysroot=sysroot, trace=trace,
@@ -1063,6 +1074,8 @@ def main(argv=None):
     managed = actions.add_parser("run-pasteboard-group", help="open explicitly authorized apps in one service catalog")
     managed.add_argument("--sysroot", type=Path, required=True)
     managed.add_argument("--trace", action="store_true")
+    managed.add_argument("--share-text-version", action="append", metavar="APP=VERSION",
+                         help="authorize two specific installed versions for one shared plain-text clipboard; repeat for each app")
     managed.add_argument("identifiers", nargs="+")
     launch = actions.add_parser("run")
     launch.add_argument("--host", type=Path, help="override the native Windows runtime executable")
@@ -1130,9 +1143,18 @@ def main(argv=None):
         if cli.action == "run-pasteboard-group":
             if len(set(cli.identifiers)) != len(cli.identifiers):
                 raise ValueError("a pasteboard catalog requires different installed apps")
+            shared_versions = None
+            if cli.share_text_version:
+                pairs = [value.split("=", 1) for value in cli.share_text_version]
+                if len(pairs) != 2 or any(len(pair) != 2 for pair in pairs):
+                    raise ValueError("specify two --share-text-version APP=VERSION grants")
+                shared_versions = dict(pairs)
+                if shared_versions.keys() != set(cli.identifiers):
+                    raise ValueError("shared text grants must match the two selected apps")
             launches = {identifier: {"window": True, "auto_uikit": True} for identifier in cli.identifiers}
             try:
-                return run_pasteboard_group(cli.library, cli.sysroot, launches, trace=cli.trace)
+                return run_pasteboard_group(cli.library, cli.sysroot, launches, trace=cli.trace,
+                                            shared_versions=shared_versions)
             except KeyboardInterrupt:
                 return 130
         if cli.window and (cli.frame is not None or cli.steps or cli.pick_file is not None or cli.cancel_picker):
