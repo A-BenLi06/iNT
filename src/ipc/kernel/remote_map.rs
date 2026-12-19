@@ -50,7 +50,7 @@ impl Kernel {
         }
         let entry = space.copy_send(entry)?;
         let ticket = state.serial();
-        let (mapping, allowed) = state.memory_entries.get(&entry).ok_or(INVALID_RIGHT)?;
+        let (mapping, allowed, _) = state.memory_entries.get(&entry).ok_or(INVALID_RIGHT)?;
         if range.size == 0
             || (range.offset | range.size) & GUEST_PAGE_MASK != 0
             || range

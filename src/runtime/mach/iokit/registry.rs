@@ -260,7 +260,7 @@ pub(super) fn accepts(i: usize, query: &Dictionary) -> bool {
 }
 
 pub(super) fn matches(query: &Dictionary) -> Vec<usize> {
-    SERVICES
+    SERVICES.into_iter()
         .filter(|&i| available(i) && accepts(i, query))
         .collect()
 }

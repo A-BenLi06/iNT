@@ -141,7 +141,11 @@ fn workqueue_reuses_a_parked_worker_and_its_stack() {
 
 #[test]
 fn direct_event_delivery_supplies_kevent_and_workloop_id() {
-    for (syscall, queue, flags, ret) in [(374, u64::MAX, 0x23, 0x40), (375, 91, 0x403, 0x100)] {
+    for (syscall, queue, flags, ret, manager) in [
+        (374, u64::MAX, 0x23, 0x40, false),
+        (374, u64::MAX, 0x23, 0x40, true),
+        (375, 91, 0x403, 0x100, false),
+    ] {
         let f = Fixture::new();
         let mut p = f.spawn("/").unwrap();
         let output = 0x7_0000_0000;
@@ -175,7 +179,21 @@ fn direct_event_delivery_supplies_kevent_and_workloop_id() {
         let event = p.ctx.sp - 256;
         assert!(p.vm.guest_write_bytes(event, &[0; 72]));
         assert!(p.vm.write_u64(event, 987));
-        assert!(p.vm.write_u32(event + 8, 0x0011_fff6)); // EV_ADD | EV_ONESHOT, EVFILT_USER
+        if manager {
+            // libdispatch registers the manager wakeup once. Later pokes
+            // carry NOTE_TRIGGER but no priority of their own.
+            assert!(p.vm.write_u32(event + 8, 0x0021_fff6)); // ADD | CLEAR
+            assert!(p.vm.write_u32(event + 12, 0x0200_0000));
+            assert_eq!(
+                trap(&mut p, syscall, &[queue, event, 1, 0, 0, 0, 0, flags]),
+                0
+            );
+            assert_eq!(p.vm.read_u64(output), Some(0));
+            assert!(p.vm.write_u32(event + 8, 0xfff6));
+            assert!(p.vm.write_u32(event + 12, 0));
+        } else {
+            assert!(p.vm.write_u32(event + 8, 0x0011_fff6)); // EV_ADD | EV_ONESHOT, EVFILT_USER
+        }
         assert!(p.vm.write_u32(event + 24, 0x0100_0000));
         assert_eq!(
             trap(&mut p, syscall, &[queue, event, 1, 0, 0, 0, 0, flags]),
@@ -184,6 +202,8 @@ fn direct_event_delivery_supplies_kevent_and_workloop_id() {
         assert_eq!(p.vm.read_u64(output), Some(987));
         let worker_flags = p.vm.read_u64(output + 8).unwrap();
         assert_ne!(worker_flags & 0x80000, 0);
+        assert_eq!(worker_flags & 0x100000 != 0, manager);
+        assert_eq!(worker_flags & 0x4000 != 0, !manager);
         assert_eq!(p.vm.read_u64(output + 16), Some(1));
         if syscall == 375 {
             assert_ne!(worker_flags & 0x400000, 0);

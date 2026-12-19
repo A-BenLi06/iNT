@@ -21,6 +21,9 @@ const LAUNCH_SERVICES: &[&str] = &[
 ];
 const GRAPHICS: &[&str] = &[
     "com.apple.WindowServer",
+    // LoginUIKit resolves the desktop image's volume synchronously.
+    "com.apple.diskarbitrationd",
+    "com.apple.storagekitd",
     "com.apple.logind",
     "com.apple.secinitd",
     "com.apple.trustd",

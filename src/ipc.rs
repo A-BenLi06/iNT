@@ -220,7 +220,7 @@ pub(crate) enum Request {
     IsSemaphore(u32),
     MakeFileport(FdSnapshot, Option<usize>),
     OpenFileport(u32),
-    MakeMemoryEntry(String, usize, u32),
+    MakeMemoryEntry(String, usize, u32, u64),
     OpenMemoryEntry(u32),
     MapInto(u32, u32, MapRange),
     Mapped(u64, Kr<u64>),
@@ -301,11 +301,11 @@ pub(crate) enum Reply {
     Readiness(Vec<Readiness>),
     Message(Packet, Vec<u8>),
     File(FdSnapshot, Option<usize>),
-    MemoryEntry(String, usize, u32),
+    MemoryEntry(String, usize, u32, u64),
     Install(u64, String, usize, MapRange),
     Mapped(Kr<u64>),
     Shm(usize),
-    TooLarge(u32),
+    TooLarge(u32, Option<u32>),
     FsInterest(String),
     FsRecords(Vec<u8>),
 }
@@ -340,19 +340,25 @@ impl Client {
             _ => Err(5),
         }
     }
-    pub(crate) fn make_memory_entry(&mut self, mapping: &SharedMapping, prot: u32) -> Kr<u32> {
+    pub(crate) fn make_memory_entry(
+        &mut self,
+        mapping: &SharedMapping,
+        prot: u32,
+        data_offset: u64,
+    ) -> Kr<u32> {
         self.value(Request::MakeMemoryEntry(
             mapping.name().to_owned(),
             mapping.len(),
             prot,
+            data_offset,
         ))
     }
 
-    pub(crate) fn open_memory_entry(&mut self, name: u32) -> Kr<(SharedMapping, u32)> {
+    pub(crate) fn open_memory_entry(&mut self, name: u32) -> Kr<(SharedMapping, u32, u64)> {
         match self.call(Request::OpenMemoryEntry(name)) {
-            Reply::MemoryEntry(name, len, prot) => {
+            Reply::MemoryEntry(name, len, prot, data_offset) => {
                 let mapping = SharedMapping::open(&name, len).map_err(|_| INVALID_RIGHT)?;
-                Ok((mapping, prot))
+                Ok((mapping, prot, data_offset))
             }
             Reply::Value(Err(e)) => Err(e),
             _ => Err(5),
@@ -841,11 +847,19 @@ impl Client {
                         let ack = self.code(Request::FinishReceive(result.is_ok()));
                         return result.err().unwrap_or(ack);
                     }
-                    Reply::TooLarge(size) => {
+                    Reply::TooLarge(size, member) => {
                         if recv_size >= 8
                             && !recv
                                 .checked_add(4)
                                 .is_some_and(|p| vm.guest_write_bytes(p, &size.to_le_bytes()))
+                        {
+                            return RCV_INVALID_DATA;
+                        }
+                        if let Some(member) = member
+                            && recv_size >= 16
+                            && !recv
+                                .checked_add(12)
+                                .is_some_and(|p| vm.guest_write_bytes(p, &member.to_le_bytes()))
                         {
                             return RCV_INVALID_DATA;
                         }
@@ -894,20 +908,20 @@ impl Client {
                 if len != 0 && !vm.guest_read_bytes(base, &mut bytes) {
                     return Err(SEND_INVALID_MEMORY);
                 }
-                packet.ports.extend(bytes.chunks_exact(4).map(|b| message::word(b, 0)));
+                packet
+                    .ports
+                    .extend(bytes.chunks_exact(4).map(|b| message::word(b, 0)));
                 if len != 0 && d[8] != 0 {
                     unmap.push((base, bytes.len() as u64));
                 }
             } else if len != 0 {
-                let share = d[9] == 1 && d[8] == 0;
-                let mapping = if share && let Some(m) = vm.shared_mapping(base, len) {
-                    m
-                } else {
-                    let m = Arc::new(SharedMapping::create(len).map_err(|_| SEND_INVALID_MEMORY)?);
-                    vm.export_shared(base, len, m.clone(), share)
-                        .map_err(|_| SEND_INVALID_MEMORY)?;
-                    m
-                };
+                // MACH_MSG_VIRTUAL_COPY allows copy-on-write, never a live
+                // alias. Snapshot eagerly, even for page-aligned buffers
+                // already backed by a shared memory entry.
+                let mapping =
+                    Arc::new(SharedMapping::create(len).map_err(|_| SEND_INVALID_MEMORY)?);
+                vm.export_shared(base, len, mapping.clone(), false)
+                    .map_err(|_| SEND_INVALID_MEMORY)?;
                 packet.mappings.push(mapping.name().to_owned());
                 keep_alive.push(mapping);
                 if d[8] != 0 {

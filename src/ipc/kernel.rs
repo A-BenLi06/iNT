@@ -30,7 +30,7 @@ struct State {
     display: display::DisplayState,
     timers: BTreeMap<Id, Option<(Instant, u64)>>,
     fileports: BTreeMap<Id, fileport::Fileport>,
-    memory_entries: BTreeMap<Id, (SharedMapping, u32)>,
+    memory_entries: BTreeMap<Id, (SharedMapping, u32, u64)>,
     shm: BTreeMap<String, std::fs::File>,
     next_task: Id,
     init: Option<Id>,
@@ -1199,10 +1199,13 @@ impl State {
                 Ok(self.space(t).grant(Transfer { id, kind: 17 }))
             }
             Request::MakeFileport(info, raw) => self.make_fileport(t, info, raw),
-            Request::MakeMemoryEntry(name, size, prot) => {
+            Request::MakeMemoryEntry(name, size, prot, data_offset) => {
+                if data_offset >= crate::vm::GUEST_PAGE_SIZE || data_offset >= size as u64 {
+                    return Err(INVALID_VALUE);
+                }
                 let mapping = SharedMapping::open(&name, size).map_err(|_| INVALID_VALUE)?;
                 let id = self.port(Port::default());
-                self.memory_entries.insert(id, (mapping, prot));
+                self.memory_entries.insert(id, (mapping, prot, data_offset));
                 Ok(self.space(t).grant(Transfer { id, kind: 17 }))
             }
             Request::ShmUnlink(name) => self.shm.remove(&name).map(|_| 0).ok_or(2),
@@ -1538,10 +1541,15 @@ impl Kernel {
                 else {
                     return Reply::Value(Err(INVALID_RIGHT));
                 };
-                let Some((mapping, prot)) = state.memory_entries.get(object) else {
+                let Some((mapping, prot, data_offset)) = state.memory_entries.get(object) else {
                     return Reply::Value(Err(INVALID_RIGHT));
                 };
-                return Reply::MemoryEntry(mapping.name().to_owned(), mapping.len(), *prot);
+                return Reply::MemoryEntry(
+                    mapping.name().to_owned(),
+                    mapping.len(),
+                    *prot,
+                    *data_offset,
+                );
             }
             Request::OpenFileport(n) => {
                 return state

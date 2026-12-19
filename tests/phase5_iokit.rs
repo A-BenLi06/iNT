@@ -16,7 +16,7 @@ fn rpc(p: &mut DarwinProcess, port: u32, id: u32, body: &[u8]) {
 
 fn rpc_status(p: &mut DarwinProcess, port: u32, id: u32, body: &[u8]) -> u32 {
     let size = 24 + body.len() as u32;
-    let bits = if matches!(id, 2862 | 2863 | 2867) {
+    let bits = if matches!(id, 2862 | 2863 | 2867 | 2869) {
         0x80001513
     } else {
         0x1513
@@ -454,6 +454,22 @@ fn display_device_tree(p: &mut DarwinProcess, main: u32) {
         bytes
     }
     const BUS: &str = "IODeviceTree:/arm-io";
+    const POWER: &str = "IOPower:/IOPowerConnection/IOPMrootDomain";
+    rpc(p, main, 2809, &strings(&[POWER]));
+    let power = port(p);
+    rpc(p, power, 2826, &strings(&["IOPower"]));
+    assert_eq!(p.vm.read_cstring(BUF + 44, 128).as_deref(), Some(POWER));
+    assert_ne!(
+        rpc_status(p, main, 2809, &strings(&["IOPower:/bad/IOPMrootDomain"])),
+        0
+    );
+    let _client = connect(p, main, "IOPMrootDomain", 0);
+    let wake = p.ipc.allocate(1).unwrap();
+    let mut interest = words(&[1, wake, 0, 20 << 16]);
+    interest.extend(strings(&["IOAppPowerStateInterest"]));
+    interest.extend(words(&[1, 0, 0]));
+    rpc(p, power, 2869, &interest);
+    let _notification = port(p);
     const PANEL: &str = "IODeviceTree:/arm-io/disp0";
     let plane = strings(&["IODeviceTree"]);
     rpc(p, main, 2809, &strings(&[BUS]));

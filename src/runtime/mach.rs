@@ -12,6 +12,8 @@ const MACH_SEND_INVALID_DEST: u32 = 0x1000_0003;
 const MACH_SEND_INVALID_RIGHT: u32 = 0x1000_000a;
 const MACH_PORT_RECEIVE_STATUS: u32 = 2;
 const MACH_PORT_LIMITS_INFO: u32 = 1;
+const MAP_MEM_USE_DATA_ADDR: u32 = 0x100000;
+const VM_FLAGS_RETURN_DATA_ADDR: u32 = 0x100000;
 const MAP_MEM_VM_SHARE: u32 = 0x400000;
 const MAP_MEM_VM_COPY: u32 = 0x200000;
 const MAP_MEM_NAMED_CREATE: u32 = 0x20000;
@@ -731,12 +733,19 @@ impl DarwinProcess {
                 .map(|_| Code(0))
                 .map_err(|kr| kr as u32),
             4817 => {
-                // mach_make_memory_entry_64 returns the actual page span.
-                // SkyLight shares small control structures with display clients.
-                let size = d(48)
-                    .checked_next_multiple_of(GUEST_PAGE_SIZE)
-                    .ok_or(invalid)?;
+                // Core Animation requests the data address even for aligned buffers.
+                // Retain the byte displacement on the port across IPC.
                 let addr = d(56);
+                let data_offset = if w(64) & MAP_MEM_USE_DATA_ADDR != 0 {
+                    addr - align_down_16k(addr)
+                } else {
+                    0
+                };
+                let addr = addr - data_offset;
+                let size = d(48)
+                    .checked_add(data_offset)
+                    .and_then(|n| n.checked_next_multiple_of(GUEST_PAGE_SIZE))
+                    .ok_or(invalid)?;
                 let named = w(64) & MAP_MEM_NAMED_CREATE != 0;
                 let snapshot = w(64) & MAP_MEM_VM_COPY != 0;
                 let flags = if named {
@@ -744,7 +753,7 @@ impl DarwinProcess {
                 } else if snapshot {
                     MAP_MEM_VM_COPY
                 } else {
-                    MAP_MEM_VM_SHARE
+                    MAP_MEM_VM_SHARE | MAP_MEM_USE_DATA_ADDR
                 };
                 let prot = w(64) & !(flags | VM_PROT_IS_MASK);
                 if self.trace_syscalls {
@@ -755,7 +764,7 @@ impl DarwinProcess {
                     );
                 }
                 if w(28) != MACH_PORT_NULL
-                    || size == 0
+                    || d(48) == 0
                     || (size | addr) & (GUEST_PAGE_SIZE - 1) != 0
                     || prot == 0
                     || prot & !(PROT_READ | PROT_WRITE) != 0
@@ -772,7 +781,7 @@ impl DarwinProcess {
                     let mapping = crate::shared::SharedMapping::create(len)
                         .map_err(|_| KERN_NO_SPACE as u32)?;
                     return Ok(MemoryEntry(
-                        self.ipc.make_memory_entry(&mapping, prot)?,
+                        self.ipc.make_memory_entry(&mapping, prot, 0)?,
                         size,
                     ));
                 }
@@ -800,7 +809,7 @@ impl DarwinProcess {
                         .export_shared(addr, len, mapping.clone(), false)
                         .map_err(|_| KERN_INVALID_ADDRESS as u32)?;
                     return Ok(MemoryEntry(
-                        self.ipc.make_memory_entry(&mapping, prot)?,
+                        self.ipc.make_memory_entry(&mapping, prot, 0)?,
                         size,
                     ));
                 }
@@ -819,8 +828,8 @@ impl DarwinProcess {
                         .ok_or(KERN_PROTECTION_FAILURE as u32)?
                 };
                 Ok(MemoryEntry(
-                    self.ipc.make_memory_entry(&mapping, prot)?,
-                    size,
+                    self.ipc.make_memory_entry(&mapping, prot, data_offset)?,
+                    size - data_offset,
                 ))
             }
             3812 | 3826 | 4811 => {
@@ -856,11 +865,20 @@ impl DarwinProcess {
                 }
                 // A null memory object requests an anonymous mapping.
                 if w(28) != MACH_PORT_NULL {
-                    let (mapping, allowed) = self.ipc.open_memory_entry(w(28))?;
+                    let (mapping, allowed, data_offset) = self.ipc.open_memory_entry(w(28))?;
+                    let displacement = if w(72) & VM_FLAGS_RETURN_DATA_ADDR != 0 {
+                        data_offset
+                    } else {
+                        0
+                    };
+                    if d(56) == 0 {
+                        return Err(invalid);
+                    }
                     let (hint, size, mask, flags) = (
                         d(48),
                         d(56)
-                            .checked_next_multiple_of(GUEST_PAGE_SIZE)
+                            .checked_add(displacement)
+                            .and_then(|n| n.checked_next_multiple_of(GUEST_PAGE_SIZE))
                             .ok_or(invalid)?,
                         d(64),
                         w(72),
@@ -879,8 +897,7 @@ impl DarwinProcess {
                             "[wsm] map memory entry size={size:x} offset={offset:x} copy={copy} prot={prot:x} max={max:x}"
                         );
                     }
-                    if size == 0
-                        || copy > 1
+                    if copy > 1
                         || offset & (GUEST_PAGE_SIZE - 1) != 0
                         || prot & !max != 0
                         || max & !VM_PROT_ALL != 0
@@ -931,7 +948,7 @@ impl DarwinProcess {
                     return self
                         .vm
                         .map_shared_fixed(mapping.into(), base, size, offset, prot, max)
-                        .map(Address)
+                        .map(|addr| Address(addr + displacement))
                         .map_err(|_| invalid);
                 }
                 self.mach_vm_map(d(48), d(56), d(64), w(72), w(88), w(92))

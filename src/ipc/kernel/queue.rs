@@ -390,7 +390,7 @@ impl Kernel {
         let size = q.front().unwrap().packet.bytes.len() as u32;
         let too_large = size + trailer_size(options) > capacity;
         if too_large && options & 4 != 0 {
-            return Ok(Reply::TooLarge(size));
+            return Ok(Reply::TooLarge(size, (options & 8 != 0).then_some(member)));
         }
         let seqno = port.seqno;
         port.seqno = seqno.wrapping_add(1);
@@ -434,6 +434,31 @@ impl Kernel {
                     }
                 }
                 eprintln!("graph {from}>{to} id={} size={size} rights={} oid={id} member={member:x}",word(&packet.bytes,20),transfers.len());
+            }
+        }
+        if std::env::var_os("WSM_DUMP_CA_TXN").is_some() {
+            let image = |pid| state.tasks.get(&pid).and_then(|task| task.image.as_ref()).and_then(|im| im.0.rsplit('/').next()).unwrap_or("?");
+            let from = image(sender_pid as Id);
+            let to = image(t);
+            let code = word(&packet.bytes, 20);
+            if from == "SecurityAgent" && to == "WindowServer" && matches!(code, 40002 | 40003 | 40004 | 30429 | 30430) {
+                let hex = |slice: &[u8]| slice.iter().map(|b| format!("{b:02x}")).collect::<String>();
+                let inline_n = packet.bytes.len().min(512);
+                eprintln!(
+                    "ca-txn-dump id={code} oid={id} member={member:x} size={size} rights={} mappings={} inline_hex={}",
+                    transfers.len(),
+                    mappings.len(),
+                    hex(&packet.bytes[..inline_n]),
+                );
+                if let Some(m) = mappings.first() {
+                    let ool_n = m.len().min(512);
+                    let bytes = unsafe { std::slice::from_raw_parts(m.page_ptr(0), ool_n) };
+                    eprintln!(
+                        "ca-txn-dump-ool id={code} oid={id} ool_len={} ool_hex={}",
+                        m.len(),
+                        hex(bytes),
+                    );
+                }
             }
         }
         let mut trailer = trailer(options, seqno, sender_pid, context);

@@ -33,7 +33,8 @@ $env:WSM_REIMS_DLL = (Resolve-Path .\target\wsm-vgpu\release\wsm_reims.dll).Path
 ```powershell
 cargo test --locked --release --test phase5_iokit -- --include-ignored --nocapture --test-threads=1
 cargo test --locked --release --test phase5_graphics -- --ignored --nocapture
-# 在窗口客户区移动鼠标，同时检查持续内容及客体光标位移
+
+# 可选。在窗口客户区移动鼠标，同时检查持续内容及客体光标位移
 $env:WSM_OBSERVE_SECONDS = '600'
 $env:WSM_REQUIRE_STABLE_CONTENT = '1'
 $env:WSM_REQUIRE_CURSOR_MOVEMENT = '1'
@@ -46,13 +47,17 @@ try {
 
 实测日志按顺序出现 `IOAccelerator` 匹配、`reims-vgpu opened RGFX context=1`、RGFX 命令与队列完成、`SwapEnd token=1`、`Vulkan BGRA8 1920x1080 upload and readback completed` 和 `reims-vgpu -> DXGI Present frame=1`。测试比对提交者 PID 与 WindowServer 的可执行文件路径，并检查 launchd、WindowServer 和 loginwindow 是否存活。
 
-会话服务逐帧计数，忽略 alpha、行尾填充和独立光标层。`WSM_REQUIRE_CONTENT=1` 只要求出现一次非纯色帧。`WSM_REQUIRE_STABLE_CONTENT=1` 要求在观察结束时连续至少三帧非纯色，持续至少五秒。测试会用累计计数检测轮询间隔内的纯色帧。`WSM_REQUIRE_CURSOR_MOVEMENT=1` 要求同一个 WindowServer 进程提供的可见独立光标层在尺寸不变时，沿至少一条轴移动 32 像素。这些条件不能识别登录控件或证明已完成认证。
+图形测试默认在首帧后观察 600 秒。首次启动时，LaunchServices 需要建库，登录画面可能几分钟后才出现。请在 Windows 前台查看 `WSM — macOS`，确认壁纸、时钟、账户和密码框实际可见。测试结束后窗口自动关闭。
 
-如需核对像素，可将 `WSM_CAPTURE_FRAMES_DIR` 设为现有的独立空目录。会话服务保存成功呈现的首帧及第 1、8、64 张非纯色桌面帧为 BMP，排除独立光标。截图可能包含客体屏幕上的个人信息，默认关闭。诊断结束后清除此变量。`WSM_TRACE_RGFX_PIXELS=1` 可另行查看 GPU 写回差异。
+默认启用 `WSM_REQUIRE_STABLE_CONTENT=1`。在观察结束时，至少连续三帧需有超出单个 256×256 光标范围的颜色变化，且持续至少五秒。会话服务忽略 alpha、行尾填充和独立光标层，用累计计数检测轮询间隔内的中断。`WSM_REQUIRE_STABLE_CONTENT=0` 可单独跑首帧检查，默认观察十秒。此时加 `WSM_REQUIRE_CONTENT=1` 只要求出现一次非纯色帧，光标也可能满足条件。`WSM_REQUIRE_CURSOR_MOVEMENT=1` 要求同一个 WindowServer 进程提供的可见独立光标层在尺寸不变时，沿至少一条轴移动 32 像素。
 
-在一次 320 秒观察中，WindowServer 的光标位置从 (82,408) 移至 (160,396)，同一轮 156 张桌面帧均为纯色。修复内联文件后的另一轮 580 秒观察记录了 1,550 次桌面提交，仅第 267 帧非纯色，非黑像素局限于 24×38 的矩形。该轮未通过持续内容检查。光标位置变化已记录，端到端延迟、稳定背景、图形登录、用户会话及注销返回仍待验证。
+如需核对像素，可将 `WSM_CAPTURE_FRAMES_DIR` 设为现有的独立空目录。会话服务保存成功呈现的首帧，以及非纯色帧和超出光标范围的帧各自的第 1、8、64 张为 BMP，排除独立光标。截图可能包含客体屏幕上的个人信息，默认关闭。诊断结束后清除此变量。`WSM_TRACE_RGFX_PIXELS=1` 可另行查看 GPU 写回差异。
+
+在 26C62 上，修复前曾连续收到 3,697 张桌面帧，只有两张发生局部颜色变化，前台只见黑底和指针。修复后，前台窗口可见金门大桥壁纸、日期时间、`WSM Test` 账户和密码框。一次复用 LaunchServices 数据库的诊断运行中，最后 678 帧连续约 251 秒满足持续内容条件。这里尚未验证密码认证、用户桌面或注销返回。
 
 ## 登录服务的跨进程依赖
+
+libdispatch 需要以事件管理线程身份处理唤醒，才能注册登录界面所依赖的定时器。LoginUIKit 在显示窗口前同步查询桌面图片所在的卷，因此图形测试启动 `diskarbitrationd` 和 `storagekitd`，并提供 `IOPMrootDomain`。Core Animation 通过 `MAP_MEM_USE_DATA_ADDR` 共享图层缓冲区。如果内存条目创建失败，WindowServer 收到空端口后会终止解码，导致登录窗口的根图层为空。
 
 图形诊断使用原始固件作业启动信任、容器和认证服务，使用前请检查[静态信任缓存和内联文件](phase5-services.md)。CarbonCore 登记时把任务身份令牌传给 `coreservicesd`。获取其他任务的控制端口需要调用者经静态缓存与代码页核验，并声明相应权限。远端 `mach_vm_map` 仅接受已有的共享内存对象、页对齐偏移和新分配的地址。由目标工作进程在 Mach 接收时安装映射并返回自己的客体地址。目标退出、无控制权或十秒内未确认均返回错误，尚不支持远端固定地址覆盖和私有复制。
 

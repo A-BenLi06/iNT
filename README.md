@@ -29,7 +29,7 @@ cargo test --locked --release --no-fail-fast --test phase5_launchctl --test phas
 
 手动启动完整服务集可运行 `cargo run --locked --release -- run --runtime .\runtime-out --phase5 --trace-exec /sbin/launchd`。该命令使用现有 `Data/` 及其中的服务设置。省略 `--phase5` 时沿用 Phase 4 核心服务配置。窗口呈现另需完成[图形后端构建步骤](docs/reims-vgpu.md)。
 
-[WindowServer 首帧探测](tests/phase5_graphics.rs)已在 26C62 隔离会话中确认真实 WindowServer 通过 reims-vgpu 和 DXGI 呈现 1920×1080 帧。观察到一次非纯色桌面提交和独立光标更新，鼠标点击后光标位置随之变化。[图形实测](docs/reims-vgpu.md#真实固件验证)仍未确认登录界面或桌面背景、实时跟随、键鼠登录及注销返回。
+[WindowServer 图形测试](tests/phase5_graphics.rs)已在 26C62 隔离会话中确认真实 WindowServer 通过 reims-vgpu 和 DXGI 呈现 1920×1080 登录画面。Windows 前台的 `WSM — macOS` 窗口可见壁纸、时钟、测试账户和密码框。参见[图形实测](docs/reims-vgpu.md#真实固件验证)。键鼠登录、进入用户桌面和注销返回仍待验证。
 
 ## Phase 4 核心服务启动与 XPC 验收
 
@@ -64,11 +64,11 @@ Get-Content .\runtime-out\Data\private\var\log\com.apple.xpc.launchd\launchd.log
 cargo test --locked --release --test phase3_ipc --test phase3_abi --test macho_loader_and_mig
 ```
 
-- [双进程测试](tests/phase3_ipc.rs) 让两个工作进程通过 ARM64 客体陷阱传递发送权、一次性回复权和 16 MiB OOL 共享内存。连续三轮强杀阻塞中的接收方，逐轮检查唯一的死亡通知、端口与队列回收、映射释放和守护进程句柄数。
+- [双进程测试](tests/phase3_ipc.rs) 让两个工作进程通过 ARM64 客体陷阱传递发送权、一次性回复权、16 MiB OOL 快照和同一源区间的共享内存端口。连续三轮强杀阻塞中的接收方，逐轮检查唯一的死亡通知、端口与队列回收、映射释放和守护进程句柄数。
 - [ABI 测试](tests/phase3_abi.rs) 按 iDroid 固定版本记录的 macOS 结果独立复现端口集 18 条、信号量 45 条观测，覆盖直接调用、独立会话服务和合成 Mach-O 的客体 SVC 路径。
 - [MIG 测试](tests/macho_loader_and_mig.rs) 覆盖内核端口分派、时钟、任务与主机信息、信号量和虚拟内存映射。
 
-`wsm run` 自动托管会话并启动独立工作进程。多任务调用方可用 [Session::start 和 Session::configure](src/session.rs) 将多个工作进程接到同一守护进程。当前支持同步内核 MIG、匿名 `vm_map` 和同任务 `mach_vm_remap`，跨任务共享通过 OOL 描述符完成。详见[会话与端口生命周期](docs/04-darwin.md#4-phase-3-会话与端口生命周期)。
+`wsm run` 自动托管会话并启动独立工作进程。多任务调用方可用 [Session::start 和 Session::configure](src/session.rs) 将多个工作进程接到同一守护进程。当前支持同步内核 MIG、匿名 `vm_map` 和同任务 `mach_vm_remap`，跨任务共享可通过 `mach_make_memory_entry_64` 和 `mach_vm_map` 完成。详见[会话与端口生命周期](docs/04-darwin.md#4-phase-3-会话与端口生命周期)。
 
 ## Phase 2：运行真实 macOS arm64e 命令行程序
 

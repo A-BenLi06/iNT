@@ -14,7 +14,10 @@ use wsm::{
     vm::{GUEST_PAGE_SIZE, VmSpace},
 };
 
+#[path = "common/memory_entry.rs"]
+mod memory_entry;
 mod support;
+use memory_entry::{make_entry, map_entry};
 use support::{Fixture, trap};
 use wsm::runtime::DarwinProcess;
 
@@ -94,12 +97,19 @@ fn server() {
     assert_eq!(b.ipc.port_type(callback), Ok(1 << 16));
     let addr = b.vm.read_u64(BUF + 40).unwrap();
     assert_ne!(addr, MEM);
+    let entry = b.vm.read_u32(BUF + 56).unwrap();
+    let shared = map_entry(&mut b, entry, SIZE as u64, 0, 3).unwrap();
+    assert_eq!(b.ipc.deallocate(entry), 0);
     let mut bytes = vec![0; SIZE];
     assert!(b.vm.guest_read_bytes(addr, &mut bytes));
     assert!(bytes == pattern());
-    // Mutate every guest page to prove the section is shared end to end.
+    // The same source arrived as a snapshot and as a live memory entry.
+    // Only writes through the latter should reach the other worker.
+    assert!(b.vm.guest_read_bytes(shared, &mut bytes));
+    assert!(bytes == pattern());
     for i in (0..SIZE).step_by(GUEST_PAGE_SIZE as usize) {
-        assert!(b.vm.write_u32(addr + i as u64, !(i as u32)));
+        assert!(b.vm.write_u32(shared + i as u64, !(i as u32)));
+        assert!(b.vm.write_u32(addr + i as u64, i as u32));
     }
     header(&mut b.vm, 18, once, 0, 78);
     assert_eq!(guest_send(&mut b, 24), 0);
@@ -184,30 +194,36 @@ fn cross_process_ool_and_forced_exit() {
         );
         a.vm.map_anon_fixed(MEM, SIZE as u64, 3, 3).unwrap();
         assert!(a.vm.guest_write_bytes(MEM, &pattern()));
+        let (entry, span) = make_entry(&mut a, MEM, SIZE as u64, 3).unwrap();
+        assert_eq!(span, SIZE as u64);
         let prepare = |vm: &mut VmSpace| {
             header(vm, 0x80001513, dest, reply, 77);
-            vm.write_u32(BUF + 24, 2);
+            vm.write_u32(BUF + 24, 3);
             vm.write_u32(BUF + 28, callback);
             vm.write_u32(BUF + 32, 0);
             vm.write_u32(BUF + 36, 19 << 16);
             vm.write_u64(BUF + 40, MEM);
             vm.write_u32(BUF + 48, 0x01000100);
             vm.write_u32(BUF + 52, SIZE as u32);
+            vm.write_u32(BUF + 56, entry);
+            vm.write_u32(BUF + 60, 0);
+            vm.write_u32(BUF + 64, 19 << 16);
         };
         prepare(&mut a.vm);
-        assert_eq!(guest_send(&mut a, 56), 0);
+        assert_eq!(guest_send(&mut a, 68), 0);
         assert_eq!(guest_receive(&mut a, reply), 78);
         assert_eq!(guest_receive(&mut a, callback), 79);
         for i in (0..SIZE).step_by(GUEST_PAGE_SIZE as usize) {
             assert_eq!(a.vm.read_u32(MEM + i as u64), Some(!(i as u32)));
         }
         until(|| a.ipc.stats().unwrap().waiters == 1);
-        // Leave another section reference and two rights in an orphaned queue.
+        // Leave a fresh snapshot and a live entry in an orphaned queue.
         prepare(&mut a.vm);
-        assert_eq!(guest_send(&mut a, 56), 0);
+        assert_eq!(guest_send(&mut a, 68), 0);
+        assert_eq!(a.ipc.deallocate(entry), 0);
         let name = a.vm.shared_mapping(MEM, SIZE).unwrap().name().to_owned();
         a.vm.unmap(MEM, SIZE as u64);
-        assert_eq!(a.ipc.stats().unwrap().mappings, 1);
+        assert_eq!(a.ipc.stats().unwrap().mappings, 2);
         b.0.kill().unwrap();
         assert!(!b.0.wait().unwrap().success());
         assert_eq!(guest_receive(&mut a, notify), 72);
@@ -273,6 +289,31 @@ fn ool_workers(session: &Session) -> (Client, Client, u32, u32) {
     assert_eq!(b.publish("ool_inbox", inbox), 0);
     let dest = a.lookup("ool_inbox").unwrap();
     (a, b, dest, inbox)
+}
+
+#[test]
+fn virtual_copy_snapshots_aligned_pages_before_the_receiver_runs() {
+    let session = Session::start(env!("CARGO_BIN_EXE_wsm-sessiond")).unwrap();
+    let (mut a, mut b, dest, inbox) = ool_workers(&session);
+    let (mut src, mut dst) = (vm(), vm());
+    src.map_anon_fixed(MEM, GUEST_PAGE_SIZE, 3, 3).unwrap();
+    for value in [11, 22] {
+        assert!(src.write_u32(MEM, value));
+        header(&mut src, 0x8000_0013, dest, 0, value);
+        assert!(src.write_u32(BUF + 24, 1));
+        assert!(src.write_u64(BUF + 28, MEM));
+        assert!(src.write_u32(BUF + 36, 0x0100_0100));
+        assert!(src.write_u32(BUF + 40, GUEST_PAGE_SIZE as u32));
+        assert_eq!(send(&mut a, &mut src, 44), 0);
+    }
+    assert!(src.write_u32(MEM, 0));
+    for value in [11, 22] {
+        assert_eq!(recv(&mut b, &mut dst, inbox), value);
+        let addr = dst.read_u64(BUF + 28).unwrap();
+        assert_eq!(dst.read_u32(addr), Some(value));
+        assert!(dst.write_u32(addr, 33));
+        assert_eq!(src.read_u32(MEM), Some(0));
+    }
 }
 
 #[test]
@@ -480,11 +521,17 @@ fn remote_peek_tracks_the_oldest_port_set_message_without_dequeuing() {
     assert_eq!(c.peek_port(a), Ok(Some((a, 24))));
     assert_eq!(c.peek_port(set), Ok(Some((b, 32))));
     assert_eq!(c.ready_port(set), Ok(b));
-    assert_eq!(c.mach_msg(&mut m, 0, 0, BUF, 8, set, 0x106, 0), 0x10004004);
+    assert!(m.write_u32(BUF + 12, 0));
+    assert_eq!(c.mach_msg(&mut m, 0, 0, BUF, 16, set, 0x106, 0), 0x10004004);
     assert_eq!(m.read_u32(BUF + 4), Some(32));
+    assert_eq!(m.read_u32(BUF + 12), Some(0));
+    // MACH_RCV_LARGE_IDENTITY (0x8) reports the member name at msgh_local_port.
+    assert_eq!(c.mach_msg(&mut m, 0, 0, BUF, 16, set, 0x10e, 0), 0x10004004);
+    assert_eq!(m.read_u32(BUF + 4), Some(32));
+    assert_eq!(m.read_u32(BUF + 12), Some(b));
     assert_eq!(c.peek_port(set), Ok(Some((b, 32))));
     assert_eq!(c.stats().unwrap().messages, baseline + 2);
-    assert_eq!(recv(&mut c, &mut m, set), 42);
+    assert_eq!(recv(&mut c, &mut m, b), 42);
     assert_eq!(m.read_u32(BUF + 12), Some(b));
     assert_eq!(c.peek_port(set), Ok(Some((a, 24))));
 

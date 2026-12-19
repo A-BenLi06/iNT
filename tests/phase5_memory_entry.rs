@@ -1,7 +1,11 @@
 //! Mach shared entries back XPC's zero-copy print reply buffer.
 #![cfg(all(windows, target_arch = "x86_64"))]
 
+#[path = "common/memory_entry.rs"]
+mod memory_entry;
 mod support;
+
+use memory_entry::{make_entry, map_entry, map_into, map_with_copy, request};
 
 use support::{Fixture, trap};
 use wsm::ipc::Client;
@@ -53,93 +57,6 @@ fn xpc_connection_checks_service_and_delivers_no_senders_once() {
     assert_eq!(p.vm.read_u32(msg + 20), Some(70));
     assert_eq!(p.vm.read_u32(msg + 32), Some(1));
     assert_eq!(p.ipc.ready_port(other), Ok(0));
-}
-
-fn request(p: &mut DarwinProcess, msg: u64, id: u32, len: u32, name: u32) {
-    let head = [
-        0x8000_1513,
-        len,
-        MACH_PORT_TASK_SELF,
-        0x9003,
-        0,
-        id,
-        1,
-        name,
-        0,
-        19 << 16,
-        0,
-        1,
-    ];
-    let mut bytes: Vec<_> = head.into_iter().flat_map(u32::to_le_bytes).collect();
-    bytes.resize(len as usize, 0);
-    assert!(p.vm.guest_write_bytes(msg, &bytes));
-}
-
-fn make_entry(p: &mut DarwinProcess, addr: u64, size: u64, flags: u32) -> Result<(u32, u64), u32> {
-    let msg = p.loaded.initial_sp - 512;
-    request(p, msg, 4817, 68, 0);
-    assert!(p.vm.write_u64(msg + 48, size));
-    assert!(p.vm.write_u64(msg + 56, addr));
-    assert!(p.vm.write_u32(msg + 64, flags));
-    assert_eq!(trap(p, -31, &[msg, 3, 68, 64, 0x9003, 0, 0]), 0);
-    assert_eq!(p.vm.read_u32(msg + 20), Some(4917));
-    if p.vm.read_u32(msg + 4) == Some(36) {
-        return Err(p.vm.read_u32(msg + 32).unwrap());
-    }
-    assert_eq!(p.vm.read_u32(msg + 4), Some(56));
-    assert_eq!(p.vm.read_u32(msg + 24), Some(1));
-    Ok((
-        p.vm.read_u32(msg + 28).unwrap(),
-        p.vm.read_u64(msg + 48).unwrap(),
-    ))
-}
-
-fn map_entry(
-    p: &mut DarwinProcess,
-    name: u32,
-    size: u64,
-    offset: u64,
-    prot: u32,
-) -> Result<u64, u32> {
-    map_into(p, MACH_PORT_TASK_SELF, name, size, offset, prot)
-}
-
-fn map_into(
-    p: &mut DarwinProcess,
-    task: u32,
-    name: u32,
-    size: u64,
-    offset: u64,
-    prot: u32,
-) -> Result<u64, u32> {
-    map_with_copy(p, task, name, size, offset, prot, false)
-}
-
-fn map_with_copy(
-    p: &mut DarwinProcess,
-    task: u32,
-    name: u32,
-    size: u64,
-    offset: u64,
-    prot: u32,
-    copy: bool,
-) -> Result<u64, u32> {
-    let msg = p.loaded.initial_sp - 512;
-    request(p, msg, 4811, 100, name);
-    assert!(p.vm.write_u32(msg + 8, task));
-    assert!(p.vm.write_u64(msg + 56, size));
-    assert!(p.vm.write_u32(msg + 72, 1)); // VM_FLAGS_ANYWHERE
-    assert!(p.vm.write_u64(msg + 76, offset));
-    assert!(p.vm.write_u32(msg + 84, u32::from(copy)));
-    assert!(p.vm.write_u32(msg + 88, prot));
-    assert!(p.vm.write_u32(msg + 92, prot));
-    assert!(p.vm.write_u32(msg + 96, 2)); // VM_INHERIT_NONE
-    assert_eq!(trap(p, -31, &[msg, 0x113, 100, 64, 0x9003, 1000, 0]), 0);
-    assert_eq!(p.vm.read_u32(msg + 20), Some(4911));
-    match p.vm.read_u32(msg + 32).unwrap() {
-        0 => Ok(p.vm.read_u64(msg + 36).unwrap()),
-        code => Err(code),
-    }
 }
 
 const RW: u32 = PROT_READ | PROT_WRITE;
@@ -351,6 +268,47 @@ fn named_purgeable_entry_rounds_up_and_shares_zero_filled_storage() {
     assert!(p.vm.write_u32(b + PAGE - 4, 73));
     assert_eq!(p.vm.read_u32(a + 2 * PAGE - 4), Some(73));
     assert_eq!(p.ipc.deallocate(name), 0);
+}
+
+#[test]
+fn core_animation_shared_buffer_retains_data_address_across_pages() {
+    const SHARE_DATA: u32 = 0x400000 | 0x100000;
+    const ANYWHERE_RETURN_DATA: u32 = 1 | 0x100000;
+    let fixture = Fixture::new();
+    let mut p = fixture.spawn("/").unwrap();
+    let base = p.vm.map_anon(0, 3 * PAGE, RW, false).unwrap();
+    let start = base + PAGE - 16;
+    for size in [0, u64::MAX] {
+        assert_eq!(make_entry(&mut p, start, size, SHARE_DATA | RW), Err(4));
+    }
+    let (name, span) = make_entry(&mut p, start, PAGE + 32, SHARE_DATA | RW).unwrap();
+    assert_eq!(span, 2 * PAGE + 16);
+    let map = |p: &mut DarwinProcess, name, len, prot| {
+        memory_entry::map_with_flags(
+            p,
+            MACH_PORT_TASK_SELF,
+            name,
+            len,
+            0,
+            prot,
+            false,
+            ANYWHERE_RETURN_DATA,
+        )
+    };
+    assert_eq!(map(&mut p, name, span + 1, RW), Err(4));
+    assert_eq!(map(&mut p, name, u64::MAX, RW), Err(4));
+    let dst = map(&mut p, name, PAGE + 32, RW).unwrap();
+    assert_eq!(dst % PAGE, PAGE - 16);
+    assert!(p.vm.write_u32(start, 0xaabbccdd));
+    assert_eq!(p.vm.read_u32(dst), Some(0xaabbccdd));
+    assert!(p.vm.write_u32(dst + PAGE + 28, 101));
+    assert_eq!(p.vm.read_u32(start + PAGE + 28), Some(101));
+    let page = map_entry(&mut p, name, PAGE, 0, RW).unwrap();
+    assert_eq!(page % PAGE, 0);
+    assert_eq!(p.vm.read_u32(page + PAGE - 16), Some(0xaabbccdd));
+    let (read, _) = make_entry(&mut p, start, PAGE + 32, SHARE_DATA | PROT_READ).unwrap();
+    assert_eq!(map(&mut p, read, span, RW), Err(2));
+    assert!(map(&mut p, read, span, PROT_READ).is_ok());
 }
 
 #[test]

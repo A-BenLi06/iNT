@@ -22,6 +22,8 @@ const WQ_PRIO_QOS: u64 = 0x4000;
 const WQ_OVERCOMMIT: u64 = 0x10000;
 const WQ_COOPERATIVE: u64 = 0x1000000;
 const WQ_KEVENT: u64 = 0x80000;
+const WQ_EVENT_MANAGER: u64 = 0x100000;
+const PTHREAD_PRIORITY_EVENT_MANAGER: u32 = 0x0200_0000;
 const WQ_WORKLOOP: u64 = 0x400000;
 
 #[derive(Clone, Copy)]
@@ -795,13 +797,23 @@ impl DarwinProcess {
         // (including the workloop id below it), not only the initial event.
         let event = worker.pthread - 32 * 72;
         let sp = event - 16 - 32768;
-        let Some(id) = self.take_workq_event(event, sp, 32768) else {
+        let Some((id, priority)) = self.take_workq_event(event, sp, 32768) else {
             self.threads.parked.push(t);
             self.threads.next_workq_scan = Some(Instant::now() + Duration::from_millis(1));
             return;
         };
         self.threads.next_workq_scan = None;
-        let mut flags = WQ_NEWSPI | WQ_TSD_BASE_SET | WQ_PRIO_QOS | WQ_KEVENT | 4;
+        // libdispatch uses an EVFILT_USER wakeup to drain its manager
+        // queue and arm timers. The pthread priority and the workqueue
+        // upcall use different bits to designate the manager thread.
+        let mut flags = WQ_NEWSPI | WQ_TSD_BASE_SET | WQ_KEVENT;
+        if priority & PTHREAD_PRIORITY_EVENT_MANAGER != 0 {
+            flags |= WQ_EVENT_MANAGER;
+            t.priority = PTHREAD_PRIORITY_EVENT_MANAGER;
+        } else {
+            flags |= WQ_PRIO_QOS | 4;
+            t.priority = 0x800;
+        }
         if id != 0 {
             self.vm.write_u64(event - 8, id);
             flags |= WQ_WORKLOOP;

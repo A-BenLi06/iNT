@@ -22,8 +22,11 @@ const NODES: &[&str] = &[
     "arm-io",
     "disp0",
     "chosen",
+    "IOPMrootDomain",
 ];
-const SERVICES: std::ops::Range<usize> = 1..8;
+const POWER_ROOT: usize = 11;
+const POWER_PATH: &str = "IOPower:/IOPowerConnection/IOPMrootDomain";
+const SERVICES: [usize; 8] = [1, 2, 3, 4, 5, 6, 7, POWER_ROOT];
 
 #[derive(Clone)]
 enum Object {
@@ -175,7 +178,12 @@ impl DarwinProcess {
         if self.trace_syscalls {
             eprintln!("[wsm] iokit pid={} id={id} port={name:x}", self.ipc.pid())
         }
-        let nodes = || SERVICES.filter(|&i| registry::available(i)).collect();
+        let nodes = || {
+            SERVICES
+                .into_iter()
+                .filter(|&i| registry::available(i))
+                .collect()
+        };
         let mut args = Reader(b.get(32..).unwrap_or_default());
         let obj = self.iokit.objects.get_mut(&name).ok_or(BAD)?;
         match (id, obj) {
@@ -296,22 +304,30 @@ impl DarwinProcess {
                     };
                     return Ok(Port(self.io_object(Entry(idx))?, 17));
                 }
+                if path.starts_with("IOPower:") {
+                    let idx = match path.trim_end_matches('/') {
+                        "IOPower:" => 0,
+                        POWER_PATH => POWER_ROOT,
+                        _ => return Err(NOT_FOUND),
+                    };
+                    return Ok(Port(self.io_object(Entry(idx))?, 17));
+                }
                 let class = path.rsplit(['/', ':']).next().unwrap_or_default();
                 let idx = if class.is_empty() {
                     0
                 } else {
                     SERVICES
-                        .clone()
+                        .into_iter()
                         .find(|&i| registry::available(i) && registry::conforms(i, class))
                         .ok_or(NOT_FOUND)?
                 };
                 Ok(Port(self.io_object(Entry(idx))?, 17))
             }
             (2806, Main) => {
-                let items = if string_arg(b)? == "IODeviceTree" {
-                    vec![8, 9, 10]
-                } else {
-                    nodes()
+                let items = match string_arg(b)? {
+                    "IODeviceTree" => vec![8, 9, 10],
+                    "IOPower" => vec![POWER_ROOT],
+                    _ => nodes(),
                 };
                 Ok(Port(self.io_object(Iterator(items, 0))?, 17))
             }
@@ -328,7 +344,13 @@ impl DarwinProcess {
             }
             (2834, Iterator(..)) => Ok(Value(1)),
             (2813 | 2814 | 2833, Entry(idx)) => {
-                let items = if string_arg(b)? == "IODeviceTree" {
+                let items = if string_arg(b)? == "IOPower" {
+                    match (id, *idx) {
+                        (2814, POWER_ROOT) => vec![0],
+                        (2813 | 2833, 0) => vec![POWER_ROOT],
+                        _ => vec![],
+                    }
+                } else if string_arg(b)? == "IODeviceTree" {
                     match (id, *idx) {
                         (2814, 8 | 10) => vec![0],
                         (2814, 9) => vec![8],
@@ -358,7 +380,8 @@ impl DarwinProcess {
                 Ok(Value((registry::conforms(*i, class)) as u32))
             }
             (2829, Entry(i)) => Ok(Value(match string_arg(b)? {
-                "IOService" => *i < 8,
+                "IOService" => *i == 0 || SERVICES.contains(i),
+                "IOPower" => matches!(*i, 0 | POWER_ROOT),
                 "IODeviceTree" => matches!(*i, 0 | 8..=10),
                 _ => false,
             } as u32)),
@@ -374,6 +397,7 @@ impl DarwinProcess {
             (2826, Entry(8)) => Ok(cstring("IODeviceTree:/arm-io")),
             (2826, Entry(9)) => Ok(cstring("IODeviceTree:/arm-io/disp0")),
             (2826, Entry(10)) => Ok(cstring("IODeviceTree:/chosen")),
+            (2826, Entry(POWER_ROOT)) if string_arg(b)? == "IOPower" => Ok(cstring(POWER_PATH)),
             (2826, Entry(i)) => Ok(cstring(&format!("IOService:/{}", NODES[*i]))),
             (2862, Entry(i))
                 if b.len() >= 80
@@ -392,7 +416,7 @@ impl DarwinProcess {
                         word(b, 64)
                     )
                 }
-                if !matches!(i, 1..=5 | 7) {
+                if !matches!(i, 1..=5 | 7) && !(i == POWER_ROOT && word(b, 64) == 0) {
                     return Err(UNSUPPORTED);
                 }
                 Ok(Reply::Open(self.io_object(Connection(i, word(b, 64)))?))

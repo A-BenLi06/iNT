@@ -99,10 +99,27 @@ impl Subscription {
                 (_, Input::Scroll { .. }) => true,
                 _ => false,
             });
-            if replace.is_none() && matches!(event, Input::Scroll { .. }) {
-                return;
-            }
-            self.pending.remove(replace.unwrap_or(0));
+            let index = match (replace, event) {
+                (Some(index), _) => index,
+                (None, Input::Scroll { .. }) => return,
+                (None, Input::Pointer { .. }) => 0,
+                (None, Input::Key { .. }) => {
+                    // A newly pressed key must not evict another key's
+                    // only release. The Win32 scan table emits fewer than
+                    // 256 usages, so at least one old state is superseded.
+                    let mut seen = std::collections::BTreeSet::new();
+                    let mut oldest = None;
+                    for (i, (_, old)) in self.pending.iter().enumerate().rev() {
+                        if let Input::Key { usage, .. } = old
+                            && !seen.insert(*usage)
+                        {
+                            oldest = Some(i);
+                        }
+                    }
+                    oldest.unwrap_or(0)
+                }
+            };
+            self.pending.remove(index);
         }
         self.pending.push_back((ticks, event));
     }
@@ -141,7 +158,7 @@ impl Client {
         enabled: Option<bool>,
     ) -> Kr<Arc<SharedMapping>> {
         match self.call(Request::HidGlobals(connection, enabled)) {
-            Reply::MemoryEntry(name, MAPPING, _) => SharedMapping::open(&name, MAPPING)
+            Reply::MemoryEntry(name, MAPPING, _, _) => SharedMapping::open(&name, MAPPING)
                 .map(Arc::new)
                 .map_err(|_| INVALID_RIGHT),
             Reply::Value(Err(e)) => Err(e),
@@ -156,7 +173,7 @@ impl Client {
 
     pub(crate) fn hid_map(&mut self, connection: u32, keyboard: bool) -> Kr<Arc<SharedMapping>> {
         match self.call(Request::HidMap(connection, keyboard)) {
-            Reply::MemoryEntry(name, MAPPING, _) => SharedMapping::open(&name, MAPPING)
+            Reply::MemoryEntry(name, MAPPING, _, _) => SharedMapping::open(&name, MAPPING)
                 .map(Arc::new)
                 .map_err(|_| INVALID_RIGHT),
             Reply::Value(Err(e)) => Err(e),
@@ -331,7 +348,7 @@ impl State {
                 globals.pending = None;
             }
         }
-        Ok(Reply::MemoryEntry(globals.page.name().into(), MAPPING, 3))
+        Ok(Reply::MemoryEntry(globals.page.name().into(), MAPPING, 3, 0))
     }
 
     fn subscription(&mut self, t: Id, connection: u32, keyboard: bool) -> Kr<&mut Subscription> {
@@ -385,6 +402,7 @@ impl State {
             q.ring.as_ref().unwrap().name().into(),
             MAPPING,
             3,
+            0,
         ))
     }
 
@@ -591,10 +609,19 @@ fn encode(ticks: u64, event: Input, previous: u32) -> Vec<u8> {
         _ => 0,
     };
     let count = 1 + changed.count_ones();
-    let header = |dst: &mut Vec<u8>, kind: u32, size: u32, options: u32, depth: u32| {
+    let header = |dst: &mut Vec<u8>, kind: u32, size: u32, options: u32, child: u32| {
         dst.extend(ticks.to_le_bytes());
         dst.extend(sender.to_le_bytes());
-        for word in [options, 0, count, size, kind, options, depth] {
+        // IOHIDEvent::readBytes counts children in postorder. appendChild
+        // sets IsCollection in the parent's event data only.
+        let event_count = if child == 0 { count } else { child };
+        let depth = u32::from(child != 0);
+        let flags = if child == 0 && count > 1 {
+            options | 2
+        } else {
+            options
+        };
+        for word in [options, 0, event_count, size, kind, flags, depth] {
             dst.extend(word.to_le_bytes());
         }
     };
@@ -621,11 +648,11 @@ fn encode(ticks: u64, event: Input, previous: u32) -> Vec<u8> {
             bytes.extend(buttons.to_le_bytes());
             bytes.extend(0u32.to_le_bytes());
             let mut mask = changed;
-            while mask != 0 {
+            for child in 1..count {
                 let bit = mask.trailing_zeros();
                 mask &= mask - 1;
                 let down = (buttons >> bit) & 1;
-                header(&mut bytes, 2, 32, 1, 1);
+                header(&mut bytes, 2, 32, 1, child);
                 bytes.extend(buttons.to_le_bytes());
                 bytes.extend((down << 16).to_le_bytes());
                 bytes.extend([bit as u8 + 1, 1, 0, 0]);
@@ -688,6 +715,40 @@ mod tests {
         let end = clock.now_ticks_24mhz();
         let ticks = get(&ring, HEADER + 4) as u64 | ((get(&ring, HEADER + 8) as u64) << 32);
         assert!((start..=end).contains(&ticks));
+    }
+
+    #[test]
+    fn stalled_keyboard_retains_a_unique_shift_release_under_repeat_load() {
+        let mut q = Subscription {
+            keyboard: true,
+            open: true,
+            notify: None,
+            ring: None,
+            buttons: 0,
+            pending: VecDeque::new(),
+        };
+        let release = Input::Key {
+            usage: 0xe1,
+            down: false,
+        };
+        q.queue(0, release);
+        for tick in 1..256 {
+            q.queue(
+                tick,
+                Input::Key {
+                    usage: 4,
+                    down: true,
+                },
+            );
+        }
+        let new_key = Input::Key {
+            usage: 5,
+            down: true,
+        };
+        q.queue(256, new_key);
+        assert_eq!(q.pending.len(), 256);
+        assert_eq!(q.pending.front(), Some(&(0, release)));
+        assert_eq!(q.pending.back(), Some(&(256, new_key)));
     }
 
     #[test]
@@ -873,19 +934,28 @@ mod tests {
         assert_eq!(pointer.len(), 76 + 2 * 60);
         assert_eq!(pointer[8..16], POINTER.to_le_bytes());
         assert_eq!(word(&pointer, 24), 3);
+        assert_eq!(word(&pointer, 16), 1);
         assert_eq!(word(&pointer, 32), 17);
+        assert_eq!(word(&pointer, 36), 3);
         assert_eq!(pointer[44..52], 0.75f64.to_le_bytes());
         assert_eq!(pointer[52..60], 0.125f64.to_le_bytes());
         assert_eq!(word(&pointer, 68), 2);
         for (child, button, down) in [(76, 1, 0), (136, 2, 1)] {
-            assert_eq!(word(&pointer, child + 24), 3);
+            assert_eq!(word(&pointer, child + 24), u32::from(button));
             assert_eq!(word(&pointer, child + 32), 2);
+            assert_eq!(word(&pointer, child + 36), 1);
             assert_eq!(word(&pointer, child + 40), 1);
             assert_eq!(word(&pointer, child + 48), down << 16);
             assert_eq!(pointer[child + 52], button);
             assert_eq!(word(&pointer, child + 56), down);
         }
-        assert_eq!(encode(100, mouse, 2).len(), 76);
+        let motion = encode(100, mouse, 2);
+        assert_eq!(motion.len(), 76);
+        assert_eq!(word(&motion, 36), 1);
+        let right_click = encode(101, mouse, 0);
+        assert_eq!(word(&right_click, 24), 2);
+        assert_eq!(word(&right_click, 76 + 24), 1);
+        assert_eq!(right_click[76 + 52], 2);
         let scroll = encode(101, Input::Scroll { x: -0.25, y: 1.5 }, 0);
         assert_eq!(scroll.len(), 56);
         assert_eq!(word(&scroll, 32), 6);

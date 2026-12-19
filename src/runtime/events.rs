@@ -329,7 +329,12 @@ impl DarwinProcess {
         Ok(())
     }
 
-    pub(super) fn take_workq_event(&mut self, buffer: u64, data: u64, size: u64) -> Option<u64> {
+    pub(super) fn take_workq_event(
+        &mut self,
+        buffer: u64,
+        data: u64,
+        size: u64,
+    ) -> Option<(u64, u32)> {
         let queues = std::iter::once((0, self.events.workq.clone()))
             .chain(self.events.workloops.iter().map(|(&id, q)| (id, q.clone())))
             .filter(|(id, _)| !self.events.owners.contains_key(id) && !self.workq_busy(*id))
@@ -356,7 +361,7 @@ impl DarwinProcess {
                     } else if ev.flags & DISPATCH != 0 {
                         note.disabled = true;
                     }
-                    return Some(id);
+                    return Some((id, ev.qos));
                 }
             }
         }

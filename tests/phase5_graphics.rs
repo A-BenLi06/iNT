@@ -1,9 +1,8 @@
-//! Smoke-test the firmware's own graphics jobs in an isolated launchd domain.
-//! A successful present establishes frame provenance, not visual login success.
-//! WSM_REQUIRE_CONTENT enables the single-frame diagnostic. To exclude
-//! cursor-only content set WSM_REQUIRE_STABLE_CONTENT=1. To check motion
-//! also set WSM_REQUIRE_CURSOR_MOVEMENT=1,
-//! extend WSM_OBSERVE_SECONDS and move the mouse inside the guest window.
+//! Check sustained desktop content from the firmware's own graphics jobs.
+//! Inspect the WSM window for actual login controls during this test.
+//! WSM_REQUIRE_STABLE_CONTENT=0 opts into the shorter first-frame smoke test.
+//! To check motion, set WSM_REQUIRE_CURSOR_MOVEMENT=1 and move the mouse
+//! inside the guest window.
 #![cfg(all(windows, target_arch = "x86_64"))]
 
 use std::io::{BufRead, BufReader};
@@ -208,7 +207,7 @@ fn foreign_cursor_layer_is_rejected() {
 
 #[test]
 #[ignore = "needs local firmware, WSM_REIMS_DLL and an interactive Windows desktop"]
-fn window_server_first_frame() {
+fn window_server_desktop() {
     assert!(std::env::var_os("WSM_REIMS_DLL").is_some());
     let runtime = std::env::var_os("WSM_RUNTIME_DIR").unwrap_or_else(|| "runtime-out".into());
     let data = tempfile::tempdir().unwrap();
@@ -315,14 +314,14 @@ fn window_server_first_frame() {
     let mut saw_widespread = false;
     let mut content = Content::default();
     let mut cursor = Cursor::default();
-    let require_stable = std::env::var("WSM_REQUIRE_STABLE_CONTENT").as_deref() == Ok("1");
+    let require_stable = std::env::var("WSM_REQUIRE_STABLE_CONTENT").as_deref() != Ok("0");
     let require_movement = std::env::var("WSM_REQUIRE_CURSOR_MOVEMENT").as_deref() == Ok("1");
     let observe = std::env::var("WSM_OBSERVE_SECONDS")
         .map(|s| {
             s.parse::<u64>()
                 .expect("WSM_OBSERVE_SECONDS must be an integer")
         })
-        .unwrap_or(10)
+        .unwrap_or(if require_stable { 600 } else { 10 })
         .max(10);
     loop {
         assert!(init.try_wait().unwrap().is_none(), "launchd exited");
