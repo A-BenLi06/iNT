@@ -2756,3 +2756,11 @@ Windows 10 x64、PowerShell 7。修补现有 trust_ports 测试客体以满足�
 新增 System Mode 的 PROC_PIDEXITREASONBASICINFO 与 PROC_PIDEXITREASONINFO。现有 abort_with_payload 路径将原因、用户标志和有界 KCDATA 记录存到父端只读的子进程映射。父进程只查询自己的子进程，待子进程实际退出后才取记录，原有回收动作同时释放记录。没有登记原因时返回 ENOENT，回收后返回 ESRCH。[XNU 退出查询](https://github.com/apple-oss-distributions/xnu/blob/main/bsd/kern/proc_info.c) · [XNU 退出原因封装](https://github.com/apple-oss-distributions/xnu/blob/main/bsd/kern/kern_sig.c) · [KCDATA ABI](https://github.com/apple-oss-distributions/xnu/blob/main/osfmk/kern/kcdata.h)
 
 Windows 10 x64 主线构建通过。现有启动夹具验证基本与完整布局、受限父子访问、短缓冲区、原始描述和含零字节的二进制载荷、关键退出/等待及回收后的拒绝。普通启动与 WSM bootstrap 跨 exec 回归通过。build/int-exit-reason/boot-abi.log 的 SHA-256 为 dd94aa21821bb44ee4d507735a374211a807551870aba61b26dcc3f6417bbe5e。原版 24C69 使用禁网独立数据卷通过 42 个早期启动检查点，114 次可辨认的退出原因查询返回 ENOENT，符合相关子进程没有提交显式原因。本次没有原版子进程携带可读的 abort 记录。运行仍结束于指令预算，报告 build/int-exit-reason/24C69-88480d45011f4015879ec8f1e4a9a096/boot.json SHA-256 为 756f66ad69bd03a27960f96f17d1db41270ac44bee8e0c0e3e9a309414a1614b，原始日志为 f3415c0b630623fa70bd4dfc742be62328e2f04ba44b7396df5a564cf373a28c。原版常驻服务和 ARM64 真机仍待运行。
+
+## 2026-12-19 11:56:19 UTC+08:00 · 将 Aidoku 的宿主采样关联到同轮客体代码
+
+将已有 Windows 线程采样和 Unicorn 的逐指令恢复偏移组合，用诊断版记录同一轮已发布的宿主块范围及可验证的辅助调用点。先用 Hello 检查导出文件，修正首次增量链接混用旧 desktop 对象造成的窗口创建失败，再从同一提交重编。追加采样只完成一次真实原版 Aidoku 设置页，像素一致并正常退出。抬手至合成共 2,791 个宿主样本，981 个落在生成代码，337 个落在块查找，其中 271 个定位到客体调用点。生成代码有 230 个客体整数寄存器槽访问，其中 184 个写回。优先对照 TCG 在访存及辅助调用前的寄存器同步，保留可观察状态与故障恢复边界。插桩时长单列，诊断修改归档到独立构建目录，本次只提交记录。
+
+## 2026-12-19 12:01:41 UTC+08:00 合入原版 Aidoku 的同轮宿主与客体采样
+
+核对 86e256f。2791 个抬手至合成的宿主 PC 样本有 981 个直接匹配本轮客体翻译块，337 个块查找样本中的 271 个可关联已验证调用点。生成代码的 230 个客体整数寄存器访问中有 184 个写回，其中 136 个落在块中。已有数据优先支持核对 TCG 状态同步和预算检查的实际生成代码。诊断版只用于归因，时间不能直接作为日常启动和交互成绩。
