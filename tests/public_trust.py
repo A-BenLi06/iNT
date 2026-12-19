@@ -183,6 +183,7 @@ class PublicTrust(unittest.TestCase):
 def shared_worker(folder, sysroot, host, chain):
     """Launch two private WSM tasks whose trusted caller identity comes from process creation."""
     import _winapi
+    import msvcrt
 
     program = build_guest(folder)
     blob, count = fixture(chain, False)
@@ -238,7 +239,8 @@ def shared_worker(folder, sysroot, host, chain):
             app_input, worker_output = pipe()
             app, result, log = launch(mode, [
                 "--trust-shared-client", app_input, app_output,
-                "--sysroot", sysroot, "--home", home, "--network", "off", "--trace",
+                "--sysroot", sysroot, "--home", home, "--network",
+                "loopback" if mode == "wrong" else "off", "--trace",
                 "--timeout-ms", 55000, program, "scoped", mode, "hold",
             ], (app_input, app_output))
             # The worker derives the audit PID from a pinned, query-only
@@ -249,9 +251,17 @@ def shared_worker(folder, sysroot, host, chain):
             worker_arguments.extend((worker_input, worker_output, process))
             apps[mode] = (app, result, log)
 
+        control_input, control_output = pipe()
+        report_input, report_output = pipe()
+        command_fd = msvcrt.open_osfhandle(control_output, os.O_WRONLY | os.O_BINARY)
+        handles.remove(control_output)
+        command = stack.enter_context(os.fdopen(command_fd, "wb", 0))
+        report_fd = msvcrt.open_osfhandle(report_input, os.O_RDONLY | os.O_BINARY)
+        handles.remove(report_input)
+        report = stack.enter_context(os.fdopen(report_fd, "rb", 0))
         worker, _, worker_log = launch("worker", [
-            "--trust-shared-worker", *worker_arguments, sysroot, 1,
-        ], worker_handles)
+            "--trust-shared-worker", *worker_arguments, control_input, report_output, sysroot, 1,
+        ], [*worker_handles, control_input, report_output])
         unauthorized = subprocess.run([host, "--trust-shared-client", "0", "0", program],
                                       capture_output=True, timeout=10)
         assert unauthorized.returncode == 125 and b"invalid inherited trust pipe" in unauthorized.stderr
@@ -267,10 +277,16 @@ def shared_worker(folder, sysroot, host, chain):
             assert worker.poll() is None and time.monotonic() < deadline, worker_log.read_bytes()[-2800:]
             time.sleep(.1)
 
-        valid, _, _ = apps["valid"]
+        valid, valid_result, valid_log = apps["valid"]
         wrong, wrong_result, wrong_log = apps["wrong"]
-        valid.terminate()
-        valid.wait(timeout=10)
+        command.write(b"\x00")
+        assert report.read(1) == b"\x00", worker_log.read_bytes()[-2800:]
+        assert valid.poll() is None and worker.poll() is None and wrong.poll() is None
+        (folder / "valid/continue").touch()
+        assert valid.wait(timeout=20) == 25, valid_log.read_bytes()[-2800:]
+        valid_lines = valid_result.read_text().splitlines()
+        denied = f"public trust mode=valid certs={count} accepted=0 domain=NSOSStatusErrorDomain code=-4"
+        assert valid_lines == [expected["valid"], denied], valid_lines
         assert worker.poll() is None and wrong.poll() is None
         (folder / "wrong/continue").touch()
         assert wrong.wait(timeout=30) == 25, wrong_log.read_bytes()[-2800:]
@@ -292,13 +308,14 @@ def shared_worker(folder, sysroot, host, chain):
             "requests": [{"workerTask": int(listener), "clientTask": int(client)} for listener, client in requests],
             "auditCallers": list(map(int, callers)),
             "unauthorizedExit": unauthorized.returncode,
+            "revokedClientResults": valid_lines,
             "survivorResults": wrong_lines,
             "workerExit": worker.returncode,
         }
         (folder / "verification.json").write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
         print(f"Original trustd Windows PID {worker.pid} served clients {valid.pid}/{wrong.pid}, WSM {requests}.")
         print("The unauthorized launch and keychain-enabled evaluation were denied.")
-        print("The wrong-name client received its second reply after the other client exited.")
+        print("The supervisor retired one live client; the other received its second original reply.")
 
 
 if __name__ == "__main__":
@@ -307,7 +324,7 @@ if __name__ == "__main__":
     parser.add_argument("--host", type=Path, default=default_host())
     parser.add_argument("--fetch", action="store_true", help=f"capture https://{SITE}/todos/1 via Python 3.13+")
     parser.add_argument("--chain", type=Path, help="read public-chain.plist offline, or save a new one with --fetch")
-    parser.add_argument("--shared", action="store_true", help="check one original worker and two offline private clients")
+    parser.add_argument("--shared", action="store_true", help="check one offline original worker and two independently scoped clients")
     parser.add_argument("--logs", type=Path, help="retain the shared worker and application logs in a new directory")
     options, rest = parser.parse_known_args()
     if not options.chain and not options.fetch:

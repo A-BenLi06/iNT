@@ -80,17 +80,17 @@ public:
         CloseHandle(output);
         return false;
     }
-    bool openShared(SharedClient a, SharedClient b) {
+    bool openShared(SharedClient a, SharedClient b, HANDLE control, HANDLE report) {
         if (auto dll = library(); dll && bind(dll)) {
-            auto start = std::bit_cast<void*(*)(HANDLE, HANDLE, uint32_t, HANDLE, HANDLE, uint32_t)>(
-                GetProcAddress(dll, "phase3_trust_open_shared"));
+            auto start = std::bit_cast<void*(*)(HANDLE, HANDLE, uint32_t, HANDLE, HANDLE, uint32_t, HANDLE, HANDLE)>(
+                GetProcAddress(dll, "phase3_trust_open_shared_v2"));
             callerPid = std::bit_cast<decltype(callerPid)>(GetProcAddress(dll, "phase3_trust_caller_pid"));
             if (start && callerPid) {
-                route = start(a.input, a.output, a.pid, b.input, b.output, b.pid);
+                route = start(a.input, a.output, a.pid, b.input, b.output, b.pid, control, report);
                 return route != nullptr;
             }
         }
-        for (auto handle : {a.input, a.output, b.input, b.output}) CloseHandle(handle);
+        for (auto handle : {a.input, a.output, b.input, b.output, control, report}) CloseHandle(handle);
         return false;
     }
     bool call(const std::vector<uint8_t>& send, std::vector<uint8_t>& receive, uint32_t* pid = nullptr) {

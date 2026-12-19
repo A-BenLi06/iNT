@@ -315,6 +315,7 @@ static int runTrustDaemon(trust::Channel& txn, const wchar_t* root, bool trace) 
     if (!txn.receive()) return 125;
     Mounts daemon;
     daemon.trustServer = &txn;
+    daemon.network = NetworkMode::off;
     daemon.sysroot = std::filesystem::canonical(root);
     daemon.executableName = "/usr/libexec/trustd";
     daemon.interactive = true;
@@ -336,24 +337,25 @@ static HANDLE inheritedTrustPipe(const wchar_t* arg) {
 }
 
 static int runSharedTrust(int argc, wchar_t** argv) {
-    if (argc != 10) return 125;
+    if (argc != 12) return 125;
     try {
         const auto processA = trustHandle(argv[4]), processB = trustHandle(argv[7]);
         const auto a = trust::MachRoute::SharedClient{inheritedTrustPipe(argv[2]), inheritedTrustPipe(argv[3]),
                                                     GetProcessId(processA)};
         const auto b = trust::MachRoute::SharedClient{inheritedTrustPipe(argv[5]), inheritedTrustPipe(argv[6]),
                                                     GetProcessId(processB)};
-        const std::set distinct{a.input, a.output, b.input, b.output, processA, processB};
+        const auto control = inheritedTrustPipe(argv[8]), report = inheritedTrustPipe(argv[9]);
+        const std::set distinct{a.input, a.output, b.input, b.output, processA, processB, control, report};
         DWORD statusA = 0, statusB = 0;
-        if (distinct.size() != 6 || a.pid <= 2 || b.pid <= 2 || a.pid == b.pid ||
+        if (distinct.size() != 8 || a.pid <= 2 || b.pid <= 2 || a.pid == b.pid ||
             !GetExitCodeProcess(processA, &statusA) || statusA != STILL_ACTIVE ||
             !GetExitCodeProcess(processB, &statusB) || statusB != STILL_ACTIVE) return 125;
         // Keep the verified native identities pinned while the daemon can
         // still present their audit trailers to the original framework.
         IpcHandle callerA(processA), callerB(processB);
-        const bool trace = std::wstring_view(argv[9]) == L"1";
+        const bool trace = std::wstring_view(argv[11]) == L"1";
         trust::MachRoute route(true, trace);
-        if (!route.openShared(a, b)) return 125;
+        if (!route.openShared(a, b, control, report)) return 125;
         trust::Channel channel;
         channel.shared = true;
         channel.exchange = [&](const auto& reply, auto& request) {
@@ -370,7 +372,7 @@ static int runSharedTrust(int argc, wchar_t** argv) {
             }
             return false;
         };
-        return runTrustDaemon(channel, argv[8], trace);
+        return runTrustDaemon(channel, argv[10], trace);
     } catch (const std::exception& error) {
         std::fprintf(stderr, "shared trustd stopped: %s\n", error.what());
         return 125;
@@ -744,9 +746,8 @@ int wmain(int argc, wchar_t** argv) {
         else cache = argv[first++];
     }
 #ifndef IUWP_NATIVE_BACKEND
-    if (scopedTrust && (!sysroot || !home || boot || dyld || cache || network != iuwp::NetworkMode::off ||
-                        !spawnHelpers.empty())) {
-        std::fprintf(stderr, "shared trust requires a mounted offline application\n");
+    if (scopedTrust && (!sysroot || !home || boot || dyld || cache || !spawnHelpers.empty())) {
+        std::fprintf(stderr, "shared trust requires an application with a system and data mount\n");
         return 125;
     }
 #endif

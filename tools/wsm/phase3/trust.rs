@@ -4,9 +4,11 @@
 use super::{BUF, Client, Task, staging};
 use crate::ipc::{Access, Kernel};
 use crate::private::Pipe;
-use std::os::windows::io::RawHandle;
+use std::fs::File;
+use std::io::{Read, Write};
+use std::os::windows::io::{FromRawHandle, RawHandle};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 const NAME: &str = "com.apple.trustd";
 const MAX: u32 = 65536;
@@ -15,6 +17,40 @@ const REQUEST: u32 = 0x40000000;
 const REPLY: u32 = 0x20000000;
 const SEND_INVALID_DEST: u32 = 0x10000003;
 
+struct Grant {
+    task: u64,
+    pid: u32,
+    active: AtomicBool,
+}
+
+struct SharedScope {
+    kernel: Arc<Kernel>,
+    worker: u64,
+    grants: [Grant; 2],
+}
+
+impl SharedScope {
+    fn retire(&self, slot: usize) {
+        let grant = &self.grants[slot];
+        grant.active.store(false, Ordering::Release);
+        self.kernel.detach(grant.task);
+        if self.grants.iter().all(|grant| !grant.active.load(Ordering::Acquire)) {
+            self.kernel.detach(self.worker);
+        }
+    }
+
+    fn control(&self, mut requests: File, mut responses: File) {
+        let mut command = [0];
+        while requests.read_exact(&mut command).is_ok() && usize::from(command[0]) < self.grants.len() {
+            self.retire(usize::from(command[0]));
+            if responses.write_all(&command).is_err() { break; }
+        }
+        for slot in 0..self.grants.len() {
+            self.retire(slot);
+        }
+    }
+}
+
 pub struct Route {
     task: Task,
     worker: bool,
@@ -22,7 +58,7 @@ pub struct Route {
     destination: u32,
     peer: u32,
     bounded_client: bool,
-    callers: Option<[(u32, u32); 2]>,
+    scope: Option<Arc<SharedScope>>,
 }
 
 impl Route {
@@ -41,34 +77,37 @@ impl Route {
             (client, receive, port)
         };
         Some(Self { task: Task(client, vm), worker, receive, destination, peer: 0,
-                    bounded_client: false, callers: None })
+                    bounded_client: false, scope: None })
     }
 
-    fn shared(pipes: [(Pipe, u32); 2]) -> Option<Self> {
+    fn shared(pipes: [(Pipe, u32); 2], control: File, report: File) -> Option<Self> {
         let vm = staging().ok()?;
         let kernel = Arc::new(Kernel::default());
         kernel.manage(NAME.into());
         let mut server = Client::local_with_access(kernel.clone(), Access::Listener(NAME.into()));
         let receive = server.check_in(NAME).ok()?;
-        let worker = u64::from(server.pid());
-        let clients = Arc::new(AtomicUsize::new(pipes.len()));
-        let mut callers = [(0, 0); 2];
-        for ((pipe, pid), entry) in pipes.into_iter().zip(&mut callers) {
-            let task = kernel.attach_worker(Access::Client(vec![NAME.into()].into()));
-            *entry = (task.try_into().ok()?, pid);
-            let service = kernel.clone();
-            let clients = clients.clone();
+        let grants = std::array::from_fn(|slot| Grant {
+            task: kernel.attach_worker(Access::Client(vec![NAME.into()].into())),
+            pid: pipes[slot].1,
+            active: AtomicBool::new(true),
+        });
+        let scope = Arc::new(SharedScope { kernel, worker: u64::from(server.pid()), grants });
+        for (slot, (pipe, _)) in pipes.into_iter().enumerate() {
+            let scope = scope.clone();
             std::thread::Builder::new().spawn(move || {
-                pipe.serve_task(&service, task);
-                if clients.fetch_sub(1, Ordering::AcqRel) == 1 { service.detach(worker); }
+                pipe.serve_task(&scope.kernel, scope.grants[slot].task);
+                scope.retire(slot);
             }).ok()?;
         }
+        let supervisor = scope.clone();
+        std::thread::Builder::new().spawn(move || supervisor.control(control, report)).ok()?;
         Some(Self { task: Task(server, vm), worker: true, receive, destination: 0, peer: 0,
-                    bounded_client: false, callers: Some(callers) })
+                    bounded_client: false, scope: Some(scope) })
     }
 
     fn caller_pid(&self) -> Option<u32> {
-        self.callers?.into_iter().find_map(|(task, pid)| (task == self.peer).then_some(pid))
+        self.scope.as_ref()?.grants.iter()
+            .find_map(|grant| (grant.task == u64::from(self.peer)).then_some(grant.pid))
     }
 
     fn exchange(&mut self, body: &[u8], result: &mut [u8]) -> Option<u32> {
@@ -86,7 +125,10 @@ impl Route {
             let sent = client.mach_msg(vm, BUF, size, 0, 0, 0, 0x11, 0);
             // A disconnected shared client cannot consume its reply. Its
             // one-shot right is never used as another client's destination.
-            if sent != 0 && !(self.callers.is_some() && sent == SEND_INVALID_DEST) { return None; }
+            if sent != 0 {
+                if self.scope.is_none() || sent != SEND_INVALID_DEST { return None; }
+                client.deallocate(self.destination);
+            }
             if self.worker { self.destination = 0; }
         } else if !self.worker || !body.is_empty() || self.peer != 0 {
             return None;
@@ -94,22 +136,32 @@ impl Route {
         // The existing host deadline cancels a stuck worker. No timeout for
         // idle workers waiting for the next request, no polling on the UI thread.
         let (options, timeout) = if self.bounded_client { (0x102, 30_000) } else { (2, 0) };
-        if client.mach_msg(vm, 0, 0, BUF, MAX + 8, self.receive, options, timeout) != 0 { return None; }
-        let sender = client.last_sender();
-        let (bits, id) = if self.worker { (0x1112, REQUEST) } else { (0x1200, REPLY) };
-        let size = vm.read_u32(BUF + 4)?;
-        let right = vm.read_u32(BUF + 8)?;
-        let trusted_sender = if let Some(callers) = self.callers {
-            callers.iter().any(|(task, _)| *task == sender)
-        } else { self.peer == 0 || sender == self.peer };
-        if sender == 0 || sender == client.pid() || !trusted_sender
-            || vm.read_u32(BUF)? != bits || vm.read_u32(BUF + 12)? != self.receive
-            || vm.read_u32(BUF + 20)? != id || (right != 0) != self.worker
-            || size <= HEADER || size > MAX { return None; }
-        self.peer = sender;
-        if self.worker { self.destination = right; }
-        let len = size - HEADER;
-        vm.guest_read_bytes(BUF + 24, &mut result[..len as usize]).then_some(len)
+        loop {
+            if client.mach_msg(vm, 0, 0, BUF, MAX + 8, self.receive, options, timeout) != 0 { return None; }
+            let sender = client.last_sender();
+            let (bits, id) = if self.worker { (0x1112, REQUEST) } else { (0x1200, REPLY) };
+            let size = vm.read_u32(BUF + 4)?;
+            let right = vm.read_u32(BUF + 8)?;
+            if sender == 0 || sender == client.pid()
+                || vm.read_u32(BUF)? != bits || vm.read_u32(BUF + 12)? != self.receive
+                || vm.read_u32(BUF + 20)? != id || (right != 0) != self.worker
+                || size <= HEADER || size > MAX { return None; }
+            if let Some(scope) = &self.scope {
+                let grant = scope.grants.iter().find(|grant| grant.task == u64::from(sender))?;
+                if !grant.active.load(Ordering::Acquire) {
+                    // Dropping a task may leave already queued requests on the
+                    // listener. Discard these and release their reply names.
+                    client.deallocate(right);
+                    continue;
+                }
+            } else if self.peer != 0 && sender != self.peer {
+                return None;
+            }
+            self.peer = sender;
+            if self.worker { self.destination = right; }
+            let len = size - HEADER;
+            return vm.guest_read_bytes(BUF + 24, &mut result[..len as usize]).then_some(len);
+        }
     }
 }
 
@@ -122,16 +174,21 @@ pub unsafe extern "C" fn phase3_trust_open(input: RawHandle, output: RawHandle, 
 }
 
 /// # Safety
-/// Owns four distinct valid pipe handles. The launch owner supplies the
+/// Owns six distinct valid pipe handles, including both supervisor endpoints.
+/// The launch owner supplies the
 /// actual PID paired with each pipe. The guest cannot set either PID.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn phase3_trust_open_shared(
+pub unsafe extern "C" fn phase3_trust_open_shared_v2(
     in_a: RawHandle, out_a: RawHandle, pid_a: u32, in_b: RawHandle, out_b: RawHandle, pid_b: u32,
+    control: RawHandle, report: RawHandle,
 ) -> *mut Route {
     let a = unsafe { Pipe::from_handles(in_a, out_a) };
     let b = unsafe { Pipe::from_handles(in_b, out_b) };
+    let control = unsafe { File::from_raw_handle(control) };
+    let report = unsafe { File::from_raw_handle(report) };
     if pid_a <= 2 || pid_b <= 2 || pid_a == pid_b { return std::ptr::null_mut(); }
-    Route::shared([(a, pid_a), (b, pid_b)]).map_or(std::ptr::null_mut(), |r| Box::into_raw(Box::new(r)))
+    Route::shared([(a, pid_a), (b, pid_b)], control, report)
+        .map_or(std::ptr::null_mut(), |r| Box::into_raw(Box::new(r)))
 }
 
 /// # Safety

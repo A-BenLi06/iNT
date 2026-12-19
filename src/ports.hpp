@@ -914,6 +914,11 @@ class Ports {
                         std::fprintf(stderr, " trustd op%llu unsupported\n", (unsigned long long)*operation);
                     else
                         std::fprintf(stderr, " trustd unclassifiable request decode=%d\n", int(decoded));
+                    if (evaluation)
+                        std::fprintf(stderr, " trustd request-scope shared=%d keychains=%d custom-anchors=%d offline=%d\n",
+                                     trust::sharedEvaluation(*q, decoded), q->keychains_allowed,
+                                     q->has_anchors || q->anchors_only,
+                                     bool(q->true_options & ioswine::trust::TRUST_OPTION(ioswine::trust::TR_NO_NETWORK)));
                 }
                 if (evaluation && (!scopedTrust || trust::sharedEvaluation(*q, decoded)) &&
                     trust::bootstrap::dictionary(payload, root) && trust::bootstrap::inlineValue(root))
