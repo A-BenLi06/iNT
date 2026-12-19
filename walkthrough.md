@@ -2538,3 +2538,11 @@ Windows x64 重建，21 项 SystemBoot 检查通过。ARM64 客体夹具验证�
 ## 2026-12-19 10:20:19 UTC+08:00 合入 System Mode 端口空间硬限额
 
 合入 11dbea4。用主线 x64 Unicorn 重链宿主并重建 ARM64 客体夹具。受信启动的端口硬限额及既有前台进程策略定向回归均通过。build/int-port-limit-merge/regression.log SHA-256 为 031b29e199bf308e5c3404b9d9dbec1d3217509a316e21dec2e222bb6abdfb83。当前实现覆盖无诊断接收方时的 SIGKILL。既有命名空间容量仍限制可达到的表项数。原版常驻服务、受保护替换、软限额和诊断交付仍待验证。
+
+## 2026-12-19 10:26:30 UTC+08:00 修复原位更新后 Manager 保留旧版本详情
+
+原版 FileManager 更新成功后，WPF 替换列表的 ItemsSource 会遗留旧 SelectedItem。完成状态和磁盘安装槽已经更新，版本详情仍显示旧值。应用行现按 Bundle ID 保持同一个 WPF 项目。刷新排序和过滤时复用可见行，版本数据变化就更新行内容及详情，从而保留应用选择和有效版本。
+
+Windows 10 x64 上经实际 Manager 文件选择器与确认对话框把原版 FileManager 从 1.3.2 (26) 更新到 1.3.3 (27)。原 Manager 进程和窗口句柄不变，UI Automation 读取同一选中应用以及新版本。文档 SHA-256 不变。报告 build/manager-version-refresh/6dbf159f50f74c0996c8ec2ce1c00b63/verification.json 的 SHA-256 为 94dece2fbd99542034c190979ec4eaefff325e5bf052a00d0308709374f00c10。现有 Manager 网络与剪贴板回归通过，ARM64 Manager 完成交叉发布，真机待测。
+
+另用干净 cd5913e 的 x64 独立剪贴板便携包验证产品入口。实际 Manager 先创建 Calculator 快捷方式，随后保存独立进程模式并关闭。Windows Shell 从同一快捷方式打开原版 Calculator，包内宿主及自己的 WSM 守护进程启动并正常关闭。隔离应用库和已有快捷方式保留，Windows 剪贴板未参与。验收报告 SHA-256 为 cfbd187200571df1bdf62f2c192812da61fb2a70b95ccfbb154c18fc93fd795d。

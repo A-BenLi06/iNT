@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+using System.ComponentModel;
 using System.Diagnostics;
 using System.Globalization;
 using System.IO;
@@ -66,11 +67,23 @@ public record Folders(string Library, string Sysroot)
 
 public sealed record Catalog(InstalledApp[] Apps, string[] Issues);
 
+public sealed class CatalogRow(InstalledApp app) : INotifyPropertyChanged
+{
+    public InstalledApp App { get; private set; } = app;
+    public event PropertyChangedEventHandler? PropertyChanged;
+
+    public void Refresh(InstalledApp updated)
+    {
+        if (ReferenceEquals(App, updated)) return;
+        App = updated;
+        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(App)));
+    }
+}
+
 public sealed record InstalledApp(string Identifier, string Name, string Version, string Build,
     string? Icon, bool Embedded, string Data, string[]? Groups = null, string? PrivateGroup = null,
     string? LaunchVersion = null, string? PasteboardDefault = null)
 {
-    // WPF uses this for the default accessible name of a list item.
     public override string ToString() => Name;
     public string Label => string.IsNullOrEmpty(Version) ? (string.IsNullOrEmpty(Build) ? App.Text("Unknown") : Build)
         : string.IsNullOrEmpty(Build) || Build == Version ? Version : $"{Version} ({Build})";

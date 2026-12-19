@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 using Microsoft.Win32;
+using System.Collections.ObjectModel;
 using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
@@ -14,12 +15,13 @@ public partial class MainWindow : Window
 {
     private LibraryClient client;
     private Catalog catalog = new([], []);
+    private readonly ObservableCollection<CatalogRow> rows = [];
     private readonly HashSet<string> running = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> switching = new(StringComparer.OrdinalIgnoreCase);
     private string selectionKey = "";
     private bool externalWindow;
     private bool busy;
-    private InstalledApp? Selection => Apps.SelectedItem as InstalledApp;
+    private InstalledApp? Selection => (Apps.SelectedItem as CatalogRow)?.App;
     private string? SizeOption => Display.SelectedValue as string;
     private string? LastId;
 
@@ -27,6 +29,7 @@ public partial class MainWindow : Window
     {
         this.client = client;
         InitializeComponent();
+        Apps.ItemsSource = rows;
         IsolatedOnce.Visibility = LibraryClient.HasIsolatedBoard ? Visibility.Visible : Visibility.Collapsed;
         Title = "iNT · " + Text("LibraryTitle");
         Architecture.Text = RuntimeInformation.OSArchitecture.ToString().ToLowerInvariant();
@@ -92,9 +95,26 @@ public partial class MainWindow : Window
         var visible = catalog.Apps.Where(a => a.Name.Contains(query, StringComparison.CurrentCultureIgnoreCase)
             || a.Identifier.Contains(query, StringComparison.OrdinalIgnoreCase)).ToArray();
         Count.Text = visible.Length.ToString();
-        Apps.ItemsSource = visible;
-        Apps.SelectedItem = visible.FirstOrDefault(a => a.Identifier == identifier) ?? visible.FirstOrDefault();
-        if (Selection != null) Apps.ScrollIntoView(Selection);
+        // Preserve WPF item identity when an installed app's metadata changes.
+        var visibleIds = visible.Select(app => app.Identifier).ToHashSet(StringComparer.Ordinal);
+        for (int index = rows.Count - 1; index >= 0; --index)
+            if (!visibleIds.Contains(rows[index].App.Identifier)) rows.RemoveAt(index);
+        var existing = rows.ToDictionary(row => row.App.Identifier, StringComparer.Ordinal);
+        for (int index = 0; index < visible.Length; ++index)
+        {
+            var app = visible[index];
+            if (!existing.TryGetValue(app.Identifier, out var row))
+            {
+                rows.Insert(index, new CatalogRow(app));
+                continue;
+            }
+            row.Refresh(app);
+            if (rows[index] != row) rows.Move(rows.IndexOf(row), index);
+        }
+        var selected = rows.FirstOrDefault(row => row.App.Identifier == identifier) ?? rows.FirstOrDefault();
+        Apps.SelectedItem = selected;
+        if (selected != null) Apps.ScrollIntoView(selected);
+        if (!ReferenceEquals(Details.DataContext, selected?.App)) ShowSelection(selected?.App);
         EmptyPanel.Visibility = visible.Length > 0 ? Visibility.Collapsed : Visibility.Visible;
         EmptyLabel.Text = Text(catalog.Apps.Length == 0 ? "Empty" : "NoMatches");
         EmptyHint.Visibility = EmptyImport.Visibility = catalog.Apps.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
@@ -106,18 +126,20 @@ public partial class MainWindow : Window
         else PasteboardOnce.IsChecked = false;
     }
 
-    private void Selected(object sender, SelectionChangedEventArgs e)
+    private void Selected(object sender, SelectionChangedEventArgs e) => ShowSelection(Selection);
+
+    private void ShowSelection(InstalledApp? app)
     {
         NetworkOnce.IsChecked = PasteboardOnce.IsChecked = IsolatedOnce.IsChecked = false;
-        selectionKey = Selection is { } app ? ShortcutIdentity.AppId(app.Data) : "";
-        Details.DataContext = Selection;
-        GroupSettings.Visibility = Selection is { Embedded: false, Groups.Length: > 0 }
+        selectionKey = app != null ? ShortcutIdentity.AppId(app.Data) : "";
+        Details.DataContext = app;
+        GroupSettings.Visibility = app is { Embedded: false, Groups.Length: > 0 }
             ? Visibility.Visible : Visibility.Collapsed;
-        Details.Visibility = Selection == null ? Visibility.Collapsed : Visibility.Visible;
-        if (Selection != null && LastId != Selection.Identifier)
+        Details.Visibility = app == null ? Visibility.Collapsed : Visibility.Visible;
+        if (app != null && LastId != app.Identifier)
         {
             Display.SelectedIndex = 0;
-            LastId = Selection.Identifier;
+            LastId = app.Identifier;
         }
         UpdateLaunch();
     }

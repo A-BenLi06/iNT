@@ -5,6 +5,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // From the repository root, run dotnet run --file tests/library-network.cs --artifacts-path .cache/library-ui
 // Append -- --host-window to include the native host and build/traps.
+using System.Collections.ObjectModel;
 using System.Diagnostics;
 using System.IO;
 using System.Text.Json;
@@ -102,10 +103,11 @@ static class LibraryNetwork
             var pasteboard = (CheckBox)window.FindName("PasteboardOnce");
             var isolated = (CheckBox)window.FindName("IsolatedOnce");
             var details = (StackPanel)window.FindName("Details");
+            var rows = (ObservableCollection<CatalogRow>)list.ItemsSource;
             foreach (var id in new[] { "org.first", "org.second", "org.embedded" })
-                list.Items.Add(new InstalledApp(id, id, "1", "1", null, id == "org.embedded", Path.Combine(root, id),
-                    id == "org.first" ? ["group.first", "group.alt"] : null));
-            var item = (InstalledApp)list.Items[0];
+                rows.Add(new CatalogRow(new InstalledApp(id, id, "1", "1", null, id == "org.embedded", Path.Combine(root, id),
+                    id == "org.first" ? ["group.first", "group.alt"] : null)));
+            var item = rows[0].App;
             item = item with { Data = Path.Combine(item.Data, "data") };
             Directory.CreateDirectory(item.Data);
             var icon = Path.Combine(Path.GetDirectoryName(item.Data)!, "shell.ico");
@@ -125,7 +127,7 @@ static class LibraryNetwork
             var manual = Path.Combine(programs, "manual.lnk");
             client.Shortcut(manual, item, null);
             Check(Identity(manual) == appId, "same app across shortcut types");
-            var other = (InstalledApp)list.Items[1];
+            var other = rows[1].App;
             Directory.CreateDirectory(other.Data);
             var second = client.AddToStartMenu(programs, other, null);
             Check(Identity(second).StartsWith("iUWP.App.", StringComparison.Ordinal) && Identity(second) != appId,
@@ -267,7 +269,7 @@ static class LibraryNetwork
                 var host = Path.Combine(Directory.CreateDirectory(Path.Combine(root, "build")).FullName, hostName);
                 File.Copy(Path.Combine("build", hostName), host);
                 var label = (TextBlock)window.FindName("LaunchLabel");
-                var data = ((InstalledApp)list.Items[0]).Data;
+                var data = rows[0].App.Data;
                 Notify(window, "OnActivated");
                 network.IsChecked = pasteboard.IsChecked = true;
                 using var child = Process.Start(new ProcessStartInfo(host) {

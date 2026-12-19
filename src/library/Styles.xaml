@@ -89,6 +89,7 @@
     <Setter Property="MinHeight" Value="46"/>
   </Style>
   <Style x:Key="Row" TargetType="ListBoxItem">
+    <Setter Property="AutomationProperties.Name" Value="{Binding App.Name}"/>
     <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
     <Setter Property="Margin" Value="0,1"/>
     <Setter Property="Template">
