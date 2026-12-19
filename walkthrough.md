@@ -2327,3 +2327,17 @@ Windows 10 22H2 x64 使用 dc63faa 宿主和原版 iOS 27.3（24C69）。在私�
 Windows 10 x64 使用原版 Calculator 1.1.1（3）、同一个 a0920ef 宿主与同一安装。分别由两版 Manager 写临时 Programs 链接，验证 Shell 读到相同安装身份。第二轮交替对照中，Manager 进程创建至同一窗口恢复可见的中位数由 400.761 ms 降至 182.108 ms，Shell 调用至可见由 1.851 s 降至 1.581 s。作为对照，Shell 直接打开原生激活入口至可见也需 1.555 s。输入数字 2 后画面一致，宿主 PID 10792 按正常路径退出。冷启动附近存在约四秒的其他分支编译，冷启动时间仅作功能检查。
 
 改动后的自包含 x64 Manager 冷启动原版 Calculator 正常，另从 Unicode 临时数据目录导入 TapLamp 并正常关闭。ARM64 自包含 Manager 发布并核对 PE 0xaa64，尚未实机运行。Shell 端到端 1 秒门槛仍待验收。对照报告 build/manager-reactivation-study/0fa253eb2de846c88712aa93a531412a/optimization.json，SHA-256 为 20d3b407e0c389e8ba33465b50cdcfcdda9003c7eb383d2f0a3d36c6508a2493。
+
+## 2026-12-19 08:22:47 UTC+08:00
+
+- 对照 XNU xnu-12377.1.9 的 spawn_internal.h、resource_private.h 和 task_policy.c，为经验证的 System Mode init 与平台受信映像实现 APP_DEFAULT 的前台客体角色。iOS 默认角色和显式 UI_FOCAL 都能通过 PRIO_DARWIN_ROLE 查询。主线程的 libpthread 注册使用 USER_INTERACTIVE 优先级，角色随成功 exec 保留，由子进程回收清除。现有签名及 launch type 检查继续适用。
+- 原版 24C69 SpringBoard 记录见 build/official-24c69-credentials-358de38/startup.stderr.log 第 34563 行，角色 0x58=1，线程字段 0x5c=512，Jetsam priority=160、活跃与非活跃阈值均为 450 MB。固定 XNU 中该线程字段是开发或调试版本的诊断阈值，与真正的线程硬上限不同。本次仍拒绝非默认资源、未知角色、DAEMON_ADAPTIVE 与 conclave。
+- Windows x64 构建、15 项 SystemBoot ABI 和应用 helper 通过。最终探针定向通过 4 项，覆盖两种 attrs 布局、默认及显式角色、子进程回收、真实 exec、初始线程 QoS、未授权调用及保留资源拒绝路径。修正了合成 dyld 探针的常量 argv 构造后复测通过。本轮未运行原版固件或 ARM64。
+
+## 2026-12-19 08:27:48 UTC+08:00 合入原版系统启动的前台角色与主线程 QoS
+
+合入 16d1128 的受信系统子进程策略。已验证的 root init 可以为符合平台签名策略的 APP_DEFAULT 子进程设置默认或明确的 UI_FOCAL 角色，主线程注册时使用 USER_INTERACTIVE QoS。角色查询与 exec 后保留由客体进程状态提供。Windows 进程优先级沿用现有策略。
+
+Windows 10 x64 上，原版 24C69 固件在独立 guest /var 和客体禁网时通过启动探针至 SpringBoard 直接启动请求。原版请求的 0x58 前台角色已通过预检。线程诊断阈值、Jetsam 内存和 conclave 等附加属性仍待兼容，未产生 SpringBoard 进程。该次宿主预算耗尽后退出 125。日志 build/official-24c69-app-qos-16d1128/startup.stderr.log，SHA-256 为 065dcd89f379304ea2a52da4de8fe1be596712fc7f2c3e75d1dcaee2ed803624。
+
+合并树用现有优化版 Unicorn 重建 Windows x64 宿主。SystemBoot 通过 15 项 ABI、2 项引导 IPC、1 项客体凭据和 1 项前台策略回归，独立应用助手测试通过。报告 build/test-results/7acd8f55-92e5-4883-a17e-8b62ae10d1bf/results.json。ARM64 翻译宿主链接通过并核对 PE 0xaa64，尚未真机运行。

@@ -23,7 +23,7 @@ struct Startup {
     Mounts::Membership membership{};
     Mounts::Credentials credentials{};
     Mounts::Login login{};
-    uint32_t posixCredentials = 0;
+    uint32_t posixCredentials = 0, foregroundApplication = 0;
     uint32_t registeredBootstrap = 0, nanoAllocator = 0;
     uint32_t pid, parent, group, session;
     uint32_t arguments, environment, textBytes, timeout, descriptorCount, signalMask;
@@ -177,6 +177,7 @@ struct Child {
     Handle process, suspendedThread;
     bool needsBootstrap;
     uint32_t crashBehavior;
+    bool foregroundApplication;
     Mounts::Signing signing;
     View identityView;
     std::optional<DWORD> exitCode() const noexcept {
@@ -248,6 +249,11 @@ public:
 
     bool full() const { return children.size() == processLimit - 1; }
     bool has(uint32_t pid) { return child(pid) != nullptr; }
+    Result darwinRole(uint32_t pid) {
+        auto record = child(pid);
+        if (!record) return {idroid::darwin::ESRCH_, true};
+        return {record->foregroundApplication ? spawn_abi::uiFocal : 0u};
+    }
     const Mounts::Membership* membership(uint32_t pid) {
         auto record = child(pid);
         return record ? &record->membership : nullptr;
@@ -378,6 +384,10 @@ public:
             }
             if (state.posixCredentials && !(signing.flags & codesign::bootStatusPlatform)) {
                 if (trace) std::fprintf(stderr, " unsupported-spawn-policy=credential-image");
+                return {EACCES_, true};
+            }
+            if (state.foregroundApplication && !(signing.flags & codesign::bootStatusPlatform)) {
+                if (trace) std::fprintf(stderr, " unsupported-spawn-policy=app-default-image");
                 return {EACCES_, true};
             }
             if (policy.systemService()) {
@@ -545,7 +555,7 @@ public:
         Handle thread(process.hThread);
         children.push_back({state.membership, state.pid, state.group, state.session, Handle(process.hProcess),
                             suspended ? std::move(thread) : Handle{}, needsBootstrap, policy.crashBehavior,
-                            std::move(signing), std::move(identityView)});
+                            state.foregroundApplication != 0, std::move(signing), std::move(identityView)});
         if (trace) {
             std::fprintf(stderr, " pid=%u host-pid=%lu suspended=%d%s", state.pid, process.dwProcessId,
                          suspended, needsBootstrap ? " bootstrap-pending" : "");
