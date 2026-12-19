@@ -30,6 +30,8 @@ cargo run --release --example loop
 
 ## Phase 5 系统服务与图形登录（开发中）
 
+在合并后的 WSApple 工作区复测时，先看[Phase 5 预研](docs/phase5-research.md)。下文的固件结果来自上游。预研记录了本机逐条指令实验、图形桥构建和从键鼠输入到注销返回的验收方法。
+
 **系统服务、网络配置、目录认证和 `launchctl print` 已通过固件测试。** 在 macOS 27.3（26C62，j313ap）上，`launchd` 注册了 383 个系统作业和 686 个 Mach 端点。`cfprefsd` 按需启动后，第二个 `defaults` 客户端成功读回随机值，测试也核对了磁盘上的 plist。部分后台进程仍出现客体内存故障或断点。详见[服务与网络实测](docs/phase5-services.md)。
 
 先按下方 Phase 1 步骤准备固件。已有运行目录可[单独补齐静态信任缓存](docs/phase5-services.md#固件与静态信任缓存)。下面第二条命令串行运行 5 个固件测试，每次引导使用独立的临时可写卷，默认从 `runtime-out/` 读取系统文件。

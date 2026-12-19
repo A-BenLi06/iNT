@@ -29,3 +29,13 @@ Import teamCreating/wsm main at 429c99477066133dc453f884d4fed467cc7fdd5f as a su
 在固定的 reims-vgpu 85d71eb 上首次运行 wsm/scripts/build-vgpu.ps1，复现 Unexpected reims-vgpu Cargo.toml。原脚本只写了 37 位对象 ID，原始清单无法进入本地依赖替换分支。用上游文件和本机 git rev-parse HEAD:Cargo.toml 交叉核对，补齐缺少的 ce6。保留锁定提交、补丁后清单及客体资源校验。
 
 用 git hash-object 复算，原始清单为 9d5c63eb330b1509c0022ad7a9a6ce6fe3a1028b，替换两项 metal2vulkan 依赖后为 a829f7afe32f56e49f48f9af9bf33a3577c8d32e。重跑脚本已进入 Cargo 构建。图形测试与指令兼容性结果在后续预研记录中单列。
+
+## 2026-12-20 03:35:00 UTC+08:00 · WSM Phase 5 预研与本机验证
+
+新增 [Phase 5 预研](wsm/docs/phase5-research.md)，从 WSM README 链入。依照路线图分开核对系统服务、网络配置、目录认证、launchctl 和图形登录。对照旧交接记录与当前 OOL 发送快照、跨页内存条目和输入队列实现。给出从稳定画面、双向光标反馈到 UID 501 用户图形作业和正常注销返回的验证顺序。
+
+Windows x64 上执行 ./test.ps1 -Suite WSM，按顶层程序汇总，排除重复的子进程结果后为 237 通过、1 失败、17 忽略。原始组合用例仍在 XPACI 失败。使用 integration/darwin.py 的最小 Mach-O 单独运行 13 条样例，7 条对照正常退出，XPACI、PACGA、LDRAA、FJCVTZS、BLRAA、RETAA 各自在目标 PC 报异常。复跑报告中的脚本得到相同结果。未改运行时或放宽断言。
+
+以项目缓存中的 Rust 1.98.1 和显式 MSVC、SDK 路径构建图形桥，首次及重复构建均成功，生成 DLL 与图形插件。Rust 1.90.0 构建的测试程序另启用 5 项 GPU 测试，全部通过，包含 /bin/testprog 的 321×240 DXGI 首帧。合计 242 通过、1 失败、12 项未运行。Phase 5 文件内 42 通过、8 项未运行。本机未配置 macOS 运行目录，真实固件、键鼠登录与注销待验。已核对 Markdown 本地链接及 PowerShell 语法。
+
+仓库现有 post-commit 钩子在上一次提交时将 origin 的 codex/wsapple-modules 从 643c3dd 推进至 e41a00a。报告仅提交到本地，本次提交单独指定空钩子目录，不更改仓库配置。
