@@ -2212,3 +2212,7 @@ Include the related bootstrap identity mapping and its exec tests so launchd can
 ## 2026-12-19T14:19:14+08:00 Evaluate boot Mach lookup queries against guest process identity
 
 Handle the Mach service filter in the isolated boot namespace. Only verified init can query a live child and only trust-cache platform images qualify for guest service discovery. This models the runtime namespace, not individual Apple sandbox profiles. All 25 SystemRoot tests passed including untrusted and cross-process denials. The firmware now reaches a libdispatch shared memory entry request that returns KERN_NOT_SUPPORTED.
+
+## 2026-12-19T14:24:13+08:00 Support read-only Mach entries over purgeable buffers
+
+Keep purge control with the original mapping while sharing its backing with read-only consumers. Runtime memory-entry and Mach port tests passed including write denial, visibility and explicit purge. Original libdispatch now creates its 256 KiB entry successfully. Sending that live entry to the session still returns MACH_SEND_INVALID_MEMORY.

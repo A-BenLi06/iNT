@@ -1562,7 +1562,10 @@ class Process {
             const auto& page = pages.at(p);
             if (masked) access &= page.prot;
             if (!(access & 1) || (access & ~page.prot)) return krProtection;
-            if (!page.releasable || page.permanent || page.media || page.purgeState || (page.maximum & 4))
+            // A read-only memory entry can observe the owner's purgeable
+            // buffer. Only the source mapping controls its purge state.
+            if (page.purgeState && (!section || access != 1)) return krUnsupported;
+            if (!page.releasable || page.permanent || page.media || (page.maximum & 4))
                 return krUnsupported;
             if (page.view) fresh = false;
         }
