@@ -2885,3 +2885,11 @@ FileManager 私有文档读回 `iNT text shared from FileManager writer remains 
 组合启动与普通启动使用同一个每安装版本窗口锁。组合启动遇到其他启动方持锁时拒绝加入既有窗口，成功启动后保留相同的任务栏身份和快捷方式唤回能力。直接启动及无窗口测试路径沿用原有约定。
 
 Windows 10 22H2 x64 本机完成宿主及 Manager 构建，WPF 中英文授权、精确版本转发、窗口锁冲突和普通唤回自动化通过，两项目录授权回归通过。本机通过 UI Automation 在独立 Windows 桌面选择原版 FileManager 1.3.3 (27) 和 OpenNotes 0.1.0 (36)。两个独立 Win32 窗口收到准确安装版本及禁网参数，捕获到各自应用页面。将 FileManager 的剪贴板设为关闭后，OpenNotes 的独立授权保留，两个窗口在撤销时仍运行，随后通过 WM_CLOSE 正常退出，目录启动器和 Manager 也退出 0。报告为 `build/int-manager-clipboard/verification.json`，SHA-256 `cf091ecb5b4e0fd1d29341d7a29acc24386cba94b32360ea58706625dde159fd`。共享文本数据和 WSM worker 回收沿用此前原版应用的 CLI 验收，本轮 GUI 场景覆盖授权、启动、撤销设置及正常关闭。ARM64 未验收。
+
+## 2026-12-19 13:20:33 UTC+08:00 · 在桌面启动失败后提供诊断和重试
+
+Manager 应用库和快捷方式的直接打开入口共用启动故障对话框。保留启动器最近的有界错误输出，用可选取的只读文本显示，键盘可以复制。关闭是默认操作，重试须明确触发。重试沿用窗口大小及安装的持久化设置，不延续首次启动的一次性网络或剪贴板授权。普通启动、唤回和共享组继续通过各自的既有入口。
+
+Windows 10 22H2 x64 本机发布自包含便携候选包，解到含空格与中文的路径。将产品进程 PATH 限为 System32，使用 iOS 27.3 24C69 与原版 Classipod 2.1.0 (27)。以 UI Automation 读取真实对话框，包含 Metal 的 IOMainPort failed 和 ARM64 异常位置 `libsystem_c.dylib+0x79a54`。Manager 应用库首次宿主 PID 16984 有一次性应用内剪贴板权限，重试宿主 PID 34336 已回到默认设置。关闭第二个错误对话框后，应用库仍可打开该安装，Manager 退出 0。使用快捷方式的 `--open` 入口直接启动，PID 14300 和重试 PID 3696 都显示真实异常，关闭后入口退出 1。两条流程都没有残留宿主。现有 Manager 网络和剪贴板定向检查通过。
+
+本机报告为 `build/int-launch-diagnostics/verification.json`，SHA-256 `03636e958934c9fe7b5b7eeb6ce67f2fcc27a1838622320ccb8c0e47222b4879`。便携候选包 SHA-256 `adb7bbabef1aa0a6897177be0cea586529b5df2b793ea34d5b98a43ccdedd2ba`，清单记录打包时改动仍在工作树中。已验证错误展示和重试，Classipod 的 Metal 故障及运行中崩溃后的数据恢复仍待处理。

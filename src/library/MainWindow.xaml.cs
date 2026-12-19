@@ -258,20 +258,32 @@ public partial class MainWindow : Window
             finally { switching.Remove(app.Data); UpdateLaunch(); }
             return;
         }
-        running.Add(app.Data);
         var allowNetwork = NetworkOnce.IsChecked == true;
         var localPasteboard = !app.Embedded && PasteboardOnce.IsChecked == true;
         var isolatedPasteboard = !app.Embedded && IsolatedOnce.IsEnabled && IsolatedOnce.IsChecked == true;
+        var display = SizeOption;
         NetworkOnce.IsChecked = PasteboardOnce.IsChecked = IsolatedOnce.IsChecked = false;
-        UpdateLaunch();
-        Status.Text = Text("Started", app.Name);
-        try
+        while (true)
         {
-            var reused = await client.Run(app.Identifier, SizeOption, allowNetwork, localPasteboard, isolatedPasteboard);
-            Status.Text = Text(reused ? "Reused" : "Closed", app.Name);
+            running.Add(app.Data);
+            UpdateLaunch();
+            Status.Text = Text("Started", app.Name);
+            try
+            {
+                var reused = await client.Run(app.Identifier, display, allowNetwork, localPasteboard, isolatedPasteboard);
+                Status.Text = Text(reused ? "Reused" : "Closed", app.Name);
+                return;
+            }
+            catch (Exception error)
+            {
+                if (!IsVisible) return;
+                Status.Text = Text("Problem");
+                var dialog = new LaunchFailureWindow(app.Name, error.Message) { Owner = this };
+                if (dialog.ShowDialog() != true) return;
+                allowNetwork = localPasteboard = isolatedPasteboard = false;
+            }
+            finally { running.Remove(app.Data); UpdateLaunch(); }
         }
-        catch (Exception error) { ShowError(error); }
-        finally { running.Remove(app.Data); UpdateLaunch(); }
     }
 
     private async void GroupClick(object sender, RoutedEventArgs e)

@@ -49,8 +49,24 @@ public partial class App : Application
             if (identifier != null)
             {
                 if (file != null) throw new ArgumentException(Text("BadArguments", file));
-                await client.Run(identifier, display);
-                Shutdown();
+                while (true)
+                {
+                    try
+                    {
+                        await client.Run(identifier, display);
+                        Shutdown();
+                        break;
+                    }
+                    catch (Exception error)
+                    {
+                        var dialog = new LaunchFailureWindow(identifier, error.Message) {
+                            WindowStartupLocation = WindowStartupLocation.CenterScreen
+                        };
+                        if (dialog.ShowDialog() == true) continue;
+                        Shutdown(1);
+                        break;
+                    }
+                }
                 return;
             }
             var window = new MainWindow(client, file);
