@@ -2341,3 +2341,13 @@ Windows 10 x64 使用原版 Calculator 1.1.1（3）、同一个 a0920ef 宿主�
 Windows 10 x64 上，原版 24C69 固件在独立 guest /var 和客体禁网时通过启动探针至 SpringBoard 直接启动请求。原版请求的 0x58 前台角色已通过预检。线程诊断阈值、Jetsam 内存和 conclave 等附加属性仍待兼容，未产生 SpringBoard 进程。该次宿主预算耗尽后退出 125。日志 build/official-24c69-app-qos-16d1128/startup.stderr.log，SHA-256 为 065dcd89f379304ea2a52da4de8fe1be596712fc7f2c3e75d1dcaee2ed803624。
 
 合并树用现有优化版 Unicorn 重建 Windows x64 宿主。SystemBoot 通过 15 项 ABI、2 项引导 IPC、1 项客体凭据和 1 项前台策略回归，独立应用助手测试通过。报告 build/test-results/7acd8f55-92e5-4883-a17e-8b62ae10d1bf/results.json。ARM64 翻译宿主链接通过并核对 PE 0xaa64，尚未真机运行。
+
+## 2026-12-19 08:24:22 UTC+08:00 · 分别统计 Aidoku 滚轮提交与宿主预览
+
+在同一 Windows x64 宿主和 iOS 27.3 24C69 上，交替运行原版 UIKit 桥与共用滚轮修正和绘制布局的候选。原版 Aidoku 反向滚轮从客体取出输入至首帧分别为 461、435 毫秒，候选为 453、450 毫秒。提前的偏移标记主要把耗时移入绘制前布局，首帧没有可重复的收益。四轮各方向完整 RGB 一致，均退出 0。撤回候选，保留本地原始日志和差异摘要。
+
+扩展已有滚轮基准，分别记录客体提交跨度、稳定画面摘要和成功的 DirectComposition 预览事务。用原版 Aidoku 的标准入口冒烟通过。向下和向上均有 2 次客体提交，分别有 8、9 次成功的宿主预览事务，两方向稳定画面与四轮对照一致。向下另有 6 个预览坐标日志，验证该日志数无法直接替代实际事务数。冒烟时长受并行任务影响，客体持续帧率目标仍待验收。原始记录和摘要见 docs/PERFORMANCE.md。
+
+## 2026-12-19 08:28:38 UTC+08:00 合入 Aidoku 客体提交与宿主合成事务的独立计数
+
+合入 c91b419 的标准基准输出。保留 Manager 唤回对照和原版 Aidoku 反向滚轮证据。反向共用布局候选未显示可重复收益，生产桥沿用原布局。标准入口在 Windows 10 x64 实跑 Aidoku，双向各 2 次客体提交对应 8 和 9 次成功的 DirectComposition 预览事务。合并后检查 Python 编译与入口帮助输出。客体滚动 30 FPS 待验收。

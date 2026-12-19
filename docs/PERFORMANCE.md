@@ -308,3 +308,22 @@ Shell 计时包含启动调用进程，其打开操作在 1.598–1.714 秒返�
 | 宿主原生激活入口 | 1.396 s | 0.156 s | 1.555 s | 1.607 s |
 
 各列为独立中位数。仅启动 Manager 进程后，三次旧版为 397–408 ms，三次新版为 173–185 ms。隔离桌面的 Shell 进程创建前耗时仍高于整条 1 秒门槛。物理任务栏和开始菜单操作待验收。第二轮完整 JSON 为 `build/manager-reactivation-study/0fa253eb2de846c88712aa93a531412a/optimization.json`，SHA-256 为 `20d3b407e0c389e8ba33465b50cdcfcdda9003c7eb383d2f0a3d36c6508a2493`。
+
+### Aidoku 反向滚轮共用布局实验
+
+Windows 10 22H2 x64、iOS 27.3 24C69、原版 Aidoku 0.9-4、390×844 隔离窗口。两版使用同一 Unicorn 宿主，以 `dc63faa` 的 UIKit 桥为基线。候选把恢复列表展开标题时的偏移修正接入绘制器已有布局阶段。只有连续输入需要旧几何，或者修正本身改变偏移时，才执行额外的同步布局。启用 DirectComposition，四轮独占运行按原版、候选、候选、原版顺序比较。
+
+| 顺序 | 版本 | 向下输入至首个客体提交 | 向上输入至首个客体提交 | 向上输入至稳定 |
+| --- | --- | ---: | ---: | ---: |
+| 1 | 原路径 | 508 ms | 461 ms | 883 ms |
+| 2 | 共用布局 | 492 ms | 453 ms | 861 ms |
+| 3 | 共用布局 | 519 ms | 450 ms | 853 ms |
+| 4 | 原路径 | 504 ms | 435 ms | 849 ms |
+
+反向输入至首提交的两对差值方向相反。候选提前了设置偏移的标记，耗时主要移到随后的 UIKit 布局。候选撤回，保留原布局路径。原版向下的两轮中，首个客体提交的布局耗时约 245–247 ms，主窗口栅格化约 158–164 ms。此次实验未显示首提交或提交节奏的可重复改善。
+
+四轮均正常退出。向下和恢复原位的稳定窗口各自逐像素一致，完整 RGB 摘要分别为 `25b8b5e5cc4681dc0b5cccb000deb658809e3de167cc7975ac173261031d20e8` 和 `e8644945aac7fcf95cc4452e1a47eb2031efce019d0b2517c4f9ad25ee71c0b8`。每轮每方向均观察到两次客体提交，向下和向上另有 8 次和 9 次成功的 DirectComposition 预览事务。每个手势只有首笔预览上传边缘像素。客体持续 30 FPS 仍待验收。
+
+标准基准 `tests/aidoku_benchmark.py <系统目录> <官方 Aidoku IPA> --window-settings --direct-composition --wheel` 现在报告各方向的客体提交跨度、稳定 RGB、成功宿主预览笔数、跨度及上传量。实验日志 `build/wheel-layout-abba.log` 的 SHA-256 为 `c72eaded323081d3fc7613655a6c40acedee30192953a5d05430f14b311c772e`，暂存的候选差异 `build/wheel-layout-candidate.patch` 为 `479361f27e65650bd8aa20dc8bed48780e2ce2751e840a379ec8939e930dd087`。
+
+标准入口的功能冒烟记录到向下 6 次独立预览坐标日志、8 次成功的 DirectComposition 事务及 2 次客体提交。向上有 9 次成功事务和 2 次客体提交。两方向稳定 RGB 与交替实验一致，程序退出 0。冒烟与其他任务并行，时长仅用于核对输出。日志 `build/wheel-benchmark-smoke.log` 的 SHA-256 为 `1dba9f9fc09916634c7ef0bce9e8b8a1ef865e7119e62966109eddbe1704ba64`。

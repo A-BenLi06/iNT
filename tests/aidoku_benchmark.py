@@ -239,12 +239,14 @@ class Benchmark(InstalledAidoku):
             image = app.client_image().resize((390, 844))
             settings_peak = peak_commit_mib(app.process.handle)
             self.check_tab(image, 3, "window settings")
+            completed_wheels = []
             if args.wheel:
                 current = image
                 for delta in (-120, 120):
                     events.clear()
                     wheel_paints.clear()
-                    started = time.perf_counter()
+                    started_us = time.perf_counter_ns() // 1000
+                    started = started_us / 1e6
                     app.wheel(delta)
                     if args.wheel_overlap and delta > 0:
                         # The previous refresh has not polled the reverse input.
@@ -288,6 +290,7 @@ class Benchmark(InstalledAidoku):
                         scrolled = current
                         continue
                     app.wait(lambda: reached(b"settled", 1, applied), "wheel redraw", 15)
+                    completed_wheels.append((delta, started_us, time.perf_counter_ns() // 1000))
                     if wheel_paints and not args.wheel_overlap:
                         # Count distinct painted positions, not WM_PAINT retries.
                         times = [t for i, (t, y) in enumerate(wheel_paints)
@@ -314,8 +317,9 @@ class Benchmark(InstalledAidoku):
                         self.assertLess(changed, 1000)
                     print(f"{host.name} wheel={delta} input-to-offset={(applied-received)/1e6:.3f}s "
                           f"input-to-submit={(rendered-received)/1e6:.3f}s "
-                          f"frames={len(frames)} input-to-settled={(settled-received)/1e6:.3f}s "
-                          f"changed={changed}", flush=True)
+                          f"frames={len(frames)} guest-submit-span={(frames[-1]-rendered)/1e6:.3f}s "
+                          f"input-to-settled={(settled-received)/1e6:.3f}s changed={changed} "
+                          f"RGB={hashlib.sha256(current.tobytes()).hexdigest()}", flush=True)
                 if args.wheel_inflight:
                     for phase in (b"input", b"layout", b"paint", b"refresh"):
                         events.clear()
@@ -462,6 +466,13 @@ class Benchmark(InstalledAidoku):
                             previews.append((int(stamp), int(upload.removeprefix(b"upload="))))
                 self.assertGreater(paints, 0, "Aidoku used the fallback instead of DirectComposition")
                 print(f"{host.name} DirectComposition paints={paints} upload={uploaded} bytes", flush=True)
+                # Count successful host transactions only during each measured
+                # wheel gesture, independently of the guest frame markers.
+                for delta, begin, end in completed_wheels:
+                    commits = [(stamp, size) for stamp, size in previews if begin <= stamp <= end]
+                    span = (commits[-1][0]-commits[0][0]) / 1000 if commits else 0
+                    print(f"{host.name} DirectComposition wheel={delta} preview-commits={len(commits)} "
+                          f"span={span:.3f}ms upload={sum(size for _, size in commits)} bytes", flush=True)
                 if drag_end_us:
                     # Both host clocks use the Windows performance counter.
                     # Count only spatial preview commits before releasing input.
