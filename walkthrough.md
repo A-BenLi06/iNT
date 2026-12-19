@@ -2702,3 +2702,13 @@ Windows 10 x64、Unicorn、原版 24C69 固件提取目录。FileManager 1.3.3 (
 原版 trustd 依据连接的 audit token 建立 SecurityClient 和访问组。把原版 worker 的 w00t 握手和评估请求加入来宾 Mach 队列时，现立即记录受信桥交付的调用者 PID。副本沿队列留到接收时，后续任何通道身份更新都不会改变已入队消息的审计尾部。独立 worker 的传输凭据、证书验证、允许操作和回复路径沿用现状。[Apple trustd 连接处理](https://github.com/apple-oss-distributions/Security/blob/Security-61901.120.67/trust/trustd/trustd.c#L588)
 
 Windows 10 x64、PowerShell 7。修补现有 trust_ports 测试客体以满足当前页映射接口，定向验证握手和请求入队后切换通道来源时，原始 UID、GID、PID 和代数保留。原版 24C69 的 PublicTrust 并发用例和缺中间证书离线用例通过，核对握手和评估的审计 PID 与实际 Windows 客户端一致，并沿用原版有效链、错误名称和缺中间证书结果。共享同一个原版 daemon、独立来源撤销及真实 IPA 双客户端仍待验证。
+
+## 2026-12-19 11:57:57 UTC+08:00 · 双离线客户端连接同一个原版 trustd
+
+为 x64 验证器提供单个原版 trustd 与两条 WSM 私有管道。复用受管服务的监听端和调用端权限，限定每条管道只查询同一个服务。可信测试启动器为每条管道传入该 Windows 客户端的仅查询进程句柄。原版工作进程从句柄取得 PID 并保持其身份有效期，给每个来源建立单独的来宾 XPC 连接。请求和回复仍绑定到各自的一次性 Mach 权利。最后一个客户端断连后回收工作进程。
+
+共享验证仅接受原有格式范围内的离线 SSL 请求，要求禁用 Keychain 和网络，使用固件的信任根。应用和 worker 分别校验这项范围约束。验证策略与请求字节继续交给原版 trustd，应用私有锚点、额外操作与不合格的请求被拒绝。保留现有单应用独立 worker 路径。 [Apple 客户端请求策略](https://github.com/apple-oss-distributions/Security/blob/Security-61901.120.67/OSX/sec/Security/SecTrust.c#L574)
+
+Windows 10 x64、Unicorn、原版 24C69，复用离线 PublicTrust 证书链。Windows 原版工作进程 PID 7212 对应 WSM 任务 100，应用 PID 33840/21212 分别对应任务 101/102。有效链客户端接受并核对原版返回链。名称不符的客户端返回 -67602，强退另一个后再次从同一工作进程收到 -67602。请求 Keychain 时由范围检查返回 -4，原版进程没有收到额外评估。未携带继承授权句柄的启动返回 125。两条管道离开后原版 worker 退出 0。七项 Rust，Mach 权利与审计夹具以及原有独立 PublicTrust 的并发和缺中间证书回归通过。
+
+复测入口为 tests/public_trust.py 的 --shared。记录位于独立工作树 build/shared-trust-report/verification.json，SHA-256 为 20ffb451baeced0d4d8e3ba0dc4368b432cf5b54605e6d09e40dfc28f334466b。此处实测为不同进程内的原版系统库探针。两个原版 IPA 的共享请求、安装库持久授权、运行中单独撤销共享实例的客户端以及 ARM64 仍待验收。

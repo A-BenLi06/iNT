@@ -47,6 +47,7 @@ public:
     // Only the daemon reads these after its first successful receive.
     Bytes request;
     uint32_t client = 0;
+    bool shared = false;
     bool closed() const { return stopped.load(); }
     void close() {
         std::lock_guard lock(mutex);

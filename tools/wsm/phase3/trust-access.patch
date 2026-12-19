@@ -1,0 +1,15 @@
+--- a/ipc.rs
++++ b/ipc.rs
+@@ -112,7 +112,11 @@
+         Some(Self { service: Service::Private(pipe), pid, last_sender: 0, last_boot_audit: None })
+     }
+     pub(crate) fn local(k: Arc<Kernel>) -> Self {
+-        let task = k.attach();
++        Self::local_with_access(k, Access::Unrestricted)
++    }
++
++    pub(crate) fn local_with_access(k: Arc<Kernel>, access: Access) -> Self {
++        let task = k.attach_worker(access);
+         Self {
+             service: Service::Local(k, task),
+             pid: task as u32,

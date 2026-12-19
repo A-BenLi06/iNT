@@ -1,17 +1,19 @@
 // SPDX-License-Identifier: GPL-3.0-only
-//! A dedicated two-task WSM kernel lives in the trustd worker. Only the
-//! app-side relay owns the other end of the two inherited pipes.
+//! A private WSM kernel lives in the trustd worker. The launch owner
+//! binds each inherited client pipe to its real application PID.
 use super::{BUF, Client, Task, staging};
-use crate::ipc::Kernel;
+use crate::ipc::{Access, Kernel};
 use crate::private::Pipe;
 use std::os::windows::io::RawHandle;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 const NAME: &str = "com.apple.trustd";
 const MAX: u32 = 65536;
 const HEADER: u32 = 24;
 const REQUEST: u32 = 0x40000000;
 const REPLY: u32 = 0x20000000;
+const SEND_INVALID_DEST: u32 = 0x10000003;
 
 pub struct Route {
     task: Task,
@@ -19,6 +21,8 @@ pub struct Route {
     receive: u32,
     destination: u32,
     peer: u32,
+    bounded_client: bool,
+    callers: Option<[(u32, u32); 2]>,
 }
 
 impl Route {
@@ -36,7 +40,35 @@ impl Route {
             let receive = client.allocate(1).ok()?;
             (client, receive, port)
         };
-        Some(Self { task: Task(client, vm), worker, receive, destination, peer: 0 })
+        Some(Self { task: Task(client, vm), worker, receive, destination, peer: 0,
+                    bounded_client: false, callers: None })
+    }
+
+    fn shared(pipes: [(Pipe, u32); 2]) -> Option<Self> {
+        let vm = staging().ok()?;
+        let kernel = Arc::new(Kernel::default());
+        kernel.manage(NAME.into());
+        let mut server = Client::local_with_access(kernel.clone(), Access::Listener(NAME.into()));
+        let receive = server.check_in(NAME).ok()?;
+        let worker = u64::from(server.pid());
+        let clients = Arc::new(AtomicUsize::new(pipes.len()));
+        let mut callers = [(0, 0); 2];
+        for ((pipe, pid), entry) in pipes.into_iter().zip(&mut callers) {
+            let task = kernel.attach_worker(Access::Client(vec![NAME.into()].into()));
+            *entry = (task.try_into().ok()?, pid);
+            let service = kernel.clone();
+            let clients = clients.clone();
+            std::thread::Builder::new().spawn(move || {
+                pipe.serve_task(&service, task);
+                if clients.fetch_sub(1, Ordering::AcqRel) == 1 { service.detach(worker); }
+            }).ok()?;
+        }
+        Some(Self { task: Task(server, vm), worker: true, receive, destination: 0, peer: 0,
+                    bounded_client: false, callers: Some(callers) })
+    }
+
+    fn caller_pid(&self) -> Option<u32> {
+        self.callers?.into_iter().find_map(|(task, pid)| (task == self.peer).then_some(pid))
     }
 
     fn exchange(&mut self, body: &[u8], result: &mut [u8]) -> Option<u32> {
@@ -50,20 +82,27 @@ impl Route {
             for (i, word) in [bits, size, self.destination, local, 0, id].into_iter().enumerate() {
                 if !vm.guest_write_bytes(BUF + 4 * i as u64, &word.to_le_bytes()) { return None; }
             }
-            if !vm.guest_write_bytes(BUF + 24, body)
-                || client.mach_msg(vm, BUF, size, 0, 0, 0, 0x11, 0) != 0 { return None; }
+            if !vm.guest_write_bytes(BUF + 24, body) { return None; }
+            let sent = client.mach_msg(vm, BUF, size, 0, 0, 0, 0x11, 0);
+            // A disconnected shared client cannot consume its reply. Its
+            // one-shot right is never used as another client's destination.
+            if sent != 0 && !(self.callers.is_some() && sent == SEND_INVALID_DEST) { return None; }
             if self.worker { self.destination = 0; }
         } else if !self.worker || !body.is_empty() || self.peer != 0 {
             return None;
         }
         // The existing host deadline cancels a stuck worker. No timeout for
         // idle workers waiting for the next request, no polling on the UI thread.
-        if client.mach_msg(vm, 0, 0, BUF, MAX + 8, self.receive, 2, 0) != 0 { return None; }
+        let (options, timeout) = if self.bounded_client { (0x102, 30_000) } else { (2, 0) };
+        if client.mach_msg(vm, 0, 0, BUF, MAX + 8, self.receive, options, timeout) != 0 { return None; }
         let sender = client.last_sender();
         let (bits, id) = if self.worker { (0x1112, REQUEST) } else { (0x1200, REPLY) };
         let size = vm.read_u32(BUF + 4)?;
         let right = vm.read_u32(BUF + 8)?;
-        if sender == 0 || sender == client.pid() || (self.peer != 0 && sender != self.peer)
+        let trusted_sender = if let Some(callers) = self.callers {
+            callers.iter().any(|(task, _)| *task == sender)
+        } else { self.peer == 0 || sender == self.peer };
+        if sender == 0 || sender == client.pid() || !trusted_sender
             || vm.read_u32(BUF)? != bits || vm.read_u32(BUF + 12)? != self.receive
             || vm.read_u32(BUF + 20)? != id || (right != 0) != self.worker
             || size <= HEADER || size > MAX { return None; }
@@ -80,6 +119,35 @@ impl Route {
 pub unsafe extern "C" fn phase3_trust_open(input: RawHandle, output: RawHandle, worker: u32) -> *mut Route {
     let pipe = unsafe { Pipe::from_handles(input, output) };
     Route::open(pipe, worker != 0).map_or(std::ptr::null_mut(), |r| Box::into_raw(Box::new(r)))
+}
+
+/// # Safety
+/// Owns four distinct valid pipe handles. The launch owner supplies the
+/// actual PID paired with each pipe. The guest cannot set either PID.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn phase3_trust_open_shared(
+    in_a: RawHandle, out_a: RawHandle, pid_a: u32, in_b: RawHandle, out_b: RawHandle, pid_b: u32,
+) -> *mut Route {
+    let a = unsafe { Pipe::from_handles(in_a, out_a) };
+    let b = unsafe { Pipe::from_handles(in_b, out_b) };
+    if pid_a <= 2 || pid_b <= 2 || pid_a == pid_b { return std::ptr::null_mut(); }
+    Route::shared([(a, pid_a), (b, pid_b)]).map_or(std::ptr::null_mut(), |r| Box::into_raw(Box::new(r)))
+}
+
+/// # Safety
+/// Takes ownership of two distinct valid pipe handles.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn phase3_trust_open_shared_client(input: RawHandle, output: RawHandle) -> *mut Route {
+    let pipe = unsafe { Pipe::from_handles(input, output) };
+    Route::open(pipe, false).map_or(std::ptr::null_mut(), |mut route| {
+        route.bounded_client = true;
+        Box::into_raw(Box::new(route))
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn phase3_trust_caller_pid(route: &Route) -> u32 {
+    route.caller_pid().unwrap_or(0)
 }
 
 /// # Safety

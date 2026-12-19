@@ -228,6 +228,14 @@ struct Verification {
     }
 };
 
+// Catalog sharing is restricted to offline SSL evaluations using the
+// firmware trust store. Preserve the request bytes and let trustd verify them.
+inline bool sharedEvaluation(const Request& request, ioswine::trust::trust_decode decoded) {
+    using namespace ioswine::trust;
+    return decoded == TRUST_APPLE_SSL_DECODED && !request.keychains_allowed && !request.has_anchors &&
+           !request.anchors_only && (request.true_options & TRUST_OPTION(TR_NO_NETWORK));
+}
+
 inline std::vector<uint8_t> evaluate(std::span<const uint8_t> body, bool trace) {
     auto q = std::make_unique<Request>();
     auto decoded = ioswine::trust::trust_decode_request(body.data(), uint32_t(body.size()), q.get());

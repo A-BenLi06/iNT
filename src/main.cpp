@@ -1,3 +1,4 @@
+#include "trust.hpp"
 #include "link.hpp"
 #include "cache.hpp"
 #include "files.hpp"
@@ -12,6 +13,7 @@
 #include <fstream>
 #include <memory>
 #include <optional>
+#include <set>
 #include <thread>
 #include <string>
 #include <vector>
@@ -309,6 +311,72 @@ static int runSystemChild(int argc, wchar_t** argv) {
 }
 
 #ifndef IUWP_NATIVE_BACKEND
+static int runTrustDaemon(trust::Channel& txn, const wchar_t* root, bool trace) {
+    if (!txn.receive()) return 125;
+    Mounts daemon;
+    daemon.trustServer = &txn;
+    daemon.sysroot = std::filesystem::canonical(root);
+    daemon.executableName = "/usr/libexec/trustd";
+    daemon.interactive = true;
+    daemon.cancelled = [&] { return txn.closed(); };
+    return runSystemProcess(daemon, trace);
+}
+
+static HANDLE trustHandle(const wchar_t* arg) {
+    size_t digits = 0;
+    auto handle = reinterpret_cast<HANDLE>(std::stoull(arg, &digits));
+    return arg[digits] ? nullptr : handle;
+}
+
+static HANDLE inheritedTrustPipe(const wchar_t* arg) {
+    auto handle = trustHandle(arg);
+    if (!handle || GetFileType(handle) != FILE_TYPE_PIPE)
+        throw std::runtime_error("invalid inherited trust pipe");
+    return handle;
+}
+
+static int runSharedTrust(int argc, wchar_t** argv) {
+    if (argc != 10) return 125;
+    try {
+        const auto processA = trustHandle(argv[4]), processB = trustHandle(argv[7]);
+        const auto a = trust::MachRoute::SharedClient{inheritedTrustPipe(argv[2]), inheritedTrustPipe(argv[3]),
+                                                    GetProcessId(processA)};
+        const auto b = trust::MachRoute::SharedClient{inheritedTrustPipe(argv[5]), inheritedTrustPipe(argv[6]),
+                                                    GetProcessId(processB)};
+        const std::set distinct{a.input, a.output, b.input, b.output, processA, processB};
+        DWORD statusA = 0, statusB = 0;
+        if (distinct.size() != 6 || a.pid <= 2 || b.pid <= 2 || a.pid == b.pid ||
+            !GetExitCodeProcess(processA, &statusA) || statusA != STILL_ACTIVE ||
+            !GetExitCodeProcess(processB, &statusB) || statusB != STILL_ACTIVE) return 125;
+        // Keep the verified native identities pinned while the daemon can
+        // still present their audit trailers to the original framework.
+        IpcHandle callerA(processA), callerB(processB);
+        const bool trace = std::wstring_view(argv[9]) == L"1";
+        trust::MachRoute route(true, trace);
+        if (!route.openShared(a, b)) return 125;
+        trust::Channel channel;
+        channel.shared = true;
+        channel.exchange = [&](const auto& reply, auto& request) {
+            const auto* outgoing = &reply;
+            std::vector<uint8_t> denied;
+            auto decoded = std::make_unique<trust::Request>();
+            while (route.call(*outgoing, request, &channel.client)) {
+                const auto type = ioswine::trust::trust_decode_request(request.data(), uint32_t(request.size()), decoded.get());
+                ioswine::trust::detail::xw_value root;
+                if (trust::sharedEvaluation(*decoded, type) && trust::bootstrap::dictionary(request, root) &&
+                    trust::bootstrap::inlineValue(root)) return true;
+                denied = trust::reply(trust::Verdict::unsupported, {});
+                outgoing = &denied;
+            }
+            return false;
+        };
+        return runTrustDaemon(channel, argv[8], trace);
+    } catch (const std::exception& error) {
+        std::fprintf(stderr, "shared trustd stopped: %s\n", error.what());
+        return 125;
+    }
+}
+
 static int runTrust(int argc, wchar_t** argv) {
     try {
         bool mach = argc == 8 && std::wstring_view(argv[7]) == L"--mach";
@@ -326,14 +394,7 @@ static int runTrust(int argc, wchar_t** argv) {
             if (mach) return route.call(reply, request);
             return (reply.empty() || trust::sendBody(output, reply)) && trust::readBody(input, request);
         };
-        if (!txn.receive()) return 125;
-        Mounts daemon;
-        daemon.trustServer = &txn;
-        daemon.sysroot = std::filesystem::canonical(argv[5]);
-        daemon.executableName = "/usr/libexec/trustd";
-        daemon.interactive = true;
-        daemon.cancelled = [&] { return txn.closed(); };
-        return runSystemProcess(daemon, trace);
+        return runTrustDaemon(txn, argv[5], trace);
     } catch (const std::exception& e) {
         std::fprintf(stderr, "trustd stopped: %s\n", e.what());
         return 125;
@@ -433,6 +494,7 @@ int wmain(int argc, wchar_t** argv) {
     if (argc == 3 && std::wstring_view(argv[1]) == L"--check-system") return inspectSystem(argv[2]);
 #ifndef IUWP_NATIVE_BACKEND
     if (argc > 1 && std::wstring_view(argv[1]) == L"--trust-worker") return iuwp::runTrust(argc, argv);
+    if (argc > 1 && std::wstring_view(argv[1]) == L"--trust-shared-worker") return iuwp::runSharedTrust(argc, argv);
 #endif
     if (argc > 1 && std::wstring_view(argv[1]) == L"--system-child") {
         _setmode(_fileno(stdout), _O_BINARY);
@@ -444,6 +506,22 @@ int wmain(int argc, wchar_t** argv) {
         catch (const std::exception& e) { std::fprintf(stderr, "%s\n", e.what()); return 125; }
     }
     int first = 1;
+#ifndef IUWP_NATIVE_BACKEND
+    std::shared_ptr<iuwp::trust::Worker> scopedTrust;
+    if (argc > 1 && std::wstring_view(argv[1]) == L"--trust-shared-client") {
+        if (argc < 5) return 125;
+        try {
+            auto input = iuwp::inheritedTrustPipe(argv[2]);
+            auto output = iuwp::inheritedTrustPipe(argv[3]);
+            if (input == output) return 125;
+            scopedTrust = std::make_shared<iuwp::trust::Worker>(input, output);
+            first = 4;
+        } catch (const std::exception& error) {
+            std::fprintf(stderr, "%s\n", error.what());
+            return 125;
+        }
+    }
+#endif
     bool boot = false;
     std::map<std::string, std::string> spawnHelpers;
     bool trace = false, window = false, reuse = false, localPasteboard = false, closeAfterFrame = false;
@@ -665,6 +743,13 @@ int wmain(int argc, wchar_t** argv) {
         else if (arg == L"--sysroot") sysroot = argv[first++];
         else cache = argv[first++];
     }
+#ifndef IUWP_NATIVE_BACKEND
+    if (scopedTrust && (!sysroot || !home || boot || dyld || cache || network != iuwp::NetworkMode::off ||
+                        !spawnHelpers.empty())) {
+        std::fprintf(stderr, "shared trust requires a mounted offline application\n");
+        return 125;
+    }
+#endif
     if (systemData && !boot) {
         std::fprintf(stderr, "--system-data requires --boot\n");
         return 125;
@@ -916,7 +1001,13 @@ int wmain(int argc, wchar_t** argv) {
                 throw std::runtime_error("application home and system directory must not overlap");
         }
 #ifndef IUWP_NATIVE_BACKEND
-        if (image.viaDyld && image.cache) iuwp::configureTrust(paths, trace);
+        if (scopedTrust) {
+            if (!image.viaDyld || !image.cache) throw std::runtime_error("shared trust requires the guest system libraries");
+            paths.scopedTrust = true;
+            paths.systemTrust = [trace, worker=std::move(scopedTrust)]() -> iuwp::trust::Channel& {
+                return worker->start({}, trace);
+            };
+        } else if (image.viaDyld && image.cache) iuwp::configureTrust(paths, trace);
 #endif
         if (framePath && runtime) {
             // Repeated --pick-file arguments form one selection. Consume

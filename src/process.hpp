@@ -2150,7 +2150,7 @@ public:
         if (image.viaDyld && cache) {
             ports.kernel.memorySize = 1ull << 30;
             cachePageLimit = dyldCachePages;
-            if (!paths.init) ports.enableTrust(paths.systemTrust, paths.trustServer);
+            if (!paths.init) ports.enableTrust(paths.systemTrust, paths.trustServer, paths.scopedTrust);
             if (!paths.init && !paths.systemPid && !paths.home.empty() && !paths.trustServer)
                 ports.enableKeychain();
         }

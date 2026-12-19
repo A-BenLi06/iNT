@@ -87,7 +87,7 @@ uint32_t sendShared(Guest& guest, idroid::ipc::MsgArgs m, std::optional<uint32_t
         auto& port = ports.at(name);
         if (port.shared) return port.shared;
         if (timers.contains(name) || port.published || port.connectionFor ||
-            connections.contains(name) || (trustServer && (name == peer || name == answer))) return 0;
+            connections.contains(name) || (trustServer && trustPrivatePort(name))) return 0;
         if (pending.ports.contains(name)) return pending.ports.at(name);
         auto raw = session.call(SessionIpc::allocate);
         if (!raw) return 0;

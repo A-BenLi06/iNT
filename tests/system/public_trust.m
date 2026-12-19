@@ -48,6 +48,7 @@ extern NSData *SecCertificateCopyData(id);
 extern void *SecPolicyCreateSSL(_Bool, NSString *);
 extern int SecTrustCreateWithCertificates(NSArray *, const void *, void **);
 extern int SecTrustSetNetworkFetchAllowed(void *, _Bool);
+extern int SecTrustSetKeychainsAllowed(void *, _Bool);
 extern int SecTrustSetVerifyDate(void *, NSDate *);
 extern _Bool SecTrustEvaluateWithError(void *, NSError **);
 extern NSArray *SecTrustCopyCertificateChain(void *);
@@ -66,7 +67,7 @@ static _Bool check_chain(void *trust, NSArray *peer) {
     return valid;
 }
 
-static int probe(const char *mode) {
+static int probe(const char *mode, unsigned scope) {
     _Bool wrong = !strcmp(mode, "wrong"), expired = !strcmp(mode, "expired");
     _Bool incomplete = !strcmp(mode, "incomplete");
     if (!wrong && !expired && !incomplete && strcmp(mode, "valid")) return 1;
@@ -92,6 +93,7 @@ static int probe(const char *mode) {
     int status = SecTrustCreateWithCertificates(certs, policy, &trust);
     CFRelease(policy);
     if (!status && trust) status = SecTrustSetNetworkFetchAllowed(trust, 0);
+    if (!status && trust && scope) status = SecTrustSetKeychainsAllowed(trust, scope == 2);
     if (!status && trust) status = SecTrustSetVerifyDate(trust, date);
     if (status || !trust) {
         printf("public trust setup status=%d\n", status);
@@ -109,7 +111,7 @@ static int probe(const char *mode) {
 
 static void *wrong_name(void *arg) {
     @autoreleasepool {
-        *(int *)arg = probe("wrong");
+        *(int *)arg = probe("wrong", 0);
     }
     return NULL;
 }
@@ -120,16 +122,42 @@ static int parallel(void) {
     pthread_t thread;
     int rejected = 0;
     if (pthread_create(&thread, NULL, wrong_name, &rejected)) return 26;
-    int accepted = probe("valid");
+    int accepted = probe("valid", 0);
     if (pthread_join(thread, NULL)) return 27;
     return accepted == 0 && rejected == 25 ? 0 : 28;
 }
 
 int main(int argc, char **argv) {
     @autoreleasepool {
-        if (argc != 2) return 1;
-        int result = !strcmp(argv[1], "parallel") ? parallel() : probe(argv[1]);
+        _Bool scoped = (argc == 3 || argc == 4) && !strcmp(argv[1], "scoped");
+        if (argc != 2 && !scoped) return 1;
+        const char *mode = argv[scoped ? 2 : 1];
+        int result = !scoped && !strcmp(mode, "parallel") ? parallel() : probe(mode, scoped);
         fflush(NULL);
+        if (argc == 4 && (result == 0 || result == 25) && !strcmp(argv[3], "hold")) {
+            extern int open(const char *, int, ...);
+            extern int close(int);
+            extern long write(int, const void *, size_t);
+            extern int usleep(unsigned);
+            int marker = open("/Data/ready", 0xA01, 0600);
+            const char status = result == 0 ? '0' : '1';
+            if (marker < 0 || write(marker, &status, 1) != 1 || close(marker)) return 30;
+            for (unsigned i = 0; i < 600; ++i) {
+                int fd = open("/Data/continue", 0);
+                if (fd >= 0) {
+                    close(fd);
+                    int again = probe(mode, 1);
+                    if (!strcmp(mode, "wrong") && again == 25) {
+                        int blocked = probe(mode, 2);
+                        if (blocked != 25) return 31;
+                    }
+                    fflush(NULL);
+                    return again;
+                }
+                usleep(50000);
+            }
+            return 29;
+        }
         return result;
     }
 }

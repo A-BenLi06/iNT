@@ -121,7 +121,16 @@ class Ports {
     };
     std::deque<PendingReply> pendingTrust;
     trust::Channel* trustServer = nullptr;
-    uint32_t listener = 0, peer = 0, answer = 0;
+    bool scopedTrust = false;
+    struct TrustPeer { uint32_t request, answer; };
+    std::map<uint32_t, TrustPeer> trustPeers;
+    uint32_t listener = 0, answer = 0;
+    bool trustPrivatePort(uint32_t name) const {
+        return std::ranges::any_of(trustPeers, [name](const auto& item) {
+            const auto& peer = item.second;
+            return name == peer.request || name == peer.answer;
+        });
+    }
     std::string bundleIdentifier;
     // A receive right can belong to several run loop modes. The queues stay
     // on the member ports, and a set names the ones eligible for a receive.
@@ -677,7 +686,7 @@ class Ports {
             auto it = ports.find(pending.back());
             pending.pop_back();
             if (it == ports.end()) continue;
-            if (trustServer && (it->first == peer || it->first == answer)) trustServer->close();
+            if (trustServer && trustPrivatePort(it->first)) trustServer->close();
             leaveSets(it->first);
             auto& port = it->second;
             auto backup = std::exchange(port.backup, 0u);
@@ -906,7 +915,7 @@ class Ports {
                     else
                         std::fprintf(stderr, " trustd unclassifiable request decode=%d\n", int(decoded));
                 }
-                if (evaluation &&
+                if (evaluation && (!scopedTrust || trust::sharedEvaluation(*q, decoded)) &&
                     trust::bootstrap::dictionary(payload, root) && trust::bootstrap::inlineValue(root))
                     return submitTrust(m.local, payload);
                 body = trust::reply(trust::Verdict::unsupported, {});
@@ -1044,10 +1053,7 @@ class Ports {
             return MACH_SEND_TIMED_OUT;
         }
         listener = create();
-        peer = create();
-        auto callback = create();
-        answer = create();
-        if (!listener || !peer || !callback || !answer) {
+        if (!listener) {
             trustServer->close();
             return MACH_SEND_TIMED_OUT;
         }
@@ -1055,39 +1061,56 @@ class Ports {
             trustServer->close();
             return error;
         }
-        ports.at(peer).transit = listener;
-        ports.at(peer).limit = 6;
-        // The other task holds a send right until the entire channel closes.
-        // Do not generate MACH_NOTIFY_NO_SENDERS after the first request.
-        ports.at(peer).inFlight = 1;
+        return sendTrustRequest();
+    }
+
+    TrustPeer* trustPeer(uint32_t pid) {
+        if (auto existing = trustPeers.find(pid); existing != trustPeers.end()) return &existing->second;
+        if (!pid || trustPeers.size() >= (trustServer->shared ? 2u : 1u)) return nullptr;
+        const auto callback = create();
+        const TrustPeer client{create(), create()};
+        if (!client.request || !callback || !client.answer) return nullptr;
+        // Each authenticated client gets its own guest XPC connection.
+        auto& request = ports.at(client.request);
+        request.transit = listener;
+        request.limit = 6;
+        // Hold the synthetic remote sends until this worker shuts down.
+        request.inFlight = 1;
         ports.at(callback).inFlight = 1;
         uint32_t connect[]{complexMessage | (moveSend << 8), 52, 0, listener, 0, 0x77303074,
-                           2, peer, 0, moveReceive << 16, callback, 0, moveSend << 16};
+                           2, client.request, 0, moveReceive << 16, callback, 0, moveSend << 16};
         static_assert(sizeof connect == 52);
         Envelope handshake{std::vector<uint8_t>(sizeof connect), {}, 0, true};
         handshake.sender = Sender::client;
-        handshake.senderTask = trustServer->client;
+        handshake.senderTask = pid;
         std::memcpy(handshake.bytes.data(), connect, sizeof connect);
         ports.at(listener).queue.push_back(std::move(handshake));
         queued += sizeof connect;
-        if (trace) std::fprintf(stderr, " trustd listener=%x peer=%x reply=%x", listener, peer, answer);
-        return sendTrustRequest();
+        if (trace) std::fprintf(stderr, " trustd listener=%x peer=%x reply=%x", listener, client.request, client.answer);
+        return &trustPeers.emplace(pid, client).first->second;
     }
 
     uint32_t sendTrustRequest() {
         const auto& body = trustServer->request;
         auto size = uint32_t(sizeof(Header) + body.size());
-        if (!ports.contains(peer) || !ports.contains(answer) || queued + size > (4u << 20)) {
+        if (queued + size + 52 > (4u << 20)) {
             trustServer->close();
             return idroid::ipc::MACH_SEND_TIMED_OUT;
         }
-        Header header{(moveSend << 8) | 18u, size, answer, peer, 0, 0x40000000};
+        const auto pid = trustServer->client;
+        const auto client = trustPeer(pid);
+        if (!client || !ports.contains(client->request) || !ports.contains(client->answer)) {
+            trustServer->close();
+            return idroid::ipc::MACH_SEND_TIMED_OUT;
+        }
+        answer = client->answer;
+        Header header{(moveSend << 8) | 18u, size, answer, client->request, 0, 0x40000000};
         Envelope message{std::vector<uint8_t>(size), {}, 0, true};
         message.sender = Sender::client;
-        message.senderTask = trustServer->client;
+        message.senderTask = pid;
         std::memcpy(message.bytes.data(), &header, sizeof header);
         std::memcpy(message.bytes.data() + sizeof header, body.data(), body.size());
-        ports.at(peer).queue.push_back(std::move(message));
+        ports.at(client->request).queue.push_back(std::move(message));
         queued += size;
         return success;
     }
@@ -1190,8 +1213,9 @@ class Ports {
                 return portContext(args...);
             }, [&](uint32_t connection, uint32_t service) {
                 if (!canReceive(connection) || !canReceive(service)) return false;
-                bool match = trustServer ? connection == peer && service == listener :
-                             ports.at(connection).connectionFor == service && ports.at(service).published;
+                bool match = trustServer ? service == listener && std::ranges::any_of(trustPeers, [connection](const auto& entry) {
+                                 return entry.second.request == connection;
+                             }) : ports.at(connection).connectionFor == service && ports.at(service).published;
                 if (trace) std::fprintf(stderr, " connection=%x service=%x match=%d", connection, service, match);
                 return match;
             }, [&](uint32_t& slot, uint32_t name, bool validateOnly = false) {
@@ -1261,7 +1285,10 @@ class Ports {
         auto once = sendOnce.find(m.remote);
         if (destination == moveOnce && once == sendOnce.end()) return MACH_SEND_INVALID_RIGHT;
         auto remote = destination == moveOnce ? once->second : m.remote;
-        if (trustServer && answer && destination == moveOnce && remote == answer) {
+        if (trustServer && destination == moveOnce && std::ranges::any_of(trustPeers, [remote](const auto& entry) {
+                return entry.second.answer == remote;
+            })) {
+            if (remote != answer) return MACH_SEND_INVALID_RIGHT;
             if (m.bits != moveOnce || m.id != 0x20000000u || m.send_size < 44) {
                 trustServer->close();
                 return MACH_SEND_INVALID_HEADER;
@@ -1787,8 +1814,9 @@ public:
     explicit Ports(uint32_t pid) : selfPid(pid) {}
     KernelMessages kernel;
     void enableKeychain() { kernel.keychainPort = newName(); }
-    void enableTrust(const trust::Client& client, trust::Channel* server) {
+    void enableTrust(const trust::Client& client, trust::Channel* server, bool scoped = false) {
         trustServer = server;
+        scopedTrust = scoped;
         if (server) {
             kernel.uid = kernel.gid = trustUid;
             selfPid = kernel.pid = trustPid;

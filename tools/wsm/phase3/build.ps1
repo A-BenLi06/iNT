@@ -51,7 +51,7 @@ foreach ($mod in 'ipc','ipc.rs','vm.rs','shared.rs','session.rs') {
     Copy-Item -Recurse -Force "../upstream/src/$mod" .
 }
 $patches = @('sender', 'restart', 'managed', 'vectors', 'generation', 'private', 'catalog', 'boot',
-             'boot-audit', 'boot-audit-version')
+             'boot-audit', 'boot-audit-version', 'trust-access')
 foreach ($patch in $patches) {
     git -C $root apply --whitespace=error --directory=.cache/wsm-phase3/client "$source/$patch.patch"
 }

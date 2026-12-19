@@ -39,36 +39,70 @@ class MachRoute {
     void* route = nullptr;
     void (*close)(void*) = nullptr;
     uint32_t (*exchange)(void*, const uint8_t*, uint32_t, uint8_t*, uint32_t*) = nullptr;
+    uint32_t (*callerPid)(const void*) = nullptr;
     bool worker, trace;
+
+    static HMODULE library() {
+        // Keep the bridge loaded for the private pipe dispatchers.
+        static auto dll = LoadLibraryExW(L"iuwp_phase3.dll", nullptr,
+            LOAD_LIBRARY_SEARCH_APPLICATION_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
+        return dll;
+    }
+    bool bind(HMODULE dll) {
+        close = std::bit_cast<decltype(close)>(GetProcAddress(dll, "phase3_trust_close"));
+        exchange = std::bit_cast<decltype(exchange)>(GetProcAddress(dll, "phase3_trust_exchange"));
+        return close && exchange;
+    }
 public:
+    struct SharedClient { HANDLE input, output; uint32_t pid; };
     MachRoute(bool worker, bool trace) : worker(worker), trace(trace) {}
     MachRoute(const MachRoute&) = delete;
     ~MachRoute() { if (route) close(route); }
-    bool open(HANDLE input, HANDLE output) {
-        // The service dispatcher can outlive the last exchange. Keep the
-        // one DLL reference until process exit on both sides.
-        static auto dll = LoadLibraryExW(L"iuwp_phase3.dll", nullptr,
-            LOAD_LIBRARY_SEARCH_APPLICATION_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
-        if (dll) {
-            auto start = std::bit_cast<void*(*)(HANDLE, HANDLE, uint32_t)>(GetProcAddress(dll, "phase3_trust_open"));
-            close = std::bit_cast<decltype(close)>(GetProcAddress(dll, "phase3_trust_close"));
-            exchange = std::bit_cast<decltype(exchange)>(GetProcAddress(dll, "phase3_trust_exchange"));
-            if (start && close && exchange) {
-                route = start(input, output, worker);
-                return route != nullptr;
+    bool open(HANDLE input, HANDLE output, bool scoped = false) {
+        if (auto dll = library(); dll && bind(dll)) {
+            if (scoped) {
+                auto start = std::bit_cast<void*(*)(HANDLE, HANDLE)>(
+                    GetProcAddress(dll, "phase3_trust_open_shared_client"));
+                if (start) {
+                    route = start(input, output);
+                    return route != nullptr;
+                }
+            } else {
+                auto start = std::bit_cast<void*(*)(HANDLE, HANDLE, uint32_t)>(
+                    GetProcAddress(dll, "phase3_trust_open"));
+                if (start) {
+                    route = start(input, output, worker);
+                    return route != nullptr;
+                }
             }
         }
         CloseHandle(input);
         CloseHandle(output);
         return false;
     }
-    bool call(const std::vector<uint8_t>& send, std::vector<uint8_t>& receive) {
+    bool openShared(SharedClient a, SharedClient b) {
+        if (auto dll = library(); dll && bind(dll)) {
+            auto start = std::bit_cast<void*(*)(HANDLE, HANDLE, uint32_t, HANDLE, HANDLE, uint32_t)>(
+                GetProcAddress(dll, "phase3_trust_open_shared"));
+            callerPid = std::bit_cast<decltype(callerPid)>(GetProcAddress(dll, "phase3_trust_caller_pid"));
+            if (start && callerPid) {
+                route = start(a.input, a.output, a.pid, b.input, b.output, b.pid);
+                return route != nullptr;
+            }
+        }
+        for (auto handle : {a.input, a.output, b.input, b.output}) CloseHandle(handle);
+        return false;
+    }
+    bool call(const std::vector<uint8_t>& send, std::vector<uint8_t>& receive, uint32_t* pid = nullptr) {
         if (!route || send.size() > Channel::maxBytes) return false;
         receive.resize(Channel::maxBytes);
         uint32_t info[3]{};
         auto size = exchange(route, send.data(), uint32_t(send.size()), receive.data(), info);
         if (!size || size > receive.size()) return false;
         receive.resize(size);
+        if (pid) {
+            if (!callerPid || !(*pid = callerPid(route))) return false;
+        }
         if (trace) std::fprintf(stderr, " trustd mach=%s task=%u sender=%u receive=%x bytes=%u\n",
                                 worker ? "request" : "reply", info[0], info[1], info[2], size);
         return true;
@@ -79,7 +113,7 @@ class Worker {
     struct Close { void operator()(HANDLE h) const { CloseHandle(h); } };
     using Handle = std::unique_ptr<void, Close>;
     Channel channel;
-    Handle job;
+    Handle job, scopedInput, scopedOutput;
     std::thread relay;
 
     static void check(bool ok) {
@@ -154,9 +188,12 @@ class Worker {
         CloseHandle(process.hThread);
         CloseHandle(process.hProcess);
         if (trace) std::fprintf(stderr, " trustd client=%lu worker=%lu\n", GetCurrentProcessId(), process.dwProcessId);
-        relay = std::thread([this, mach, trace, tx=std::move(send), rx=std::move(receive)]() mutable {
+        startRelay(mach, trace, std::move(send), std::move(receive));
+    }
+    void startRelay(bool mach, bool trace, Handle send, Handle receive, bool scoped = false) {
+        relay = std::thread([this, mach, trace, scoped, tx=std::move(send), rx=std::move(receive)]() mutable {
             MachRoute route(false, trace);
-            if (mach && !route.open(rx.release(), tx.release())) {
+            if (mach && !route.open(rx.release(), tx.release(), scoped)) {
                 channel.close();
                 return;
             }
@@ -170,9 +207,15 @@ class Worker {
         });
     }
 public:
+    Worker() = default;
+    Worker(HANDLE input, HANDLE output) : scopedInput(input), scopedOutput(output) {}
+
     Channel& start(const std::filesystem::path& root, bool trace) {
         if (!relay.joinable() && !channel.closed()) {
-            try { spawn(root, trace); }
+            try {
+                if (scopedInput) startRelay(true, trace, std::move(scopedOutput), std::move(scopedInput), true);
+                else spawn(root, trace);
+            }
             catch (const std::exception& e) {
                 if (trace) std::fprintf(stderr, "trustd start failed: %s\n", e.what());
                 channel.close();

@@ -117,6 +117,7 @@ struct Mounts {
     Signing signing;
     std::shared_ptr<const codesign::BootTrust> bootTrust;
     trust::Client systemTrust;
+    bool scopedTrust = false;
     trust::Channel* trustServer = nullptr;
     std::filesystem::path home;
     std::filesystem::path systemData;

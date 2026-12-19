@@ -26,6 +26,16 @@ python tools/ipa.py run-pasteboard-group --sysroot .cache/sysroot com.xsxs18.Fil
 
 成组启动适用于 2–16 个不同应用，沿用标准 x64 宿主和安装库。一个监督器在应用请求通用板时按需启动对应的 pasted 工作进程。各工作进程使用独立的服务名、持有者和来宾剪贴板。单独打开应用并选择「独立进程」时，由单服务监督器负责。运行中撤销保存的权限或切换安装版本时，启动器下次检查会撤销相应名称和工作进程。其余应用继续运行。目录的应用和 pasted 工作进程以禁网模式启动。按 Ctrl+C 时，启动器先通过正常的 Win32 窗口关闭流程结束应用，再结束服务监督器。没有窗口或无法在关闭期限内结束的宿主由启动器回收。[Windows 进程组说明](https://learn.microsoft.com/en-us/windows/win32/procthread/process-creation-flags)
 
+### 同一个原版 trustd 的离线双客户端验证
+
+```powershell
+python tests/public_trust.py <sysroot> --chain <public-chain.plist> --shared --logs <new-folder>
+```
+
+验证器以两对私有 WSM 管道启动两个原版 Security.framework 客户端。每条管道的客户端身份由仅供查询的 Windows 进程句柄确定。一个原版 trustd 工作进程为两个来宾连接处理传入请求并原样返回结果。共享入口仅受理原有协议支持的离线 SSL 评估，要求请求禁用网络和 Keychain，并使用固件的信任根。验证包含不同调用方的审计身份、拒绝未继承的句柄、拒绝依赖 Keychain 的请求，以及强退后的独立回复和工作进程回收。
+
+这是 x64 离线验证入口。真实应用通过日常启动器继续按各自的独立 trustd 配置运行。持久安装授权、运行中撤销单个共享客户端及 ARM64 尚待验收。
+
 ### 独立 trustd 的专用会话
 
 新版 x64 宿主在首次受支持的证书评估时启动工作进程。需要同时更新宿主和 DLL。运行 `tests/public_trust.py` 的离线回放时，传入含有原版 trustd 和证书资源的系统目录及已保存的公开证书链。测试核对两个 Windows PID 和 WSM 任务号，连续请求复用同一个服务。无需另启 phase3-sessiond。
