@@ -2764,3 +2764,9 @@ Windows 10 x64 主线构建通过。现有启动夹具验证基本与完整布�
 ## 2026-12-19 12:01:41 UTC+08:00 合入原版 Aidoku 的同轮宿主与客体采样
 
 核对 86e256f。2791 个抬手至合成的宿主 PC 样本有 981 个直接匹配本轮客体翻译块，337 个块查找样本中的 271 个可关联已验证调用点。生成代码的 230 个客体整数寄存器访问中有 184 个写回，其中 136 个落在块中。已有数据优先支持核对 TCG 状态同步和预算检查的实际生成代码。诊断版只用于归因，时间不能直接作为日常启动和交互成绩。
+
+## 2026-12-19 12:05:00 UTC+08:00 · 支持文件复制回退所需的 Darwin 扩展 stat
+
+原版 Aidoku 的备份导入进入 Foundation 文件复制，克隆回退后的 `lstat64_extended` 返回 ENOSYS。将 ARM64 的 `stat64_extended`、`lstat64_extended`、`fstat64_extended` 接到现有文件元数据和路径策略。请求扩展安全信息时，按 XNU 的无 Darwin filesec 分支写回 64 位零长度。保留现有路径、描述符、只读挂载和重解析点规则，NT ACL 仍由宿主执行。[XNU 的扩展 stat 实现](https://github.com/apple-oss-distributions/xnu/blob/main/bsd/vfs/vfs_syscalls.c)
+
+在 Windows 10 22H2 x64 重链 Unicorn 宿主并编译原有 `filepolicy` Mach-O。旧宿主在第一个新扩展调用断言退出 36，新宿主退出 0。覆盖三个入口、元数据一致、大小回写、无缓冲区时不访问大小指针、EFAULT、ENOENT、路径越界拒绝和无效描述符。验证日志 `build/stat-qa/filepolicy.log` 的 SHA-256 为 `ad30d49053934176cacf45b3544fa67b947babf4ae4fcbb1e950b75da5f20ddc`。未运行 ARM64 Windows。

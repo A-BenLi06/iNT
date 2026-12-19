@@ -2667,6 +2667,15 @@ public:
         case B_getattrlist: return pathAttributes(a[0], a[1], a[2], a[3], a[4]);
         case B_getattrlistbulk: return pathAttributes(a[0], a[1], a[2], a[3], a[4], true);
         case B_fstat64: return statFile(a[0], a[1], false);
+        case B_stat64_extended: case B_lstat64_extended: case B_fstat64_extended: {
+            auto result = statFile(a[0], a[1], number != B_fstat64_extended);
+            // XNU reports zero bytes if the vnode has no Darwin filesec.
+            // The guest mount provides Unix metadata and no Darwin ACL payload.
+            const uint64_t securitySize = 0;
+            if (!result.error && a[2] && !copyOut(a[3], &securitySize, sizeof securitySize))
+                return {EFAULT_, true};
+            return result;
+        }
         case B_write: case B_write_nocancel: return transfer(a[0], a[1], a[2], true);
         case B_writev: case B_writev_nocancel: return transferVector(a[0], a[1], int32_t(a[2]), true);
         case B_guarded_write_np: case B_guarded_pwrite_np: {
