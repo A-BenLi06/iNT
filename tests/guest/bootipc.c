@@ -120,7 +120,7 @@ int main(int argc, char **args, char **env) {
     int use_registered = use_credentials || same(mode, "BOOT_REGISTERED=1");
     static word attr[32] = {0x400}, desc[18]; // POSIX_SPAWN_SETSID
     static struct posix_credentials cred = {0xf0000, child_uid, child_gid, 2,
-                                     {child_gid, advisory_group}, ~0u, "boot-audit"};
+                                     {child_gid, advisory_group}, ~0u - 100u, "boot-audit"};
     prepare_credentials(desc, attr, &cred, sizeof attr);
     char *argv[] = {"boot-ipc-child", use_credentials ? "credentials" : use_registered ? "registered" : 0, 0};
     if (deny_parent || deny_child) {
@@ -139,6 +139,11 @@ int main(int argc, char **args, char **env) {
         cred.uid = 0;
         if (spawn_boot_child(&denied, desc, argv) != -1 || denied) return 27;
         cred.uid = child_uid;
+        cred.gmuid = ~0u;
+        if (spawn_boot_child(&denied, desc, argv) != -45 || denied) return 33;
+        cred.gmuid = child_uid;
+        if (spawn_boot_child(&denied, desc, argv) != -45 || denied) return 34;
+        cred.gmuid = ~0u - 100u;
         cred.groups[1] = 0;
         if (spawn_boot_child(&denied, desc, argv) != -22 || denied) return 28;
         cred.groups[1] = advisory_group;

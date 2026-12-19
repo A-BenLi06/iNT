@@ -33,6 +33,8 @@ struct PosixCredentials {
     std::array<char, 256> login;
 };
 static_assert(sizeof(PosixCredentials) == 340);
+// KAUTH_UID_NONE from XNU bsd/sys/kauth.h disables external group lookup.
+constexpr uint32_t noMembershipUid = UINT32_MAX - 100u;
 enum CredentialFlag : uint32_t {
     credentialUid = 0x10000, credentialGid = 0x20000,
     credentialGroups = 0x40000, credentialLogin = 0x80000,

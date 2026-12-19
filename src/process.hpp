@@ -588,7 +588,7 @@ class Process {
         if (!request.uid || !request.gid) return {EPERM_, true};
         Mounts::Credentials child{request.uid, request.gid, 1, {request.gid}};
         if (request.flags & abi::credentialGroups) {
-            if (request.membershipUid != UINT32_MAX) return {ENOTSUP_, true};
+            if (request.membershipUid != abi::noMembershipUid) return {ENOTSUP_, true};
             child.groupCount = request.groupCount;
             child.groups = request.groups;
         }
