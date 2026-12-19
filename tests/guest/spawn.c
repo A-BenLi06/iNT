@@ -88,6 +88,14 @@ static int suspended_child(char *const *args) {
     actions.count++;
     if (spawn(&pid, path, desc, args, env) || pid != 3) return 10;
     if (call(7, pid, (word)&status, 1, 0, 0, 0) || status != 0xabcd) return 11;
+    struct { unsigned pid; int priority; word user_data; int limit; unsigned state; } memory;
+    if (call(440, 1, pid, 0, 0, 0, 0) != sizeof memory ||
+        call(440, 1, pid, 0, (word)&memory, sizeof memory, 0) != sizeof memory ||
+        memory.pid != pid || memory.priority != 180 || memory.user_data || memory.limit != -1 ||
+        memory.state != (0x80 | 1) || call(440, 1, pid, 0, (word)&memory, sizeof memory - 1, 0) != -22 ||
+        call(440, 1, pid, 0, 1, sizeof memory, 0) != -14 ||
+        call(440, 1, 1, 0, (word)&memory, sizeof memory, 0) != sizeof memory ||
+        memory.pid != 1 || memory.priority != 999 || memory.state != 0x80) return 144;
     if (call(37, pid, 0, 0, 0, 0, 0)) return 12;
     unsigned flags = ~0u;
     if (call(169, pid, 0, (word)&flags, sizeof flags, 0, 0) || flags ||
@@ -117,7 +125,8 @@ static int suspended_child(char *const *args) {
     if (poll_exit(&watch, &event) != 1 || event.ident != pid || event.filter != -5 ||
         event.flags != (eof | oneshot | clear) || event.fflags != exit_status ||
         event.data != status || event.udata != 123) return 18;
-    if (poll_exit(0, &event) || call(37, pid, 19, 0, 0, 0, 0) != -3) return 19;
+    if (poll_exit(0, &event) || call(37, pid, 19, 0, 0, 0, 0) != -3 ||
+        call(440, 1, pid, 0, (word)&memory, sizeof memory, 0) != -3) return 19;
     return 0;
 }
 

@@ -2818,3 +2818,11 @@ Windows 10 22H2 x64 与原版 iOS 27.3（24C69）上，复用 SceneLifecycleProb
 复核 Windows 10 x64 上的共享原版 trustd 试验。原版 24C69 工作进程保持离线，撤销一个仍存活的探针客户端后，已撤销的任务被拒，另一任务继续收到原版评估结果。Downloader 和 Aidoku 的四次实际 SSL 请求允许 Keychain 与网络取证，沿用各自的原版工作进程。临时 CA 未安装，四次均收到原版拒绝。生产共享与安装版本授权仍待接入。[共享撤销试验](https://github.com/A-BenLi06/iNT/commit/040c34729a4a2ccd5c50a10ebd94f475b7b52cf0) · [两款真实应用的私有通道证据](https://github.com/A-BenLi06/iNT/commit/2345206e0b6cff871c785c4b92eb636dff2d50b3)
 
 在合入 Explorer 文档投递的 bb7e33d 上复核 x64 宿主、客体 UIKit 桥和输入单测。复用已有客体对象时发现它们早于 IME 桥接口，从当前源码重编 ioswine 的三个对象后链接通过。合并宿主的子孙进程及版本读取冒烟通过，build/int-drop-integrated/merge-smoke.log SHA-256 为 9567d0c854a2664e209551efbef7a3b79e5f97eca8a44ed7ad1d16c8b81b9c24。宿主 SHA-256 为 e6d32f9646eedf45b5c59415ee1c5b484482101b7c01d1608d056c7b2fdf8b27，UIKit 桥为 44d99072db261b9c3ff7c0f095a0aaa2d518f039a63afb79cca32936ae5b1541。纵向的真实拖放及原位更新沿用同一桌面改动在本机的原始报告。
+
+## 2026-12-19 12:32:06 UTC+08:00 将客体进程的 Jetsam 优先级和活动状态交给 launchd
+
+接通原版 launchd 使用的 memorystatus_control 命令 1 单 PID 查询。复用现有 System Mode 凭据、真实子进程表、装载的 Jetsam 优先级、启动挂起和共享脏状态。查询只对有特权的客体开放，目标限于自身及可由该客体等待的直接子进程。对启动会话中没有物理内存限额的任务返回 Darwin 无穷值。进程终止后保留可查询状态至回收。全会话枚举、优先级写入和内存限额继续等待对应资源模型。[XNU 布局](https://github.com/apple-oss-distributions/xnu/blob/main/bsd/sys/kern_memorystatus.h) · [XNU 单 PID 查询与活动状态语义](https://github.com/apple-oss-distributions/xnu/blob/main/bsd/kern/kern_memorystatus.c)
+
+Windows 10 22H2 x64 宿主构建成功。更新后的四项定向进程测试通过，验证 24 字节布局、PID 1 和子进程优先级、SIGCONT 前的挂起标志、短缓冲区和非法指针、移动凭据查询拒绝、活动状态跨 exec 变化以及回收后的 ESRCH。文件策略冒烟通过。build/int-memory-status/abi.log SHA-256 为 52d01096acf89bd3011b82fa539ec8a6a4593ccb1910a32f32514318daec4e83。
+
+在原版 iOS 27.3 24C69 和禁网独立数据卷上，原版 launchd 至少 102 次成功读取单进程记录。xpcproxy 的记录有实际继承的优先级 210。固定 15 亿指令、16 进程预算下仍通过 42 个早期检查点，之后指令预算退出 125。SpringBoard 仍拒绝其附加启动属性，启动时的 50 MiB 高水位请求也尚无实现。build/int-memory-status/24C69-b72567705c1c45e09f8c62129f30b607/boot.json SHA-256 为 50d00aa01df8bb3dede98c24e846c57f62b3443f58c77bd944c4c089b5222da6，原始日志为 c927efa1ec9feaf79769b726af495e5e297fe0187bfe7885f2c2f29a887e92cc。

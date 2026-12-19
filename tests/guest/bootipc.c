@@ -52,7 +52,19 @@ static long dirty_control(unsigned pid, unsigned operation, unsigned value) {
     return call(336, 8, pid, operation, value, 0, 0);
 }
 
+static long memory_status(unsigned pid, unsigned *state) {
+    struct { unsigned pid; int priority; word user_data; int limit; unsigned state; } info;
+    long result = call(440, 1, pid, 0, (word)&info, sizeof info, 0);
+    if (result == sizeof info) {
+        if (info.pid != pid) return -22;
+        *state = info.state;
+    }
+    return result;
+}
+
 static int check_dirty_lifecycle(unsigned pid, int after_exec) {
+    unsigned state;
+    if (memory_status(pid, &state) != -1) return 0;
     if (dirty_control(1, dirty_get, 0) != -3) return 0;
     if (after_exec) {
         return dirty_control(pid, dirty_get, 0) == 5 &&
@@ -409,6 +421,8 @@ int main(int argc, char **args, char **env) {
         if (use_credentials) {
             for (unsigned i = 0; i < 8; ++i) old_token[i] = request[12 + i];
             if (!audited_status(child, old_token, 0)) return 60;
+            unsigned state;
+            if (memory_status(child, &state) != 24 || state != (8 | 0x20 | 0x80)) return 87;
             if (dirty_control(child, dirty_get, 0) != 5 || dirty_control(child, dirty_set, 0) != -45 ||
                 dirty_control(child, dirty_get, 0) != 5) return 78;
             char identity[128], ordinary[128];
@@ -426,7 +440,11 @@ int main(int argc, char **args, char **env) {
                             use_credentials ? child_gid : 0) || request[19] <= old_version) return 62;
             if (use_credentials && (!audited_status(child, old_token, -3) ||
                 !audited_status(child, request + 12, 0))) return 63;
-            if (use_credentials && dirty_control(child, dirty_get, 0) != 1) return 79;
+            if (use_credentials) {
+                unsigned state;
+                if (dirty_control(child, dirty_get, 0) != 1 || memory_status(child, &state) != 24 || state != 8)
+                    return 79;
+            }
             response[2] = request[2];
             if (call(-31, (word)response, 1, 28, 0, 0, 0)) return 64;
         }

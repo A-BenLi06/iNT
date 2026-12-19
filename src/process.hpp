@@ -991,10 +991,10 @@ class Process {
 
     Result procDirtyControl(uint32_t pid, uint32_t operation, uint32_t control) {
         using namespace idroid::darwin;
+        using namespace proc_dirty;
         // XNU bsd/sys/proc_info.h. Other commands have idle-exit or
         // shutdown effects and require the corresponding Jetsam policy.
         constexpr uint32_t track = 1, set = 2, get = 3;
-        constexpr uint32_t tracked = 1, dirty = 4;
         if (!credentials) return {ENOTSUP_, true};
         if (pid != ports.selfPid) {
             if (!children || !children->has(pid)) return {ESRCH_, true};
@@ -1015,6 +1015,33 @@ class Process {
         if (bool(prior & dirty) == bool(control)) return {EALREADY_, true};
         flags.store(control ? prior | dirty : prior & ~dirty);
         return {0};
+    }
+
+    Result memoryStatusControl(const Args& a) {
+        using namespace idroid::darwin;
+        constexpr uint32_t getPriorityList = 1;
+        constexpr auto entrySize = sizeof(MemoryStatusPriority);
+        if (uint32_t(a[0]) != getPriorityList) return {ENOSYS_, true};
+        if (!credentials || ports.kernel.uid) return {EPERM_, true};
+        const uint32_t pid = uint32_t(a[1]);
+        if (!pid) return {ENOTSUP_, true}; // Requires a session-wide process table.
+        if (a[4] > 65536) return {EINVAL_, true};
+        if (!a[3]) return {entrySize};
+        if (a[4] != entrySize) return {EINVAL_, true};
+
+        std::optional<MemoryStatusPriority> info;
+        if (pid == ports.selfPid) {
+            const int32_t priority = pid == 1 ? MemoryStatusPriority::internalPriority :
+                membership.jetsamPriority < 0 ? MemoryStatusPriority::defaultPriority : membership.jetsamPriority;
+            info.emplace(MemoryStatusPriority{pid, priority});
+            info->observe(dirtyStatus ? std::atomic_ref(*dirtyStatus).load() : 0u, false);
+        } else if (children) {
+            info = children->memoryStatusPriority(pid);
+        }
+        if (!info) return {ESRCH_, true};
+        if (!copyOut(a[3], &*info, entrySize)) return {EFAULT_, true};
+        if (ports.trace) std::fprintf(stderr, " memstat-priority=%d memstat-state=%x", info->priority, info->state);
+        return {entrySize};
     }
 
     Result procBsdInfo(uint32_t flavor, uint64_t out, uint32_t capacity) {
@@ -2604,6 +2631,7 @@ public:
             }
             return {0};
         }
+        case B_memorystatus_control: return memoryStatusControl(a);
         case B_access: return accessFile(a[0], uint32_t(a[1]));
         case B_chmod: case B_fchmod: return changeMode(a[0], uint32_t(a[1]), number == B_chmod);
         case B_utimes: return changeTimes(a[0], a[1]);

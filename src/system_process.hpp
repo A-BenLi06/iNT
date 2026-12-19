@@ -6,6 +6,7 @@
 #include "boot_signing.hpp"
 #include "session_ipc.hpp"
 #include "exit_reason.hpp"
+#include "proc_info.hpp"
 #include <atomic>
 #include <chrono>
 #include <type_traits>
@@ -393,6 +394,18 @@ public:
         if (!record || !record->identityView) return {idroid::darwin::ESRCH_, true};
         const auto updates = static_cast<const IdentityUpdates*>(record->identityView.get());
         return {IdentityUpdates::load(updates->dirtyStatus)};
+    }
+    std::optional<MemoryStatusPriority> memoryStatusPriority(uint32_t pid) {
+        auto record = child(pid);
+        if (!record || !record->identityView) return {};
+        const auto updates = static_cast<const IdentityUpdates*>(record->identityView.get());
+        auto priority = record->membership.jetsamPriority;
+        MemoryStatusPriority info{pid, priority < 0 ? MemoryStatusPriority::defaultPriority : priority};
+        const bool exited = record->exitCode().has_value();
+        // XNU reports the recorded limit field for a zombie, with 0 for the default.
+        if (exited) info.limitMiB = 0;
+        info.observe(IdentityUpdates::load(updates->dirtyStatus), !exited && bool(record->suspendedThread));
+        return info;
     }
     std::optional<int> status(uint32_t pid) {
         auto record = child(pid);
