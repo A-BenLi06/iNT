@@ -2947,3 +2947,9 @@ WSM Phase 4 固定 `cb2cbbded26cdb9eba9f19594ba439d95cacecbd` 的真实往返使
 Windows 10 22H2 x64 用合并宿主和新 WSM 服务复跑原版 24C69 notifyd。原版工作进程 PID 22840、WSM task 102 通过 `0x400000ce` 获得接收端口 0x1203，客体端口集动作返回 0。授权任务 101 的 36 B 请求进入同一客体队列。组外查询被拒。原版服务随后发出事件发布器初始化请求，在 22 秒内没有业务回复。关闭目录后工作进程回收。脚本初次读取日志时漏匹配端口字段，已在同一轮原始日志上按完整字段重验。
 
 本机证据为 `build/int-original-notifyd-merge/50c3c01f074249779bb1655e9b522357/verified.json`，SHA-256 `ffedf8d1f7f7ff66c8c9edf5f7082d3cbd4d789c23a643d3fa3afc58a4fed16f`。原始日志 SHA-256 `b5915d56e2bcd22d93e6d845515087f7a983a91a8a399b283be0cf6372915b69`，合并宿主 SHA-256 `4efc6e83a8d3ace0b9004d391e2f29c9e3092548639e745dadd864eaab86b52e`。
+
+## 2026-12-19 15:56:09 UTC+08:00 · 固化原版 libnotify 的跨进程验收探针
+
+`tests/notify.py` 使用既有 ARM64 链接器和系统符号表构建两种角色。监听进程通过原版 `notify_register_mach_port` 保持订阅，确认接收端口与通知 token，并回读状态。发布进程通过原版 libnotify 注册、设置、校验并发布值 4198461，随后取消订阅。两角色沿用 WSM Phase 4 固定 `cb2cbbded26cdb9eba9f19594ba439d95cacecbd` 的状态与订阅生命周期思路。Apple Libnotify 固定 `715d461778f6b93c821d99390a0078bd6f6d8c04` 的 `libnotify.c` 确认 Mach 通知消息 ID 等于注册 token。
+
+Windows 10 22H2 x64 上构建探针，使用只读 iOS 27.3 24C69、临时可写目录和禁网环境运行未授权负对照。原版 libnotify 经 `0x400000cf` 申请 `com.apple.system.notification_center`，返回 `NOTIFY_STATUS_SERVER_NOT_FOUND=9`，探针退出 30。ARM64 客体 SHA-256 `f7dba75f44a185d03f5ff2be43b55904bb9ce9db8a404bff74865e437798d6b0`。完整往返需原版 notifyd 收到发布器初始屏障并处理请求，目前尚未验证。
