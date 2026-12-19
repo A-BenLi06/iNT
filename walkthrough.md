@@ -2168,3 +2168,7 @@ Implement the six-descriptor reply and inline strings for the main display. The 
 ## 2026-12-19T11:22:18+08:00 Populate QuartzCore display bounds from the configured pixel extent
 
 Set the rectangle extents independently of the leading display parameters. A direct original QuartzCore probe returned CADisplay.bounds of 780 by 1688 for 390x844 at 2x. The CAS test passed. Current and preferred modes remain zero-sized. The original boot progressed past the invalid bounds assertion but stopped on an unmapped read at 0x180608984 before presenting Home.
+
+## 2026-12-19T11:47:33+08:00 Recognize adaptive system daemons and list Home firmware resources
+
+Add the Home resource list for use alongside the existing boot and UIKit inputs. Restoring CoreFoundation and Foundation from 24C69 resolved the localization crash. Verified adaptive service launches retain normal Windows scheduling. Mach importance propagation remains unsupported. The real runningboardd proxy started as guest PID 10, then encountered unsupported setgid. All 25 SystemRoot tests passed.

@@ -323,7 +323,8 @@ public:
         } catch (const std::runtime_error&) {
             return {8, true}; // Darwin ENOEXEC.
         }
-        if (policy.processType == spawn_abi::daemonInteractive && wantsBootstrap && !state.registeredBootstrap)
+        if ((policy.processType == spawn_abi::daemonInteractive || policy.processType == spawn_abi::daemonAdaptive)
+            && wantsBootstrap && !state.registeredBootstrap)
             return {ENOTSUP_, true};
         if (auto unsupported = policy.unsupportedBehavior()) {
             if (trace) std::fprintf(stderr, " unsupported-spawn-policy=%s", unsupported);
@@ -452,6 +453,9 @@ public:
         startup.lpAttributeList = attributes;
         PROCESS_INFORMATION process{};
         DWORD flags = EXTENDED_STARTUPINFO_PRESENT | CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT;
+        // Leave CPU priority boosts enabled for adaptive workers. Their
+        // scheduling remains local to Windows, independent of Mach importance.
+        if (policy.processType == spawn_abi::daemonAdaptive) flags |= NORMAL_PRIORITY_CLASS;
         if (suspended) flags |= CREATE_SUSPENDED;
         if (!CreateProcessW(host.c_str(), command.data(), nullptr, nullptr, TRUE, flags,
                             environment.data(), system, &startup.StartupInfo, &process)) return {EAGAIN_, true};
