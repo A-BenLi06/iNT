@@ -2465,3 +2465,11 @@ Windows x64 构建和现有两项签名及跨进程凭据回归通过。同一�
 Windows x64 重建并通过 SystemBoot 的 20 项检查。复用 ARM64 exec 夹具为旧 execve 和 SETEXEC 两条路径验证替换、父子 PID、会话、登录名、信号掩码及退出收集。SETEXEC 子例同时验证失败保留描述符、CLOEXEC_DEFAULT 收回未列出的描述符、CLOFORK 描述符显式继承、代数刷新和启动类型 1 保护性拒绝。报告在 build/test-results/ae164715-d966-4ee0-9394-4466895c4840/results.json。
 
 用同一只读原版 24C69 根和新的独立 /var，在禁网及 15 亿指令预算下复现原版交接。第 48647 行确认 UserEventAgent-System 的 xpcproxy 使用一个 PSPA_SPECIAL、选择器 4（TASK_BOOTSTRAP_PORT）、名称 0x1503，掩码、处理方式和 flavor 均为 0。第 69326 行原版 launchd 回收代理 PID 8，状态 78。固定静态信任缓存与原版 24C69 策略摘要匹配，源代理类别 3（含自身约束槽），目标 UserEventAgent 类别 1。尚未模拟启动类型 1 的同 PID 交接及跨映像 bootstrap 送出权限。日志 build/official-setexec-shape-24C69/startup.stderr.log，SHA-256 为 f41e0dc56d7fac9260d2fd58c0852569be0ef8c670f67f69e75e517e24607ef3，宿主返回 125。
+
+## 2026-12-19 10:03:30 UTC+08:00 核对原版服务接力后的资源约束
+
+在隔离候选中验证启动关系预检。只有经固定 24C69 固件策略核验、由真实 init 启动并持有私有注册 bootstrap 的受信代理才进入后续检查。候选的接力设计只认同一 WSM 任务内从 init 收到的现存 send right，只映射到 TASK_BOOTSTRAP_PORT。实际请求在验证端口之前被额外属性拒绝。这次实测没有完成端口接力或执行目标进程。标准 SETEXEC 的代码与测试保留，受保护候选仅存独立目录的补丁。
+
+Windows 10 x64 候选通过 20 项 SystemBoot 回归。在同一只读 24C69 固件、独立 /var、禁网和 15 亿指令下，原版 UserEventAgent 的请求在 52017、56027 行经过调用者预检，随后因 additional-attributes 返回 ENOTSUP。属性字段包含 Jetsam flags 0x8008、优先级 180 和 active/inactive 各 15 MiB。对照固定 XNU，置位的 0x08 是 inactive fatal，未置有效优先级标志。布局还显示线程阈值 32、端口空间硬限 25000、CPU monitor 百分数字段 254 和偏移 0xb8 的值 10。后两个字段在该 iOS 布局的完整语义仍待核实。XNU 的成功映像激活路径会应用 Jetsam、线程及端口空间属性，SETEXEC 也经过该路径。需要实现对应的资源语义再推进受保护替换。[XNU spawn 属性](https://github.com/apple-oss-distributions/xnu/blob/f6217f891ac0bb64f3d375211650a4c1ff8ca1ea/bsd/sys/spawn_internal.h#L195) · [XNU 映像激活与资源限制](https://github.com/apple-oss-distributions/xnu/blob/f6217f891ac0bb64f3d375211650a4c1ff8ca1ea/bsd/kern/kern_exec.c#L4370)
+
+宿主执行预算耗尽后返回 125。独立工作树 build/official-system-setexec-24C69/startup.stderr.log 的 SHA-256 为 1e7dc07871c1185bcf5511c59f25d849072cb007ac13cd159f9823b4cac2d3b4。旁边的 protected-handoff-candidate.patch 可在 3362e00 上应用，SHA-256 为 be4061610630d280e09558a00b06336af70a6bf161b7ca4259987dfd7b7cfe42。候选的定向报告为 build/test-results/988446ef-b9b1-4471-a093-0339dbbd8834/results.json。
