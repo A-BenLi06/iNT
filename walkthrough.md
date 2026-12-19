@@ -2144,3 +2144,7 @@ Windows x64 passed 39 runtime, 42 IPA and 48 cache tests plus the expanded port 
 Keep the registered bootstrap slot distinct from the task special port. Use WSM to copy only a send right from a guarded receive port and keep its attached task alive across image replacement. Support the Nano allocator apple string. Accept combined process subscriptions and deliver observed exits with the requested status. Standalone fork and exec notifications remain pending.
 
 Windows x64 passed 39 runtime, 42 IPA and 49 cache tests including guarded registered-slot round trips. Original 24C69 mount phase two retains the WSM task across exec. Launchd now reaps terminated proxies and starts more workers. The real startup check passed through the direct SpringBoard request. The guest still reaches its budget with exit 125. The proxy now receives a reply but rejects its WSM task number as the Darwin audit PID. SpringBoard needs its credential and resource attributes.
+
+## 2026-12-19T10:41:12+08:00 Audit-token signing queries during startup
+
+SpringBoard checks platform status through csops_audittoken. Resolve status and identity from the existing signing data after matching the guest PID and generation to the audit token. The suspended-child test passed with valid, unreadable, mismatched and stale tokens. The 24C69 boot still reports SIGTRAP in SpringBoard before a frame. The full boot trace shows a libxpc failure during startup, separate from the standalone platform assertion.

@@ -2177,9 +2177,16 @@ public:
             }
             throw std::runtime_error(message);
         }
-        case B_csops: {
+        case B_csops: case B_csops_audittoken: {
             if (!processSigning) return {ENOSYS_, true};
             auto pid = uint32_t(a[0]);
+            if (number == B_csops_audittoken) {
+                uint32_t token[8];
+                if (!copyIn(a[4], token, sizeof token)) return {EFAULT_, true};
+                // TASK_AUDIT_TOKEN uses generation one for non-recycled guest PIDs.
+                if (token[5] != (pid ? pid : ports.selfPid) || token[7] != 1)
+                    return {ESRCH_, true};
+            }
             const auto* signing = pid && pid != ports.selfPid ?
                 (children ? children->signing(pid) : nullptr) : &*processSigning;
             if (!signing) return {ESRCH_, true};

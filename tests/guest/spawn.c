@@ -93,6 +93,15 @@ static int suspended_child(char *const *args) {
     if (call(169, pid, 0, (word)&flags, sizeof flags, 0, 0) || flags ||
         call(169, pid, 0, 1, sizeof flags, 0, 0) != -14 ||
         call(169, pid, 0, (word)&flags, sizeof flags - 1, 0, 0) != -22) return 23;
+    unsigned token[8] = {0, 0, 0, 0, 0, pid, pid, 1};
+    flags = ~0u;
+    if (call(170, pid, 0, (word)&flags, sizeof flags, (word)token, 0) || flags ||
+        call(170, pid, 0, (word)&flags, sizeof flags, 1, 0) != -14) return 25;
+    token[7]++;
+    if (call(170, pid, 0, (word)&flags, sizeof flags, (word)token, 0) != -3) return 26;
+    token[7]--;
+    token[5]++;
+    if (call(170, pid, 0, (word)&flags, sizeof flags, (word)token, 0) != -3) return 27;
 
     if (register_worker() < 0) return 13;
     enum { add = 1, enable = 4, disable = 8, oneshot = 16, clear = 32, eof = 0x8000 };
