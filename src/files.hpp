@@ -960,6 +960,17 @@ public:
         return {uint32_t(error), error != 0};
     }
 
+    Result listExtendedAttributes(uint64_t fd) const {
+        using namespace idroid::darwin;
+        auto it = files.find(fd);
+        if (it == files.end()) return {EBADF_, true};
+        const auto& description = *it->second.description;
+        if (description.socket || description.necp || description.queue || description.pipeEnd != PipeEnd::none)
+            return {EINVAL_, true};
+        // NT streams and metadata are outside the guest VFS.
+        return {ENOTSUP_, true};
+    }
+
     Result stat(uint64_t fd, idroid::darwin::stat64_& out) {
         using namespace idroid::darwin;
         if (!files.contains(fd)) return {EBADF_, true};

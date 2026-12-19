@@ -2786,3 +2786,9 @@ Windows 10 x64 主线构建通过。现有启动夹具验证基本与完整布�
 实现当前进程的 PROC_PIDT_SHORTBSDINFO、PROC_PIDTBSDINFO 和 PROC_PIDT_BSDINFOWITHUNIQID。按照 Darwin ARM64 的布局返回实际客体 PID、父 PID、凭据、进程组、映像名和与宿主进程同寿命的启动时间。启动私有描述符携带父进程实际唯一标识和执行代数。客体用同一宿主进程替换映像时保留唯一标识，继续更新用于审计身份的映像代数。现有其他 PID 查询仍受原权限约束。[XNU BSD 布局](https://github.com/apple-oss-distributions/xnu/blob/main/bsd/sys/proc_info.h) · [XNU 私有布局](https://github.com/apple-oss-distributions/xnu/blob/main/bsd/sys/proc_info_private.h) · [XNU 查询语义](https://github.com/apple-oss-distributions/xnu/blob/main/bsd/kern/proc_info.c) · [宿主启动时间](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-getprocesstimes)
 
 Windows 10 22H2 x64 完成构建。普通 execve、子进程嵌套启动及 WSM bootstrap 跨 exec 三项定向测试通过，扩展 stat64 文件策略夹具通过。证据 build/int-proc-bsd-info/abi.log SHA-256 为 a3fb75b4665dd99de786985a274d3b228f0c7ba8f6dae36a6be0cb991d511592。原版 iOS 27.3 24C69 在禁网、独立数据卷启动中通过 42 个检查点，PID 1 有 27 次短摘要查询返回 64 字节，1 次含唯一标识摘要查询返回 192 字节。运行在指令预算退出 125，未到 SpringBoard 图形会话。build/int-proc-bsd-info/24C69-98527adca77341618cdbf94044a332f7/boot.json SHA-256 为 e40e7f317f42611dc88a928f467df37b5d1ac2b1b7471f38c4ccf610f35b0924，原始日志为 055f2b57ac61d0f5425f8beeb8272342abb940b60b2b272ad3105443f867ae32。ARM64 真机待验证。
+
+## 2026-12-19 12:15:20 UTC+08:00 · 准确报告客体卷的扩展属性能力
+
+扩展 stat 生效后，原版 Foundation 打开了 Aidoku 的 Inbox 文件及备份目标，但复制在 `flistxattr` 返回 ENOSYS 时中止。Apple copyfile 将 ENOTSUP 当作源或目标文件系统没有扩展属性能力，从而继续复制文件内容。客体 `flistxattr` 现在验证进程自己的描述符和 XNU 规定的无效选项，对现有文件返回 ENOTSUP，保持 EBADF 与非 vnode 的 EINVAL。宿主文件属性和 NT 流仍在客体 VFS 之外。[XNU 的 flistxattr](https://github.com/apple-oss-distributions/xnu/blob/main/bsd/vfs/vfs_syscalls.c) · [Apple copyfile 的读取回退](https://github.com/apple-oss-distributions/copyfile/blob/main/copyfile.c)
+
+Windows 10 x64 的原有 `filepolicy` 扩展测试覆盖两个缓冲区形态、无缓冲区写入、无权选项、kqueue 和已关闭描述符。仅有扩展 stat 的宿主退出 54，含此能力报告的应用集成宿主退出 0。`build/doc-open/xattr-filepolicy.log` 的 SHA-256 为 `be215ad91229343a35457e8a649dca5417ace4d5390599552cc5f8c459510557`。
