@@ -2192,3 +2192,7 @@ Decode the aligned guard assertion and check the live receive right without disc
 ## 2026-12-19T12:54:28+08:00 Restore launchd service guards on port-destroyed notification delivery
 
 Retain the initial strict guard on init-owned service ports. Restore it on copyout only for a host-generated backup notification. Trace boot service lookups to distinguish display and application server dependencies. The Mach tests passed and the 24C69 run validated the restored guards, relaunched SpringBoard and ended on the execution budget instead of the launchd trap.
+
+## 2026-12-19T13:24:14+08:00 Allow separate diagnostic logs for boot workers
+
+With tracing enabled, an optional host IUWP_BOOT_TRACE_DIR directs direct init children to new PID-specific files. Existing files are never overwritten. The split 24C69 run isolated SpringBoard PID 15 from runningboardd PID 10, revealing an unsupported CS_OPS_DER_ENTITLEMENTS_BLOB query just before FrontBoard's invalid PID assertion.

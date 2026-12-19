@@ -404,6 +404,18 @@ public:
                              FILE_MAP_READ, TRUE, 0)) return {EAGAIN_, true};
         Handle shared(copy);
         auto out = duplicate(GetStdHandle(STD_OUTPUT_HANDLE)), err = duplicate(GetStdHandle(STD_ERROR_HANDLE));
+        if (trace && !application && state.parent == 1) {
+            std::wstring directory(32768, 0);
+            auto size = GetEnvironmentVariableW(L"IUWP_BOOT_TRACE_DIR", directory.data(), DWORD(directory.size()));
+            if (size && size < directory.size()) {
+                directory.resize(size);
+                auto log = std::filesystem::path(directory) / (std::to_wstring(state.pid) + L".stderr.log");
+                SECURITY_ATTRIBUTES security{sizeof(SECURITY_ATTRIBUTES), nullptr, TRUE};
+                Handle stream(CreateFileW(log.c_str(), GENERIC_WRITE, FILE_SHARE_READ, &security,
+                                          CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr));
+                if (stream) err = std::move(stream);
+            }
+        }
         std::vector<HANDLE> inherited{shared.get(), executableHandle.get()};
         if (counter) inherited.push_back(counter.get());
         if (section) inherited.push_back(section.get());
