@@ -1,6 +1,7 @@
 // Exercise the actual Mach and XPC entry points without a system directory.
 #include "trust_fixture.hpp"
 #include "../src/ports.hpp"
+#include <cstdlib>
 #include <thread>
 
 using namespace trust_fixture;
@@ -33,6 +34,9 @@ struct Guest {
     }
     uint32_t machChange(const iuwp::Args&, bool) { return 4; }
     uint32_t remap(auto&&...) { return 4; }
+    uint32_t capturePages(auto&&...) { return 4; }
+    void promotePages(auto&&...) { std::abort(); }
+    uint32_t mapPages(auto&&...) { return 4; }
 };
 
 #define CHECK(expr) do { if (!(expr)) { std::fprintf(stderr, "line %d: %s\n", __LINE__, #expr); return 1; } } while (false)
@@ -172,8 +176,56 @@ static int namedListeners(auto& msg, auto trap, auto send, uint32_t task, uint32
     return 0;
 }
 
+static int trustAuditSnapshot() {
+    iuwp::trust::Channel channel;
+    constexpr uint32_t caller = 403, replaced = 704;
+    channel.client = caller;
+    channel.request = request(Sample::tls);
+    iuwp::Ports server(2);
+    server.enableTrust({}, &channel);
+    Guest guest;
+    auto trap = [&](int number, const iuwp::Args& args = {}) { return server.trap(guest, number, args); };
+    auto& msg = guest.words;
+    auto reply = trap(M_mach_reply_port);
+    auto task = trap(M_task_self_trap);
+    const uint32_t getBootstrap[]{0x1513, 36, task, reply, 0, MIG_task_get_special_port_from_user, 0, 1, 4};
+    std::memcpy(msg, getBootstrap, sizeof getBootstrap);
+    CHECK(!trap(M_mach_msg_trap, {0, 3, sizeof getBootstrap, sizeof msg, reply}));
+    const auto bootstrap = msg[7];
+    CHECK(bootstrap == server.kernel.bootstrap);
+
+    const auto checkIn = dictionary([](Writer& w) {
+        w.text("name", "com.apple.trustd");
+        w.unsignedInteger("type", 6);
+        w.unsignedInteger("handle", 0);
+        w.unsignedInteger("flags", 0);
+    });
+    uint32_t header[]{0x1513, uint32_t(24 + checkIn.size()), bootstrap, reply, 0, 0x40000325};
+    std::memcpy(msg, header, sizeof header);
+    std::memcpy(msg + 6, checkIn.data(), checkIn.size());
+    CHECK(!trap(M_mach_msg_trap, {0, 3, header[1], sizeof msg, reply}));
+    const auto listener = msg[7];
+    CHECK(listener && server.canReceive(listener));
+
+    // A later transport owner must never change a queued handshake or request.
+    channel.client = replaced;
+    auto receive = [&](uint32_t port, uint32_t expectedId) {
+        if (trap(M_mach_msg_trap, {0, 0x03000102, 0, sizeof msg, port}) || msg[5] != expectedId)
+            return false;
+        const auto* trailer = msg + msg[1] / 4;
+        return trailer[1] == 52 && trailer[6] == 501 && trailer[7] == 501 &&
+               trailer[10] == caller && trailer[12] == 1;
+    };
+    CHECK(receive(listener, 0x77303074));
+    auto peer = msg[7];
+    CHECK(peer && server.canReceive(peer));
+    CHECK(receive(peer, 0x40000000));
+    return 0;
+}
+
 int main() {
     CHECK(!partialDelivery());
+    CHECK(!trustAuditSnapshot());
     iuwp::trust::Channel channel;
     iuwp::Ports app(123);
     app.enableTrust([&]() -> auto& { return channel; }, nullptr);
