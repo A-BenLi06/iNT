@@ -2837,6 +2837,14 @@ FileManager 私有文档读回 `iNT text shared from FileManager writer remains 
 
 对照首次双应用共享运行的 OpenNotes 帧捕获关闭报错。实测日志确认应用正文和 `fr.catnotes.app.plist` 均在后台场景投递前成功原子重命名。场景投递后 UIKit 收到后台通知，但直到捕获关闭超时，没有发出显示桥消息 8（`IUWP_POLL_BACKGROUND`），也未进入偏好写回检查。剪贴板 IPC 仅有已结束连接的端口回收，目录在关闭超时之后才撤销 OpenNotes 的授权并回收 worker。按客体 24 MHz 单调时钟折算，从最后一帧提交记录到首次后台场景投递约 8.18 秒，到实际后台通知约 9.35 秒，已经消耗了从最后一帧开始计入的 12 秒关闭预算中的大部分。此前私有双应用成功记录到后台通知约 0.35 秒，并完成偏好检查、终止调用和客体退出 0。
 
-在 Windows 10 x64 同一候选宿主和原版 24C69 上，用相同 OpenNotes 0.1.0 安装数据、输入和关闭参数逐一复测单一活跃 OpenNotes 客户端。私有 PID 15196 与共享目录 PID 18124 均按需运行剪贴板 worker 并返回实际请求。两轮各有 20 次背景轮询，无偏好等待，明确记录 `iUWPUIKit terminate`，客体与宿主均退出 0，服务随后回收。两轮均保存 `OpenNotes clipboard close control` 并保留原有笔记。未改变关闭超时、应用行为或授权。此对照未重现共享路径的关闭失败，另按原双应用撤销条件复验。
+在 Windows 10 x64 同一候选宿主和原版 24C69 上，用相同 OpenNotes 0.1.0 安装数据、输入和关闭参数逐一复测单一活跃 OpenNotes 客户端。私有剪贴板 worker PID 15196 和共享剪贴板 worker PID 18124 均按需启动并返回实际请求。两轮各有 20 次背景轮询，无偏好等待，明确记录 `iUWPUIKit terminate`，客体与宿主均退出 0，服务随后回收。两轮均保存 `OpenNotes clipboard close control` 并保留原有笔记。未改变关闭超时、应用行为或授权。此对照未重现共享路径的关闭失败，另按原双应用撤销条件复验。
 
 对照报告 `build/clipboard-close-control/a9be214cb1984a4187d619b3da45961d/private/verification.json` SHA-256 `71465d807adabaf23c78cdce202899edcf1cfabb24c53914fbe656f281655871`、`shared/verification.json` SHA-256 `2e75bc3fc4dbeb08db5006e4c2edc1240702b398374eb7c174731a526752d304`。原双应用日志为 `build/shared-real-pasteboard/bce1e2cd4f1f48529c6c9ea5898e810d/catalog.log`，后台通知和超时分别为 521510、522902 行。
+
+## 2026-12-19 13:15:12 UTC+08:00
+
+修正帧捕获关闭的时限分配。关闭请求、FrontBoard 成功投递后台场景、UIKit 进入后台后主动发送消息 8，以及最终进程退出之间按实际进展计时。场景投递、后台确认和退出各有独立的上限，停在任一阶段仍报告失败。已排队的场景消息不足以证明 UIKit 进入后台。前台 `WM_CLOSE` 的行为和超时策略保持原状，剪贴板协议和授权路径未改动。
+
+修复前在原双应用和单客户端撤销顺序下复现 OpenNotes 宿主退出 125，FileManager 被测试有意结束并退出 23。OpenNotes 实际读写和保存通过，最后一帧到投递后台场景约 10.17 秒，原捕获预算耗尽时仍未收到 UIKit 的后台通知。日志 `build/shared-real-pasteboard/cd6dbbbdb30d4b2799ee5556b63cd505/catalog.log` 512138、512530 行，报告 SHA-256 `de3b45f46efdac0d6976f474d05cb451d88b1fb7c7faeb18d802fd84e31f9afd`。
+
+Windows 10 x64 候选构建和现有 `tests/input.cpp` 定向验证通过。夹具确认跨阶段可用各自预算、失效期限不因迟到的信号而恢复，并且投递场景或畸形的轮询不能冒充 UIKit 确认。修改后同一原版 iOS 27.3 24C69、同一 FileManager 与 OpenNotes 工作流通过。撤销 FileManager（宿主 PID 19860、退出 23）后，OpenNotes（PID 33736）继续经原工作进程 PID 26916 / WSM task 101 收到 224 B 文本回复。正文及原有笔记保留。OpenNotes 执行 19 次后台轮询，实际记录 UIKit 终止和客体 `exit(0)`，宿主也退出 0，目录与工作进程均随后回收。最终成功轮从最后一帧到终止约 3.06 秒，未重新出现长场景投递延迟，长间隔由确定性夹具覆盖。记录 `build/shared-real-pasteboard/807e0e071c554b9cb4609cf16c1a7771/verification.json` SHA-256 `1209263cb74c0105a748ba7f8d57f6efd57e1ec0125ee33ca03ae8c9e0ac06d8`，同目录 `catalog.log` SHA-256 `70ca597b037796fe0473c5722d5e3dc774776e4392d32fa8d9e92cb70a7c999e`，场景投递、后台通知、UIKit 终止和客体退出分别在 567554、567989、570131 和 570154 行。

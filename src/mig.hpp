@@ -264,7 +264,7 @@ public:
         }
         if (m.id == IUWP_POLL_BACKGROUND) {
             if (request.size() != 24) return response(m, badArguments);
-            const uint32_t terminate[] = {visibility && visibility->terminateInBackground()};
+            const uint32_t terminate[] = {visibility && visibility->acknowledgeCloseBackground()};
             return response(m, 0, terminate);
         }
         if (m.id == IUWP_POLL_INPUT) {

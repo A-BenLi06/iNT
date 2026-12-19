@@ -99,8 +99,10 @@ class SceneVisibility {
     std::atomic<uint64_t> requested{0};
     std::atomic<bool> closing{false};
     uint64_t sent = 0; // Guest thread only, including the display polls.
+    bool backgroundAcknowledged = false;
 public:
     static constexpr uint64_t closeTimeoutMs = 12000;
+    enum class ClosePhase { delivery, background, exit };
     void show(bool visible) {
         if (closing) return;
         auto count = requested.load();
@@ -118,6 +120,32 @@ public:
     void delivered() { ++sent; }
     bool terminateInBackground() const {
         return closing && (sent & 1) && sent == requested.load();
+    }
+    bool acknowledgeCloseBackground() {
+        if (!terminateInBackground()) return false;
+        backgroundAcknowledged = true;
+        return true;
+    }
+    ClosePhase closePhase() const {
+        if (backgroundAcknowledged) return ClosePhase::exit;
+        return terminateInBackground() ? ClosePhase::background : ClosePhase::delivery;
+    }
+};
+
+// Captures may finish while UIKit is still applying a transition from the
+// last input. Count a fresh, bounded interval for each observed close phase.
+class CaptureCloseDeadline {
+    uint64_t phaseStart = 0;
+    SceneVisibility::ClosePhase phase = SceneVisibility::ClosePhase::delivery;
+public:
+    void start(uint64_t now) { phaseStart = now; }
+    bool expired(uint64_t now, SceneVisibility::ClosePhase current) {
+        if (now - phaseStart >= SceneVisibility::closeTimeoutMs) return true;
+        if (current != phase) {
+            phase = current;
+            phaseStart = now;
+        }
+        return false;
     }
 };
 using PollPointer = std::function<std::optional<IuwpPointer>()>;
