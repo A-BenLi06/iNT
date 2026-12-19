@@ -2,6 +2,29 @@
 #include "../../src/guest/present.h"
 #include <stdint.h>
 
+static int submit_subtree(uint32_t rows[2][480][320], uint32_t edges[42][320], IuwpList list, unsigned n) {
+    // One scroll layer consists of 18 rows above the viewport, 360 visible
+    // rows and 24 below. The two windows remain separate retained textures.
+    static uint32_t texture[402][320];
+    static IuwpRetainedScene scene = {.scene = {320, 480, 2, IW_SCENE_READBACK, 1}};
+    if (!n) {
+        for (unsigned y = 0; y < 402; ++y) {
+            const uint32_t *source = y < 18 ? edges[y] : y < 378 ? rows[0][42+y] : edges[y-360];
+            for (unsigned x = 0; x < 320; ++x) texture[y][x] = source[x];
+        }
+        for (unsigned i = 0; i < 2; ++i)
+            scene.draws[i] = (IWLayerDraw){.kind = IW_SCENE_TEXTURE, .texture = i + 1,
+                .dst = {0, 0, 320, 480}, .clip = {0, 0, 320, 480}, .uv = {0, 0, 1, 1}, .opacity = 1};
+    }
+    // After the overlay disappears, an inconsistent visible pixel must
+    // prevent reattachment. The original packed edge path can still scroll.
+    if (n == 2) texture[120][160] = 0xff000000;
+    scene.scene.frame = n + 1;
+    scene.base = n;
+    scene.changed = n ? 2 : 3;
+    return iuwp_submit_subtree(rows, list, texture, &scene);
+}
+
 int main(int argc, char **argv) {
     // Little-endian BGRA8. Each row of the second frame has a padding word
     // that must be absent from the tightly packed, top-down bitmap.
@@ -53,22 +76,25 @@ int main(int argc, char **argv) {
             iuwp_submit_list_edges(rows, 320, 480, 2, list, (void *)(UINTPTR_MAX - 8)) != 1 ||
             iuwp_submit_list_edges(rows, 320, 480, 2, (IuwpList){0,480,20,10}, edges) != 4)
             return 40;
-        for (unsigned n = 0; n < 2; ++n) {
+        int subtree = argc > 2 && argv[2][0] == 't';
+        for (unsigned n = 0; n < (subtree ? 3u : 2u); ++n) {
             if (n) {
                 // Widely separated changes in one transparent layer.
                 for (unsigned y = 75; y < 85; ++y)
-                    for (unsigned x = 35; x < 45; ++x) rows[1][y][x] = 0xffffff00;
+                    for (unsigned x = 35; x < 45; ++x) rows[1][y][x] = n == 1 ? 0xffffff00 : 0;
                 for (unsigned y = 295; y < 305; ++y)
-                    for (unsigned x = 155; x < 165; ++x) rows[1][y][x] = 0xff00ff00;
+                    for (unsigned x = 155; x < 165; ++x) rows[1][y][x] = n == 1 ? 0xff00ff00 : 0;
             }
-            if (n ? iuwp_submit_list(rows, 320, 480, 2, list)
-                  : iuwp_submit_list_edges(rows, 320, 480, 2, list, edges)) return 38;
+            if (subtree) {
+                if (submit_subtree(rows, edges, list, n)) return 52;
+            } else if (n ? iuwp_submit_list(rows, 320, 480, 2, list)
+                         : iuwp_submit_list_edges(rows, 320, 480, 2, list, edges)) return 38;
             IuwpPointer p;
             int status;
             do {
                 status = iuwp_poll_pointer(&p);
                 if (status < 0) return 39;
-                if (argc > 2 && status && p.phase == IUWP_POINTER_MOVE) {
+                if (!subtree && argc > 2 && status && p.phase == IUWP_POINTER_MOVE) {
                     // A single half-size live pan frame with a new row position.
                     // Later movement must preview relative to this sample.
                     static uint32_t live[240][160];
@@ -83,7 +109,7 @@ int main(int argc, char **argv) {
                     } while (!status || p.phase != IUWP_POINTER_CANCEL);
                     return 0;
                 }
-            } while (!status || p.phase != IUWP_POINTER_UP);
+            } while (!status || p.phase != (n == 2 ? IUWP_POINTER_CANCEL : IUWP_POINTER_UP));
         }
         return 0;
     }

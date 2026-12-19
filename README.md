@@ -100,6 +100,8 @@ Aidoku 默认关闭点按翻页。要在窗口里用鼠标点按翻页，可将�
 
 在 `--window` 启动参数中加 `--guest-env IUWP_DIRECT_COMPOSITION=1` 可试用 D3D11/DirectComposition。该路径让每个 UIWindow 纹理对应独立的合成表面，保留同一套层序和预乘透明度。可同时开启 `IUWP_RETAINED_WINDOWS=1` 让应用桥仅发送变化的纹理。滚动预览有完整边缘纹理时，DirectComposition 通过裁剪和平移同一张列表纹理移动可见内容，沿用固定栏和边缘像素。边缘不足或合成设备故障由原有画面路径处理。`--trace` 输出 `backend=dcomp` 和提交的纹理字节数。[DirectComposition 表面更新](https://learn.microsoft.com/en-us/windows/desktop/api/dcomp/nf-dcomp-idcompositionsurface-begindraw)
 
+在 `run --window --uikit` 的应用标识符前加 `--guest-env IUWP_LAYER_SERVER=1` 即可试用 [X4 图层服务器和 X5 异步滚动](docs/HYBRID_EXPERIMENTS.md)。这个开关包含上面的保留窗口和 DirectComposition。完整覆盖的全宽列表可在 Windows 上直接跟随拖动或执行滚轮动画，UIKit 继续处理真实输入并确认最终位置。只在已验证的图层和缓存范围内生效。用 `--trace` 查看 `DirectComposition list` 的位移、动画时长和上传量。
+
 Windows 还会用最近一次画面做短距离拖动预览。UIKit 桥提供全屏纵向 UITableView 或 UICollectionView 的可见范围和剩余行程。宿主仅平移列表区域内的缓存像素，最多移动可见区域高度的 1/12，新露出的区域优先使用列表图层中被固定栏遮住的内容。空闲刷新时，UIKit 桥将上下两段像素随当前帧提交，合计仍受 64 MiB 限制。首帧和输入后的首次重绘跳过额外绘制。Direct2D 在拖动时按需上传这张纹理，CPU 和 PrintWindow 在临时副本上使用相同的行范围。缺少可用行时沿用边缘底色。有模态控制器、上层窗口像素遮挡或几何条件不满足时跳过预览。拖动取消、新画面到达或松手 1.2 秒后撤销。应用仍由 UIKit 命中测试并决定实际滚动，固定分区标题、自定义手势和动态栏可能造成预览与最终位置不同。
 
 在 Windows x64 的 Aidoku 设置列表中，350 毫秒快滑松手前，Library 图标由 y=297 移到 264，窗口变化仅在 y=148 至 794。此时客体提交数仍为零，宿主预览不计入 UIKit 帧率。可用 `tests/lifecycle.py <sysroot> Lifecycle.test_list_preview` 验证限幅、固定栏、反向拖动、透明混合、取消和遮挡。

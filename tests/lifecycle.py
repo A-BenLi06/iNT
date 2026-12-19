@@ -422,17 +422,33 @@ class Lifecycle(unittest.TestCase):
     def test_direct_composition_list_preview(self):
         self.list_preview(True)
 
-    def list_preview(self, composition):
+    def test_layer_server_list_preview(self):
+        self.list_preview(True, subtree=True)
+
+    def list_preview(self, composition, *, subtree=False):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         cmd = [args.host, "--window", "--trace", "--display", "320x480", "--sysroot", args.sysroot,
                BUILD / "present", "viewport"]
-        if composition:
+        if subtree:
+            cmd[1:1] = ["--guest-env", "IUWP_LAYER_SERVER=1"]
+            cmd.append("tree")
+        elif composition:
             cmd[1:1] = ["--guest-env", "IUWP_DIRECT_COMPOSITION=1"]
         with desktop_window(cmd, root) as app:
             output = root / "stderr.log"
             app.wait(lambda: b"desktop paint " in output.read_bytes(), "initial list paint", 15)
+            if subtree:
+                self.assertIn(b"desktop subtree frame=1 viewport=60..420 rounded=0 attached=1", output.read_bytes())
             if composition and b"backend=dcomp" not in output.read_bytes():
                 self.skipTest("DirectComposition hardware is unavailable")
+
+            def list_commits(shift, upload=0):
+                marker = (f"desktop DirectComposition list frame=1 shift={shift} rows=402 "
+                          f"animation_ms=0 list_upload={upload} upload=").encode()
+                return output.read_bytes().count(marker + (b"" if upload else b"0"))
+
+            if subtree:
+                self.assertTrue(list_commits(0, 402 * 320 * 4))
 
             def image():
                 return app.client_image().resize((320, 480))
@@ -456,7 +472,9 @@ class Lifecycle(unittest.TestCase):
                 expected = f"shift={shift} upload={upload}".encode()
                 return sum(line in row and row.endswith(expected)
                            for row in output.read_bytes().splitlines())
-            if composition:
+            if subtree:
+                app.wait(lambda: list_commits(-24), "negative subtree shift without upload", 5)
+            elif composition:
                 app.wait(lambda: preview(-24, 53760), "negative preview and edge texture upload", 5)
             # Reverse while still held. The top strip blends over white.
             app.post(0x200, 1, app.point(.5, .8))
@@ -464,6 +482,8 @@ class Lifecycle(unittest.TestCase):
             self.assertEqual(image().getpixel((160, 70)), (127, 255, 127))
             if composition:
                 app.wait(lambda: preview(18, 0), "positive preview using the retained edge texture", 5)
+                if subtree:
+                    self.assertTrue(list_commits(18))
                 paint = b"desktop paint 320x480 layers=2 backend=dcomp upload=0"
                 repaints = output.read_bytes().count(paint)
                 commits = preview(18, 0)
@@ -486,21 +506,48 @@ class Lifecycle(unittest.TestCase):
                 app.wait(lambda: preview(-24, 0), "resized preview uses the retained edge texture", 5)
                 self.assertEqual(image().getpixel((160, 414)), (0, 255, 255))
                 self.assertEqual(image().getpixel((160, 30)), (0, 0, 255))
+            if subtree:
+                restores = list_commits(0)
             app.post(0x1F)  # WM_CANCELMODE must restore the original texture.
             app.wait(lambda: red(248), "cancel drag preview", 5)
+            if subtree:
+                app.wait(lambda: list_commits(0) > restores, "restore subtree without upload", 5)
             app.click()
             app.wait(lambda: image().getpixel((160, 300))[0] < 200, "overlay", 5)
             overlay = image()
             self.assertEqual(overlay.getpixel((40, 80)), (255, 255, 0))
             self.assertEqual(overlay.getpixel((160, 300)), (0, 255, 0))
             self.assertEqual(overlay.getpixel((100, 180)), (255, 255, 255))
-            output = (root / "stderr.log").read_bytes().replace(b"\r\n", b"\n")
-            if b"backend=d2d" in output and b"backend=cpu" not in output:
+            trace = output.read_bytes().replace(b"\r\n", b"\n")
+            if b"backend=d2d" in trace and b"backend=cpu" not in trace:
                 # Two 10x10 BGRA patches, including one across a band boundary.
-                self.assertIn(b"layers=2 backend=d2d upload=800\n", output)
+                self.assertIn(b"layers=2 backend=d2d upload=800\n", trace)
             app.post(0x201, 1, app.point(.5, .7))
             app.post(0x200, 1, app.point(.5, .3))
+            if subtree:
+                # The overlay intersects the viewport. Force a paint while
+                # held and verify neither the overlay nor the row moved.
+                paints = trace.count(b"desktop paint ")
+                self.assertTrue(user.InvalidateRect(app.hwnd, None, False))
+                app.wait(lambda: output.read_bytes().count(b"desktop paint ") > paints, "occluded list paint", 5)
+                self.assertTrue(image().tobytes() == overlay.tobytes(), "occluded preview changed pixels")
+                self.assertNotIn(b"DirectComposition list frame=2 ", output.read_bytes())
             app.post(0x202, 0, app.point(.5, .3))
+            if subtree:
+                # The new subtree disagrees with the guest. Keep the window
+                # pixels and use a packed-edge preview instead of mounting it.
+                app.wait(lambda: b"subtree frame=3 viewport=60..420 rounded=0 attached=0" in output.read_bytes(),
+                         "mismatched subtree rejected", 5)
+                app.wait(lambda: image().getpixel((160, 300)) == (255, 255, 255), "overlay removed", 5)
+                self.assertEqual(image().getpixel((160, 162)), (255, 255, 255))
+                app.post(0x201, 1, app.point(.5, .7))
+                app.post(0x200, 1, app.point(.5, .3))
+                app.wait(lambda: preview(-24, 53760), "packed-edge fallback", 5)
+                self.assertTrue(red(224))
+                self.assertEqual(image().getpixel((160, 414)), (0, 255, 255))
+                self.assertNotIn(b"DirectComposition list frame=3 ", output.read_bytes())
+                app.post(0x1F)
+                app.wait(lambda: red(248), "cancel packed-edge fallback", 5)
             # The HWND stays open after this guest exits with its last frame.
             app.wait(lambda: b"exit[1] 0 -> 0" in (root / "stderr.log").read_bytes(), "guest exit", 5)
             self.assertTrue(red(248))

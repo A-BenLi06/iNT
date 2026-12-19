@@ -286,12 +286,15 @@ public:
             }
             return response(m, 0, std::bit_cast<std::array<uint32_t, 40>>(input));
         }
-        bool sceneRequest = m.id == IUWP_PRESENT_RETAINED;
+        bool subtree = m.id == IUWP_PRESENT_SUBTREE;
+        bool sceneRequest = subtree || m.id == IUWP_PRESENT_RETAINED;
         bool edges = m.id == IUWP_PRESENT_LIST_EDGES;
         bool list = edges || m.id == IUWP_PRESENT_LIST;
         bool layers = list || sceneRequest || m.id == IUWP_PRESENT_LAYERS;
         if (!layers && m.id != IUWP_PRESENT_FRAME) return response(m, badId);
         if (request.size() != (sceneRequest ? 88u : edges ? 80u : list ? 72u : 56u) || request[28] != 1) return response(m, badArguments);
+        if (subtree && (field<uint32_t>(request.data() + 24) != 0 ||
+                        field<uint32_t>(request.data() + 28) != 1)) return response(m, badArguments);
         uint64_t address = field<uint64_t>(request.data() + 32);
         auto width = field<uint32_t>(request.data() + 40);
         auto height = field<uint32_t>(request.data() + 44);
@@ -319,14 +322,17 @@ public:
                 frame.list = hint;
             }
             auto ptr = edges || sceneRequest ? field<uint64_t>(request.data() + 72) : 0;
-            if (edges || ptr) {
+            if (edges || ptr || subtree) {
                 if (!list) return response(m, invalidArgument);
                 auto rows = iuwp_edge_rows(hint, height, 1) + iuwp_edge_rows(hint, height, 0);
+                if (!rows) return response(m, invalidArgument);
+                if (subtree) rows += hint.bottom - hint.top;
                 auto bytes = row * rows;
-                if (!rows || bytes > maxBytes - frame.bgra.size()) return response(m, invalidArgument);
+                if (bytes > maxBytes - frame.bgra.size()) return response(m, invalidArgument);
                 if (!ptr || ptr > UINT64_MAX - bytes) return response(m, 1);
-                frame.edges.resize(bytes);
-                if (!read(ptr, frame.edges.data(), bytes)) return response(m, 1);
+                auto& pixels = subtree ? frame.listTexture : frame.edges;
+                pixels.resize(bytes);
+                if (!read(ptr, pixels.data(), bytes)) return response(m, 1);
             }
         }
         if (sceneRequest) {

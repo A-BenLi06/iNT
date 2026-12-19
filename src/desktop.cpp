@@ -10,6 +10,7 @@
 #include "document_drop.hpp"
 #include "window_compositor.hpp"
 #include "composition_layers.hpp"
+#include "list_texture.hpp"
 #include <imm.h>
 #include <atomic>
 #include <bit>
@@ -244,7 +245,7 @@ struct Desktop {
     PointerPosition latestPoint{};
     std::optional<PointerPosition> listStart;
     ComposedPan composedPan;
-    bool asyncList = false, coveredMove = false;
+    bool layerServer = false, asyncList = false, coveredMove = false;
     int shift = 0;
     struct WheelMotion {
         int from;
@@ -255,9 +256,25 @@ struct Desktop {
     };
     std::optional<WheelMotion> wheelMotion;
 
-    void setShift(int value) {
+    void tracePreview() const {
+        if (!trace || !shift || !composition.committedFrame()) return;
+        auto timestamp = std::chrono::steady_clock::now().time_since_epoch();
+        std::fprintf(stderr, "desktop DirectComposition preview commit=%lld shift=%d upload=%zu\n",
+            (long long)std::chrono::duration_cast<std::chrono::microseconds>(timestamp).count(),
+            shift, composition.uploadBytes());
+    }
+    void setShift(int value, bool input = false, unsigned animationMs = 0) {
         if (shift == value) return;
         shift = value;
+        // A visible retained tree needs only a transform transaction. Do
+        // not wait for low-priority WM_PAINT behind a stream of moves or
+        // clear the underlying HWND on every pointer sample.
+        if (input && layerServer && composition.canAnimateList(image, shift) &&
+            composition.paint(window, viewport(), image, shift, trace, animationMs, coveredMove)) {
+            composedPan.painted(currentPress, image, shift, coveredMove);
+            tracePreview();
+            return;
+        }
         InvalidateRect(window, nullptr, FALSE);
     }
     void stopWheelClock() {
@@ -373,7 +390,7 @@ struct Desktop {
             else if (shift == delta && !composedPan.frameFor(currentPress))
                 InvalidateRect(window, nullptr, FALSE);
         }
-        setShift(delta);
+        setShift(delta, true);
         if (phase == IUWP_POINTER_UP) {
             listStart.reset();
             if (shift && !SetTimer(window, 2, 1200, nullptr)) endPreview();
@@ -451,17 +468,13 @@ struct Desktop {
         HDC dc = BeginPaint(window, &ps);
         const auto bounds = viewport();
         bool composed = dc && composition.paint(window, bounds, image, shift, trace);
-        if (asyncList) composedPan.painted(currentPress, image, shift, composed && coveredMove);
+        if (asyncList) composedPan.painted(currentPress, image, shift,
+            composed && coveredMove && (!layerServer || composition.listAttached()));
         if (!composed) composition.hide(trace);
         bool hardware = !composed && dc && compositor.paint(window, dc, bounds, image, shift);
         if (trace && shift) {
             std::fprintf(stderr, "desktop list preview shift=%d\n", shift);
-            if (composed && composition.committedFrame()) {
-                auto timestamp = std::chrono::steady_clock::now().time_since_epoch();
-                std::fprintf(stderr, "desktop DirectComposition preview commit=%lld shift=%d upload=%zu\n",
-                    (long long)std::chrono::duration_cast<std::chrono::microseconds>(timestamp).count(),
-                    shift, composition.uploadBytes());
-            }
+            if (composed) tracePreview();
         }
         if (trace && !image.bgra.empty())
             std::fprintf(stderr, "desktop paint %ux%u layers=%u backend=%s upload=%zu\n",
@@ -534,11 +547,14 @@ struct Desktop {
         wheelMotion = WheelMotion{shift, target, base, batch, *point, std::chrono::steady_clock::now()};
         BOOL animate = TRUE;
         SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &animate, 0);
-        if (animate && std::abs(target - shift) >= 3) {
+        int destination = int(std::lround(target));
+        if (animate && destination != shift && layerServer && composition.canAnimateList(image, destination)) {
+            setShift(destination, true, 150);
+        } else if (animate && std::abs(target - shift) >= 3) {
             if (!wheelTimer) wheelTimer = CreateWaitableTimerExW(nullptr, nullptr,
                 CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_MODIFY_STATE | SYNCHRONIZE);
             advanceWheel();
-        } else setShift(int(std::lround(target)));
+        } else setShift(destination);
     }
 
     void pointer(UINT message, WPARAM flags, LPARAM location) {
@@ -865,38 +881,7 @@ struct Desktop {
         if (!pixels || !frame.layers || frame.layers > IUWP_MAX_LAYERS ||
             pixels > UINT32_MAX / 4 / frame.layers || frame.bgra.size() != pixels * 4 * frame.layers)
             throw std::runtime_error("invalid desktop frame");
-        // The CPU path may flatten the window stack. Do not predict a
-        // translation underneath opaque panels, keyboards or other overlays.
-        if (frame.list.up || frame.list.down) {
-            const auto& list = frame.list;
-            if (list.top >= list.bottom || list.bottom > frame.height ||
-                list.up > frame.height || list.down > frame.height)
-                throw std::runtime_error("invalid list geometry");
-            size_t rows = iuwp_edge_rows(list, frame.height, 1) + iuwp_edge_rows(list, frame.height, 0);
-            if (!frame.edges.empty() && frame.edges.size() != rows * frame.width * 4)
-                throw std::runtime_error("invalid list edge data");
-            size_t first = size_t(frame.width) * list.top * 4;
-            size_t last = size_t(frame.width) * list.bottom * 4;
-            if (frame.bgra[first + 3] != 255) frame.list = {};
-            // A list layer can be translucent. Resolve its premultiplied
-            // colors once over the same gutter used by both renderers.
-            for (size_t i = 0; i < frame.edges.size(); i += 4) {
-                unsigned inverse = 255 - frame.edges[i + 3];
-                if (!inverse) continue;
-                for (unsigned c = 0; c < 3; ++c) {
-                    unsigned v = frame.edges[i+c] + (frame.bgra[first+c] * inverse + 127) / 255;
-                    frame.edges[i+c] = uint8_t(std::min(v, 255u));
-                }
-                frame.edges[i+3] = 255;
-            }
-            for (uint32_t layer = 1; frame.list.bottom && layer < frame.layers; ++layer) {
-                auto data = frame.bgra.data() + pixels * 4 * layer;
-                if (std::any_of(data + first, data + last, [](uint8_t b) { return b != 0; })) {
-                    frame.list = {};
-                    break;
-                }
-            }
-        }
+        prepareListTexture(frame, layerServer, trace);
         {
             std::lock_guard lock(mutex);
             std::swap(pending, frame);
@@ -944,8 +929,8 @@ struct Desktop {
         }
         frameTiming = std::find(paths.environment.begin(), paths.environment.end(), "IUWP_FRAME_TIMING=1")
                       != paths.environment.end();
-        asyncList = composition.enabled && std::find(paths.environment.begin(), paths.environment.end(),
-            "IUWP_ASYNC_LIST=1") != paths.environment.end();
+        asyncList = layerServer || (composition.enabled && std::find(paths.environment.begin(), paths.environment.end(),
+            "IUWP_ASYNC_LIST=1") != paths.environment.end());
         usesUIKit = !paths.runtime.empty();
         localPasteboard = usesUIKit && (paths.localPasteboard || paths.isolatedPasteboard);
         if (usesUIKit) paths.visibility = &scene;
@@ -1109,7 +1094,9 @@ int runDesktop(std::wstring_view title, Mounts paths, std::function<int(const Mo
         paths.bundle.parent_path() == paths.home.parent_path())
         desktop.iconPath = paths.home.parent_path() / L"shell.ico";
     desktop.trace = trace;
-    desktop.composition.enabled = std::find(paths.environment.begin(), paths.environment.end(),
+    desktop.layerServer = std::find(paths.environment.begin(), paths.environment.end(),
+        "IUWP_LAYER_SERVER=1") != paths.environment.end();
+    desktop.composition.enabled = desktop.layerServer || std::find(paths.environment.begin(), paths.environment.end(),
         "IUWP_DIRECT_COMPOSITION=1") != paths.environment.end();
     desktop.create(title, paths.display, paths.runtime.empty() ? std::filesystem::path{} : paths.home);
     return desktop.run(std::move(paths), std::move(runGuest));

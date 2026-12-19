@@ -142,13 +142,23 @@ int iuwp_submit_list_edges(const void *bgra, unsigned width, unsigned height, un
     return exchange(&message, IUWP_PRESENT_LIST_EDGES, sizeof(EdgeRequest), sizeof(Reply));
 }
 
-int iuwp_submit_retained(const void *bgra, IuwpList list, const void *edges,
-                         const IuwpRetainedScene *scene) {
+static int submit_scene(const void *bgra, IuwpList list, const void *pixels,
+                        const IuwpRetainedScene *scene, unsigned id) {
     Message message;
     Request frame = {{0}, {0, 1}, (uintptr_t)bgra, scene->scene.width,
                      scene->scene.height, scene->scene.count, IUWP_BGRA_PREMULTIPLIED};
-    message.scene = (SceneRequest){{{frame, list}, (uintptr_t)edges}, (uintptr_t)scene};
-    return exchange(&message, IUWP_PRESENT_RETAINED, sizeof(SceneRequest), sizeof(Reply));
+    message.scene = (SceneRequest){{{frame, list}, (uintptr_t)pixels}, (uintptr_t)scene};
+    return exchange(&message, id, sizeof(SceneRequest), sizeof(Reply));
+}
+
+int iuwp_submit_retained(const void *bgra, IuwpList list, const void *edges,
+                         const IuwpRetainedScene *scene) {
+    return submit_scene(bgra, list, edges, scene, IUWP_PRESENT_RETAINED);
+}
+
+int iuwp_submit_subtree(const void *bgra, IuwpList list, const void *texture,
+                        const IuwpRetainedScene *scene) {
+    return submit_scene(bgra, list, texture, scene, IUWP_PRESENT_SUBTREE);
 }
 
 int iuwp_stage_ime_caret(IuwpImeCaret caret) {

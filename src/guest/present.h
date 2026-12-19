@@ -22,6 +22,7 @@
 #define IUWP_PRESENT_RETAINED 16u
 #define IUWP_STAGE_IME_CARET 17u
 #define IUWP_TAKE_DOCUMENT_DROP 18u
+#define IUWP_PRESENT_SUBTREE 19u
 #define IUWP_DEFER_WHEEL (-2)
 // Full-width list viewport [top,bottom) and available pixel travel.
 typedef struct { uint32_t top, bottom, up, down; } IuwpList;
@@ -124,6 +125,9 @@ int iuwp_submit_frame(const void *bgra, unsigned width, unsigned height, unsigne
 // Consecutive screen-sized, tightly packed textures, back to front.
 int iuwp_submit_retained(const void *bgra, IuwpList list, const void *edges,
                          const IuwpRetainedScene *scene);
+// The texture is tight BGRA, ordered as rows above, viewport, rows below.
+int iuwp_submit_subtree(const void *bgra, IuwpList list, const void *texture,
+                        const IuwpRetainedScene *scene);
 int iuwp_submit_layers(const void *bgra, unsigned width, unsigned height, unsigned count);
 
 int iuwp_submit_list(const void *bgra, unsigned width, unsigned height, unsigned count, IuwpList list);

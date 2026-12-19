@@ -25,6 +25,8 @@ extern void CGContextRelease(void *);
 // The buffer belongs to this module until the synchronous submit returns.
 extern int iuwp_submit_frame(const void *bgra, unsigned width, unsigned height, unsigned stride);
 extern int iuwp_submit_layers(const void *bgra, unsigned width, unsigned height, unsigned count);
+extern int iuwp_submit_subtree(const void *bgra, IuwpList list, const void *texture,
+                               const IuwpRetainedScene *scene);
 
 __attribute__((objc_root_class))
 @interface NSObject
@@ -184,7 +186,7 @@ IuwpList (*iuwp_list_hint)(void *, double, unsigned, void **);
 _Bool (*iuwp_ime_caret_hint)(void *, double[4]);
 void (*iuwp_frame_marker)(const char *);
 #define MARK(phase) do { if (iuwp_frame_marker) iuwp_frame_marker(phase); } while (0)
-// Render only the rows of the list layer hidden by fixed window chrome.
+// Render a full-width slice of the list layer, independent of window chrome.
 // The layer's bounds origin follows the scroll offset, unlike the window.
 static _Bool paintRows(CALayer *layer, unsigned char *pixels, unsigned width, unsigned rows,
                        unsigned y, double scale, void *space) {
@@ -213,17 +215,27 @@ _Bool iuwp_has_list_texture(uint32_t frame, void *layer) {
     return frame && frame == retainedFrame && retainedList && retainedList == (uintptr_t)layer;
 }
 
-static _Bool retainWindows(void) {
+static _Bool layerServer(void) {
     static int enabled = -1;
     if (enabled < 0) {
-        const char *value = getenv("IUWP_RETAINED_WINDOWS");
+        const char *value = getenv("IUWP_LAYER_SERVER");
         enabled = value && value[0] == '1' && !value[1];
     }
     return enabled != 0;
 }
 
+static _Bool retainWindows(void) {
+    static int enabled = -1;
+    if (enabled < 0) {
+        const char *value = getenv("IUWP_RETAINED_WINDOWS");
+        enabled = layerServer() || (value && value[0] == '1' && !value[1]);
+    }
+    return enabled != 0;
+}
+
 static _Bool submitRetained(unsigned char *pixels, uint32_t width, uint32_t height,
-                            uint32_t count, IuwpList list, const void *edges) {
+                            uint32_t count, IuwpList list, unsigned char *edges,
+                            _Bool subtree, const IuwpImeCaret *caret) {
     IuwpRetainedScene scene = {0};
     _Bool sameShape = retainedWidth == width && retainedHeight == height && retainedCount == count;
     uint32_t next = retainedFrame + 1u;
@@ -240,7 +252,24 @@ static _Bool submitRetained(unsigned char *pixels, uint32_t width, uint32_t heig
         if (!scene.base || memcmp(retainedPixels + i * bytes, pixels + i * bytes, bytes))
             scene.changed |= UINT64_C(1) << i;
     }
-    int status = iuwp_submit_retained(pixels, list, edges, &scene);
+    int status = -1;
+    if (subtree) {
+        status = iuwp_submit_subtree(pixels, list, edges, &scene);
+        if (!status) MARK("subtree-sent");
+        else {
+            MARK("subtree-fallback");
+            // An older host expects the two edge bands packed together.
+            // Drop the visible rows in place, keeping the same scene base
+            // and the same allocation for both legacy retries.
+            size_t stride = width * 4;
+            size_t first = iuwp_edge_rows(list, height, 1) * stride;
+            size_t end = first + iuwp_edge_rows(list, height, 0) * stride;
+            size_t skip = (list.bottom - list.top) * stride;
+            for (size_t i = first; i < end; ++i) edges[i] = edges[i + skip];
+            if (caret) iuwp_stage_ime_caret(*caret);
+        }
+    }
+    if (status) status = iuwp_submit_retained(pixels, list, edges, &scene);
     free(retainedPixels);
     retainedPixels = status ? 0 : pixels;
     retainedFrame = status ? 0 : next;
@@ -356,6 +385,8 @@ retry:
         unsigned above = iuwp_edge_rows(list, height, 1), below = iuwp_edge_rows(list, height, 0);
         size_t extra = (size_t)(above + below) * stride;
         unsigned char *edges = 0;
+        _Bool retain = screen && width <= IW_SCENE_MAX_DIM && height <= IW_SCENE_MAX_DIM && retainWindows();
+        _Bool subtree = 0;
         if (iuwp_capture_edges && layer && extra && extra <= maxFrameBytes - count * bytes) {
             // The displayable pixels are ready. Don't make a queued input
             // wait for two offscreen renders. Older hosts keep the old path.
@@ -363,11 +394,28 @@ retry:
                 MARK("skip-edges");
             } else {
                 MARK("edges");
-                edges = calloc(1, extra);
-                if (edges && (!paintRows(layer, edges, width, above, list.top - above, scale, space) ||
-                              !paintRows(layer, edges + above * stride, width, below, list.bottom, scale, space))) {
-                    free(edges);
-                    edges = 0;
+                if (retain && !preview && layerServer() && list.top < list.bottom && list.bottom <= height) {
+                    // One paint captures the list's visible content and both
+                    // offscreen bands with a single model-layer bounds origin.
+                    unsigned rows = above + (list.bottom - list.top) + below;
+                    if (rows <= (maxFrameBytes - count * bytes) / stride) {
+                        MARK("subtree");
+                        edges = calloc(rows, stride);
+                        subtree = edges && paintRows(layer, edges, width, rows, list.top - above, scale, space);
+                        if (subtree) MARK("subtree-painted");
+                        else {
+                            MARK("subtree-fallback");
+                            free(edges);
+                        }
+                    }
+                }
+                if (!subtree) {
+                    edges = calloc(1, extra);
+                    if (edges && (!paintRows(layer, edges, width, above, list.top - above, scale, space) ||
+                                  !paintRows(layer, edges + above * stride, width, below, list.bottom, scale, space))) {
+                        free(edges);
+                        edges = 0;
+                    }
                 }
             }
         }
@@ -377,9 +425,9 @@ retry:
         unsigned layers = split ? count : 1;
         retainedList = 0;
         // The next submission consumes the geometry even when rejected.
-        if (screen && width <= IW_SCENE_MAX_DIM && height <= IW_SCENE_MAX_DIM && retainWindows()) {
+        if (retain) {
             if (hasCaret) iuwp_stage_ime_caret(caret);
-            if (submitRetained(pixels, width, height, layers, list, edges)) {
+            if (submitRetained(pixels, width, height, layers, list, edges, subtree, hasCaret ? &caret : 0)) {
                 if (edges && !preview) retainedList = (uintptr_t)layer;
                 status = 0;
                 pixels = 0; // The retained snapshot now owns the allocation.

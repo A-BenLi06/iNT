@@ -25,6 +25,8 @@ struct Frame {
     int recoveredRows = 0;
     uint32_t retainedFrame = 0, retainedBase = 0;
     uint64_t retainedStamp = 0, retainedBaseStamp = 0, changedLayers = 0;
+    // Full-width scroll subtree, including both bands outside its viewport.
+    std::vector<uint8_t> listTexture{};
 
     int listShiftFrom(const Frame& previous) const {
         int dy = int(previous.list.down) - int(list.down);

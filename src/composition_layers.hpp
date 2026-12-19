@@ -33,6 +33,20 @@ class CompositionLayers {
         uint32_t rows = 0;
         bool attached = false, dirty = true;
     } scroll;
+    struct ListBounds {
+        uint32_t top = 0, bottom = 0, above = 0, rows = 0;
+        bool operator==(const ListBounds&) const = default;
+    };
+    struct RetainedList {
+        ComPtr<IDCompositionVisual> header, footer, clip, content;
+        ComPtr<IDCompositionTranslateTransform> translation;
+        ComPtr<IDCompositionSurface> texture;
+        ListBounds bounds;
+        bool dirty = true;
+        int shift = 0;
+        LARGE_INTEGER start{};
+        double seconds = 0, delta = 0;
+    } list;
     uint32_t width = 0, height = 0, count = 0;
     RECT viewport{};
     HMODULE d3d = nullptr, dcomp = nullptr;
@@ -50,6 +64,7 @@ class CompositionLayers {
         if (visible && SUCCEEDED(target->SetRoot(nullptr))) device->Commit();
         visible = false;
         scroll = {};
+        list = {};
         for (uint32_t i = 0; i < count; ++i) layers[i] = {};
         count = width = height = 0;
         viewport = {};
@@ -143,6 +158,102 @@ class CompositionLayers {
                SUCCEEDED(visual->SetClip(D2D_RECT_F{0, float(first), float(width), float(last)}));
     }
 
+    static ListBounds listBounds(const Frame& frame, int shift) {
+        const auto& area = frame.list;
+        if (frame.listTexture.empty() || !frame.width || !frame.layers ||
+            area.top >= area.bottom || area.bottom > frame.height) return {};
+        const auto above = iuwp_edge_rows(area, frame.height, 1);
+        const auto below = iuwp_edge_rows(area, frame.height, 0);
+        const auto rows = above + (area.bottom - area.top) + below;
+        if (shift > int(above) || shift < -int(below) ||
+            frame.listTexture.size() != size_t(rows) * frame.width * 4) return {};
+        return {area.top, area.bottom, above, rows};
+    }
+
+    // Resample fine drag steps on the compositor clock. Large steps and the
+    // initial drag threshold still track the pointer immediately. Wheel
+    // curves decelerate, with enough final velocity to avoid a rounded stall.
+    bool animateList(int targetShift, unsigned ms, bool drag) {
+        LARGE_INTEGER now{}, frequency{};
+        if (!QueryPerformanceFrequency(&frequency) || !QueryPerformanceCounter(&now)) return false;
+        double from = list.shift;
+        if (list.seconds > 0) {
+            double elapsed = double(now.QuadPart - list.start.QuadPart) / frequency.QuadPart;
+            double left = std::clamp(1. - elapsed / list.seconds, 0., 1.);
+            // Preserve a fine drag's sampled turning point. Interpolating
+            // back to the same subpixel before reaching it loses the turn.
+            // Wheels and long movements must stay continuous on retarget.
+            bool turn = drag && std::abs(list.delta) <= 3. && (targetShift - list.shift) * list.delta > 0.;
+            if (!turn) from += list.delta * left * (.5 + .5 * left);
+        }
+        if (drag ? std::abs(from - targetShift) > 3. : std::abs(from - targetShift) < 3.) return false;
+        const double span = ms / 1000.;
+        const double delta = from - targetShift;
+        const float end = float(int(list.bounds.top) - int(list.bounds.above) + targetShift);
+        ComPtr<IDCompositionAnimation> curve;
+        if (FAILED(device->CreateAnimation(curve.GetAddressOf())) ||
+            FAILED(curve->SetAbsoluteBeginTime(now)) ||
+            FAILED(curve->AddCubic(0, float(end + delta), float(-1.5 * delta / span),
+                                   float(.5 * delta / (span * span)), 0)) ||
+            FAILED(curve->End(span, end)) ||
+            FAILED(list.translation->SetOffsetY(curve.Get()))) return false;
+        list.start = now;
+        list.seconds = span;
+        list.delta = delta;
+        return true;
+    }
+
+    bool setList(const Frame& frame, ListBounds area, int shift, unsigned& ms, bool drag, bool& changed) {
+        if (!list.texture) {
+            auto& base = layers[0];
+            for (auto** visual : {list.header.GetAddressOf(), list.footer.GetAddressOf(),
+                                  list.clip.GetAddressOf(), list.content.GetAddressOf()})
+                if (FAILED(device->CreateVisual(visual))) return false;
+            // Clip the parent in fixed window coordinates. The entire list,
+            // including both offscreen bands, moves as a single child.
+            if (FAILED(device->CreateSurface(width, area.rows, DXGI_FORMAT_B8G8R8A8_UNORM,
+                       DXGI_ALPHA_MODE_PREMULTIPLIED, list.texture.GetAddressOf())) ||
+                !clip(list.header.Get(), base.surface.Get(), 0, int(area.top)) ||
+                !clip(list.footer.Get(), base.surface.Get(), int(area.bottom), int(height)) ||
+                FAILED(list.clip->SetClip(D2D_RECT_F{0, float(area.top), float(width), float(area.bottom)})) ||
+                FAILED(list.content->SetContent(list.texture.Get())) ||
+                FAILED(device->CreateTranslateTransform(list.translation.GetAddressOf())) ||
+                FAILED(list.content->SetTransform(list.translation.Get())) ||
+                FAILED(list.clip->AddVisual(list.content.Get(), TRUE, nullptr)) ||
+                FAILED(base.visual->SetContent(nullptr))) return false;
+            for (auto* visual : {list.header.Get(), list.footer.Get(), list.clip.Get()})
+                if (FAILED(base.visual->AddVisual(visual, TRUE, nullptr))) return false;
+            list.bounds = area;
+        }
+        bool rebase = list.dirty || !visible;
+        if (list.dirty) {
+            if (!upload(list.texture.Get(), {0, 0, width, area.rows}, frame.listTexture.data())) return false;
+            list.dirty = false;
+        }
+        if (!rebase && list.shift == shift) {
+            ms = 0; // Leave an in-flight animation untouched.
+            return true;
+        }
+        // Subpixel motion needs linear interpolation. At rest inherit the
+        // same sampling policy as the stationary window and other layers.
+        if (rebase || !list.shift || !shift) {
+            auto mode = shift ? DCOMPOSITION_BITMAP_INTERPOLATION_MODE_LINEAR
+                              : DCOMPOSITION_BITMAP_INTERPOLATION_MODE_INHERIT;
+            if (FAILED(list.content->SetBitmapInterpolationMode(mode))) return false;
+        }
+        // Cover two refresh intervals at 60 Hz. Integer pointer coordinates
+        // can produce alternating short and long intervals at uniform speed.
+        if (drag && list.shift && shift) ms = 34;
+        if (rebase || !ms || !animateList(shift, ms, drag)) {
+            list.seconds = 0;
+            ms = 0;
+            if (FAILED(list.translation->SetOffsetY(float(int(area.top) - int(area.above) + shift)))) return false;
+        }
+        list.shift = shift;
+        changed = true;
+        return true;
+    }
+
     bool setScroll(const Frame& frame, int shift, Frame::EdgeBand band, bool& changed) {
         auto& layer = layers[0];
         if (!scroll.top) {
@@ -200,6 +311,10 @@ public:
     }
 
     bool enabled = false;
+    bool listAttached() const { return enabled && visible && list.texture; }
+    bool canAnimateList(const Frame& frame, int targetShift) const {
+        return listAttached() && !list.dirty && list.bounds == listBounds(frame, targetShift);
+    }
     size_t uploadBytes() const { return uploaded; }
     bool committedFrame() const { return committed; }
     void hide(bool trace) {
@@ -210,6 +325,9 @@ public:
 
     void replace(const Frame& previous, const Frame& next) {
         if (!device || width != next.width || height != next.height) return;
+        // A differently sized frame may have been skipped while hidden.
+        if (list.texture && !list.dirty && (previous.width != width || previous.height != height ||
+            previous.listTexture != next.listTexture)) list.dirty = true;
         if (scroll.edges && previous.edges != next.edges) scroll.dirty = true;
         size_t bytes = size_t(width) * height * 4;
         for (uint32_t i = 0; i < std::min(count, next.layers); ++i) {
@@ -240,12 +358,14 @@ public:
         }
     }
 
-    bool paint(HWND window, const RECT& bounds, const Frame& frame, int shift, bool trace) {
+    bool paint(HWND window, const RECT& bounds, const Frame& frame, int shift, bool trace,
+               unsigned animationMs = 0, bool drag = false) {
         uploaded = 0;
         committed = false;
         if (!enabled || frame.bgra.empty() || IsRectEmpty(&bounds)) return false;
         Frame::EdgeBand band{};
-        if (shift) {
+        const auto area = listBounds(frame, shift);
+        if (shift && !area.rows) {
             band = frame.edgeBand(shift);
             const auto displacement = std::abs(int64_t(shift));
             // The established bitmap fallback also handles partially
@@ -261,6 +381,7 @@ public:
         if (width != frame.width || height != frame.height) {
             if (FAILED(root->RemoveAllVisuals())) return fail("reset visual size", trace);
             scroll = {};
+            list = {};
             for (uint32_t i = 0; i < count; ++i) layers[i] = {};
             width = frame.width;
             height = frame.height;
@@ -303,14 +424,19 @@ public:
             })) return fail("upload layer", trace);
             layer.dirty = {};
         }
-        if (shift) {
-            if (!setScroll(frame, shift, band, changed)) return fail("update scroll visuals", trace);
-        } else if (scroll.attached) {
+        if ((list.texture && area != list.bounds) || (scroll.attached && (area.rows || !shift))) {
             auto& base = layers[0];
             if (FAILED(base.visual->RemoveAllVisuals()) || FAILED(base.visual->SetContent(base.surface.Get())))
                 return fail("restore list visual", trace);
             scroll.attached = false;
+            list = {};
             changed = true;
+        }
+        const size_t beforeList = uploaded;
+        if (area.rows) {
+            if (!setList(frame, area, shift, animationMs, drag, changed)) return fail("update retained list", trace);
+        } else if (shift && !setScroll(frame, shift, band, changed)) {
+            return fail("update scroll visuals", trace);
         }
         if (!EqualRect(&bounds, &viewport)) {
             D2D_MATRIX_3X2_F transform{};
@@ -326,6 +452,9 @@ public:
         visible = true;
         if (changed && (FAILED(gpu->GetDeviceRemovedReason()) || FAILED(device->Commit())))
             return fail("commit visual tree", trace);
+        if (trace && changed && area.rows)
+            std::fprintf(stderr, "desktop DirectComposition list frame=%u shift=%d rows=%u animation_ms=%u list_upload=%zu upload=%zu\n",
+                         frame.retainedFrame, shift, area.rows, animationMs, uploaded - beforeList, uploaded);
         if (trace && copied.last)
             std::fprintf(stderr, "desktop DirectComposition retained scroll rows=%u shift=%d upload=%zu\n",
                          copied.last - copied.first, int(copied.first) - int(copied.source), uploaded);

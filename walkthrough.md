@@ -3027,3 +3027,13 @@ FileManager 1.3.3 (27) 和 OpenNotes 0.1.0 (36) 在 Windows 10 22H2 x64 新安�
 用原版 iOS 27.3 24C69 在 Hybrid 的独立通知会话中捕获 `0x40000193`。请求只包含 `stream=com.apple.notifyd.matching`。原版固件的通知服务描述以同一名称声明发布流。隔离原型用本会话的空订阅快照完成初始屏障。原版工作进程连接 Mach 通知通道，收到客户端请求 `1023` 并实际回复 `1123`，随后开始处理注册请求 `1027`。注册路径对已存在的本地发送权执行同名 `mach_port_insert_right`，处置为 `COPY_SEND`，现有内核返回 4，原版工作进程随后停止。原型及日志在本机 `build/notify-publisher/f96de09ae8e54b819aecc80bae518fe8`。
 
 同名 `COPY_SEND` 现在增加现有发送用户引用，同时保留原来的 make-send 计数。没有发送权的名称仍返回无效权利。适用路径包括普通端口、WSM 发送别名及已有的内核发送引用。Windows 10 22H2 x64 上编译并运行 `trust_ports` 和 `trust_ports --hybrid-notify` 通过。定向用例验证两份引用分别释放，最后保留原接收权。[XNU 的 Mach 端口接口](https://github.com/apple-oss-distributions/xnu/blob/main/osfmk/ipc/mach_port.c#L1543-L1584)
+
+## 2026-12-19 16:33:19 UTC+08:00 · X4 列表图层服务器与 X5 异步滚动接入原版 IPA
+
+引入 `--guest-env IUWP_LAYER_SERVER=1`。宿主窗口线程保留真实 UIScrollView 子树及父级裁剪，直接向 DirectComposition 提交输入位移。滚轮每次提交一条 150 ms 曲线。细小拖动在两个刷新周期内插值，换向保留采样拐点。UIKit 负责业务事件和最终模型状态，只有当前按压和已挂载的代次匹配时才允许延后预览。默认路径不变。
+
+增加消息 19 和单次子树渲染，复用原有保留窗口协议和总量上限。首次实测发现设置页顶部 392 个像素有差异，分隔线占 390 个，另两个像素各差一个色阶。将分隔线留在固定栏并校正取整后，要求整个移动区域与窗口字节一致。遮挡、代次错误、内容不符、缓存或硬件不足时回到兼容路径。新增输入协议、透明合成、边缘回退和真实 HWND 回归测试。input 和 pointer 通过，9 项窗口测试通过，无跳过。
+
+原版 Aidoku 0.9 (4)，Windows 10 x64，Intel HD Graphics P530，24C69，390×844。使用 WGC 对比真实窗口的 RGB 变化。5 秒、240 Hz 输入，旧路径 266 次变化，第一版 292 次，保留换向点后 299 次。交付版本的 10 秒、60 Hz 输入复测为 595 次变化，全段 59.40 Hz，运动段 59.54 Hz，P95 间隔 16.72 ms，最长 33.39 ms。另一次并行编译时为 582 次，最长 116.75 ms。缓存内运动的上传和客体布局、绘制均为零。六组起始、滚动和恢复画面摘要相同。滚轮首变约 17 至 24 ms，UIKit 首次确认约 541 至 557 ms，抬手后首个模型提交约 661 ms。未达全场景稳定 60 FPS。
+
+详见 [实验记录](docs/HYBRID_EXPERIMENTS.md)。原始记录和构建产物留在本机，汇总 `build/arch-ipa/verification.json` 的 SHA-256 为 `ec6850ea4d0abe443e6434b5b331f36f7bdb17abac9b20506f7e9e206d3cfc9d`。已核对默认 build 目录的 x64 宿主、桥和夹具与受测版本一致，原产物备份在 `build/arch-ipa/previous`。计时二进制基于 `22e5b9e` 加本次改动，提交前快进到并行开发的 `7eae098`，其 Mach COPY_SEND 改动未计入本轮计时。
