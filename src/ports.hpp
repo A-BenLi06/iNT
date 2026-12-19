@@ -394,6 +394,11 @@ class Ports {
         } else value = port.strict ? 0 : port.context;
         return success;
     }
+    uint32_t attributes(uint32_t name, uint64_t guard) {
+        if (auto kr = receiveRight(name)) return kr;
+        const auto& port = ports.at(name);
+        return port.guarded && port.strict && port.context == guard ? success : invalidArgument;
+    }
     uint32_t attributes(uint32_t name, uint32_t flavor, KernelMessages::PortInfo& info,
                         uint32_t& count, bool set) {
         // XNU mach_port_get_attributes and mach_port_set_attributes share

@@ -430,6 +430,16 @@ public:
             uint32_t words[] = {uint32_t(value), uint32_t(value >> 32)};
             return response(m, 0, words);
         }
+        if (m.remote == kTaskName && m.id == MIG_mach_port_assert_attributes) {
+            if (request.size() < 44 || request[28] != 1) return response(m, badArguments);
+            auto count = field<uint32_t>(request.data() + 40);
+            if (count > std::tuple_size_v<PortInfo> || request.size() != 44 + count * 4)
+                return response(m, badArguments);
+            if (field<uint32_t>(request.data() + 36) != 8) return response(m, invalidArgument);
+            if (count < 2) return response(m, 5);
+            return response(m, attributes(field<uint32_t>(request.data() + 32),
+                                          field<uint64_t>(request.data() + 44)));
+        }
         if (m.remote == kTaskName && (m.id == MIG_mach_port_get_attributes_from_user ||
                                      m.id == MIG_mach_port_set_attributes)) {
             if (request.size() < 44 || request[28] != 1) return response(m, badArguments);

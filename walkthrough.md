@@ -2184,3 +2184,7 @@ Implement the system-service SETEXEC path for a verified firmware proxy with an 
 ## 2026-12-19T12:32:43+08:00 Handle entitled guest low-space write policy requests
 
 Implement process-scoped Darwin I/O policy 9 with a verified DER entitlement and readback. No Windows disk reserve is consumed or bypassed. The original runningboardd now continues past its previous abort. All 25 SystemRoot tests passed, including denial for an unsigned guest and invalid pointer handling.
+
+## 2026-12-19T12:41:31+08:00 Validate strict Mach port guards for launchd assertions
+
+Decode the aligned guard assertion and check the live receive right without disclosing its context. Runtime.test_mach_ports passed for matching, mismatched and non-strict guards. Launchd now receives KERN_INVALID_ARGUMENT on a previously transferred port. The host still lacks fatal guard exception delivery and full return of service rights.
