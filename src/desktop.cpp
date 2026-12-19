@@ -1050,9 +1050,9 @@ bool activateDesktop(const wchar_t* home) {
 }
 
 int runDesktop(std::wstring_view title, Mounts paths, std::function<int(const Mounts&)> runGuest,
-               bool trace, bool reuse) {
+               bool trace, DesktopLaunch launch) {
     Desktop desktop;
-    if (reuse) {
+    if (launch != DesktopLaunch::direct) {
         desktop.key = windowKey(paths.home.c_str());
         // Serialize concurrent first opens and wait for a closing process
         // to finish writing preferences before another guest can start.
@@ -1060,10 +1060,14 @@ int runDesktop(std::wstring_view title, Mounts paths, std::function<int(const Mo
         if (!owner) winError("create application window mutex");
         auto until = GetTickCount64() + SceneVisibility::closeTimeoutMs + 2000;
         for (;;) {
-            DWORD result = WaitForSingleObject(owner, 50);
+            DWORD result = WaitForSingleObject(owner, launch == DesktopLaunch::exclusive ? 0 : 50);
             if (result == WAIT_OBJECT_0 || result == WAIT_ABANDONED) {
                 desktop.owner = owner;
                 break;
+            }
+            if (result == WAIT_TIMEOUT && launch == DesktopLaunch::exclusive) {
+                CloseHandle(owner);
+                throw std::runtime_error("close the existing application window before starting a shared session");
             }
             if (result != WAIT_TIMEOUT || GetTickCount64() >= until) {
                 CloseHandle(owner);
@@ -1075,7 +1079,7 @@ int runDesktop(std::wstring_view title, Mounts paths, std::function<int(const Mo
             }
         }
     }
-    if (reuse) {
+    if (launch != DesktopLaunch::direct) {
         setTaskbarIdentity(desktop.key, trace);
     } else if (!paths.home.empty() && !paths.bundleIdentifier.empty()) {
         // Do not opt a direct launch into the single-window protocol.

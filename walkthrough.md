@@ -2877,3 +2877,11 @@ FileManager 私有文档读回 `iNT text shared from FileManager writer remains 
 在 PID 6644 打开原版 Backups，选择测试文件对应的日期行，确认 Backup Info 显示 101 项设置，使用原版 Restore 和确认弹窗。客体打开同名备份，随后将 `General.useSystemAppearance` 从 false 写为 true，`General.appearance` 从 1 写为 0。正常退出后重新打开同一容器，PID 12964 读回两值。另一次复核 PID 26384 显示实际浅色 Library 界面，容器中的值保持一致。三个正式验收进程均正常退出。一次补拍使用错误的等待返回值而中止，修正后复核通过。样本中的书库和阅读历史为空，恢复范围仅验收到外观设置。
 
 本机证据在 `build/qa-start/restore-ca3f3858/`。报告 `verification.json` SHA-256 为 `b02134040bc7efdcb1389239815751e752ee473072115df2910b81680e74bf2c`，恢复确认 `step-04.png` SHA-256 为 `fd144f7875deb8c6e2f3afa5670eb14166c955bfb47b82ef1659f2d02a63b53e`，恢复后界面 `reopened-library.png` SHA-256 为 `4e6fbb00755e81d08848d6dd76217f54a6b242f164fb611aaa1abf84248e9be5`。
+
+## 2026-12-19 13:14:15 UTC+08:00 · 在 Manager 中向两款应用授予本次共享文本
+
+在应用的剪贴板设置旁加入一次性共享授权。两款已安装的 UIKit 应用须分别为当前版本启用独立进程剪贴板且窗口已关闭。对话框列出两款应用的标识和版本，伙伴须手动选定。确认后复用 `run-pasteboard-group` 的两个精确版本参数和禁网设置。默认授权保持各应用私有。运行期间可通过现有设置撤销单个应用的授权。授权仅共享普通文本，服务沿用原有的会话回收和独立任务撤销规则。
+
+组合启动与普通启动使用同一个每安装版本窗口锁。组合启动遇到其他启动方持锁时拒绝加入既有窗口，成功启动后保留相同的任务栏身份和快捷方式唤回能力。直接启动及无窗口测试路径沿用原有约定。
+
+Windows 10 22H2 x64 本机完成宿主及 Manager 构建，WPF 中英文授权、精确版本转发、窗口锁冲突和普通唤回自动化通过，两项目录授权回归通过。本机通过 UI Automation 在独立 Windows 桌面选择原版 FileManager 1.3.3 (27) 和 OpenNotes 0.1.0 (36)。两个独立 Win32 窗口收到准确安装版本及禁网参数，捕获到各自应用页面。将 FileManager 的剪贴板设为关闭后，OpenNotes 的独立授权保留，两个窗口在撤销时仍运行，随后通过 WM_CLOSE 正常退出，目录启动器和 Manager 也退出 0。报告为 `build/int-manager-clipboard/verification.json`，SHA-256 `cf091ecb5b4e0fd1d29341d7a29acc24386cba94b32360ea58706625dde159fd`。共享文本数据和 WSM worker 回收沿用此前原版应用的 CLI 验收，本轮 GUI 场景覆盖授权、启动、撤销设置及正常关闭。ARM64 未验收。

@@ -695,7 +695,11 @@ def run(library, identifier, args, dyld, cache=None, sysroot=None, *, host=None,
         command.append("--local-pasteboard")
     if window:
         command.append("--window")
-    if reuse_window:
+    if window and catalog_pasteboard is not None and catalog_pasteboard.shared_text:
+        if reuse_window:
+            raise ValueError("a shared clipboard session requires fresh application windows")
+        command.append("--exclusive-window")
+    elif reuse_window:
         if not window:
             raise ValueError("--reuse-window requires --window")
         command.append("--reuse-window")
@@ -778,6 +782,7 @@ def run(library, identifier, args, dyld, cache=None, sysroot=None, *, host=None,
 class CatalogPasteboard(NamedTuple):
     version: str
     env: dict
+    shared_text: bool = False
 
 
 def pasteboard_components():
@@ -901,7 +906,7 @@ def pasteboard_catalog(sysroot, versions, trace, *, shared_text=False):
                     pass  # The supervisor has already left this catalog.
 
             grants = {identifier: CatalogPasteboard(version, dict(env, WSM_SESSION=endpoints[version],
-                                                                 IUWP_IPC_SERVICE=names[version]))
+                                                                 IUWP_IPC_SERVICE=names[version]), shared_text)
                       for identifier, version in versions.items()}
             yield grants, retire
 

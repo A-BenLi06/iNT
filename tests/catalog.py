@@ -200,6 +200,7 @@ class Catalog(unittest.TestCase):
         with (mock.patch.object(ipa, "pasteboard_components", return_value=(Path("sessiond"), worker)),
               mock.patch.object(ipa, "pasteboard_daemon", side_effect=daemon),
               ipa.pasteboard_catalog(Path("ios"), versions, False, shared_text=True) as (grants, revoke)):
+            self.assertTrue(all(grant.shared_text for grant in grants.values()))
             self.assertEqual(grants[first].env["IUWP_IPC_SERVICE"], grants[second].env["IUWP_IPC_SERVICE"])
             self.assertNotEqual(grants[first].env["WSM_SESSION"], grants[second].env["WSM_SESSION"])
             revoke(first)

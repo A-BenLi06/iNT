@@ -201,6 +201,21 @@ static class LibraryNetwork
             Check(File.ReadAllLines(runs).SequenceEqual(["private-group --name group.alt -- org.first",
                                                        "private-group --clear -- org.first"]), "group command arguments");
             File.Delete(runs);
+            var firstVersion = item with { LaunchVersion = new string('a', 32), PasteboardDefault = "isolated" };
+            var secondVersion = other with { LaunchVersion = new string('b', 32), PasteboardDefault = "isolated" };
+            var sharing = new SharedClipboardWindow(firstVersion, [secondVersion]);
+            var confirm = (Button)sharing.FindName("Confirm");
+            Check(sharing.Title == strings[locale]["ShareClipboardText"] && !confirm.IsEnabled && sharing.Partner == null,
+                "shared text requires selecting the other app");
+            ((ComboBox)sharing.FindName("Choice")).SelectedIndex = 0;
+            Check(confirm.IsEnabled && sharing.Partner == secondVersion, "the dialog retains the exact selected version");
+            await client.RunSharedText(firstVersion, sharing.Partner!);
+            sharing.Close();
+            Check(File.ReadAllLines(runs).Single() == $"run-pasteboard-group --sysroot {root} " +
+                $"--share-text-version org.first={firstVersion.LaunchVersion} " +
+                $"--share-text-version org.second={secondVersion.LaunchVersion} -- org.first org.second",
+                "shared text launch uses two explicit installation grants");
+            File.Delete(runs);
             var expected = $"run --window --reuse-window --sysroot {root} --auto-uikit";
             async Task Finished(string arguments, bool embedded = false)
             {
@@ -276,12 +291,20 @@ static class LibraryNetwork
                     UseShellExecute = false, CreateNoWindow = true, WindowStyle = ProcessWindowStyle.Hidden,
                     RedirectStandardError = true,
                     ArgumentList = { "--window", "--reuse-window", "--bundle-id", "org.first",
-                                     "--home", data, "--timeout-ms", "3200", Path.GetFullPath("build/traps"), "loop" }
+                                     "--home", data, "--timeout-ms", "4500", Path.GetFullPath("build/traps"), "loop" }
                 })!;
                 using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
                 while (network.IsEnabled && !child.HasExited) await Task.Delay(20, timeout.Token);
                 CheckOptions(false, "external window");
                 Check(label.Text == strings[locale]["Running"], "external switch button");
+                using var refused = Process.Start(new ProcessStartInfo(host) {
+                    UseShellExecute = false, CreateNoWindow = true, RedirectStandardError = true,
+                    ArgumentList = { "--window", "--exclusive-window", "--bundle-id", "org.first",
+                                     "--home", data, "--timeout-ms", "1000", Path.GetFullPath("build/traps"), "loop" }
+                })!;
+                await refused.WaitForExitAsync(timeout.Token);
+                Check(refused.ExitCode == 125 && (await refused.StandardError.ReadToEndAsync()).Contains("close the existing application window") &&
+                      !child.HasExited, "an exclusive launch must never attach to the existing window");
                 list.SelectedIndex = 1;
                 CheckOptions(true, "unrelated directory");
                 list.SelectedIndex = 0;

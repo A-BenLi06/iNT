@@ -131,23 +131,28 @@
             </DockPanel>
           </Border>
           <Border Style="{StaticResource DetailRule}">
-            <DockPanel>
-              <TextBlock Style="{StaticResource Label}" Text="{StaticResource Clipboard}"/>
-              <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
-                <CheckBox x:Name="PasteboardOnce" Content="{StaticResource UsePasteboardOnce}" Checked="ChooseBoard"
-                          AutomationProperties.Name="{StaticResource UsePasteboardOnce}"
-                          ToolTip="{StaticResource PasteboardHint}" AutomationProperties.HelpText="{StaticResource PasteboardHint}"
-                          ToolTipService.ShowOnDisabled="True" VerticalContentAlignment="Center" Cursor="Hand"/>
-                <CheckBox x:Name="IsolatedOnce" Content="{StaticResource UseIsolatedOnce}" Checked="ChooseBoard"
-                          AutomationProperties.Name="{StaticResource UseIsolatedOnce}" Margin="12,0,0,0"
-                          ToolTip="{StaticResource IsolatedHint}" AutomationProperties.HelpText="{StaticResource IsolatedHint}"
-                          ToolTipService.ShowOnDisabled="True" VerticalContentAlignment="Center" Cursor="Hand"/>
-                <Button x:Name="ClipboardSettings" Style="{StaticResource Plain}" Margin="6,0,0,0"
-                        Click="ClipboardSettingsClick" Content="{StaticResource ClipboardDefaults}"
-                        ToolTip="{StaticResource ClipboardDefaultsTitle}"
-                        AutomationProperties.Name="{StaticResource ClipboardDefaultsTitle}"/>
-              </StackPanel>
-            </DockPanel>
+            <StackPanel>
+              <DockPanel>
+                <TextBlock Style="{StaticResource Label}" Text="{StaticResource Clipboard}"/>
+                <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
+                  <CheckBox x:Name="PasteboardOnce" Content="{StaticResource UsePasteboardOnce}" Checked="ChooseBoard"
+                            AutomationProperties.Name="{StaticResource UsePasteboardOnce}"
+                            ToolTip="{StaticResource PasteboardHint}" AutomationProperties.HelpText="{StaticResource PasteboardHint}"
+                            ToolTipService.ShowOnDisabled="True" VerticalContentAlignment="Center" Cursor="Hand"/>
+                  <CheckBox x:Name="IsolatedOnce" Content="{StaticResource UseIsolatedOnce}" Checked="ChooseBoard"
+                            AutomationProperties.Name="{StaticResource UseIsolatedOnce}" Margin="12,0,0,0"
+                            ToolTip="{StaticResource IsolatedHint}" AutomationProperties.HelpText="{StaticResource IsolatedHint}"
+                            ToolTipService.ShowOnDisabled="True" VerticalContentAlignment="Center" Cursor="Hand"/>
+                  <Button x:Name="ClipboardSettings" Style="{StaticResource Plain}" Margin="6,0,0,0"
+                          Click="ClipboardSettingsClick" Content="{StaticResource ClipboardDefaults}"
+                          ToolTip="{StaticResource ClipboardDefaultsTitle}"
+                          AutomationProperties.Name="{StaticResource ClipboardDefaultsTitle}"/>
+                </StackPanel>
+              </DockPanel>
+              <Button x:Name="SharedClipboard" Style="{StaticResource Plain}" HorizontalAlignment="Right"
+                      Click="SharedClipboardClick" Content="{StaticResource ShareClipboardText}"
+                      ToolTip="{StaticResource SharedClipboardEligibility}" ToolTipService.ShowOnDisabled="True"/>
+            </StackPanel>
           </Border>
           <Border Style="{StaticResource DetailRule}" BorderThickness="0,1,0,1">
             <Grid>

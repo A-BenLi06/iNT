@@ -31,6 +31,7 @@ public partial class MainWindow : Window
         InitializeComponent();
         Apps.ItemsSource = rows;
         IsolatedOnce.Visibility = LibraryClient.HasIsolatedBoard ? Visibility.Visible : Visibility.Collapsed;
+        SharedClipboard.Visibility = IsolatedOnce.Visibility;
         Title = "iNT · " + Text("LibraryTitle");
         Architecture.Text = RuntimeInformation.OSArchitecture.ToString().ToLowerInvariant();
         Display.DisplayMemberPath = "Key";
@@ -150,6 +151,12 @@ public partial class MainWindow : Window
         if (found != externalWindow) UpdateLaunch(found);
     }
 
+    private static bool HasSharedClipboardGrant(InstalledApp app) =>
+        app is { Embedded: false, LaunchVersion: not null, PasteboardDefault: "isolated" };
+
+    private bool HasOpenWindow(InstalledApp app) => running.Contains(app.Data) || switching.Contains(app.Data) ||
+        LibraryClient.HasWindow(ShortcutIdentity.AppId(app.Data));
+
     private void UpdateLaunch(bool? found = null)
     {
         externalWindow = found ?? LibraryClient.HasWindow(selectionKey);
@@ -161,9 +168,11 @@ public partial class MainWindow : Window
         NetworkOnce.IsEnabled = Launch.IsEnabled && !active;
         PasteboardOnce.IsEnabled = NetworkOnce.IsEnabled && Selection is { Embedded: false };
         IsolatedOnce.IsEnabled = PasteboardOnce.IsEnabled && IsolatedOnce.Visibility == Visibility.Visible;
-        ClipboardSettings.IsEnabled = !active && PasteboardOnce.IsEnabled && Selection?.LaunchVersion != null;
         ClipboardSettings.Visibility = Selection is { Embedded: false, LaunchVersion: not null }
             ? Visibility.Visible : Visibility.Collapsed;
+        ClipboardSettings.IsEnabled = !busy && ClipboardSettings.Visibility == Visibility.Visible;
+        SharedClipboard.IsEnabled = !busy && !active && SharedClipboard.Visibility == Visibility.Visible &&
+            Selection is { } app && HasSharedClipboardGrant(app);
         LaunchLabel.Text = Text(active ? "Running" : "OpenApp");
     }
 
@@ -287,6 +296,41 @@ public partial class MainWindow : Window
             await ReadCatalog(app.Identifier);
             Status.Text = Text("ClipboardDefaultSaved", app.Name);
         });
+    }
+
+    private async void SharedClipboardClick(object sender, RoutedEventArgs e)
+    {
+        if (!SharedClipboard.IsEnabled || Selection is not { } first || HasOpenWindow(first)) return;
+        var partners = catalog.Apps.Where(app => app.Identifier != first.Identifier && HasSharedClipboardGrant(app) &&
+            !HasOpenWindow(app)).ToArray();
+        if (partners.Length == 0)
+        {
+            Status.Text = Text("SharedClipboardEligibility");
+            return;
+        }
+        var dialog = new SharedClipboardWindow(first, partners) { Owner = this };
+        if (dialog.ShowDialog() != true || dialog.Partner is not { } second) return;
+        if (HasOpenWindow(first) || HasOpenWindow(second))
+        {
+            Status.Text = Text("SharedClipboardEligibility");
+            return;
+        }
+        running.Add(first.Data);
+        running.Add(second.Data);
+        UpdateLaunch();
+        Status.Text = Text("SharedClipboardStarted", first.Name, second.Name);
+        try
+        {
+            await client.RunSharedText(first, second);
+            Status.Text = Text("SharedClipboardClosed");
+        }
+        catch (Exception error) { ShowError(error); }
+        finally
+        {
+            running.Remove(first.Data);
+            running.Remove(second.Data);
+            UpdateLaunch();
+        }
     }
 
     private void DataClick(object sender, RoutedEventArgs e)

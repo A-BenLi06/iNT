@@ -451,7 +451,8 @@ int wmain(int argc, wchar_t** argv) {
     int first = 1;
     bool boot = false;
     std::map<std::string, std::string> spawnHelpers;
-    bool trace = false, window = false, reuse = false, localPasteboard = false, closeAfterFrame = false;
+    bool trace = false, window = false, localPasteboard = false, closeAfterFrame = false;
+    auto desktopLaunch = iuwp::DesktopLaunch::direct;
     auto network = iuwp::NetworkMode::off;
     iuwp::Display display;
     std::string bundleIdentifier;
@@ -498,7 +499,16 @@ int wmain(int argc, wchar_t** argv) {
 #endif
             continue;
         }
-        if (arg == L"--reuse-window") { reuse = true; ++first; continue; }
+        if (arg == L"--reuse-window" || arg == L"--exclusive-window") {
+            auto mode = arg == L"--reuse-window" ? iuwp::DesktopLaunch::reuse : iuwp::DesktopLaunch::exclusive;
+            if (desktopLaunch != iuwp::DesktopLaunch::direct && desktopLaunch != mode) {
+                std::fprintf(stderr, "choose only one window launch mode\n");
+                return 125;
+            }
+            desktopLaunch = mode;
+            ++first;
+            continue;
+        }
         if (arg == L"--window") { window = true; ++first; continue; }
         if (arg == L"--close-after-frame") { closeAfterFrame = true; ++first; continue; }
         if (arg == L"--cancel-picker") { cancelPicker = true; ++first; continue; }
@@ -694,13 +704,14 @@ int wmain(int argc, wchar_t** argv) {
         return 125;
     }
     if (boot && (!sysroot || !*sysroot || first != argc || dyld || cache || home || runtime || !spawnHelpers.empty() ||
-                 !bundleIdentifier.empty() || window || reuse || display.available() || framePath ||
+                 !bundleIdentifier.empty() || window || desktopLaunch != iuwp::DesktopLaunch::direct ||
+                 display.available() || framePath ||
                  localPasteboard || !steps.empty() || !pickedFiles.empty() || cancelPicker || closeAfterFrame)) {
         std::fprintf(stderr, "usage: iuwp --boot --sysroot <dir> [--boot-process-limit N] [--trace] [--timeout-ms N] [--instruction-limit N] [--network off|loopback|client] [--guest-env NAME=VALUE]...\n");
         return 125;
     }
-    if (reuse && (!window || !home || bundleIdentifier.empty())) {
-        std::fprintf(stderr, "--reuse-window requires --window, --home and --bundle-id\n");
+    if (desktopLaunch != iuwp::DesktopLaunch::direct && (!window || !home || bundleIdentifier.empty())) {
+        std::fprintf(stderr, "--reuse-window and --exclusive-window require --window, --home and --bundle-id\n");
         return 125;
     }
     if (window && (framePath || !steps.empty())) {
@@ -733,7 +744,7 @@ int wmain(int argc, wchar_t** argv) {
         return 2;
     }
     if ((!boot && argc <= first) || (framePath && !display.available()) || (!steps.empty() && !framePath)) {
-        std::fprintf(stderr, "usage: iuwp [--trace] [--local-pasteboard] [--network off|loopback|client] [--timeout-ms N] [--instruction-limit N] [--window [--reuse-window]] [--display WIDTHxHEIGHT[@SCALE] [--frame FILE.bmp [--close-after-frame] [--tap X,Y | --swipe X1,Y1,X2,Y2 | --wait-frames N | --wait-picker]... [--type-text TEXT] [--key ACTION]... [--pick-file FILE ... | --cancel-picker]]] [--guest-env NAME=VALUE]... [--bundle-id ID] [--sysroot <dir>] [--uikit-runtime <dir>] [--dyld <MH_DYLINKER>] [--cache <dyld_shared_cache>] [--home <dir>] <ARM64 Mach-O> [args...]\n");
+        std::fprintf(stderr, "usage: iuwp [--trace] [--local-pasteboard] [--network off|loopback|client] [--timeout-ms N] [--instruction-limit N] [--window [--reuse-window|--exclusive-window]] [--display WIDTHxHEIGHT[@SCALE] [--frame FILE.bmp [--close-after-frame] [--tap X,Y | --swipe X1,Y1,X2,Y2 | --wait-frames N | --wait-picker]... [--type-text TEXT] [--key ACTION]... [--pick-file FILE ... | --cancel-picker]]] [--guest-env NAME=VALUE]... [--bundle-id ID] [--sysroot <dir>] [--uikit-runtime <dir>] [--dyld <MH_DYLINKER>] [--cache <dyld_shared_cache>] [--home <dir>] <ARM64 Mach-O> [args...]\n");
         std::fprintf(stderr, "Use --isolated-pasteboard in place of --local-pasteboard for a private WSM service.\n");
         return 125;
     }
@@ -766,7 +777,7 @@ int wmain(int argc, wchar_t** argv) {
             if (std::filesystem::exists(framePath) && std::filesystem::equivalent(pickedFile, framePath))
                 throw std::runtime_error("--frame and --pick-file must refer to different files");
         }
-        if (reuse && iuwp::activateDesktop(home)) return 0;
+        if (desktopLaunch == iuwp::DesktopLaunch::reuse && iuwp::activateDesktop(home)) return 0;
         std::filesystem::path executable;
         iuwp::system_process::Handle installation;
         if (home) executable = std::filesystem::absolute(argv[first]).lexically_normal();
@@ -959,7 +970,7 @@ int wmain(int argc, wchar_t** argv) {
         };
         if (window) {
             auto name = std::filesystem::path(argv[first]).filename().wstring();
-            return iuwp::runDesktop(L"iNT · " + name, std::move(paths), run, trace, reuse);
+            return iuwp::runDesktop(L"iNT · " + name, std::move(paths), run, trace, desktopLaunch);
         }
         int status = run(paths);
         if (!status && requireFinalFrame && framePath && !done)

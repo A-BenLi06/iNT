@@ -166,7 +166,7 @@ public sealed class LibraryClient(Folders paths)
         foreach (var arg in new[] { "-B", "-X", "utf8", tool, "--library", Paths.Library }.Concat(arguments))
             start.ArgumentList.Add(arg);
         using var child = Process.Start(start)!;
-        bool guest = arguments[0] == "run";
+        bool guest = arguments[0] is "run" or "run-pasteboard-group";
         var stdout = ReadPipe(child.StandardOutput, guest ? 0 : int.MaxValue);
         var stderr = ReadPipe(child.StandardError, 2048, keepTail: guest);
         await child.WaitForExitAsync();
@@ -200,6 +200,15 @@ public sealed class LibraryClient(Folders paths)
 
     public Task SetPasteboardDefault(string identifier, string version, string mode) =>
         Invoke(["pasteboard-default", "--expected-version=" + version, "--mode", mode, "--", identifier]);
+
+    public Task RunSharedText(InstalledApp first, InstalledApp second)
+    {
+        if (!Directory.Exists(Paths.Sysroot)) throw new DirectoryNotFoundException(App.Text("MissingSystem"));
+        return Invoke(["run-pasteboard-group", "--sysroot", Paths.Sysroot,
+            "--share-text-version", $"{first.Identifier}={first.LaunchVersion}",
+            "--share-text-version", $"{second.Identifier}={second.LaunchVersion}",
+            "--", first.Identifier, second.Identifier]);
+    }
 
     static string HostPath => Path.Combine(Root, "build",
         RuntimeInformation.OSArchitecture == System.Runtime.InteropServices.Architecture.Arm64
