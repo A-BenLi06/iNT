@@ -78,6 +78,15 @@ def build(repo, output, client=False, *, general=False):
     return exe
 
 
+def package_general(repo, work, archive):
+    program = build(repo, work, client=True, general=True)
+    info = program.parent / "Info.plist"
+    with ZipFile(archive, "x") as package:
+        for file in (program, info):
+            package.write(file, f"Payload/{program.parent.name}/{file.name}")
+    return program, info
+
+
 def observe_tree(stack, launcher, log):
     """Pin each Windows process before testing a crash, including the private worker."""
     import _winapi
@@ -174,13 +183,9 @@ class Pasteboard(unittest.TestCase):
     def test_general(self):
         with tempfile.TemporaryDirectory(prefix="iuwp-general-") as folder:
             work = Path(folder)
-            program = build(options.ioswine, work, client=True, general=True)
-            info = program.parent / "Info.plist"
-            identifier = plistlib.loads(info.read_bytes())["CFBundleIdentifier"]
             ipa = work / "General.ipa"
-            with ZipFile(ipa, "x") as package:
-                for file in (program, info):
-                    package.write(file, f"Payload/{program.parent.name}/{file.name}")
+            program, info = package_general(options.ioswine, work, ipa)
+            identifier = plistlib.loads(info.read_bytes())["CFBundleIdentifier"]
             cli = [sys.executable, "-B", ROOT / "tools/ipa.py", "--library", work / "apps"]
             subprocess.run([*cli, "install", ipa], capture_output=True, check=True, timeout=20)
             flags = ["--isolated-pasteboard", "--trace"] if options.isolated else ["--local-pasteboard"]
@@ -251,10 +256,14 @@ if __name__ == "__main__":
     parser.add_argument("--client", action="store_true", help="use the independent named-board client")
     parser.add_argument("--runtime", type=Path, default=ROOT / "build/Runtime", help="UIKit runtime for --client")
     parser.add_argument("--build-only", action="store_true", help="leave the app in build/ without running it")
+    parser.add_argument("--package-probe", type=Path, help="build the general-board smoke-test IPA without running it")
     options, rest = parser.parse_known_args()
     if options.parallel:
         options.isolated = True
-    if options.build_only:
+    if options.package_probe:
+        with tempfile.TemporaryDirectory(prefix="int-portable-pasteboard-probe-") as temporary:
+            package_general(options.ioswine, Path(temporary), options.package_probe.resolve())
+    elif options.build_only:
         print(build(options.ioswine, ROOT / "build", options.client))
     elif options.sysroot is None:
         parser.error("supply a local iOS system directory or use --build-only")

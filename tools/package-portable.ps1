@@ -9,7 +9,9 @@ param(
     [ValidateSet('x64', 'arm64')]
     [string]$Architecture = 'x64',
     [switch]$IncludeFirmware,
-    [string]$FirmwareBuild
+    [string]$FirmwareBuild,
+    [switch]$IncludeIsolatedPasteboard,
+    [string]$IsolatedPasteboardBuild
 )
 
 $ErrorActionPreference = 'Stop'
@@ -18,12 +20,15 @@ $runtime = (Resolve-Path -LiteralPath $RuntimeBuild).Path
 $Architecture = $Architecture.ToLowerInvariant()
 $platform = "win-$Architecture"
 $arm64 = $Architecture -eq 'arm64'
+if ($arm64 -and $IncludeIsolatedPasteboard) { throw 'The independent pasteboard package requires Windows x64' }
 $nativeHost = $arm64 ? 'iuwp-arm64.exe' : 'iuwp.exe'
 $libraryDirectory = $arm64 ? 'Library-arm64' : 'Library'
 $machine = $arm64 ? [Machine]::Arm64 : [Machine]::Amd64
-$archiveName = $IncludeFirmware ? "iNT-portable-$platform-firmware.zip" : "iNT-portable-$platform.zip"
+$suffix = ($IncludeFirmware ? '-firmware' : '') + ($IncludeIsolatedPasteboard ? '-pasteboard' : '')
+$archiveName = "iNT-portable-$platform$suffix.zip"
 if (!$Output) { $Output = "$root/build/$archiveName" }
 if (!$FirmwareBuild) { $FirmwareBuild = $arm64 ? "$runtime/arm64" : $runtime }
+if (!$IsolatedPasteboardBuild) { $IsolatedPasteboardBuild = "$runtime/isolated-pasteboard" }
 $outputFile = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Output)
 $build = (New-Item -ItemType Directory -Force -Path "$root/build").FullName
 $downloads = (New-Item -ItemType Directory -Force -Path "$build/portable-input").FullName
@@ -75,7 +80,43 @@ function Assert-PayloadMachine([string]$relative) {
     } finally { $reader.Dispose() }
 }
 
+function Assert-GuestWorker {
+    $body = [IO.File]::ReadAllBytes("$payload/build/Runtime/iUWPPasted")
+    if ($body.Length -lt 32 -or [BitConverter]::ToUInt32($body, 0) -ne [uint32]4277009103 -or
+        [BitConverter]::ToUInt32($body, 4) -ne 0x100000C -or [BitConverter]::ToUInt32($body, 12) -ne 2) {
+        throw 'Expected a thin ARM64 Mach-O worker executable'
+    }
+}
+
 try {
+    if ($IncludeIsolatedPasteboard) {
+        $clipboard = (Resolve-Path -LiteralPath $IsolatedPasteboardBuild).Path
+        $metadata = "$clipboard/pasteboard-distribution.json"
+        if (!(Test-Path -LiteralPath $metadata -PathType Leaf)) {
+            throw 'Run tools/build-isolated-pasteboard.ps1 before packaging the independent pasteboard'
+        }
+        $pasteboardInfo = Get-Content -LiteralPath $metadata -Raw | ConvertFrom-Json -AsHashtable
+        $components = @('phase3-sessiond.exe', 'iuwp_phase3.dll', 'Runtime/iUWPPasted')
+        if ($pasteboardInfo.schema -ne 1 -or $pasteboardInfo.platform -ne $platform -or
+            $pasteboardInfo.binaries.Count -ne $components.Count) {
+            throw 'Unsupported independent pasteboard distribution manifest'
+        }
+        foreach ($name in $components) {
+            Copy-PayloadFile "$clipboard/$name" "build/$name"
+            if ((Get-FileHash -LiteralPath "$payload/build/$name").Hash -ne $pasteboardInfo.binaries[$name]) {
+                throw "Independent pasteboard binary digest mismatch for $name"
+            }
+        }
+        Copy-PayloadFile "$clipboard/pasteboard-source.zip" 'source/pasteboard-source.zip'
+        Copy-PayloadFile "$clipboard/pasteboard-NOTICE.txt" 'licenses/isolated-pasteboard-NOTICE.txt'
+        if ((Get-FileHash -LiteralPath "$payload/source/pasteboard-source.zip").Hash -ne $pasteboardInfo.sourceSha256 -or
+            (Get-FileHash -LiteralPath "$payload/licenses/isolated-pasteboard-NOTICE.txt").Hash -ne $pasteboardInfo.noticeSha256) {
+            throw 'Independent pasteboard source or notice does not match the distribution manifest'
+        }
+        Assert-PayloadMachine 'build/phase3-sessiond.exe'
+        Assert-PayloadMachine 'build/iuwp_phase3.dll'
+        Assert-GuestWorker
+    }
     if ($IncludeFirmware) {
         $firmware = (Resolve-Path -LiteralPath $FirmwareBuild).Path
         $metadata = "$firmware/firmware-distribution.json"
@@ -168,6 +209,7 @@ try {
         sha256 = $paths
     }
     if ($IncludeFirmware) { $manifest.firmware = $firmwareInfo }
+    if ($IncludeIsolatedPasteboard) { $manifest.isolatedPasteboard = $pasteboardInfo }
     $manifest | ConvertTo-Json -Depth 7 | Set-Content -LiteralPath "$payload/package.json" -Encoding utf8
 
     $archive = "$stage/$archiveName"
