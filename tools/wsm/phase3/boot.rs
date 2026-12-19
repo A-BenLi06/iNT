@@ -7,23 +7,23 @@ use std::os::windows::io::RawHandle;
 use std::sync::Arc;
 
 #[unsafe(no_mangle)]
-pub extern "C" fn phase3_boot_root_v2(pid: u32, uid: u32, gid: u32) -> *mut Task {
+pub extern "C" fn phase3_boot_root_v3(pid: u32, uid: u32, gid: u32, version: u32) -> *mut Task {
     let Ok(vm) = staging() else {
         return std::ptr::null_mut();
     };
     let kernel = Arc::new(Kernel::default());
     let client = Client::local(kernel.clone());
-    if kernel.bind_boot_audit(client.pid().into(), BootAudit { pid, uid, gid }).is_err() {
+    if kernel.bind_boot_audit(client.pid().into(), BootAudit { pid, uid, gid, version }).is_err() {
         return std::ptr::null_mut();
     }
     Box::into_raw(Box::new(Task(client, vm)))
 }
 
 /// # Safety
-/// Root is the exclusive task returned by phase3_boot_root_v2. Two distinct,
+/// Root is the exclusive task returned by phase3_boot_root_v3. Two distinct,
 /// valid pipe handles are consumed even on failure.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn phase3_boot_copy_send_v2(
+pub unsafe extern "C" fn phase3_boot_copy_send_v3(
     root: &mut Task,
     name: u32,
     input: RawHandle,
@@ -31,12 +31,13 @@ pub unsafe extern "C" fn phase3_boot_copy_send_v2(
     pid: u32,
     uid: u32,
     gid: u32,
+    version: u32,
 ) -> u32 {
     let pipe = unsafe { Pipe::from_handles(input, output) };
     let Some((kernel, parent)) = root.0.local_task() else {
         return 0;
     };
-    let Ok((child, granted)) = kernel.bootstrap_child(parent, name, BootAudit { pid, uid, gid }) else {
+    let Ok((child, granted)) = kernel.bootstrap_child(parent, name, BootAudit { pid, uid, gid, version }) else {
         return 0;
     };
     let server = kernel.clone();
@@ -52,7 +53,7 @@ pub unsafe extern "C" fn phase3_boot_copy_send_v2(
 
 /// # Safety
 /// Takes ownership of two distinct valid pipe handles, even on failure. The
-/// supplied alias was granted to this pipe's task by phase3_boot_copy_send_v2.
+/// supplied alias was granted to this pipe's task by phase3_boot_copy_send_v3.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn phase3_boot_attach(
     input: RawHandle,
@@ -70,11 +71,19 @@ pub unsafe extern "C" fn phase3_boot_attach(
 }
 
 /// # Safety
-/// Audit points to three writable words in the host, never in guest memory.
+/// Audit points to four writable words in the host, never in guest memory.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn phase3_boot_received_audit(task: &Task, audit: *mut [u32; 3]) {
-    let BootAudit { pid, uid, gid } = task.0.last_boot_audit().unwrap_or_default();
-    unsafe { audit.write([pid, uid, gid]) };
+pub unsafe extern "C" fn phase3_boot_received_audit_v2(task: &Task, audit: *mut [u32; 4]) {
+    let BootAudit { pid, uid, gid, version } = task.0.last_boot_audit().unwrap_or_default();
+    unsafe { audit.write([pid, uid, gid, version]) };
+}
+
+/// # Safety
+/// Child is the exclusive attached task. The host supplies the freshly allocated
+/// audit version at a committed guest exec, before running the replacement.
+#[unsafe(no_mangle)]
+pub extern "C" fn phase3_boot_exec(child: &mut Task, version: u32) -> u32 {
+    child.0.advance_boot_audit(version)
 }
 
 #[cfg(test)]
@@ -86,7 +95,7 @@ mod tests {
 
     #[test]
     fn boot_bootstrap_copies_only_a_live_send_right() {
-        let root = unsafe { Box::from_raw(phase3_boot_root_v2(1, 0, 0)) };
+        let root = unsafe { Box::from_raw(phase3_boot_root_v3(1, 0, 0, 1)) };
         let mut root = root;
         let baseline = root.0.stats().unwrap();
         let dummy = root.0.allocate(1).unwrap();
@@ -95,7 +104,7 @@ mod tests {
         let (child_read, parent_write) = std::io::pipe().unwrap();
         assert_eq!(
             unsafe {
-                phase3_boot_copy_send_v2(
+                phase3_boot_copy_send_v3(
                     &mut root,
                     service,
                     parent_read.into_raw_handle(),
@@ -103,6 +112,7 @@ mod tests {
                     2,
                     501,
                     501,
+                    2,
                 )
             },
             0,
@@ -113,7 +123,7 @@ mod tests {
         let (parent_read, child_write) = std::io::pipe().unwrap();
         let (child_read, parent_write) = std::io::pipe().unwrap();
         let alias = unsafe {
-            phase3_boot_copy_send_v2(
+            phase3_boot_copy_send_v3(
                 &mut root,
                 service,
                 parent_read.into_raw_handle(),
@@ -121,6 +131,7 @@ mod tests {
                 2,
                 501,
                 501,
+                2,
             )
         };
         assert_ne!(alias, 0);
@@ -142,7 +153,8 @@ mod tests {
         assert_eq!(root.0.mach_msg(&mut root.1, 0, 0, BUF, 64, service, 0x102, 0), 0);
         assert_eq!(root.1.read_u32(BUF + 20), Some(0x4455));
         assert_eq!(root.0.last_sender(), child.0.pid());
-        assert_eq!(root.0.last_boot_audit(), Some(BootAudit { pid: 2, uid: 501, gid: 501 }));
+        let child_audit = BootAudit { pid: 2, uid: 501, gid: 501, version: 2 };
+        assert_eq!(root.0.last_boot_audit(), Some(child_audit));
         let once = root.1.read_u32(BUF + 8).unwrap();
         for (i, word) in [18, 24, once, 0, 0, 0x6677].into_iter().enumerate() {
             assert!(root.1.guest_write_bytes(BUF + 4 * i as u64, &word.to_le_bytes()));
@@ -152,13 +164,18 @@ mod tests {
         assert_eq!(child.0.mach_msg(&mut child.1, 0, 0, BUF, 64, reply, 0x102, 0), 0);
         assert_eq!(child.1.read_u32(BUF + 20), Some(0x6677));
         assert_eq!(child.0.last_sender(), root.0.pid());
-        assert_eq!(child.0.last_boot_audit(), Some(BootAudit { pid: 1, uid: 0, gid: 0 }));
+        assert_eq!(child.0.last_boot_audit(), Some(BootAudit { pid: 1, uid: 0, gid: 0, version: 1 }));
 
-        // A queued datagram keeps its identity after the sending pipe closes.
+        // Enqueued datagrams retain the sending image's version across exec and exit.
         for (i, word) in [19, 24, alias, 0, 0, 0x7788].into_iter().enumerate() {
             assert!(child.1.guest_write_bytes(BUF + 4 * i as u64, &word.to_le_bytes()));
         }
         let transport_id = child.0.pid();
+        assert_eq!(child.0.mach_msg(&mut child.1, BUF, 24, 0, 0, 0, 0x11, 0), 0);
+        assert_ne!(phase3_boot_exec(&mut child, 1), 0);
+        assert_ne!(phase3_boot_exec(&mut child, 2), 0);
+        assert_eq!(phase3_boot_exec(&mut child, 3), 0);
+        assert!(child.1.guest_write_bytes(BUF + 20, &0x8899u32.to_le_bytes()));
         assert_eq!(child.0.mach_msg(&mut child.1, BUF, 24, 0, 0, 0, 0x11, 0), 0);
         drop(child);
         let deadline = Instant::now() + Duration::from_secs(2);
@@ -169,7 +186,11 @@ mod tests {
         assert_eq!(root.0.mach_msg(&mut root.1, 0, 0, BUF, 64, service, 0x102, 0), 0);
         assert_eq!(root.1.read_u32(BUF + 20), Some(0x7788));
         assert_eq!(root.0.last_sender(), transport_id);
-        assert_eq!(root.0.last_boot_audit(), Some(BootAudit { pid: 2, uid: 501, gid: 501 }));
+        assert_eq!(root.0.last_boot_audit(), Some(child_audit));
+        assert_eq!(root.0.mach_msg(&mut root.1, 0, 0, BUF, 64, service, 0x102, 0), 0);
+        assert_eq!(root.1.read_u32(BUF + 20), Some(0x8899));
+        assert_eq!(root.0.last_sender(), transport_id);
+        assert_eq!(root.0.last_boot_audit(), Some(BootAudit { version: 3, ..child_audit }));
         assert_ne!(root.0.mach_msg(&mut root.1, 0, 0, BUF, 64, service, 0x102, 0), 0);
         assert_eq!(root.0.last_boot_audit(), None);
         assert_eq!(root.0.destroy(dummy), 0);
@@ -187,6 +208,7 @@ mod tests {
     #[test]
     fn boot_bootstrap_default_task_has_no_audit_identity() {
         let mut client = Client::default();
+        assert_ne!(client.advance_boot_audit(2), 0);
         let mut vm = staging().unwrap();
         let receive = client.allocate(1).unwrap();
         assert_eq!(client.insert(receive, receive, 20), 0);

@@ -2401,3 +2401,13 @@ Windows 10 x64 重建宿主和 ARM64 spawn 夹具，SystemBoot 的 16 项 ABI、
 Manager PID 15516 正常关闭，新 PID 33736 从保存的配置读回同一目录，实际执行「检查运行环境」通过。从 Manager 选择并启动原版 Calculator，Windows 客体宿主 PID 23412 响应点击显示 `2`，随后正常退出。空目录的启动错误提示和默认配置摘要也复核通过。报告及截图在 build/manager-full-ipsw-c4b0b45/complete-/3fabb924048b473cb55155cf1a9bb63f，verification.json 的 SHA-256 为 `6e886ffb5f169123ce19d01e6e2b4de37118024811df04b8ba0a619b057f6f02`。首次完成提取时，辅助程序因控件状态更新时序漏读成功提示。正式实测改为直接等待状态文字并复用已验证的原生对话框提交。产品代码无额外变化。
 
 45ccf4c 的两架构便携包分别核对 574／572 项内容和 15／14 个原生 PE。Windows 11 与 ARM64 真机仍待验收。包路径和摘要见 docs/PORTABLE.md。
+
+## 2026-12-19 09:22:28 UTC+08:00 维护 System Mode 审计代数与受限签名查询
+
+复用系统进程的私有计数页和父进程只读的签名快照。创建客体进程和成功 exec 使用同一启动会话的独立审计代数计数，失败替换保留现值。任务查询和 Mach 审计尾部都按客体凭据提供 PID 与代数。本地 Mach 和 WSM 都在消息入队时保存审计身份。成功 exec 由宿主的私有 pipe 仅更新该 worker 已绑定的 WSM 任务，应用 TCP 分派拒绝更新。依据固定 XNU f6217f891ac0bb64f3d375211650a4c1ff8ca1ea 的 kern_fork.c、kern_exec.c、kern_prot.c 和 kern_proc.c。
+
+受信 System Mode 调用者可使用 csops_audittoken 查询自身或仍存活的已跟踪受信直接子进程。按 XNU 校验令牌的 PID 与代数，查询读取同一份签名快照，令牌其余字段不用于授权。目前支持已实现的状态、标识和原始 DER，只接受现有签名策略。其他进程关系、未知操作和可修改状态的查询仍受拒绝，审计登录会话仍待实现。System Mode 的 Windows 宿主和 WSM DLL 需配套重建。
+
+Windows x64 的 WSM bridge 通过 7 项定向测试，覆盖旧消息在代数刷新及退出后保留原身份。最终宿主通过 SystemBoot 的 16 项 ABI、2 项 bootstrap、1 项凭据和 1 项应用策略测试，报告为 build/test-results/ee411995-f93a-4d61-8e31-0405c12f6e74/results.json。ARM64 客体夹具经标准 task_info、Mach trailer 和 csops_audittoken 核对身份、状态与签名标识，拒绝旧代数、错误 PID、无效地址、无效操作和越权查询。受控降权进程的 UID/GID 与其 token 一致，拒绝 setuid/setgid 后令牌保持原值。失败 exec 保持旧代数，成功替换同一 PID 后，旧 trailer 查询返回 ESRCH，新 trailer 查询通过。退出回收后查询返回 ESRCH。
+
+原版 iOS 27.3 24C69 以同一只读固件、独立 /var、客体禁网和 15 亿指令运行。原版 mount 在 3136 行成功 exec apfs_boot_util。普通 csops 仍返回 PID 1 的 1,629 字节和 PID 7 的 152 字节原始 DER（11205、13071 行）。原版带审计令牌的查询在 17072 行请求 PID 1 并返回 ESRCH。该行只记录目标 PID，具体是查询关系还是身份代数不符仍待定位。实际 WSM 路由记录了 PID 1/代数 1、PID 10/代数 11、PID 11/代数 12（51089、51100、51295 行）。直接 SpringBoard 在 33875 行仍因附加属性被拒绝，宿主耗尽预算后退出 125。原版运行早于将本地消息快照移到入队处的调整。原始日志在独立树 build/official-csops-audit-24C69/startup.stderr.log，SHA-256 为 8ee6224378d09728fd2982d74ef97a57ecbad59372dda0c3a1f60926a5e939d0。Windows ARM64 真机待验证。

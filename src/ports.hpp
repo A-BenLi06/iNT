@@ -1290,6 +1290,8 @@ class Ports {
         std::memcpy(bytes.data(), &delivered, sizeof delivered);
         queued += m.send_size + aux.size() + payload.size();
         port.queue.push_back({std::move(bytes), std::move(aux), m.voucher, true, false, std::move(payload)});
+        if (kernel.auditVersion)
+            port.queue.back().bootAudit = {selfPid, kernel.uid, kernel.gid, kernel.auditVersion};
         if (destination == moveOnce) sendOnce.erase(once);
         else {
             // XNU retains the destination send right in the queued message.
@@ -1361,6 +1363,7 @@ class Ports {
             }
             auto context = it->second.context;
             auto auditUid = uid;
+            uint32_t version = kernel.auditVersion ? 0 : (pid ? 1u : 0u);
             if (envelope.bootAudit.pid) {
                 pid = envelope.bootAudit.pid;
                 uid = envelope.bootAudit.uid;
@@ -1368,9 +1371,10 @@ class Ports {
                 // No guest audit login/session is established during system boot.
                 auditUid = UINT32_MAX;
                 asid = 0;
+                version = envelope.bootAudit.version;
             }
             uint32_t trailer[] = {0, trailerBytes, it->second.sequence, uid, pid ? gid : 1u,
-                                  auditUid, uid, gid, uid, gid, pid, asid, pid ? 1u : 0u,
+                                  auditUid, uid, gid, uid, gid, pid, asid, version,
                                   uint32_t(context), uint32_t(context >> 32), 0, 0};
             // Install transferred rights only when the message leaves the queue.
             bodyError = copyout(guest, envelope, false);
@@ -1686,7 +1690,7 @@ public:
         // Only the send right crosses the worker boundary. The receive
         // right, including its guard and context, stays in the parent.
         if (port.published || port.connectionFor || timers.contains(it->first) ||
-            !session.bootRoot({selfPid, kernel.uid, kernel.gid})) return {};
+            !session.bootRoot({selfPid, kernel.uid, kernel.gid, kernel.auditVersion})) return {};
         bool fresh = !port.shared;
         auto raw = fresh ? session.call(SessionIpc::allocate) : port.shared;
         if (!raw) return {};
