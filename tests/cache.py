@@ -514,8 +514,11 @@ class SystemRoot(unittest.TestCase):
             (folder / name).write_bytes(probe)
         for options in ([], ["--guest-env", "EXEC_IMPL=spawn"]):
             with self.subTest(options=options):
-                p = subprocess.run([HOST, "--boot", "--sysroot", self.root, "--guest-env", "EXEC_PROBE=parent",
-                                    *options, "--timeout-ms", "10000"], capture_output=True, timeout=15)
+                data = self.root.parent / ("setexec-data" if options else "exec-data")
+                data.mkdir()
+                p = subprocess.run([HOST, "--boot", "--sysroot", self.root, "--system-data", data,
+                                    "--guest-env", "EXEC_PROBE=parent", *options, "--timeout-ms", "10000"],
+                                   capture_output=True, timeout=15)
                 self.assertEqual((p.returncode, p.stdout, p.stderr), (0, b"exec child\n", b""))
 
     def test_boot_observes_child_identity_after_exec(self):

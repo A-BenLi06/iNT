@@ -40,6 +40,7 @@ static int runSystemProcess(Mounts& paths, bool trace, std::span<const std::stri
     auto file = readMountedImage(pinned ? *pinned : program);
     auto image = parse(file, LoadMode::dynamic);
     image.trace = trace;
+    if (!paths.processUniqueId) paths.processUniqueId = system_process::makeProcessUniqueId();
     if (paths.init) {
         paths.bootTrust = codesign::BootTrust::open(paths.sysroot);
         paths.systemAuditVersion = system_process::Table::initAuditVersion;
@@ -258,6 +259,8 @@ static int runSystemChild(int argc, wchar_t** argv) {
         } else if (paths.sysroot.empty()) return 125;
         paths.systemPid = state.pid;
         paths.systemParent = state.parent;
+        paths.parentVersion = state.parentVersion;
+        paths.parentUniqueId = state.parentUniqueId;
         paths.systemAuditVersion = state.auditVersion;
         paths.systemGroup = state.group;
         paths.systemSession = state.session;

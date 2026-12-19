@@ -258,20 +258,73 @@ static int spawn_tree(long pid, int argc, char **argv, char *budget, int limit) 
     return 39;
 }
 
+struct proc_unique_info {
+    unsigned char uuid[16];
+    word unique, parent;
+    int version, parent_version;
+    word reserved[2];
+};
+
+struct proc_snapshot {
+    struct proc_unique_info identity;
+    word start_seconds, start_micros;
+};
+_Static_assert(sizeof(struct proc_unique_info) == 56, "Darwin process unique descriptor");
+
+static int read_proc_snapshot(unsigned pid, const char *command, struct proc_snapshot *snapshot) {
+    struct {
+        unsigned fields[12];
+        char comm[16], name[32];
+        unsigned tail[6];
+        word start_seconds, start_micros;
+        struct proc_unique_info unique;
+    } info;
+    _Static_assert(sizeof(info) == 192, "Darwin BSD information with identity");
+    struct {
+        unsigned pid, parent, group, status;
+        char comm[16];
+        unsigned flags, credentials[6], reserved;
+    } short_info;
+    _Static_assert(sizeof(short_info) == 64, "Darwin short BSD information");
+    if (call(336, 2, pid, 13, 1, (word)&short_info, sizeof short_info - 1) != -12 ||
+        call(336, 2, pid, 13, 1, (word)&short_info, sizeof short_info) != sizeof short_info ||
+        call(336, 2, pid, 18, 1, (word)&info, sizeof info) != sizeof info ||
+        call(336, 2, pid, 17, 1, (word)&snapshot->identity, sizeof snapshot->identity) != sizeof snapshot->identity)
+        return 0;
+    if (short_info.pid != pid || short_info.parent != (pid == 1 ? 0 : 1) ||
+        short_info.status != 2 || !(short_info.flags & 0x10) || !same(short_info.comm, command) ||
+        info.fields[3] != pid || info.fields[4] != short_info.parent || info.fields[1] != short_info.status ||
+        info.tail[1] != short_info.group || info.tail[3] != ~0u ||
+        !same(info.comm, command) || !same(info.name, command) || !info.start_seconds || info.start_micros >= 1000000 ||
+        info.unique.unique != snapshot->identity.unique || info.unique.parent != snapshot->identity.parent ||
+        info.unique.version != snapshot->identity.version || !info.unique.unique)
+        return 0;
+    snapshot->start_seconds = info.start_seconds;
+    snapshot->start_micros = info.start_micros;
+    return 1;
+}
+
 static int exec_probe(long pid, int argc, char **argv, char **envp, char **apple) {
     enum { append = 0x8, cloexec = 0x1000000, clofork = 0x8000000 };
     const int spawn_exec = envp[1] && same(envp[1], "EXEC_IMPL=spawn");
+    const char *record = "/var/exec-proc-identity";
     if (envp[1] && (!spawn_exec || envp[2])) return 34;
     if (pid == 1) {
         unsigned child, status;
         char *args[] = {"before", 0};
         char *env[] = {"EXEC_PROBE=before", envp[1], 0};
+        struct proc_snapshot self, before;
+        if (!read_proc_snapshot(1, "launchd", &self)) return 83;
         // The child's first open should reuse this descriptor after spawn.
         if (call(5, (word)"/dev/null", 1 | clofork, 0, 0, 0, 0) != 3 ||
             spawn(&child, "/sbin/spawn-child", 0, args, env) || child != 2) return 31;
         if (call(7, child, (word)&status, 0, 0, 0, 0) != child) return 32;
         if (status != (43 << 8)) return status >> 8 ? status >> 8 : 42;
         if (call(7, -1, (word)&status, 1, 0, 0, 0) != -10) return 33;
+        long fd = call(5, (word)record, 0, 0, 0, 0, 0);
+        if (fd < 0 || call(3, fd, (word)&before, sizeof before, 0, 0, 0) != sizeof before ||
+            before.identity.parent != self.identity.unique || before.identity.parent_version != self.identity.version)
+            return 84;
         return 0;
     }
     if (pid != 2 || call(39, 0, 0, 0, 0, 0, 0) != 1) return 34;
@@ -280,6 +333,11 @@ static int exec_probe(long pid, int argc, char **argv, char **envp, char **apple
         char *env[] = {"EXEC_PROBE=after", envp[1], 0};
         if (argc != 1 || !same(argv[0], "before") ||
             !same(*apple, "executable_path=/sbin/spawn-child")) return 35;
+        struct proc_snapshot before;
+        if (!read_proc_snapshot(2, "spawn-child", &before)) return 85;
+        long fd = call(5, (word)record, 0x601, 0600, 0, 0, 0);
+        if (fd < 0 || output(fd, &before, sizeof before) != sizeof before || call(6, fd, 0, 0, 0, 0, 0))
+            return 86;
         unsigned mask = 1u << 1;
         if (call(147, 0, 0, 0, 0, 0, 0) != pid || call(50, (word)"operator", 0, 0, 0, 0, 0) ||
             call(48, 3, (word)&mask, 0, 0, 0, 0)) return 44;
@@ -321,6 +379,14 @@ static int exec_probe(long pid, int argc, char **argv, char **envp, char **apple
     if (call(81, 0, 0, 0, 0, 0, 0) != pid || call(310, 0, 0, 0, 0, 0, 0) != pid ||
         call(49, (word)login, sizeof login, 0, 0, 0, 0) || !same(login, "operator") ||
         call(48, 0, 0, (word)&mask, 0, 0, 0) || mask != (1u << 1)) return 45;
+    struct proc_snapshot before, after;
+    long fd = call(5, (word)record, 0, 0, 0, 0, 0);
+    if (fd < 0 || call(3, fd, (word)&before, sizeof before, 0, 0, 0) != sizeof before ||
+        !read_proc_snapshot(2, "replacement", &after) ||
+        before.identity.unique != after.identity.unique || before.identity.parent != after.identity.parent ||
+        before.identity.parent_version != after.identity.parent_version ||
+        before.identity.version >= after.identity.version || before.start_seconds != after.start_seconds ||
+        before.start_micros != after.start_micros) return 87;
     return output(1, "exec child\n", 11) == 11 ? 43 : 41;
 }
 

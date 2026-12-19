@@ -9,6 +9,7 @@
 #include "network.hpp"
 #include "codesign.hpp"
 #include "system_process.hpp"
+#include "proc_info.hpp"
 #include "detached_signing.hpp"
 #include "spawn_abi.hpp"
 #include "kernel/commpage.h"
@@ -223,13 +224,7 @@ class Process {
         default: return {ENOTSUP_, true};
         }
     }
-    struct UniqueInfo {
-        std::array<uint8_t, 16> uuid{};
-        uint64_t unique = 0, parent = 0;
-        int32_t version = 1, parentVersion = 0;
-        uint64_t reserved[2]{};
-    } uniqueInfo;
-    static_assert(sizeof(UniqueInfo) == 56);
+    ProcUniqueInfo uniqueInfo;
     std::string executablePath;
     struct ThreadRegistration {
         uint64_t threadStart = 0, workqueueStart = 0, size = 0;
@@ -843,6 +838,8 @@ class Process {
         if (auto result = copyPath(a[1], path); result.error) return result;
         system_process::Startup state{};
         state.parent = ports.selfPid;
+        state.parentUniqueId = uniqueInfo.unique;
+        state.parentVersion = uint32_t(uniqueInfo.version);
         state.membership.ids = membership.ids;
         if (credentials) state.credentials = *credentials;
         state.group = groupId;
@@ -1018,6 +1015,52 @@ class Process {
         if (bool(prior & dirty) == bool(control)) return {EALREADY_, true};
         flags.store(control ? prior | dirty : prior & ~dirty);
         return {0};
+    }
+
+    Result procBsdInfo(uint32_t flavor, uint64_t out, uint32_t capacity) {
+        using namespace idroid::darwin;
+        constexpr uint32_t shortFlavor = 13, withUnique = 18;
+        constexpr uint32_t running = 2, lp64 = 0x10, sessionLeader = 0x20;
+        const auto store = [&](const auto& info) -> Result {
+            if (capacity < sizeof info) return {ENOMEM_, true};
+            return copyOut(out, &info, sizeof info) ? Result{sizeof info} : Result{EFAULT_, true};
+        };
+        const auto& state = ports.kernel;
+        const uint32_t flags = lp64 | (sessionId == ports.selfPid ? sessionLeader : 0);
+        const ProcCredentials uids{state.uid, state.gid, state.uid, state.gid, state.uid, state.gid};
+        auto name = std::string_view(executablePath);
+        if (auto slash = name.find_last_of("/\\"); slash != name.npos) name.remove_prefix(slash + 1);
+        const auto copyName = [&](auto& field) {
+            std::copy_n(name.begin(), std::min(name.size(), field.size() - 1), field.begin());
+        };
+        if (flavor == shortFlavor) {
+            ProcShortInfo info{ports.selfPid, state.parentPid, groupId, running, {}, flags, uids};
+            copyName(info.command);
+            return store(info);
+        }
+        if (capacity < (flavor == withUnique ? sizeof(ProcBsdWithUniqueInfo) : sizeof(ProcBsdInfo)))
+            return {ENOMEM_, true};
+        FILETIME created, exited, kernelTime, userTime;
+        if (!GetProcessTimes(GetCurrentProcess(), &created, &exited, &kernelTime, &userTime)) return {EIO_, true};
+        constexpr uint64_t windowsEpochMicros = 11'644'473'600'000'000ull;
+        const auto micros = ((uint64_t(created.dwHighDateTime) << 32) | created.dwLowDateTime) / 10;
+        if (micros < windowsEpochMicros) return {EIO_, true};
+        const auto unixMicros = micros - windowsEpochMicros;
+        ProcBsdInfo info{};
+        info.flags = flags;
+        info.status = running;
+        info.pid = ports.selfPid;
+        info.parentPid = state.parentPid;
+        info.credentials = uids;
+        copyName(info.command);
+        copyName(info.name);
+        info.fileCapacity = Files::descriptorLimit;
+        info.group = groupId;
+        info.ttyDevice = UINT32_MAX; // NODEV, since the guest has no controlling terminal.
+        info.startSeconds = unixMicros / 1'000'000;
+        info.startMicros = unixMicros % 1'000'000;
+        if (flavor == withUnique) return store(ProcBsdWithUniqueInfo{info, uniqueInfo});
+        return store(info);
     }
 
     Result procExitReason(uint32_t pid, uint64_t address, uint32_t size, bool basic) {
@@ -2110,8 +2153,9 @@ public:
         replaceImage = paths.replaceImage;
         network.mode = paths.network;
         uniqueInfo.uuid = image.uuid;
-        if (!randomBytes(&uniqueInfo.unique, sizeof uniqueInfo.unique))
-            throw std::runtime_error("cannot initialize process identifier");
+        uniqueInfo.unique = paths.processUniqueId ? paths.processUniqueId : system_process::makeProcessUniqueId();
+        uniqueInfo.parent = paths.parentUniqueId;
+        uniqueInfo.parentVersion = int32_t(paths.parentVersion);
         executablePath = paths.executableName;
         ports.trace = image.trace;
         ports.configurePasteboard(paths.localPasteboard, paths.isolatedPasteboard);
@@ -2810,6 +2854,8 @@ public:
                 return copyOut(a[4], &info, sizeof info) ? Result{sizeof info} : Result{EFAULT_, true};
             }
             if (uint32_t(a[1]) != ports.selfPid) return {ESRCH_, true};
+            if (a[2] == 3 || a[2] == 13 || a[2] == 18) // PROC_PIDT_*BSDINFO
+                return procBsdInfo(uint32_t(a[2]), a[4], uint32_t(a[5]));
             if (a[2] == 17) { // PROC_PIDUNIQIDENTIFIERINFO
                 if (a[5] < sizeof uniqueInfo) return {ENOMEM_, true};
                 return copyOut(a[4], &uniqueInfo, sizeof uniqueInfo) ?

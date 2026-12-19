@@ -27,6 +27,8 @@ struct Startup {
     uint32_t posixCredentials = 0, foregroundApplication = 0, portHardLimit = 0;
     uint32_t registeredBootstrap = 0, nanoAllocator = 0;
     uint32_t pid, parent, group, session, auditVersion;
+    uint32_t parentVersion = 0;
+    uint64_t parentUniqueId = 0;
     uint32_t arguments, environment, textBytes, timeout, descriptorCount, signalMask;
     uint32_t bootstrapName = 0, trustBytes = 0;
     uint32_t applicationChild = 0, networkMode = 0;
@@ -38,6 +40,12 @@ struct Startup {
 inline constexpr size_t maxText = 128 * 1024, maxStrings = 1024;
 inline constexpr auto childIdentity = UINT32_MAX;
 inline constexpr auto maxStartup = sizeof(Startup) + maxBootDescriptors * sizeof(BootDescriptor) + maxText;
+
+inline uint64_t makeProcessUniqueId() {
+    uint64_t id;
+    if (!randomBytes(&id, sizeof id) || !id) throw std::runtime_error("cannot initialize process identifier");
+    return id;
+}
 
 inline Result executable(const std::filesystem::path& root, std::string_view guest,
                          std::filesystem::path& target) {

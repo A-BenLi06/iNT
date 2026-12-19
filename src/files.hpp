@@ -79,6 +79,8 @@ struct Mounts {
     bool registeredBootstrap = false, nanoAllocator = false, foregroundApplication = false;
     bool init = false;
     uint32_t systemPid = 0, systemParent = 0, systemAuditVersion = 0;
+    uint32_t parentVersion = 0;
+    uint64_t processUniqueId = 0, parentUniqueId = 0;
     uint32_t systemGroup = 0, systemSession = 0, systemSignalMask = 0;
     uint32_t systemPortHardLimit = 0;
     // Private worker state. Only the host maps it into the process.
