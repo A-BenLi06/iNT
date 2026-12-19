@@ -2260,32 +2260,47 @@ public:
             using system_process::SigningQuery;
             const auto query = static_cast<SigningQuery>(uint32_t(a[1]));
             const bool audited = number == B_csops_audittoken;
-            if (audited) {
-                if (!ports.kernel.auditVersion) return {ENOSYS_, true};
-                if (!(processSigning->flags & codesign::bootStatusPlatform)) return {EPERM_, true};
-                if (!a[4]) return {EINVAL_, true};
-                if (query != SigningQuery::status && query != SigningQuery::identifier &&
-                    query != SigningQuery::derEntitlements) return {ENOTSUP_, true};
-            }
-            if (query == SigningQuery::derEntitlements && !credentials) return {ENOTSUP_, true};
             const auto requestedPid = uint32_t(a[0]);
             const auto pid = requestedPid ? requestedPid : ports.selfPid;
+            const bool traceAudit = audited && ports.trace;
+            auto auditFailure = [&](Result result, const char* reason) {
+                if (traceAudit) std::fprintf(stderr, " audit-reject=%s", reason);
+                return result;
+            };
+            if (audited) {
+                if (traceAudit) std::fprintf(stderr, " audit-caller=%u caller-version=%u caller-parent=%u target-pid=%u",
+                    ports.selfPid, ports.kernel.auditVersion, ports.kernel.parentPid, pid);
+                if (!ports.kernel.auditVersion) return auditFailure({ENOSYS_, true}, "outside-system-mode");
+                if (!(processSigning->flags & codesign::bootStatusPlatform))
+                    return auditFailure({EPERM_, true}, "untrusted-caller");
+                if (!a[4]) return auditFailure({EINVAL_, true}, "null-token");
+                if (query != SigningQuery::status && query != SigningQuery::identifier &&
+                    query != SigningQuery::derEntitlements) return auditFailure({ENOTSUP_, true}, "operation");
+            }
+            if (query == SigningQuery::derEntitlements && !credentials) return {ENOTSUP_, true};
             system_process::QueryIdentity signing;
             if (pid != ports.selfPid) {
-                if (!children) return {ESRCH_, true};
+                if (!children) return auditFailure({ESRCH_, true}, "no-child-table");
                 auto result = children->signing(pid, signing, query, audited);
-                if (result.error) return result;
+                if (result.error) {
+                    if (!traceAudit) return result;
+                    return auditFailure(result, result.value != ESRCH_ ? "identity-snapshot" :
+                        children->has(pid) ? "child-exited" : "target-outside-scope");
+                }
             } else {
                 signing = system_process::QueryIdentity::from(*processSigning, query, ports.kernel.auditVersion);
             }
             if (audited) {
                 std::array<uint32_t, 8> token;
-                if (!copyIn(a[4], token.data(), sizeof token)) return {EFAULT_, true};
+                if (!copyIn(a[4], token.data(), sizeof token)) return auditFailure({EFAULT_, true}, "unreadable-token");
+                if (traceAudit) std::fprintf(stderr, " token-pid=%u token-version=%u target-version=%u",
+                    token[5], token[7], signing.auditVersion);
                 // As in XNU, these two fields are a lookup key. The supplied
                 // token never determines the caller's rights or the target's metadata.
                 if (!signing.auditVersion || token[5] != pid || token[7] != signing.auditVersion)
-                    return {ESRCH_, true};
-                if (!(signing.flags & codesign::bootStatusPlatform)) return {EPERM_, true};
+                    return auditFailure({ESRCH_, true}, "target-identity");
+                if (!(signing.flags & codesign::bootStatusPlatform))
+                    return auditFailure({EPERM_, true}, "untrusted-target");
                 if (ports.trace) std::fprintf(stderr, " audit-pid=%u audit-version=%u", pid, signing.auditVersion);
             }
             if (query == SigningQuery::status) {

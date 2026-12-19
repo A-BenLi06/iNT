@@ -2449,3 +2449,11 @@ Windows x64 的 WSM bridge 通过 7 项定向测试，覆盖旧消息在代数�
 在断网 Hyper-V 的 Windows 11 24H2 x64 验收机中，用 45ccf4c 自包含包和原版 iOS 27.3 24C69 运行时打开原版 UIKit 下的 EditProbe。Manager 在 System32-only PATH 下打开图形窗口，导入探针并正常关闭。Guest 测试使用自己的 WinSta0、NTFS 运行目录和 Windows 前台窗口。点击目标字段后，通过真实 Ctrl+V 粘贴测试文字，再设置不同的 Win32 剪贴板占位内容，按 Ctrl+A、Ctrl+C 后从实体 `CF_UNICODETEXT` 读回完全相同的 ASCII 文本和中文、表情。原版 UIKit 日志确认输入框焦点、编辑与选区。
 
 另选中安全字段中的 8 个 UTF-16 单元并按 Ctrl+C，Windows 剪贴板仍保持先前测试值，序号未变化。客体和 Manager 均正常退出。VM 首次登录显示的开始菜单曾拦住测试点击，关闭后使用同一产品焦点检查完成实跑。验收文件位于 build/win11-ltsc-qa/run-2efb1ef4f6964ca780e92df6adfe5001，clipboard-proof.json SHA-256 为 `348db7a964ac6c710d48856eb0692278ef68cc8aad103825895ccc3184062667`，原版 edit.stdout.log 为 `1ffe28e4628414c786556f499710da801d88577d413a1ee34fe51185a05d3898`。测试访问的是虚拟机剪贴板。排队后失焦、独立进程剪贴板模式和 ARM64 真机仍待验收。
+
+## 2026-12-19 09:50:05 UTC+08:00 归因原版 launchd 的审计签名查询拒绝
+
+在现有 csops_audittoken 追踪中记录客体调用者 PID、父 PID、调用者代数、目标 PID 和拒绝原因。已有查询范围内读取令牌后记录 PID 与代数。追踪不记录令牌中的账号字段或签名内容。
+
+Windows x64 构建和现有两项签名及跨进程凭据回归通过。同一只读 iOS 27.3 24C69 固件在独立 /var、禁网及 7.5 亿指令下复跑。日志 16725 行显示原版 launchd（PID 1、代数 1、父 PID 0）查询自身，提供的令牌 PID 1、代数 0。目标代数为 1，故返回 ESRCH。这次查询发生在原版 xpcproxy 的服务接力之前。令牌代数校验保持严格。日志为 build/official-csops-scope-24C69/startup.stderr.log，SHA-256 为 d939b6da4be16b28f710dc60d58318947755fe9e72445f94e4216ae765f5331a，宿主耗尽预算返回 125。
+
+对照上一轮较长的 24C69 日志，原版 UserEventAgent-System 的 xpcproxy 已从 launchd 收到请求回复，随后以 POSIX_SPAWN_SETEXEC | POSIX_SPAWN_CLOEXEC_DEFAULT 和 launch type 1 请求替换为 UserEventAgent。该请求因 launch-type-caller 返回 ENOTSUP，launchd 随后观察到代理以 78 退出。该处是独立于 PID 1 审计查询的已测启动障碍。
