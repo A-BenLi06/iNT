@@ -2232,3 +2232,7 @@ Query WSM queue depth for readiness and defer copyout until a receive or consumi
 ## 2026-12-19T15:22:39+08:00 Provide boot-scoped POSIX shared memory for notification delivery
 
 Share a bounded page pool through the boot process mapping. Guest names stay out of the host namespace. Enforce owner and group access and preserve mapped pages after close or unlink. The pool retains allocated slots until shutdown and supports 128 creations and 16 MiB per boot. All 25 SystemRoot tests passed including both multi-process mapping cases. Original notifyd now answers SpringBoard and the client maps its notification page. SpringBoard next waits for logd.
+
+## 2026-12-19T15:48:39+08:00 Account private page writes separately from virtual reservations
+
+On the Unicorn shared-cache path use TLB fills and syscall access checks to charge writable private pages to the worker footprint and release charges on unmap. This is an approximation of dirty memory, separate from the host allocation ceiling. Include logd_helper and cfprefsd discovered in the next boot. The original logd progressed beyond its failed arena reservations and SpringBoard sent a preferences XPC request. All 25 SystemRoot tests, five Runtime tests and the Foundation named-session nonce exchange passed.

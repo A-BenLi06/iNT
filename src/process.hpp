@@ -107,6 +107,7 @@ class Process {
         std::shared_ptr<uint32_t> purgeState{};
         std::shared_ptr<void> view{};
         bool permanent = false;
+        bool charged = false;
     };
     Memory& memory;
     Workqueue work;
@@ -320,12 +321,23 @@ class Process {
     // Replacing a resource with writable memory must still fit the heap.
     size_t mediaPages = 0;
     size_t loadedMediaPages = 0;
+    size_t chargedPages = 0;
+    void chargePrivate(uint64_t address, Page& page) {
+        if (!membership.memoryLimitMB || page.charged || page.media || page.view ||
+            (cache && cache->overlaps(address, kPage))) return;
+        if (chargedPages >= (uint64_t(membership.memoryLimitMB) << 20) / kPage)
+            throw std::runtime_error("guest exceeded private memory footprint limit");
+        page.charged = true;
+        ++chargedPages;
+    }
     uint64_t mediaAvailable(size_t replaced = 0) const {
         return maxMapped - (mediaPages - replaced) * kPage;
     }
     uint64_t privateAvailable(size_t replaced = 0) const {
         uint64_t budget = ports.kernel.memorySize;
-        if (membership.memoryLimitMB)
+        // With CPU page tracking, charge private writes separately from
+        // virtual reservations. Keep the host mapping cap in both modes.
+        if (membership.memoryLimitMB && !memory.canPageIn())
             budget = std::min(budget, uint64_t(membership.memoryLimitMB) << 20);
         auto used = (pages.size() - cachePages - mediaPages - replaced) * kPage;
         return used >= budget ? 0 : budget - used;
@@ -406,6 +418,7 @@ class Process {
             if (it == pages.end() || (it->second.prot & prot) != prot ||
                 (releasable && !it->second.releasable && !(allowPermanent && it->second.permanent))) return false;
             if ((prot & 1) && it->second.source) loadMedia(p, it->second);
+            if ((prot & 2) && !releasable) chargePrivate(p, it->second);
         }
         return true;
     }
@@ -1747,6 +1760,7 @@ class Process {
             if (!it->second.releasable) return krProtection;
         residentRuns(base, end, [&](uint64_t start, uint64_t length, unsigned) { memory.unmap(start, length); });
         for (auto it = first; it != last; ++it) {
+            if (it->second.charged) --chargedPages;
             if (!it->second.media) continue;
             --mediaPages;
             if (!it->second.source) --loadedMediaPages;
@@ -2092,10 +2106,14 @@ public:
         return {thread.workqueueStart, top & ~15ull,
                 {self, port, state.stack, list, flags, events.size()}};
     }
-    std::optional<unsigned> pageProtection(uint64_t addr, bool reading = false) {
+    std::optional<unsigned> pageProtection(uint64_t addr, bool reading = false, bool writing = false) {
         auto it = pages.find(round_down(addr));
         if (it == pages.end()) return {};
         if (reading && (it->second.prot & 1) && it->second.source) loadMedia(it->first, it->second);
+        if (membership.memoryLimitMB && (it->second.prot & 2)) {
+            if (writing) chargePrivate(it->first, it->second);
+            if (reading && !it->second.charged) return it->second.prot & ~2u;
+        }
         return it->second.prot;
     }
     bool pageIn(uint64_t addr, unsigned access) {
