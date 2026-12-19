@@ -19,6 +19,7 @@ struct UnmapOnExit {
 using View = std::unique_ptr<const void, UnmapOnExit>;
 
 struct Startup {
+    uint32_t processLimit = 0;
     Display display{};
     Mounts::Credentials credentials{};
     Mounts::Login login{};
@@ -167,9 +168,12 @@ public:
         auto it = std::ranges::find(children, pid, &Child::pid);
         return it != children.end() && !it->exitCode();
     }
-    static constexpr int32_t processLimit = 9; // Init plus all live descendants.
-    explicit Table(Handle inherited = {}) : pidMapping(std::move(inherited)) {
-        children.reserve(processLimit - 1);
+    static constexpr uint32_t defaultLimit = 9;
+    const uint32_t processLimit; // Init plus all live descendants.
+    explicit Table(Handle inherited = {}, uint32_t limit = defaultLimit)
+        : pidMapping(std::move(inherited)), processLimit(limit) {
+        if (limit < 2 || limit > INT32_MAX) throw std::runtime_error("invalid guest process limit");
+        children.reserve(std::min(processLimit, defaultLimit) - 1);
         const bool nested = bool(pidMapping);
         if (!nested)
             pidMapping.reset(CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0, sizeof(LONG), nullptr));
@@ -378,6 +382,7 @@ public:
         auto counter = application ? Handle{} : duplicate(pidMapping.get());
         if (!application && !counter) return {EAGAIN_, true};
         state.pidMapping = uintptr_t(counter.get());
+        state.processLimit = processLimit;
         auto trustHandle = trust ? duplicate(trust->handle()) : Handle{};
         if (!executableHandle || (trust && !trustHandle)) return {EAGAIN_, true};
         state.executable = uintptr_t(executableHandle.get());

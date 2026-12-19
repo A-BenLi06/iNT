@@ -232,7 +232,8 @@ static int runSystemChild(int argc, wchar_t** argv) {
         if (!state.applicationChild) {
             BOOL inJob = FALSE;
             if (!IsProcessInJob(GetCurrentProcess(), nullptr, &inJob) || !inJob) return 125;
-            paths.systemChildren = std::make_shared<Table>(Handle(reinterpret_cast<HANDLE>(state.pidMapping)));
+            paths.systemChildren = std::make_shared<Table>(Handle(reinterpret_cast<HANDLE>(state.pidMapping)),
+                                                           state.processLimit);
         }
         if (*argv[4]) paths.sysroot = fs::canonical(argv[4]);
         if (argc == 7) {
@@ -446,6 +447,7 @@ int wmain(int argc, wchar_t** argv) {
     bool trace = false, window = false, reuse = false, localPasteboard = false, closeAfterFrame = false;
     auto network = iuwp::NetworkMode::off;
     iuwp::Display display;
+    uint32_t processLimit = 0;
     std::string bundleIdentifier;
     const wchar_t* framePath = nullptr;
     std::vector<std::filesystem::path> pickedFiles;
@@ -618,7 +620,7 @@ int wmain(int argc, wchar_t** argv) {
             first += 2;
             continue;
         }
-        if (arg == L"--timeout-ms" || arg == L"--instruction-limit") {
+        if (arg == L"--timeout-ms" || arg == L"--instruction-limit" || arg == L"--process-limit") {
 #if defined(IUWP_NATIVE_BACKEND)
             std::fprintf(stderr, "execution limits require the translated backend\n");
             return 125;
@@ -628,11 +630,13 @@ int wmain(int argc, wchar_t** argv) {
             errno = 0;
             auto value = std::wcstoull(input, &end, 10);
             if (!value || errno || *input < L'0' || *input > L'9' || *end ||
-                (arg == L"--timeout-ms" && value > UINT32_MAX)) {
+                (arg == L"--timeout-ms" && value > UINT32_MAX) ||
+                (arg == L"--process-limit" && (value < 2 || value > INT32_MAX))) {
                 std::fprintf(stderr, "invalid execution limit\n");
                 return 125;
             }
             if (arg == L"--timeout-ms") timeout = uint32_t(value);
+            else if (arg == L"--process-limit") processLimit = uint32_t(value);
             else instructions = value;
             first += 2;
             continue;
@@ -662,6 +666,10 @@ int wmain(int argc, wchar_t** argv) {
         else if (arg == L"--sysroot") sysroot = argv[first++];
         else cache = argv[first++];
     }
+    if (processLimit && !boot) {
+        std::fprintf(stderr, "--process-limit requires --boot\n");
+        return 125;
+    }
     if (systemData && !boot) {
         std::fprintf(stderr, "--system-data requires --boot\n");
         return 125;
@@ -669,7 +677,7 @@ int wmain(int argc, wchar_t** argv) {
     if (boot && (!sysroot || !*sysroot || first != argc || dyld || cache || home || runtime || !spawnHelpers.empty() ||
                  !bundleIdentifier.empty() || window || reuse || framePath ||
                  localPasteboard || !steps.empty() || !pickedFiles.empty() || cancelPicker || closeAfterFrame)) {
-        std::fprintf(stderr, "usage: iuwp --boot --sysroot <dir> [--trace] [--timeout-ms N] [--instruction-limit N] [--network off|loopback|client] [--guest-env NAME=VALUE]...\n");
+        std::fprintf(stderr, "usage: iuwp --boot --sysroot <dir> [--display WIDTHxHEIGHT[@SCALE]] [--process-limit N] [--trace] [--timeout-ms N] [--instruction-limit N] [--network off|loopback|client] [--guest-env NAME=VALUE]...\n");
         return 125;
     }
     if (reuse && (!window || !home || bundleIdentifier.empty())) {
@@ -723,6 +731,8 @@ int wmain(int argc, wchar_t** argv) {
         if (sysroot) paths.sysroot = std::filesystem::canonical(sysroot);
         if (boot) {
             paths.init = true;
+            if (processLimit) paths.systemChildren = std::make_shared<iuwp::system_process::Table>(
+                iuwp::system_process::Handle{}, processLimit);
             if (systemData) iuwp::mountSystemData(paths, systemData);
             paths.executableName = "/sbin/launchd";
             paths.instructionLimit = instructions;

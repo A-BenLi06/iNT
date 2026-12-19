@@ -463,7 +463,7 @@ class SystemRoot(unittest.TestCase):
         data = self.root.parent / "data"
         data.mkdir()
         p = subprocess.run([HOST, "--boot", "--sysroot", self.root, "--system-data", data,
-                            "--guest-env", "SPAWN_TREE=1", "--timeout-ms", "10000"],
+                            "--guest-env", "SPAWN_TREE=1", "--process-limit", "12", "--timeout-ms", "10000"],
                            capture_output=True, timeout=15)
         self.assertEqual((p.returncode, p.stdout, p.stderr), (0, b"", b""))
         self.assertEqual((data / "spawn-tree").read_bytes(), struct.pack("<II", 3, 2))

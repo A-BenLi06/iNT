@@ -2161,7 +2161,7 @@ public:
             auto data = idroid::commpage::page(address == kCommpage, ports.kernel.memorySize,
                                                 bool(image.auth), memory.hasThreadPointer());
             if (address == kCommpage)
-                sysctls.configure(data, bool(image.auth), children || paths.systemPid ? system_process::Table::processLimit : 1,
+                sysctls.configure(data, bool(image.auth), children ? int32_t(children->processLimit) : 1,
                                   paths.systemMode() ? &files : nullptr);
             reserve(address, kPage, 1, data, false);
         }

@@ -2200,3 +2200,7 @@ With tracing enabled, an optional host IUWP_BOOT_TRACE_DIR directs direct init c
 ## 2026-12-19T13:40:33+08:00 Return verified DER entitlement blobs to boot processes
 
 Keep the original verified entitlement blob for the calling image and implement the short-buffer retry contract. Other-process queries remain unsupported. The signed guest verified length and payload. All 25 SystemRoot tests passed. SpringBoard retrieved 0x9173 bytes but its FrontBoard PID assertion persists.
+
+## 2026-12-19T14:00:35+08:00 Propagate configurable boot process limits through the guest tree
+
+Use the same boot limit for the Windows job and kern.maxproc across nested workers. Keep nine as the default and include backboardd in the Home image manifest. All 25 SystemRoot tests passed including the three-generation limit check. Values 1 and 2147483648 were rejected. At 42 the original backboardd reached HID initialization but stopped there. SpringBoard still fails its process assertion.

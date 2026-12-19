@@ -419,10 +419,11 @@ int main(int argc, char **argv, char **envp, char **apple) {
         call(322, 1, 1, 0, 0, 0, 0) != -14) return 28;
     int mib[] = {1, 6}, maxproc = 0;
     word bytes = sizeof maxproc;
-    if (call(202, (word)mib, 2, (word)&maxproc, (word)&bytes, 0, 0) || maxproc != 9) return 22;
+    int tree = envp[0] && same(envp[0], "SPAWN_TREE=1");
+    if (call(202, (word)mib, 2, (word)&maxproc, (word)&bytes, 0, 0) || maxproc != (tree ? 12 : 9)) return 22;
     if (envp[0] && same(envp[0], "SPAWN_COALITIONS=1")) return spawn_coalitions(pid);
     if (envp[0] && same(envp[0], "SPAWN_MEMORY=1")) return registered_memory(pid);
-    if (envp[0] && same(envp[0], "SPAWN_TREE=1")) return spawn_tree(pid, argc, argv);
+    if (tree) return spawn_tree(pid, argc, argv);
     if (envp[0] && (same(envp[0], "EXEC_PROBE=parent") || same(envp[0], "EXEC_PROBE=before") ||
                     same(envp[0], "EXEC_PROBE=after"))) return exec_probe(pid, argc, argv, envp, apple);
     if (pid != 1) {
