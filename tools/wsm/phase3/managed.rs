@@ -125,8 +125,11 @@ pub(super) fn serve_catalog() -> io::Result<()> {
         listeners.push((service.name, command));
     }
     let mut endpoints = BTreeMap::new();
+    let mut grants = BTreeMap::new();
     for client in catalog.clients {
-        let endpoint = listen_for(kernel.clone(), Access::Client(client.services.into()))?;
+        let grant = Arc::new(ClientGrant::default());
+        let endpoint = listen_with_grant(kernel.clone(), Access::Client(client.services.into()), Some(grant.clone()))?;
+        grants.insert(client.id.clone(), grant);
         endpoints.insert(client.id, endpoint);
     }
     let mut workers = Vec::new();
@@ -143,7 +146,7 @@ pub(super) fn serve_catalog() -> io::Result<()> {
     // credentials stay in the children created by the supervisor.
     writeln!(io::stdout(), "{}", serde_json::to_string(&endpoints)?)?;
     io::stdout().flush()?;
-    catalog_control(&kernel)?;
+    catalog_control(&kernel, grants)?;
     for worker in workers {
         worker.join().map_err(|_| io::Error::other("managed supervisor panicked"))?;
     }
@@ -183,7 +186,7 @@ fn stop_on_stdin(kernel: &Arc<Kernel>) -> io::Result<()> {
 
 // Only the trusted coordinator owns this pipe. EOF or an invalid command
 // shuts down the catalog. Retiring a name also invalidates existing rights.
-fn catalog_control(kernel: &Arc<Kernel>) -> io::Result<()> {
+fn catalog_control(kernel: &Arc<Kernel>, grants: BTreeMap<String, Arc<ClientGrant>>) -> io::Result<()> {
     let kernel = kernel.clone();
     thread::Builder::new().spawn(move || {
         let stdin = io::stdin();
@@ -191,13 +194,18 @@ fn catalog_control(kernel: &Arc<Kernel>) -> io::Result<()> {
         let mut line = Vec::new();
         loop {
             line.clear();
-            // "retire " + up to 127 ASCII bytes + newline.
+            // "retire " or "revoke " + up to 127 ASCII bytes + newline.
             if input.by_ref().take(135).read_until(b'\n', &mut line).is_err() { break; }
-            let Some(name) = line.strip_prefix(b"retire ").and_then(|line| line.strip_suffix(b"\n"))
-                .and_then(|name| std::str::from_utf8(name).ok()).filter(|name| valid_name(name))
+            let Some((command, name)) = line.strip_suffix(b"\n").and_then(|line| std::str::from_utf8(line).ok())
+                .and_then(|line| line.split_once(' ')).filter(|(_, name)| valid_name(name))
                 else { break; };
-            if !kernel.retire_service(name) { break; }
+            match command {
+                "retire" if kernel.retire_service(name) => (),
+                "revoke" if grants.contains_key(name) => grants[name].revoke(&kernel),
+                _ => break,
+            }
         }
+        for grant in grants.values() { grant.revoke(&kernel); }
         kernel.stop();
     })?;
     Ok(())
@@ -341,4 +349,43 @@ fn managed_catalog_keeps_grants_and_generations_separate() {
     assert_eq!(only_a.service_generation(true), generation);
     assert_eq!(a.destroy(alpha_recv), 0);
     assert_ne!(only_a.service_generation(false), generation);
+}
+
+#[cfg(test)]
+#[test]
+fn managed_catalog_revokes_one_client_of_same_service() {
+    use crate::{BUF, ipc::Client, staging};
+
+    let kernel = Arc::new(Kernel::default());
+    let name = "org.test.catalog.shared";
+    kernel.manage(name.into());
+    let grant = Arc::new(ClientGrant::default());
+    let access = || Access::Client(vec![name.into()].into());
+    let endpoint = listen_with_grant(kernel.clone(), access(), Some(grant.clone())).unwrap();
+    let connect = |address: &str| Client::connect(Connection::connect(address).unwrap()).unwrap();
+    let mut first = connect(&endpoint);
+    let mut second = connect(&listen_for(kernel.clone(), access()).unwrap());
+    let mut outsider = connect(&listen_for(kernel.clone(), Access::Client(vec![].into())).unwrap());
+    assert!(outsider.lookup(name).is_err());
+    let mut worker = connect(&listen_for(kernel.clone(), Access::Listener(name.into())).unwrap());
+    let receive = worker.check_in(name).unwrap();
+    let mut vm = staging().unwrap();
+    for client in [&mut first, &mut second] {
+        let send = client.lookup(name).unwrap();
+        for (i, word) in [19u32, 24, send, 0, 0, client.pid()].into_iter().enumerate() {
+            assert!(vm.guest_write_bytes(BUF + 4 * i as u64, &word.to_le_bytes()));
+        }
+        assert_eq!(client.mach_msg(&mut vm, BUF, 24, 0, 0, 0, 0x11, 0), 0);
+    }
+    assert_eq!(worker.stats().unwrap().messages, 2);
+    let generation = second.service_generation(true);
+    assert_ne!(generation, 0);
+    grant.revoke(&kernel);
+    assert!(first.lookup(name).is_err());
+    assert!(Connection::connect(&endpoint).is_err());
+    assert_eq!(worker.stats().unwrap().messages, 1);
+    assert_eq!(worker.mach_msg(&mut vm, 0, 0, BUF, 64, receive, 0x102, 0), 0);
+    assert_eq!(worker.last_sender(), second.pid());
+    assert_eq!(second.service_generation(true), generation);
+    assert_eq!(worker.stats().unwrap().messages, 0);
 }
