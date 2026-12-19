@@ -1,6 +1,5 @@
 """Exercise the desktop library CLI using disposable, unlaunched ARM64 IPAs."""
 import base64
-from contextlib import nullcontext
 import io
 import json
 from pathlib import Path
@@ -77,20 +76,38 @@ class Catalog(unittest.TestCase):
         self.assertEqual(apps[first]["pasteboardDefault"], "isolated")
         self.assertIsNone(apps[second]["pasteboardDefault"])
 
-        def starts_service(identifier, *overrides):
+        def starts_service(identifier, *overrides, visual=("--window",), denied=False):
+            lifetime = mock.MagicMock()
+            lifetime.__enter__.return_value = {}
             with (mock.patch.object(ipa, "native_machine", return_value=0x8664),
                   mock.patch.object(ipa, "stage_uikit"),
-                  mock.patch.object(ipa, "pasteboard_session", return_value=nullcontext({})) as session,
-                  mock.patch.object(ipa, "launch_host", return_value=0) as start):
-                status = ipa.main(["--library", str(self.library), "run", "--auto-uikit", "--window",
+                  mock.patch.object(ipa, "pasteboard_session", return_value=lifetime) as session,
+                  mock.patch.object(ipa, "launch_host", return_value=0) as start,
+                  mock.patch.object(sys, "stderr", io.StringIO()) as errors):
+                status = ipa.main(["--library", str(self.library), "run", "--auto-uikit", *visual,
                                    "--sysroot", "ios", *overrides, identifier])
+            if denied:
+                self.assertEqual(status, 125)
+                self.assertIn("requires --local-pasteboard or --isolated-pasteboard", errors.getvalue())
+                start.assert_not_called()
+                session.assert_not_called()
+                return False
             self.assertEqual(status, 0)
             self.assertEqual(session.called, "--isolated-pasteboard" in start.call_args.args[0])
+            self.assertEqual(lifetime.__enter__.call_count, int(session.called))
+            self.assertEqual(lifetime.__exit__.call_count, int(session.called))
             return session.called
 
+        capture = ("--display", "390x844", "--frame", "out.bmp", "--close-after-frame")
+        transfer = (*capture, "--key", "import-pasteboard", "--key", "export-pasteboard")
         self.assertTrue(starts_service(first))
         self.assertFalse(starts_service(second))
         self.assertFalse(starts_service(first, "--no-pasteboard"))
+        self.assertTrue(starts_service(first, visual=transfer))
+        self.assertFalse(starts_service(first, visual=capture))
+        starts_service(first, "--no-pasteboard", visual=transfer, denied=True)
+        starts_service(first, "--host", "override.exe", visual=transfer, denied=True)
+        starts_service(second, visual=transfer, denied=True)
         self.cli("pasteboard-default", "--mode", "off", first)
         self.assertFalse(starts_service(first))
         self.cli("pasteboard-default", "--mode", "isolated", first)
@@ -98,6 +115,7 @@ class Catalog(unittest.TestCase):
         self.cli("install", self.archive)
         self.cli("pasteboard-default", "--mode", "isolated", "--expected-version", version, first, code=125)
         self.assertFalse(starts_service(first))
+        starts_service(first, visual=transfer, denied=True)
         self.assertEqual(marker.read_bytes(), b"persistent contents")
 
     def test_private_group(self):

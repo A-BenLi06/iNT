@@ -678,7 +678,7 @@ pwsh -NoProfile -File tools/wsm/phase3/build.ps1 -RuntimeOnly -OutputDirectory b
 
 应用内和 Windows 剪贴板不会自动同步。选择「应用内」或「独立进程」并打开应用窗口后，按 **Ctrl+Shift+C** 从应用内通用板导出文字到 Windows，按 **Ctrl+Shift+V** 从 Windows 导入文字到应用内通用板。这两个操作无需选中文本，不改变当前控件或命名板。导入后，应用就可以读取这段文字。导出后的文字会保留在 Windows 剪贴板中。普通 Ctrl+C、Ctrl+X 和 Ctrl+V 仍操作当前控件。每个快捷键只允许一次指定方向的传输，窗口失焦、服务实例更换或其他应用改写 Windows 剪贴板时会取消传输。
 
-`--frame` 脚本可用 `--key export-pasteboard` 和 `--key import-pasteboard` 复测，数据只在来宾通用板与脚本的临时剪贴板间传输。启动时需指定 `--local-pasteboard` 或 `--isolated-pasteboard`。用 `.venv/Scripts/python.exe tests/board.py .cache/sysroot --isolated -v` 可验证独立进程模式。`tests/board.py` 通过真实按钮写入、覆盖并读回文字，逐个核对 UTF-16 码元和修改计数。没有导入操作的对照组应只读到覆盖后的值。[Windows 系统剪贴板验收状态](docs/IMPLEMENTATION_STATUS.md)
+`--frame` 脚本可用 `--key export-pasteboard` 和 `--key import-pasteboard` 复测，数据只在来宾通用板与脚本的临时剪贴板间传输。使用默认宿主和选定的系统目录启动已安装的 UIKit 应用时，这两个操作可沿用当前安装版本保存的剪贴板授权。也可为本次脚本显式指定 `--local-pasteboard` 或 `--isolated-pasteboard`。用 `.venv/Scripts/python.exe tests/board.py .cache/sysroot --isolated -v` 可验证独立进程模式。`tests/board.py` 通过真实按钮写入、覆盖并读回文字，逐个核对 UTF-16 码元和修改计数。没有导入操作的对照组应只读到覆盖后的值。[Windows 系统剪贴板验收状态](docs/IMPLEMENTATION_STATUS.md)
 
 两种模式复用 [ioswine 的数据提供程序](third_party/ioswine/pasted/README.md)。在「应用内」模式下，宿主校验并挂载独立的 `iUWPPasteboard.dylib`，来宾的 dyld 加载它。只有启用时才允许在进程内登记 `com.apple.pasteboard.pasted`。原版 Pasteboard.framework 负责调用，服务通过匿名 XPC 连接按需读取文本。
 

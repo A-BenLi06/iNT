@@ -9,12 +9,12 @@
 | 系统进程活动状态 | Windows 10 x64 原版 24C69 的 launchd 已通过 `PROC_DIRTYCONTROL_GET` 查询实际 fsck、mount 等子进程，读到确切的未跟踪状态。定向夹具验证工作进程启用跟踪、设置活动状态、同 PID `exec` 保留状态以及父进程回收后的查询拒绝。 | `phys_footprint` 账本、Jetsam 内存限额、退出策略和 ARM64 真机。 |
 | 系统进程签名元数据 | Windows 10 x64 上，原版 launchd 通过普通 `csops` 读回自身和直接子进程的原始 DER 权限声明。System Mode 的签名快照和 Mach 发送审计身份带有进程代数。定向测试确认，同 PID 成功 `exec` 后旧令牌被拒，新令牌可通过受限的 `csops_audittoken` 查询。原版 24C69 的 launchd 在早期启动中自行将上下文中的令牌复制到请求对象，其中 PID 为 1、代数为 0。当前任务代数为 1，查询因此返回 ESRCH。 | 确认上下文中代数 0 的初始化方及真实服务的认证路径。相关服务启动及 ARM64 真机待验收。 |
 | 多进程 Mach IPC | Windows x64 上标准 Mach、Foundation XPC、一次性回复权和任务身份。合入系统启动后再次验证同一 WSM 会话的两个独立 Foundation 服务，两个客户端共用已授权服务，向受限服务的查找被拒绝。System Mode 受控进程以私有 WSM 通道继承 bootstrap 端口权。 | 真实应用授权路径。 |
-| 服务自动启动、重连与回收 | 单服务 WSM 会话可按需启动、强退替代和原代理重连。剪贴板双客户端测试覆盖强退和六个句柄退出。Windows x64 的 Manager 可为单个安装版本保留私有剪贴板模式。原版 Calculator 经原快捷方式获得专用会话，关闭时回收。撤销后同一快捷方式不再创建该会话。 | 通用共享服务的持久授权与依赖，两个真实应用共同调用已授权的服务。 |
-| 多应用权限与数据隔离 | 私有数据目录、服务会话入口、文件身份与重解析点回归。Calculator 使用保存的独立剪贴板模式时，另一个原版应用 FileManager 启动后保持独立数据目录和原文档内容。版本更新和过时设置操作不会把原版本授权带入新版本，用例确认数据保留。 | 通用共享服务授权撤销、跨应用访问控制和 Windows 宿主沙箱完整验收。 |
+| 服务自动启动、重连与回收 | 单服务 WSM 会话可按需启动、强退替代和原代理重连。Windows x64 的 Manager 可为单个安装版本保留私有剪贴板模式。原版 Calculator 经原快捷方式获得专用会话，关闭时回收。撤销后同一快捷方式不再创建该会话。本机上，原版 FileManager 和 OpenNotes 均按保存的授权通过 Foundation/XPC 调用各自的 WSM 独立服务。FileManager 强退后，其宿主与服务进程回收，OpenNotes 继续收到实际回复并正常退出。 | 通用共享服务的持久授权与依赖，两个真实应用共同调用同一项已授权服务。 |
+| 多应用权限与数据隔离 | 私有数据目录、服务会话入口、文件身份与重解析点回归。Windows 10 x64 验证原版 FileManager 与 OpenNotes 的私有剪贴板各自保存和恢复不同的正文。无授权先于应用及会话启动拒绝显式传输。版本更新和过时设置操作不会把原版本授权带入新版本，已有数据保留。 | 通用共享服务授权撤销、跨应用访问控制和 Windows 宿主沙箱完整验收。 |
 | 通用共享内存和跨任务传输 | 16 MiB OOL、VM_COPY 内存项、Mach 消息辅助向量及强退回收。System Mode 的原版配置加载器通过受限注册端口收到实时共享段。 | 常见多应用混合负载、更多注册端口动作及架构矩阵。 |
 | 两种模式共用底层 | 共用 CPU、Darwin、Windows Job 和客体 PID/等待实现。受控安装应用使用原版 dyld，从同一版本 Bundle 启动独立 Windows 助手进程，并共享该应用私有数据、继承禁网设置。 | 实际第三方应用助手及跨进程 XPC 权限。需补原版系统服务和真实应用的共同底层联测。 |
 | 五款 IPA 完成主要操作 | Windows 10 x64 已验证六款原版 IPA 的代表性主要流程。Aidoku 续读、Calculator 运算历史、BlindRSS 本机订阅、OpenNotes 正文、FileManager 文本和 Downloader 下载状态均经独立重启复核。 | 各应用扩展能力和 Windows ARM64 复测。版本和范围见下表。 |
-| 两个不同应用并行 | 合入系统启动代码后，Windows 10 x64 上原版 Aidoku 与 UTM Remote 再次同桌面显示，分别由 PID 19252 和 22320 承载。强退 UTM 后 Aidoku 打开设置并正常关闭。 | 两款真实应用共同使用授权服务，UTM 远端业务。 |
+| 两个不同应用并行 | Windows 10 x64 上原版 Aidoku 与 UTM Remote 曾在同桌面显示，强退 UTM 后 Aidoku 打开设置并正常关闭。最新的原版 FileManager 与 OpenNotes 在不同客体进程及各自服务会话中实际执行操作。结束 FileManager 后 OpenNotes 收到独立服务的 Foundation 回复，保存正文后正常退出。 | 两款真实应用共用同一项授权服务，UTM 远端业务。 |
 | 原版 Objective-C、Swift、UIKit 和 SwiftUI | iOS 27.3 原版运行时和控件通过部分探针及 Aidoku。 | 两种宿主架构和更多实际框架工作流。 |
 | 网络 / 文件 / 偏好 / 数据库 | URLSession、SQLite、持久化和 Aidoku 本机 HTTP 有回归。 | 多应用和发行物复测。 |
 | 正常关闭 / 异常退出 / 重启恢复 | Aidoku 正常关闭后续读，WSM 受控强退回收。Windows 10 x64 上，原版 Calculator 的计算历史落盘后强退宿主，正式启动器传回退出码。新进程读回相同偏好字节，并在原版历史界面显示同一计算。 | 应用在保存过程中崩溃的恢复，以及其他应用和 ARM64 的复测。 |

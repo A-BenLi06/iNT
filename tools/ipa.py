@@ -38,6 +38,7 @@ PLIST_ERRORS = (ValueError, LookupError, AttributeError, TypeError, OverflowErro
 HOSTS = {0x8664: "iuwp.exe", 0xAA64: "iuwp-arm64.exe"}  # IMAGE_FILE_MACHINE_AMD64, ARM64
 NETWORK_MODES = ("off", "loopback", "client")
 PASTEBOARD_MODES = ("off", "local", "isolated")
+PASTEBOARD_TRANSFER_KEYS = ("export-pasteboard", "import-pasteboard")
 
 
 def native_machine():
@@ -643,7 +644,16 @@ def run(library, identifier, args, dyld, cache=None, sysroot=None, *, host=None,
             uikit = not embedded
         if not embedded and selected and selected in choices:
             guest_env.append(group_variable + selected)
-    if (use_saved_pasteboard and window and uikit and sysroot and host is None and dyld is None
+    # The CLI supplies one ordered sequence. Keep the original run() API's
+    # single-coordinate form and trailing text and keys for Python callers.
+    steps = [tap] if isinstance(tap, str) else list(tap or ())
+    if type_text is not None:
+        steps.append(TypeText(type_text))
+    steps.extend(EditKey(key) for key in keys)
+    scripted_transfer = frame is not None and any(
+        isinstance(step, EditKey) and step in PASTEBOARD_TRANSFER_KEYS for step in steps
+    )
+    if (use_saved_pasteboard and (window or scripted_transfer) and uikit and sysroot and host is None and dyld is None
             and cache is None and not (local_pasteboard or isolated_pasteboard)):
         # A saved grant applies only to the bundle version selected above.
         mode = pasteboard_default(home, record["version"])
@@ -690,12 +700,6 @@ def run(library, identifier, args, dyld, cache=None, sysroot=None, *, host=None,
                           ("--timeout-ms", timeout_ms), ("--instruction-limit", instruction_limit)):
         if value is not None:
             command.extend([option, str(value)])
-    # The CLI supplies one ordered sequence. Keep the original run() API's
-    # single-coordinate form and trailing text and keys for Python callers.
-    steps = [tap] if isinstance(tap, str) else list(tap or ())
-    if type_text is not None:
-        steps.append(TypeText(type_text))
-    steps.extend(EditKey(key) for key in keys)
     for step in steps:
         if step is WAIT_PICKER:
             if not files and not cancel_picker:
@@ -709,7 +713,7 @@ def run(library, identifier, args, dyld, cache=None, sysroot=None, *, host=None,
         elif isinstance(step, EditKey):
             if not uikit or not frame or window:
                 raise ValueError("--key requires a UIKit runtime and --frame")
-            if step in ("export-pasteboard", "import-pasteboard") and not (local_pasteboard or isolated_pasteboard):
+            if step in PASTEBOARD_TRANSFER_KEYS and not (local_pasteboard or isolated_pasteboard):
                 raise ValueError(f"--key {step} requires --local-pasteboard or --isolated-pasteboard")
             option = "--key"
         elif isinstance(step, (int, Swipe)):
