@@ -95,6 +95,42 @@ class Process {
     Sysctls sysctls;
     Ports ports;
     uint32_t sessionId = 0, groupId = 0;
+    uint32_t localDirtyStatus = 0;
+    uint32_t* dirtyStatus = &localDirtyStatus;
+    Result dirtyControl(uint32_t pid, uint32_t flavor, uint32_t arg) {
+        using namespace idroid::darwin;
+        if (pid != ports.selfPid) {
+            if (!children || !children->has(pid)) return {ESRCH_, true};
+            if (flavor == 3) return children->dirtyStatus(pid);
+            return {ENOTSUP_, true};
+        }
+        // XNU PROC_INFO_CALL_DIRTYCONTROL. Keep deferral requests separate
+        // from the externally visible busy flag, which shares bit 2.
+        constexpr uint32_t track = 1, idleExit = 2, dirty = 4, launching = 8;
+        constexpr uint32_t defer = 4, deferAlways = 16;
+        auto state = std::atomic_ref(*dirtyStatus);
+        auto flags = state.load();
+        switch (flavor) {
+        case 1:
+            if (((arg & (idleExit | launching)) && !(arg & track)) ||
+                ((arg & defer) && (arg & deferAlways)) ||
+                ((arg & (defer | deferAlways)) && !(arg & idleExit))) return {EINVAL_, true};
+            if (arg & ~(track | idleExit | launching | defer | deferAlways)) return {ENOTSUP_, true};
+            state.store(flags | (arg & (track | idleExit | launching)));
+            return {0};
+        case 2:
+            if (!(flags & track)) return {EINVAL_, true};
+            if (bool(flags & dirty) == bool(arg)) return {EALREADY_, true};
+            state.store(arg ? flags | dirty : flags & ~dirty);
+            return {0};
+        case 3: return {flags};
+        case 4:
+            if (!(flags & track) || !(arg & (launching | defer | deferAlways))) return {EINVAL_, true};
+            state.store(flags & ~(arg & launching));
+            return {0};
+        default: return {EINVAL_, true};
+        }
+    }
     Mounts::Login login{};
     Mounts::Credentials credentials{};
     Files files;
@@ -2172,6 +2208,7 @@ public:
         sessionId = paths.init ? 0 : paths.systemParent ? paths.systemSession : 1;
         groupId = paths.init ? 0 : paths.systemParent ? paths.systemGroup : 1;
         membership = paths.membership;
+        if (paths.dirtyStatus) dirtyStatus = paths.dirtyStatus;
         ports.setNameLimits(membership.portSoftLimit, membership.portHardLimit);
         ports.kernel = {image.allImages, bool(image.auth), ports.selfPid};
         if (paths.bootTrust && (paths.signing.flags & codesign::bootStatusPlatform)) {
@@ -2782,6 +2819,8 @@ public:
         case B___mac_syscall: return queryPolicy(a);
         case B_issetugid: return {0}; // no set-ID exec in this namespace
         case B_proc_info: {
+            if (a[0] == 8 && files.systemMode())
+                return dirtyControl(uint32_t(a[1]), uint32_t(a[2]), uint32_t(a[3]));
             if (a[0] == 5 && a[2] == 2) { // PROC_INFO_CALL_SETCONTROL / PROC_SELFSET_THREADNAME
                 if (uint32_t(a[1]) != ports.selfPid) return {EINVAL_, true};
                 // pthread_setname_np supplies a byte count without the trailing NUL.

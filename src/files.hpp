@@ -94,6 +94,7 @@ struct Mounts {
     bool registeredBootstrap = false, nanoAllocator = false;
     bool init = false;
     uint32_t systemPid = 0, systemParent = 0, systemGroup = 0, systemSession = 0, systemSignalMask = 0;
+    uint32_t* dirtyStatus = nullptr; // Worker-owned identity mapping, retained across exec.
     using Login = std::array<char, 256>;
     Login systemLogin{};
     struct Credentials {

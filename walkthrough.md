@@ -2236,3 +2236,7 @@ Share a bounded page pool through the boot process mapping. Guest names stay out
 ## 2026-12-19T15:48:39+08:00 Account private page writes separately from virtual reservations
 
 On the Unicorn shared-cache path use TLB fills and syscall access checks to charge writable private pages to the worker footprint and release charges on unmap. This is an approximation of dirty memory, separate from the host allocation ceiling. Include logd_helper and cfprefsd discovered in the next boot. The original logd progressed beyond its failed arena reservations and SpringBoard sent a preferences XPC request. All 25 SystemRoot tests, five Runtime tests and the Foundation named-session nonce exchange passed.
+
+## 2026-12-19T16:18:27+08:00 Track guest process activity during XPC initialization
+
+Model XNU proc_dirtycontrol self registration, busy and launch transitions and parent status queries through the worker metadata mapping. Validate deferral combinations without emulating jetsam scheduling. Both boot IPC fixtures verify parent observation and invalid transitions. All 25 SystemRoot tests passed. Original logd_helper now passes XPC initialization and logd proceeds to its diagnostics directory.

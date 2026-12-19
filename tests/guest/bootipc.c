@@ -56,6 +56,13 @@ int main(int argc, char **args, char **env) {
     volatile unsigned *shared = (volatile unsigned*)view;
     if (pid > 1 && *shared != pid) return 31;
     if (pid > 1) {
+        if (call(336, 8, pid, 1, 2, 0, 0) != -22 ||
+            call(336, 8, pid, 1, 23, 0, 0) != -22 ||
+            call(336, 8, pid, 1, 15, 0, 0) ||
+            call(336, 8, pid, 3, 0, 0, 0) != 11 ||
+            call(336, 8, pid, 4, 8, 0, 0) ||
+            call(336, 8, pid, 2, 1, 0, 0) ||
+            call(336, 8, pid, 2, 1, 0, 0) != -37) return 33;
         if (pid == 3) {
             unsigned groups[] = {504, 506};
             if (call(181, 505, 0, 0, 0, 0, 0) ||
@@ -115,6 +122,7 @@ int main(int argc, char **args, char **env) {
         if (call(-31, (word)request, receive_audit | 0x102, 0, sizeof request, receive, 3000) ||
             request[2] == 0 || request[3] != receive || request[5] != 780 || request[6] != child) return 7;
         if (!boot_sender(request, child)) return 19;
+        if (call(336, 8, child, 3, 0, 0, 0) != 7) return 34;
         unsigned response[] = {18, 28, request[2], 0, 0, 781, child + 80};
         if (call(-31, (word)response, 1, 28, 0, 0, 0) ||
             !call(-31, (word)response, 1, 28, 0, 0, 0)) return 8;

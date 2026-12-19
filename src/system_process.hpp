@@ -110,6 +110,7 @@ struct IdentityUpdates {
         std::array<char, maxIdentifier> identifier;
     };
     uint64_t generation;
+    uint32_t dirtyStatus;
     std::array<Slot, 2> slots;
 
     static_assert(std::atomic_ref<uint64_t>::is_always_lock_free &&
@@ -283,6 +284,12 @@ public:
     bool full() const { return children.size() == processLimit - 1; }
     std::shared_ptr<BootMemory> sharedMemory() const { return pool; }
     bool has(uint32_t pid) { return child(pid) != nullptr; }
+    Result dirtyStatus(uint32_t pid) {
+        auto record = child(pid);
+        if (!record || !record->identityView) return {idroid::darwin::ESRCH_, true};
+        auto updates = static_cast<const IdentityUpdates*>(record->identityView.get());
+        return {IdentityUpdates::load(updates->dirtyStatus)};
+    }
     const Mounts::Membership* membership(uint32_t pid) {
         auto record = child(pid);
         return record ? &record->membership : nullptr;
