@@ -22,7 +22,7 @@
 | 点击 ≤300 ms | x64 便携宿主三轮投递抬手至 Windows 读回中位数 13.749 s。其后的默认 Unicorn 四轮交替对照中，翻译块键优化使客体抬手至设置页提交中位数从 12.990 s 降为 11.537 s，完整 RGB 一致。 | 需继续缩短合成前的执行开销，并复测最新便携包端到端读回。 |
 | 真实滚动 ≥30 FPS / GPU 增量合成 | Windows x64 上原版 Aidoku 使用 DirectComposition 平移已经上传的 UIKit 窗口纹理，并呈现真实边缘像素。双向滚轮的宿主事务节奏约 60 次/秒，首次边缘上载后共 15 笔事务零纹理上载。设置页与滚动像素对照通过。 | 1.606 秒直线拖动只观察到三次客体提交。客体滚动 ≥30 FPS、物理显示、通用 CALayer 和 ARM64 真机待验收。 |
 | 连续运行两小时 | Windows 10 x64 的 Aidoku 同一进程在 7,203.075 s 内完成 12 次标签切换并正常退出。13 个样本的两种界面摘要固定，最后 11 个样本的提交内存约 1,300 MiB、句柄数 513–515。见[性能记录](PERFORMANCE.md)。 | 多应用持续负载和 Windows ARM64 待复测。 |
-| GUI 运行环境与 IPA 管理 | iNT Manager 支持本地 IPSW 准备、运行环境检查、IPA 导入和更新、可恢复卸载。Windows x64 使用原版 24C69 缓存范围重建的本地稀疏 IPSW，完成提取和验证，并在新系统目录通过 PhotoPickerProbe。附提取器的 x64 便携包可用。原版 Calculator 已通过 GUI 导入、卸载、归档恢复及重新导入。通过 Manager 文件选择器和更新确认，将原版 FileManager 从 1.3.2 (26) 更新到 1.3.3 (27)，原快捷方式启动新版并读回同一文本与主题偏好。 | 完整 IPSW 的首次 GUI 操作，当前 Manager 窗口更新后的版本详情即时刷新，以及 Windows ARM64 实测。 |
+| GUI 运行环境与 IPA 管理 | Windows 10 x64 便携版 Manager 从完整 Apple iOS 27.3 24C69 IPSW 准备新运行目录，保存、重开并核验后通过 Manager 导入和操作原版 Calculator。Calculator 还通过 GUI 卸载、归档恢复及重新导入。通过 Manager 文件选择器和更新确认，将原版 FileManager 从 1.3.2 (26) 更新到 1.3.3 (27)，原快捷方式启动新版并读回同一文本与主题偏好。 | 原 Manager 窗口更新后的版本详情即时刷新，以及 Windows 11 和 Windows ARM64 实测。 |
 | 开始菜单及任务栏 | 便携 iNT Manager 的创建快捷方式界面保存 Unicode 链接，LibraryClient 在临时 Programs/iNT 写入另一枚。Windows Shell 启动原版 Calculator 并唤回同一窗口。两枚链接的目标、应用图标及安装 AppUserModelID 经 Shell 读回核对。 | 真实开始菜单界面、任务栏实际分组、不同物理 DPI 和安装升级后的快捷方式。 |
 | 鼠标 / 键盘 / 触摸 / 中文输入 | 原版 EditProbe 在 Windows 10 x64 私有桌面取得 UIKit 文本焦点，普通键盘输入产生实际编辑回调。早期人工测试已记录 Windows 拼音提交“你好”。 | 本轮私有桌面未激活输入法，当前版本的真实中文候选及组合提交仍待复测。真机触摸待验收。 |
 | 系统剪贴板 | UIKit 文本往返和一次性授权已测。 | 实际 Windows 剪贴板和窗口焦点。 |

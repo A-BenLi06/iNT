@@ -2393,3 +2393,11 @@ Windows 10 x64 重建宿主和 ARM64 spawn 夹具，SystemBoot 的 16 项 ABI、
 ## 2026-12-19 09:06:12 UTC+08:00 合入 FileManager 图形化原位更新验收
 
 合入 db9abb4。核对原生文件选择器记录、更新前后文本和偏好摘要、安装与数据目录的文件身份及原快捷方式留存。两版原始 IPA 和验收数据留在本地。状态表保留更新后原窗口即时刷新待复核。
+
+## 2026-12-19 09:08:44 UTC+08:00 验收完整 IPSW 的首次图形化环境准备
+
+从 Apple CDN 取得 11,638,570,565 字节的 iPhone 14 iOS 27.3（24C69）完整恢复镜像，整文件 SHA-256 与 CDN 元数据相同，为 `a847a17a4acb3d44819581c376b27cbcdd4f6af8f6bb6d3eac3166145c08c048`。使用干净的 45ccf4c x64 便携包、Windows 10 22H2 的隔离桌面和新的 Unicode 配置目录。Manager 在真实的文件与目录对话框选择完整 IPSW 和目标父目录，提取资源及 dyld 缓存，验证成功后发布到新目录，再从目录设置保存。核对固件的 SystemVersion 及临时目录清理。
+
+Manager PID 15516 正常关闭，新 PID 33736 从保存的配置读回同一目录，实际执行「检查运行环境」通过。从 Manager 选择并启动原版 Calculator，Windows 客体宿主 PID 23412 响应点击显示 `2`，随后正常退出。空目录的启动错误提示和默认配置摘要也复核通过。报告及截图在 build/manager-full-ipsw-c4b0b45/complete-/3fabb924048b473cb55155cf1a9bb63f，verification.json 的 SHA-256 为 `6e886ffb5f169123ce19d01e6e2b4de37118024811df04b8ba0a619b057f6f02`。首次完成提取时，辅助程序因控件状态更新时序漏读成功提示。正式实测改为直接等待状态文字并复用已验证的原生对话框提交。产品代码无额外变化。
+
+45ccf4c 的两架构便携包分别核对 574／572 项内容和 15／14 个原生 PE。Windows 11 与 ARM64 真机仍待验收。包路径和摘要见 docs/PORTABLE.md。
