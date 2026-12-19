@@ -2844,3 +2844,11 @@ Windows 10 x64 通过 8 项 WSM Rust 定向测试。新用例验证同一个真�
 ## 2026-12-19 12:36:07 UTC+08:00 · 对照 Unicorn 宿主代码范围索引
 
 以已有原版 Aidoku 的 595,973 个宿主范围对照按序追加的连续索引和原 GLib 树。真实范围回放的 2,979,865 次边界查询一致，删除、乱序重插、枚举及清空通过。标准 x64 库和六项定向回归通过。排他四轮原版 Aidoku 的画面一致且正常退出，设置页峰值提交量两种顺序分别降低 12.1 MiB 和 12.6 MiB，抬手至提交中位数从 10.867 秒增加至 11.351 秒。撤回候选，记录两种顺序的首帧、交互与内存结果及独立证据校验值于 docs/PERFORMANCE.md。
+
+## 2026-12-19 12:39:16 UTC+08:00 · 验收本机开始菜单应用登记和独立任务栏按钮
+
+工作树以 `879860d` 为基线，在 Windows 10 22H2 x64 上复用 `bb7e33d` 合并宿主与现有 Manager。将同一份经过发布摘要核对的 Calculator 1.1.1（3）安装到两个临时库。Manager 进程内通过现有 `LibraryClient.AddToStartMenu` 在临时 Programs 生成两枚快捷方式，原样复制到真实 Programs 下本轮独占的随机子目录。核对两份数据目录各自的 Win32 FileIdInfo、快捷方式 AppUserModelID、真实开始菜单目录登记和运行 HWND 上的安装属性，四处身份分别一致且两份安装互不相同。
+
+Windows Shell 在真实桌面通过 `shell:AppsFolder` 对登记项执行 Open，分别启动 PID 28196 和 24872。Explorer 的 `MSTaskListWClass` 辅助功能提供者在只打开 A 时读回一个本轮可见按钮，同时打开 A、B 后分别在 (853,2114) 和 (910,2114) 读回独立的可见按钮，每组各一个窗口。两次正常退出，移除且仅移除本轮链接及空目录，保留既有条目、固定项和设置。截图取在宿主加载阶段，仅作为窗口存在证据。本轮实际启动入口为系统应用目录的登记项，直接点击开始菜单及同安装多窗口合组仍待验收。[Windows AppUserModelID](https://learn.microsoft.com/windows/win32/shell/appids)
+
+独立工作树报告 `build/qa-start/run-1f427967/verification.json` SHA-256 为 `b8fa46b96d01e0d5fbdef867df498258d6c727a342d04e601191d4b73e280e82`，两项同时运行的原始任务栏输出 `after-AB-taskbar.txt` 为 `6dd7c58eb82bc84f914436d97f01d8b489514ed3ba1f7123db9ae37648a549ea`。
