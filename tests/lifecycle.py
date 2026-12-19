@@ -49,6 +49,7 @@ user.GetWindowRect.argtypes = [wt.HWND, ct.POINTER(wt.RECT)]
 user.SetWindowPos.argtypes = [wt.HWND, wt.HWND, ct.c_int, ct.c_int, ct.c_int, ct.c_int, wt.UINT]
 user.IsIconic.argtypes = [wt.HWND]
 user.PostMessageW.argtypes = [wt.HWND, wt.UINT, wt.WPARAM, wt.LPARAM]
+user.InvalidateRect.argtypes = [wt.HWND, ct.POINTER(wt.RECT), wt.BOOL]
 user.PrintWindow.argtypes = [wt.HWND, wt.HDC, wt.UINT]
 user.SetThreadDpiAwarenessContext.argtypes = [wt.HANDLE]
 user.SetThreadDpiAwarenessContext.restype = wt.HANDLE
@@ -463,6 +464,12 @@ class Lifecycle(unittest.TestCase):
             self.assertEqual(image().getpixel((160, 70)), (127, 255, 127))
             if composition:
                 app.wait(lambda: preview(18, 0), "positive preview using the retained edge texture", 5)
+                paint = b"desktop paint 320x480 layers=2 backend=dcomp upload=0"
+                repaints = output.read_bytes().count(paint)
+                commits = preview(18, 0)
+                self.assertTrue(user.InvalidateRect(app.hwnd, None, False))
+                app.wait(lambda: output.read_bytes().count(paint) > repaints, "unchanged preview paint", 5)
+                self.assertEqual(preview(18, 0), commits)
                 frame = wt.RECT()
                 width, height = app.client_size()
                 # The existing client can already be 480x720 at 150% DPI.

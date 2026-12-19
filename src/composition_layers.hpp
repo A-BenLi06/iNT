@@ -302,7 +302,6 @@ public:
                 return upload(layer.surface.Get(), rect, pixels);
             })) return fail("upload layer", trace);
             layer.dirty = {};
-            changed = true;
         }
         if (shift) {
             if (!setScroll(frame, shift, band, changed)) return fail("update scroll visuals", trace);
