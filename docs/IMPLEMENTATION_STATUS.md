@@ -28,7 +28,7 @@
 | 系统剪贴板 | UIKit 文本往返和一次性授权已测。Windows 10 x64 上，新建非交互窗口站的真实 Win32 `CF_UNICODETEXT` 往返、换行转换、长度界限及过期剪贴板版本拒绝通过。 | 独立交互桌面从前台 UIKit 应用到系统剪贴板的双向快捷键及焦点切换。 |
 | 拖放及选择 | UIKit 文件、照片选择有定向探针。UIKit 窗口接收 Windows OLE 文件拖放并复制到应用私有的 `Documents/Inbox`。隔离桌面以真实 Windows Shell 数据对象验证 Unicode 文件、可编辑副本、仅复制和整组拒绝目录。 | 资源管理器交互式拖放、应用拖出及授权分享、UIKit 放置回调。 |
 | 用户故障诊断 | Manager 应用启动失败时显示最近的有界错误输出，原版共享缓存中的客体异常可附上库名和偏移。Windows 10 x64 便携版以空运行目录启动已安装的原版 Calculator 时，真实 Manager 对话框显示缺少 `/usr/lib/dyld`。随后核对原有运行环境配置仍在。 | 原版客体崩溃时的发行版错误展示及恢复入口。 |
-| Windows 10 x64 / Windows 11 x64 / ARM64 | Windows 10 x64 已验证解压自包含便携预览，并在隔离 PATH 下导入、启动和关闭样例。ARM64 便携预览已交叉构建，含可选原生提取器，包内 14 项原生组件的 PE 架构通过核对。 | Windows 11、ARM64 真机、DPI/尺寸和无开发工具的独立机器。 |
+| Windows 10 x64 / Windows 11 x64 / ARM64 | Windows 10 x64 已验证解压自包含便携预览，并在隔离 PATH 下导入、启动和关闭样例。断网 Hyper-V 的 Windows 11 24H2 x64 使用同一便携包完成 Manager 导入及 NTFS 系统目录上的 EditProbe 首帧。ARM64 包含 14 项原生组件，PE 架构校验通过。 | Windows 11 物理设备与窗口矩阵，ARM64 真机，以及更多 DPI 和尺寸。 |
 
 ## 真实应用兼容性
 

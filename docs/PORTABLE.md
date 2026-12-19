@@ -48,4 +48,6 @@
 | x64 | `build/iNT-portable-win-x64-firmware-45ccf4c.zip` | `6a953137acbd85a8bdd1c6c3aebee46a2569f1bf947644c40cbc290c3aaa0271` | 574 项内容、15 项原生组件、完整 IPSW 的首次 GUI 准备与原版应用实跑 |
 | ARM64 | `build/iNT-portable-win-arm64-firmware-45ccf4c.zip` | `d09201e8fee7ba90f02bc6774f1be40be943b5505dacfa6a8fdfad9c68d76855` | 572 项内容、14 项原生组件，真机运行待验证 |
 
-可用 `./test.ps1 -Suite Platform -PortableZip <ZIP>` 检查归档文件和原生组件 PE。传入 `-Sysroot <目录>` 后，匹配架构的机器会再运行包内 TapLamp 和 Manager。Windows 10 x64 已完成运行复测，Windows 11 与 ARM64 真机仍待验收。
+可用 `./test.ps1 -Suite Platform -PortableZip <ZIP>` 检查归档文件和原生组件 PE。传入 `-Sysroot <目录>` 后，匹配架构的机器会再运行包内 TapLamp 和 Manager。Windows 10 x64 已完成运行复测。Windows 11 24H2 x64 在断网 Hyper-V 中通过便携 Manager 导入和 EditProbe 首帧实跑。ARM64 真机仍待验收。
+
+将解包后的 iOS 系统目录放在支持 Windows 文件标识的卷上，例如 NTFS。若检查运行环境时提示无法获取加载器文件标识，请选择磁盘上的已解包目录。

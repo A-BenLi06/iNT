@@ -409,6 +409,9 @@ static int inspectSystem(const wchar_t* directory) {
             throw std::runtime_error("expected an extracted system directory");
         const auto root = std::filesystem::canonical(directory);
         const auto interpreter = iuwp::systemInterpreter(root, "/usr/lib/dyld");
+        // Startup registers dyld by Windows file identity for the guest VFS.
+        // For example, a mounted CDFS volume can be readable without FileIdInfo.
+        iuwp::Files::identity(interpreter);
         const auto image = iuwp::readImage(interpreter);
         iuwp::parse(image, iuwp::LoadMode::linker, idroid::vm::kGuestLo);
         std::string guestPath;

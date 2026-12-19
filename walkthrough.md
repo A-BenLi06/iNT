@@ -2435,3 +2435,11 @@ Windows x64 的 WSM bridge 通过 7 项定向测试，覆盖旧消息在代数�
 ## 2026-12-19 09:32:16 UTC+08:00 合入 x64 Unicorn 译码构建优化
 
 合入 7bacb74 和 503d5f1。核对四轮原版 Aidoku 数据，首帧前翻译和首帧提交在两个交替配对中均改善，点击延迟仍需继续压低。标准 x64 构建从空归档生成结果并第二次命中缓存，链接后的宿主通过既有四项定向回归。更新实施状态，保留 8 秒首帧目标。
+
+## 2026-12-19 09:44:26 UTC+08:00 核对 Windows 11 系统目录文件身份并复测合并宿主
+
+从 Microsoft 官方 ISO 安装独立断网的 Windows 11 Enterprise LTSC 2024 评估版 Hyper-V 虚拟机。确认版本 24H2、26100.1742、x64。Secure Boot 和虚拟 TPM 启用。用 45ccf4c 自包含包在 System32-only PATH 下实际打开 Manager、导入 EditProbe 并正常关闭。运行时放在虚拟机的 NTFS 磁盘时，EditProbe 提交原版 UIKit 画面。运行目录最初挂在只读虚拟光盘。旧宿主的 `--check-system` 成功，但应用启动因光盘卷无法返回 Windows 文件标识而拒绝。
+
+让原运行环境检查复用启动时的 `Files::identity` 检查，不改变运行时的文件身份和路径策略。同一虚拟机、同一份原版 24C69 目录验证 光盘卷与 NTFS 对照。旧版检查光盘退出 0，新版检查光盘退出 125 并报告无法取得 loader identity，检查 NTFS 退出 0。Windows 10 上现有有效、坏缓存和缺少 dyld 的定向回归通过。Windows 11 证据 build/win11-ltsc-qa/runtime-identity-verification.json，SHA-256 为 `dad92c3af9c91d60903745da5482fe2efe9d6176d22253b58cb0680c93884960`。[Windows 11 官方评估镜像](https://www.microsoft.com/en-us/evalcenter/download-windows-11-enterprise)
+
+在并入审计代数和 x64 译码优化的同一源码树重建 x64 宿主和 WSM 桥，7 项 WSM 回归通过。禁网使用原版 24C69 只读系统根和新客体数据目录，原版启动再次通过 SpringBoard 提交启动请求的检查点。原版 PID 1 审计查询仍返回 ESRCH，SpringBoard 仍拒绝附加属性，本次预算耗尽退出 125。日志在 build/int-audit-merged/system-boot-95c58693bd00411cb5319db7f0075260/startup.stderr.log，SHA-256 为 `a39c1c582f62fceb68a7040944015a59be56f06efe7217d984c01393f8eaaba8`。合并宿主的 ARM64 翻译版已链接并核对 PE 0xaa64，真机待测。
