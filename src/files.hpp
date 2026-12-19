@@ -81,6 +81,8 @@ struct Mounts {
     uint32_t systemPid = 0, systemParent = 0, systemAuditVersion = 0;
     uint32_t systemGroup = 0, systemSession = 0, systemSignalMask = 0;
     uint32_t systemPortHardLimit = 0;
+    // Private worker state. Only the host maps it into the process.
+    uint32_t* systemDirtyStatus = nullptr;
     using Login = std::array<char, 256>;
     Login systemLogin{};
     std::vector<BootDescriptor> systemFiles;
