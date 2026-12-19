@@ -508,7 +508,22 @@ class SystemRoot(unittest.TestCase):
         self.assertEqual((p.returncode, p.stdout, p.stderr), (0, b"exec child\n", b""))
 
     def test_boot_observes_child_identity_after_exec(self):
-        folder = self.root / "sbin"
+        self.check_boot_child_signing("plain")
+
+    def test_boot_observes_child_identity_der_after_exec(self):
+        for mode in ("trusted", "tampered", "untrusted"):
+            with self.subTest(mode=mode):
+                self.check_boot_child_signing(mode)
+
+    def check_boot_child_signing(self, mode):
+        root = self.root / mode
+        root.mkdir()
+        for name, data in ((self.dyld.relative_to(self.root), self.dyld.read_bytes()),
+                           (self.cache.relative_to(self.root), self.cache.read_bytes())):
+            path = root / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(data)
+        folder = root / "sbin"
         folder.mkdir()
         probe = (BUILD / "spawn").read_bytes()
         for name in ("launchd", "identity-unsigned"):
@@ -517,10 +532,27 @@ class SystemRoot(unittest.TestCase):
             subprocess.run([*linker(), "-arch", "arm64", "-platform_version", "ios", "17.0", "17.0",
                             "-adhoc_codesign", "-e", "_main", "-o", name, BUILD / "spawn.o"],
                            cwd=folder, check=True, capture_output=True, timeout=15)
-        data = self.root.parent / "data"
+        if mode != "plain":
+            launchd = folder / "launchd"
+            launchd.write_bytes((folder / "identity-before").read_bytes())
+            init_hash = sha256(fixture_code_directory(launchd.read_bytes())[2]).digest()[:20]
+            entries = [(init_hash, 0)]
+            for stage, name in enumerate(("identity-before", "identity-after")):
+                path = folder / name
+                value = b"\xff" if stage == 0 else b"\0"
+                payload = bytes.fromhex("70 0d 02 01 01 b0 08 30 06 0c 01 61 01 01") + value
+                signed, digest = signed_fixture_slot(path.read_bytes(), 7, 0xfade7172, payload)
+                if stage == 1 and mode == "tampered":
+                    signed = signed[:-1] + b"\xff"
+                path.write_bytes(signed)
+                if mode != "untrusted":
+                    entries.append((digest, 0))
+            (root / "StaticTrustCache").write_bytes(fixture_trust(*entries))
+        data = self.root.parent / ("data-" + mode)
         data.mkdir()
-        p = subprocess.run([HOST, "--boot", "--sysroot", self.root, "--system-data", data,
-                            "--guest-env", "EXEC_IDENTITY=1", "--trace", "--timeout-ms", "10000"],
+        p = subprocess.run([HOST, "--boot", "--sysroot", root, "--system-data", data,
+                            "--guest-env", "EXEC_IDENTITY=1", "--guest-env", f"DER_MODE={mode}",
+                            "--trace", "--timeout-ms", "10000"],
                            capture_output=True, timeout=15)
         self.assertEqual((p.returncode, p.stdout), (0, b""), p.stderr[-8000:])
 

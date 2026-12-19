@@ -2369,3 +2369,11 @@ x64 在 Windows 10 上从 Unicode 解压目录和限制到 System32 的 PATH 实
 为并行安装及首次环境准备提供可选的 `INT_MANAGER_PROFILE` 绝对路径。配置读取、默认 `Apps` 库和目录设置的原子保存使用该目录。未设置时沿用 Windows 用户目录及原有快捷方式参数。
 
 Windows 10 x64 用自包含候选包在隔离 Win32 桌面和 Unicode 配置目录运行。通过真实目录设置核对并保存已准备的 24C69 环境，正常关闭后由不同 Manager 进程读回并再次检查。通过实际文件选择器导入原版 Calculator，包内宿主响应窗口点击并正常退出。另一次使用空系统目录的启动在 Manager 显示 `iuwp: missing system interpreter: /usr/lib/dyld`。隔离配置和 Windows 默认 Manager 配置均保持原内容。ARM64 便携包的 572 项文件和 14 个原生 PE 通过校验，真机待验证。x64 实测报告在 build/manager-full-ipsw-c4b0b45/profile-/791454e6b1bf4827a18f67abd7c71989/verification.json，SHA-256 为 `71bc31390722f7394f6dd1c24a862e083f5f3c592daf97c6152555277d012f77`。完整 IPSW 流程另行验收。
+
+## 2026-12-19 09:02:50 UTC+08:00 读取受信系统映像的原始 DER 权限声明
+
+实现 System Mode 普通 csops 的 CS_OPS_DER_ENTITLEMENTS_BLOB（0x10）。只有现有静态信任缓存认可且 DER 签名槽摘要匹配时才返回原始 blob。沿用自身和已跟踪直接子进程的查询范围，以及 exec 提交时发布、父进程只读的签名快照。短缓冲区按 XNU 返回 ERANGE，空间够放头部时同时写出网络序长度。没有原始 DER 的有效映像按无字节返回处理。每份快照限制 64 KiB，AMFI 格式转换和带审计令牌的查询留待实现。行为依据为固定版本 XNU f6217f891ac0bb64f3d375211650a4c1ff8ca1ea 的 kern_proc.c 与 ubc_subr.c。
+
+Windows 10 x64 重建宿主和 ARM64 spawn 夹具，SystemBoot 的 16 项 ABI、2 项 bootstrap、1 项凭据和 1 项应用策略均通过。现有 exec 夹具验证可信、槽摘要不匹配、未受信、缓冲区长度、无效指针、其他 PID 拒绝，以及失败替换保留原数据和成功替换同步给父进程。
+
+在同一只读 iOS 27.3 24C69 系统根、独立客体 /var、禁网和 15 亿指令预算下运行。原版 launchd（PID 1）用 0x408 字节缓冲区收到 ERANGE，扩至 0x65d 后两次成功读回 1,629 字节，查询直接子 PID 7 两次获得 152 字节。原始证据为独立工作树 build/official-csops-der-24C69/startup.stderr.log 的 11100、11192 和 12937 行附近，SHA-256 为 d6a5b048f7e0d24d98a1d55e317299851badeba9ba84a052c5b85c137c60f005。16908 行的审计令牌变体仍返回 ENOSYS，30942 行的 SpringBoard 请求仍因未支持的额外属性被拒绝。宿主耗尽预算后退出 125。

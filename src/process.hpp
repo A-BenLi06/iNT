@@ -2255,23 +2255,38 @@ public:
         }
         case B_csops: {
             if (!processSigning) return {ENOSYS_, true};
+            using system_process::SigningQuery;
+            const auto query = static_cast<SigningQuery>(uint32_t(a[1]));
+            if (query == SigningQuery::derEntitlements && !credentials) return {ENOTSUP_, true};
             auto pid = uint32_t(a[0]);
             system_process::QueryIdentity signing;
             if (pid && pid != ports.selfPid) {
                 if (!children) return {ESRCH_, true};
-                auto result = children->signing(pid, signing, a[1] == 11);
+                auto result = children->signing(pid, signing, query);
                 if (result.error) return result;
             } else {
-                signing.flags = processSigning->flags;
-                signing.identifierBytes = uint32_t(processSigning->identifier.size());
-                if (a[1] == 11) signing.identifier = processSigning->identifier;
+                signing = system_process::QueryIdentity::from(*processSigning, query);
             }
-            if (!a[1]) { // CS_OPS_STATUS
+            if (query == SigningQuery::status) {
                 if (a[3] < sizeof signing.flags) return {EINVAL_, true};
                 if (ports.trace) std::fprintf(stderr, " flags=%x", signing.flags);
                 return copyOut(a[2], &signing.flags, sizeof signing.flags) ? Result{0} : Result{EFAULT_, true};
             }
-            if (a[1] != 11) return {ENOTSUP_, true}; // CS_OPS_IDENTITY
+            if (query == SigningQuery::derEntitlements) {
+                if (signing.derEntitlementsError) return {signing.derEntitlementsError, true};
+                const auto& blob = signing.derEntitlements;
+                // XNU returns without copying if the image has no DER and there are no
+                // transmuted AMFI entitlements. A short buffer can request the actual size.
+                if (blob.empty()) return {0};
+                const uint32_t sizeHeader[] = {0, _byteswap_ulong(uint32_t(blob.size()))};
+                if (a[3] < sizeof sizeHeader) return {ERANGE_, true};
+                if (a[3] < blob.size())
+                    return copyOut(a[2], sizeHeader, sizeof sizeHeader) ? Result{ERANGE_, true} : Result{EFAULT_, true};
+                if (!copyOut(a[2], blob.data(), blob.size())) return {EFAULT_, true};
+                if (ports.trace) std::fprintf(stderr, " der-entitlements-bytes=%zu", blob.size());
+                return {0};
+            }
+            if (query != SigningQuery::identifier) return {ENOTSUP_, true};
             if (!signing.identifierBytes) return {ENOENT_, true};
             const auto length = signing.identifierBytes + 9;
             const uint32_t header[] = {0, _byteswap_ulong(length)};

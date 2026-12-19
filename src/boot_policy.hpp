@@ -11,7 +11,7 @@ enum class SpecialSlot : uint32_t {
     launchResponsible = 10, libraryConstraint = 11
 };
 
-inline std::optional<Bytes> verifiedSpecialSlot(const VerifiedCodeDirectory& code, SpecialSlot slot) {
+inline std::optional<Bytes> verifiedSpecialBlob(const VerifiedCodeDirectory& code, SpecialSlot slot) {
     constexpr size_t digestBytes = 32;
     const auto type = uint32_t(slot);
     auto blob = code.superblob;
@@ -44,7 +44,13 @@ inline std::optional<Bytes> verifiedSpecialSlot(const VerifiedCodeDirectory& cod
                    ULONG(child.size()), actual.data(), ULONG(actual.size())) < 0 ||
         std::memcmp(actual.data(), expected.data(), digestBytes)) return {};
     if (child.size() <= 8) return {};
-    return child.subspan(8);
+    return child;
+}
+
+inline std::optional<Bytes> verifiedSpecialSlot(const VerifiedCodeDirectory& code, SpecialSlot slot) {
+    auto blob = verifiedSpecialBlob(code, slot);
+    if (!blob || blob->empty()) return blob;
+    return blob->subspan(8);
 }
 
 inline std::optional<Bytes> coreEntitlementsDictionary(Bytes input) {

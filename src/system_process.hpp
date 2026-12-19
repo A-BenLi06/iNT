@@ -74,9 +74,20 @@ inline Handle duplicate(HANDLE original) {
     return Handle(copy);
 }
 
+enum class SigningQuery : uint32_t { status = 0, identifier = 11, derEntitlements = 16 };
+
 struct QueryIdentity {
     uint32_t flags = 0, identifierBytes = 0;
     std::string identifier;
+    uint32_t derEntitlementsError = idroid::darwin::EINVAL_;
+    std::vector<uint8_t> derEntitlements{};
+
+    static QueryIdentity from(const Mounts::Signing& signing, SigningQuery query) {
+        return {signing.flags, uint32_t(signing.identifier.size()),
+            query == SigningQuery::identifier ? signing.identifier : std::string{},
+            signing.derEntitlementsError,
+            query == SigningQuery::derEntitlements ? signing.derEntitlements : std::vector<uint8_t>{}};
+    }
 };
 
 // Private host metadata for csops. The parent maps this section read-only.
@@ -86,15 +97,17 @@ struct IdentityUpdates {
     static constexpr size_t maxIdentifier = 32 * 1024;
 
     struct Slot {
-        uint32_t flags, length;
+        uint32_t flags, length, derError, derLength;
         std::array<char, maxIdentifier> identifier;
+        std::array<uint8_t, Mounts::Signing::maxDerEntitlements> derEntitlements;
     };
     uint64_t generation;
     std::array<Slot, 2> slots;
 
     static_assert(std::atomic_ref<uint64_t>::is_always_lock_free &&
                   std::atomic_ref<uint32_t>::is_always_lock_free &&
-                  std::atomic_ref<char>::is_always_lock_free);
+                  std::atomic_ref<char>::is_always_lock_free &&
+                  std::atomic_ref<uint8_t>::is_always_lock_free);
 
     void publish(const Mounts::Signing& signing) {
         auto commit = std::atomic_ref(generation);
@@ -106,6 +119,12 @@ struct IdentityUpdates {
         if (size <= slot.identifier.size())
             for (size_t i = 0; i < size; ++i)
                 std::atomic_ref(slot.identifier[i]).store(signing.identifier[i]);
+        const auto derSize = signing.derEntitlements.size();
+        std::atomic_ref(slot.derError).store(signing.derEntitlementsError);
+        std::atomic_ref(slot.derLength).store(uint32_t(derSize));
+        if (derSize <= slot.derEntitlements.size())
+            for (size_t i = 0; i < derSize; ++i)
+                std::atomic_ref(slot.derEntitlements[i]).store(signing.derEntitlements[i]);
         commit.store(next);
     }
 
@@ -116,7 +135,7 @@ struct IdentityUpdates {
         return std::atomic_ref(const_cast<T&>(value)).load();
     }
 
-    Result read(QueryIdentity& output, bool wantIdentifier) const {
+    Result read(QueryIdentity& output, SigningQuery query) const {
         for (unsigned attempt = 0; attempt < 4; ++attempt) {
             const auto current = load(generation);
             if (!current) return {0}; // The parent still has the original signing identity.
@@ -124,13 +143,25 @@ struct IdentityUpdates {
             const auto flags = load(slot.flags);
             const auto size = load(slot.length);
             std::string identifier;
-            if (wantIdentifier && size <= slot.identifier.size()) {
+            if (query == SigningQuery::identifier && size <= slot.identifier.size()) {
                 identifier.resize(size);
                 for (size_t i = 0; i < size; ++i)
                     identifier[i] = load(slot.identifier[i]);
             }
+            auto derError = load(slot.derError);
+            std::vector<uint8_t> derEntitlements;
+            if (query == SigningQuery::derEntitlements && !derError) {
+                const auto derSize = load(slot.derLength);
+                if (derSize > slot.derEntitlements.size()) {
+                    derError = idroid::darwin::ENOTSUP_;
+                } else {
+                    derEntitlements.resize(derSize);
+                    for (size_t i = 0; i < derSize; ++i)
+                        derEntitlements[i] = load(slot.derEntitlements[i]);
+                }
+            }
             if (load(generation) == current) {
-                output = {flags, size, std::move(identifier)};
+                output = {flags, size, std::move(identifier), derError, std::move(derEntitlements)};
                 return {1};
             }
         }
@@ -264,17 +295,15 @@ public:
             return std::ranges::find(ids, id) != ids.end() && !record.exitCode();
         });
     }
-    Result signing(uint32_t pid, QueryIdentity& output, bool wantIdentifier) {
+    Result signing(uint32_t pid, QueryIdentity& output, SigningQuery query) {
         auto record = child(pid);
         if (!record) return {idroid::darwin::ESRCH_, true};
         if (record->identityView) {
             auto updates = static_cast<const IdentityUpdates*>(record->identityView.get());
-            auto result = updates->read(output, wantIdentifier);
+            auto result = updates->read(output, query);
             if (result.error || result.value) return result;
         }
-        auto& original = record->signing;
-        output = {original.flags, uint32_t(original.identifier.size()),
-                  wantIdentifier ? original.identifier : std::string{}};
+        output = QueryIdentity::from(record->signing, query);
         return {0};
     }
     std::optional<int> status(uint32_t pid) {
