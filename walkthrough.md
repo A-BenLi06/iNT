@@ -2546,3 +2546,15 @@ Windows x64 重建，21 项 SystemBoot 检查通过。ARM64 客体夹具验证�
 Windows 10 x64 上经实际 Manager 文件选择器与确认对话框把原版 FileManager 从 1.3.2 (26) 更新到 1.3.3 (27)。原 Manager 进程和窗口句柄不变，UI Automation 读取同一选中应用以及新版本。文档 SHA-256 不变。报告 build/manager-version-refresh/6dbf159f50f74c0996c8ec2ce1c00b63/verification.json 的 SHA-256 为 94dece2fbd99542034c190979ec4eaefff325e5bf052a00d0308709374f00c10。现有 Manager 网络与剪贴板回归通过，ARM64 Manager 完成交叉发布，真机待测。
 
 另用干净 cd5913e 的 x64 独立剪贴板便携包验证产品入口。实际 Manager 先创建 Calculator 快捷方式，随后保存独立进程模式并关闭。Windows Shell 从同一快捷方式打开原版 Calculator，包内宿主及自己的 WSM 守护进程启动并正常关闭。隔离应用库和已有快捷方式保留，Windows 剪贴板未参与。验收报告 SHA-256 为 cfbd187200571df1bdf62f2c192812da61fb2a70b95ccfbb154c18fc93fd795d。
+
+## 2026-12-19 10:26:27 UTC+08:00 跟踪 System Mode 进程的 Jetsam 活动状态
+
+对照固定 XNU f6217f891ac0bb64f3d375211650a4c1ff8ca1ea。线程阈值的诊断条件仅在 DEVELOPMENT 或 DEBUG 的线程创建路径启用。Jetsam 的 inactive fatal 需要活动判定和 phys_footprint 账本，尚无足够的客体计数。本次支持 proc_info 的 DIRTYCONTROL 基础路径，使未受保护的客体工作进程可以为自己启用 TRACK，设置和查询真正的 TRACKED/IS_DIRTY 状态。尚未跟踪时 SET 返回 EINVAL，重复设置同值返回 EALREADY。父进程只读查询自己的直系子记录，普通 exec 与读取签名快照都不会重置进程状态。未回收退出记录保留末次快照，回收后查询返回 ESRCH。未实现的 idle-exit、延迟、跨进程写入和内存限额保持原有拒绝。[XNU 线程阈值](https://github.com/apple-oss-distributions/xnu/blob/f6217f891ac0bb64f3d375211650a4c1ff8ca1ea/osfmk/kern/thread.c#L1332) · [XNU dirtycontrol 入口](https://github.com/apple-oss-distributions/xnu/blob/f6217f891ac0bb64f3d375211650a4c1ff8ca1ea/bsd/kern/proc_info.c#L3129) · [XNU dirty-state 状态机](https://github.com/apple-oss-distributions/xnu/blob/f6217f891ac0bb64f3d375211650a4c1ff8ca1ea/bsd/kern/kern_memorystatus.c#L3166)
+
+Windows x64 重建并通过三项定向回归，复用 WSM 凭据和 exec、签名校验、Mach 空间硬限额的 ARM64 夹具。子进程报告 untracked → tracked → dirty，父进程通过已有直系子进程关系读出同一个状态。拒绝父写入、子查询父以及不支持的 idle-exit。跨 exec 保留 dirty，置净后两边读到 TRACKED。异常终止并回收后查询返回 ESRCH，另一个进程从未跟踪状态启动。
+
+同一只读 iOS 27.3 24C69 固件、独立 /var、禁网与 3.5 亿指令预算下复跑。原版 PID 1 对 fsck（客体 2、Windows 36452）、第一个 mount（客体 3、Windows 28716）及第二个 mount（客体 4、Windows 20092）的 DIRTYCONTROL_GET 成功返回 0，表示未启用跟踪。原版日志 build/official-jetsam-dirty-24C69/startup.stderr.log 的 1424、1910、2604 行分别对应这三个查询。后续还记录了 PID 5–7 的成功查询。SHA-256 为 bc640150fc8dbcb7dabbf4a92ea0d34e2a9b472b99f12fff58e60fc3bc781be9，宿主因指令预算退出 125。受保护的原版服务接力及内存终止行为仍待实现。
+
+## 2026-12-19 10:28:11 UTC+08:00 合入 System Mode 活动状态查询
+
+合入 77aff9b。复核原版 24C69 的实际启动日志与三项定向用例。launchd 对真实 fsck、mount 和后续受管进程的 DIRTYCONTROL_GET 已从不支持转为返回实际状态。日志 SHA-256 为 bc640150fc8dbcb7dabbf4a92ea0d34e2a9b472b99f12fff58e60fc3bc781be9。仍待验证 Jetsam 内存记账及原版服务接力。

@@ -103,6 +103,7 @@ struct IdentityUpdates {
         std::array<uint8_t, Mounts::Signing::maxDerEntitlements> derEntitlements;
     };
     uint64_t generation;
+    uint32_t dirtyStatus; // Process state, independent of its exec image.
     std::array<Slot, 2> slots;
 
     static_assert(std::atomic_ref<uint64_t>::is_always_lock_free &&
@@ -312,6 +313,14 @@ public:
         }
         output = QueryIdentity::from(record->signing, query, record->auditVersion);
         return {0};
+    }
+    Result dirtyStatus(uint32_t pid) {
+        // Like proc_find_zombref for PROC_DIRTYCONTROL_GET, keep the last
+        // published state accessible until this exact child is reaped.
+        auto record = child(pid);
+        if (!record || !record->identityView) return {idroid::darwin::ESRCH_, true};
+        const auto updates = static_cast<const IdentityUpdates*>(record->identityView.get());
+        return {IdentityUpdates::load(updates->dirtyStatus)};
     }
     std::optional<int> status(uint32_t pid) {
         auto record = child(pid);

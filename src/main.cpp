@@ -292,6 +292,7 @@ static int runSystemChild(int argc, wchar_t** argv) {
         data.reset();
         bool trace = std::wstring_view(argv[5]) == L"1";
         auto identity = static_cast<IdentityUpdates*>(const_cast<void*>(identityView.get()));
+        if (identity) paths.systemDirtyStatus = &identity->dirtyStatus;
         int status = paths.applicationChild ? runApplicationChild(paths, trace, arguments, program) :
             runSystemProcess(paths, trace, arguments, &program, identity);
         return status >= 0 && status <= 255 ? int(guestExitTag) | status : 0x100;

@@ -47,6 +47,26 @@ static int audited_status(unsigned pid, const unsigned token[8], int expected) {
         status == (expected ? 0 : 0x24000003);
 }
 
+enum { dirty_track = 1, dirty_set = 2, dirty_get = 3 };
+static long dirty_control(unsigned pid, unsigned operation, unsigned value) {
+    return call(336, 8, pid, operation, value, 0, 0);
+}
+
+static int check_dirty_lifecycle(unsigned pid, int after_exec) {
+    if (dirty_control(1, dirty_get, 0) != -3) return 0;
+    if (after_exec) {
+        return dirty_control(pid, dirty_get, 0) == 5 &&
+            !dirty_control(pid, dirty_set, 0) && dirty_control(pid, dirty_set, 0) == -37 &&
+            dirty_control(pid, dirty_get, 0) == 1;
+    }
+    return !dirty_control(pid, dirty_get, 0) && dirty_control(pid, dirty_set, 1) == -22 &&
+        !dirty_control(pid, dirty_track, 0) && dirty_control(pid, dirty_track, 3) == -45 &&
+        !dirty_control(pid, dirty_get, 0) && !dirty_control(pid, dirty_track, 1) &&
+        !dirty_control(pid, dirty_track, 1) && dirty_control(pid, dirty_get, 0) == 1 &&
+        !dirty_control(pid, dirty_set, 1) && dirty_control(pid, dirty_set, 1) == -37 &&
+        dirty_control(pid, dirty_get, 0) == 5;
+}
+
 enum { child_uid = 501, child_gid = 20, advisory_group = 80 };
 struct posix_credentials {
     unsigned flags, uid, gid, count, groups[16], gmuid;
@@ -161,6 +181,9 @@ static int foreground_parent(const char *mode) {
 }
 
 static int port_limit_child(unsigned task, int limited) {
+    unsigned pid = call(20, 0, 0, 0, 0, 0, 0);
+    if (dirty_control(pid, dirty_get, 0) ||
+        (limited && (dirty_control(pid, dirty_track, 1) || dirty_control(pid, dirty_set, 1)))) return 66;
     unsigned port;
     for (unsigned i = 0; i < 12; ++i) {
         // Failed copyout never adds an entry, and a destroyed receive name
@@ -204,7 +227,8 @@ static int port_limit_parent(const char *mode) {
     if (spawn_boot_child(&child, desc, argv) != -45 || child) return 73;
     attr[0x84 / sizeof(unsigned)] = 0;
     if (spawn_boot_child(&child, desc, argv) || child != 2 ||
-        call(7, child, (word)&status, 0, 0, 0, 0) != child || status != 9) return 74;
+        call(7, child, (word)&status, 0, 0, 0, 0) != child || status != 9 ||
+        dirty_control(child, dirty_get, 0) != -3) return 74;
     argv[1] = "port-default";
     if (spawn_boot_child(&child, 0, argv) || child != 3 ||
         call(7, child, (word)&status, 0, 0, 0, 0) != child || status != (37 << 8)) return 75;
@@ -236,6 +260,7 @@ int main(int argc, char **args, char **env) {
         if (use_credentials) {
             int error = check_child_credentials(pid);
             if (error) return error;
+            if (!check_dirty_lifecycle(pid, after_exec)) return 77;
         }
         if (via_slot) {
             if (current) return 12;
@@ -340,6 +365,8 @@ int main(int argc, char **args, char **env) {
         if (use_credentials) {
             for (unsigned i = 0; i < 8; ++i) old_token[i] = request[12 + i];
             if (!audited_status(child, old_token, 0)) return 60;
+            if (dirty_control(child, dirty_get, 0) != 5 || dirty_control(child, dirty_set, 0) != -45 ||
+                dirty_control(child, dirty_get, 0) != 5) return 78;
             char identity[128], ordinary[128];
             if (call(170, child, 11, (word)identity, sizeof identity, (word)old_token, 0) ||
                 call(169, child, 11, (word)ordinary, sizeof ordinary, 0, 0) ||
@@ -354,12 +381,14 @@ int main(int argc, char **args, char **env) {
                 !boot_audit(request, child, child_uid, child_gid)) return 62;
             if (request[19] <= old_token[7] || !audited_status(child, old_token, -3) ||
                 !audited_status(child, request + 12, 0)) return 63;
+            if (dirty_control(child, dirty_get, 0) != 1) return 79;
             response[2] = request[2];
             if (call(-31, (word)response, 1, 28, 0, 0, 0)) return 64;
         }
         if (call(7, child, (word)&status, 0, 0, 0, 0) != child ||
             status != (37 << 8) || call(7, child, (word)&status, 1, 0, 0, 0) != -10) return 9;
-        if (use_credentials && !audited_status(child, request + 12, -3)) return 65;
+        if (use_credentials && (!audited_status(child, request + 12, -3) ||
+            dirty_control(child, dirty_get, 0) != -3)) return 65;
     }
     if (use_registered) {
         if (!set_registered(task, reply, 0) || registered(task, reply) || bootstrap(task, reply) ||

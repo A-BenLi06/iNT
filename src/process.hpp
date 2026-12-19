@@ -122,6 +122,7 @@ class Process {
     Mounts::Membership membership{};
     std::optional<Mounts::Credentials> credentials;
     uint32_t portHardLimit = 0;
+    uint32_t* dirtyStatus = nullptr;
     bool foregroundApplication = false;
     uint64_t nextCoalition = 2; // COALITION_ID_KERNEL is reserved.
     std::filesystem::path processRoot;
@@ -984,6 +985,34 @@ class Process {
         using namespace idroid::darwin;
         if (!children) return {ENOSYS_, true};
         return children->signal(uint32_t(a[0]), resume ? 19 : int32_t(a[1]));
+    }
+
+    Result procDirtyControl(uint32_t pid, uint32_t operation, uint32_t control) {
+        using namespace idroid::darwin;
+        // XNU bsd/sys/proc_info.h. Other commands have idle-exit or
+        // shutdown effects and require the corresponding Jetsam policy.
+        constexpr uint32_t track = 1, set = 2, get = 3;
+        constexpr uint32_t tracked = 1, dirty = 4;
+        if (!credentials) return {ENOTSUP_, true};
+        if (pid != ports.selfPid) {
+            if (!children || !children->has(pid)) return {ESRCH_, true};
+            return operation == get ? children->dirtyStatus(pid) : Result{ENOTSUP_, true};
+        }
+        if (operation == get)
+            return {dirtyStatus ? std::atomic_ref(*dirtyStatus).load() : 0u};
+        if (!dirtyStatus) return {EPERM_, true};
+        auto flags = std::atomic_ref(*dirtyStatus);
+        if (operation == track) {
+            if (control & ~tracked) return {ENOTSUP_, true};
+            flags.fetch_or(control);
+            return {0};
+        }
+        if (operation != set) return {ENOTSUP_, true};
+        const auto prior = flags.load();
+        if (!(prior & tracked)) return {EINVAL_, true};
+        if (bool(prior & dirty) == bool(control)) return {EALREADY_, true};
+        flags.store(control ? prior | dirty : prior & ~dirty);
+        return {0};
     }
 
     std::optional<Result> waitChild(const Args& a) {
@@ -2097,6 +2126,7 @@ public:
                 ports.kernel.auditVersion = paths.systemAuditVersion;
                 uniqueInfo.version = int32_t(paths.systemAuditVersion);
                 portHardLimit = paths.systemPortHardLimit;
+                dirtyStatus = paths.systemDirtyStatus;
             }
             processSigning = paths.signing;
             ports.kernel.parentPid = paths.systemParent;
@@ -2686,6 +2716,8 @@ public:
         case B___mac_syscall: return queryPolicy(a);
         case B_issetugid: return {0}; // no set-ID exec in this namespace
         case B_proc_info: {
+            if (a[0] == 8) // PROC_INFO_CALL_DIRTYCONTROL
+                return procDirtyControl(uint32_t(a[1]), uint32_t(a[2]), uint32_t(a[3]));
             if (a[0] == 5 && a[2] == 2) { // PROC_INFO_CALL_SETCONTROL / PROC_SELFSET_THREADNAME
                 if (uint32_t(a[1]) != ports.selfPid) return {EINVAL_, true};
                 // pthread_setname_np supplies a byte count without the trailing NUL.
