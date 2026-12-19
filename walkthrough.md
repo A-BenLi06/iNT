@@ -2188,3 +2188,7 @@ Implement process-scoped Darwin I/O policy 9 with a verified DER entitlement and
 ## 2026-12-19T12:41:31+08:00 Validate strict Mach port guards for launchd assertions
 
 Decode the aligned guard assertion and check the live receive right without disclosing its context. Runtime.test_mach_ports passed for matching, mismatched and non-strict guards. Launchd now receives KERN_INVALID_ARGUMENT on a previously transferred port. The host still lacks fatal guard exception delivery and full return of service rights.
+
+## 2026-12-19T12:54:28+08:00 Restore launchd service guards on port-destroyed notification delivery
+
+Retain the initial strict guard on init-owned service ports. Restore it on copyout only for a host-generated backup notification. Trace boot service lookups to distinguish display and application server dependencies. The Mach tests passed and the 24C69 run validated the restored guards, relaunched SpringBoard and ended on the execution budget instead of the launchd trap.

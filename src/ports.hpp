@@ -36,6 +36,7 @@ class Ports {
         // Session metadata and leases live until copyout or queue disposal.
         uint32_t senderTask = 0;
         std::optional<BootPeer> bootSender{};
+        bool backupNotification = false;
         std::vector<std::shared_ptr<void>> sections{};
         size_t sectionBytes = 0;
         bool localDescriptor = false;
@@ -63,6 +64,7 @@ class Ports {
         uint32_t noSenders = 0, backup = 0;
         uint32_t limit = 5;
         uint64_t context = 0;
+        std::optional<uint64_t> launchGuard;
         bool guarded = false;
         bool strict = false, importance = false, tempOwner = false, specialReply = false;
         std::deque<Envelope> queue;
@@ -308,6 +310,7 @@ class Ports {
         std::vector<uint8_t> bytes(size);
         std::memcpy(bytes.data(), words, size);
         ports.at(target).queue.push_back({std::move(bytes), {}});
+        ports.at(target).queue.back().backupNotification = backup;
         queued += size;
         return true;
     }
@@ -772,6 +775,12 @@ class Ports {
                 if (drop) destroy(name);
                 else {
                     it->second.transit = 0;
+                    // Only a port-destroyed notification to its creator
+                    // reestablishes the service port's original strict guard.
+                    if (envelope.backupNotification && it->second.launchGuard && selfPid == 1) {
+                        it->second.context = *it->second.launchGuard;
+                        it->second.guarded = it->second.strict = true;
+                    }
                     if (envelope.bootstrap) it->second.published = true;
                 }
             } else {
@@ -1118,6 +1127,7 @@ class Ports {
             std::vector<uint8_t> body(m.send_size - sizeof(Header));
             if (!guest.copyIn(m.buf + sizeof(Header), body.data(), body.size())) return MACH_SEND_INVALID_DATA;
             auto name = ioswine::xpc::lookupName(body);
+            if (trace && name) std::fprintf(stderr, " boot-lookup=%.*s pid=%u ", int(name->size()), name->data(), selfPid);
             if (name && kernel.displayService(*name)) {
                 localDisplay = true;
                 m.remote = kernel.bootstrap;
@@ -2017,6 +2027,8 @@ public:
             port.context = a[2];
             port.guarded = opts.flags & contextGuard;
             port.strict = opts.flags & 0x20; // MPO_STRICT
+            if (selfPid == 1 && (opts.flags & 0x400) && port.guarded && port.strict)
+                port.launchGuard = port.context;
             port.tempOwner = opts.flags & 0x04; // MPO_TEMPOWNER also enables donation.
             port.importance = port.tempOwner || (opts.flags & (0x08 | 0x40));
             port.movable = !(opts.flags & 0x80); // MPO_IMMOVABLE_RECEIVE
