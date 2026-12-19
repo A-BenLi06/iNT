@@ -2852,3 +2852,11 @@ Windows 10 x64 通过 8 项 WSM Rust 定向测试。新用例验证同一个真�
 Windows Shell 在真实桌面通过 `shell:AppsFolder` 对登记项执行 Open，分别启动 PID 28196 和 24872。Explorer 的 `MSTaskListWClass` 辅助功能提供者在只打开 A 时读回一个本轮可见按钮，同时打开 A、B 后分别在 (853,2114) 和 (910,2114) 读回独立的可见按钮，每组各一个窗口。两次正常退出，移除且仅移除本轮链接及空目录，保留既有条目、固定项和设置。截图取在宿主加载阶段，仅作为窗口存在证据。本轮实际启动入口为系统应用目录的登记项，直接点击开始菜单及同安装多窗口合组仍待验收。[Windows AppUserModelID](https://learn.microsoft.com/windows/win32/shell/appids)
 
 独立工作树报告 `build/qa-start/run-1f427967/verification.json` SHA-256 为 `b8fa46b96d01e0d5fbdef867df498258d6c727a342d04e601191d4b73e280e82`，两项同时运行的原始任务栏输出 `after-AB-taskbar.txt` 为 `6dd7c58eb82bc84f914436d97f01d8b489514ed3ba1f7123db9ae37648a549ea`。
+
+## 2026-12-19 12:45:22 UTC+08:00 · 验收本机任务栏合组和注册项唤回
+
+在 Windows 10 22H2 x64 使用同一合并宿主和 Manager，新建两份独立安装并通过实际 `shell:AppsFolder` 打开。PID 26844 和 23312 都显示了原版 Calculator 数字区及键盘。将 A 最小化后按注册的 AppUserModelID 重新打开，复核仍为 PID 26844、HWND 14486246，窗口正常恢复。另通过现有不复用入口为 A 开第二个原版窗口 PID 36576，宿主回读的进程级 AUMID 与 A 的快捷方式一致。Explorer 任务栏的 MSAA 可见按钮显示 A 有 2 个运行窗口，B 有 1 个运行窗口。计数时排除同坐标的不可见子节点。三个进程都退出 0，临时 Programs 子目录及其两条登记均已清除。
+
+对两份正常启动 HWND 都实际调用 `SHGetPropertyStoreForWindow` 并读取 `PKEY_AppUserModel_ID`。打开和读取均返回 S_OK，VARIANT 为 `VT_EMPTY`，符合宿主设置进程级身份的实现。真实开始菜单进入 `StartMenuExperienceHost` 的 AppsList，但测试未定位到唯一的临时目录。上述启动和唤回使用已登记的 AppsFolder 条目。[Windows 的进程级和窗口级 AUMID](https://learn.microsoft.com/windows/win32/shell/appids)
+
+报告 `build/qa-start/run-763752b9/verified-observations.json` SHA-256 为 `5bceabb74935f5a2f26c2f2aa1c5bc839a984ea9ad03ef695389e8e6bc6d0bcb`，实际任务栏读回 `after-A2B-taskbar.txt` SHA-256 为 `8aceb6a4efa5530d2759b3c25bc4d9f41a40c2cf2b9f2b195bd758de567c64ed`。截图 `A.png` 的 SHA-256 为 `8cbab165c8a3f5b82afaf5c63c1d2a67d3ae7fe8b5594d9ec5d03189036ae867`。验收脚本最后的退出数断言仍预期两个宿主，原始记录保留了三个零退出码，核对后另存报告。
