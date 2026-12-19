@@ -1002,6 +1002,12 @@ class Ports {
         // lookup. Only its non-system alias may be registered by the worker.
         if (!checkIn && isolatedPasteboard && *key == pasteboardName)
             return sharedService(m, false, session.service);
+        constexpr std::string_view notificationCenter = "com.apple.system.notification_center";
+        constexpr std::string_view notifyListener = "org.iuwp.notifyd";
+        if (!checkIn && *key == notificationCenter && session.routes(notifyListener)) {
+            if (trace) std::fprintf(stderr, " bootstrap-lookup=%.*s", int(key->size()), key->data());
+            return sharedService(m, false, notifyListener);
+        }
         // The same worker can run under a version-specific catalog name.
         // Check-in still goes through its WSM listener role.
         if (*key == privatePasteboard && catalogPasteboard(session.service))

@@ -2915,3 +2915,11 @@ Windows 10 x64 候选构建和现有 `tests/input.cpp` 定向验证通过。夹�
 合入 `6ebf52e` 及其关闭对照。保留 Manager 的共享会话窗口锁和正常 Win32 关闭路径。结合两份本机证据，Manager 共享窗口组能正常关闭，原版双应用帧捕获复验也能完成进入后台和退出。捕获复验的最终成功轮没有重现原最长场景延迟，定向测试覆盖跨阶段延迟和真实超时。
 
 Windows 10 22H2 x64 上重新链接主线宿主并运行 `tests/input.cpp`，捕获关闭与输入定向检查通过。合并宿主 SHA-256 为 `93d68dfa6bdb8f9f0e59cc320c0df8b8f5c43725ca4ded53d69b1e9173d2560b`，构建日志保存在 `build/int-capture-phase-merge/host-build.log`。
+
+## 2026-12-19 15:40:14 UTC+08:00 · Hybrid 接通 notifyd 的受管 bootstrap 查询
+
+复用现有 WSM 管理目录和标准 XPC bootstrap 查询。授权配置显式列出 `org.iuwp.notifyd` 时，将原版客户端的 `com.apple.system.notification_center` 查询交给对应 WSM 服务。是否发出发送权仍由 WSM 的客户端授权判定。公开名称继续禁止客体登记。对照 WSM Phase 4 `cb2cbbded26cdb9eba9f19594ba439d95cacecbd`，其原版 macOS 往返在 launchd 管理的有限作业集内执行，验证时保持通知注册直到状态读回及发布。本步在现有 Hybrid 的按需管理目录复用端口权利、查找授权与进程监督，未更换 IPC 内核。[WSM Phase 4 固件验收](https://github.com/teamCreating/wsm/blob/cb2cbbded26cdb9eba9f19594ba439d95cacecbd/tests/phase4_firmware.rs)
+
+Windows 10 22H2 x64 构建和信任端口定向回归通过。用原版 iOS 27.3 24C69 Foundation/libxpc 和原 ioswine NamedListener 夹具运行现有双服务目录验证。未授权的旧式查询由 WSM 拒绝，返回 113，未启动工作进程。授权的原版 Foundation 客体通过公开名称连接到私有别名，开始、请求、回复均经过独立进程。移除另一服务后，旧授权查询被拒，后续公开查询继续复用别名下的 PID 6136 / WSM task 104。此处工作进程运行 NamedListener 夹具，实际原版 notifyd 的启动及通知往返单独验收。
+
+首次用根构建目录里较早的未配套 WSM 组件时，旧服务撤销后连接失败。改用先前双应用已验收的同组服务端和 DLL 复测通过。候选宿主 SHA-256 `822a3aa633e60bf37242061b2da66729c935025e5c0ffe728a3fd31719b7f190`。本机标准目录输出 `build/int-notify-route/catalog-linked-check.log` SHA-256 `ce89975c1a31b53e3f90aeff8822a68a103ed6a15debcdf6e7ffeffe032de201`，同轮工作进程日志 `build/int-notify-route/catalog-linked/catalog.log` SHA-256 `cb198dead51b6230139b8b355ed53b8743190b3e17c756c0e4015e4966d85804`。

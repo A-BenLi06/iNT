@@ -117,6 +117,7 @@ static int namedListeners(auto& msg, auto trap, auto send, uint32_t task, uint32
     CHECK(!check({1, 2, 3, 4}) && error(22));
     CHECK(!check(registration("org.iuwp.echo", 7)) && error(124));
     CHECK(!check(registration("com.apple.trustd")) && error(124));
+    CHECK(!check(registration("com.apple.system.notification_center")) && error(124));
     CHECK(!check(registration(IUWP_DISPLAY_SERVICE)) && error(124));
     // Reserve the name until the holder of MOVE_RECEIVE picks it up or drops it.
     CHECK(!send(bootstrap, pending, checkIn, request, false));

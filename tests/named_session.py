@@ -14,6 +14,10 @@ import time
 from named_listener import NAME, SERVICE, ROOT, build, default_host
 
 
+NOTIFY_LISTENER = "org.iuwp.notifyd"
+NOTIFICATION_CENTER = "com.apple.system.notification_center"
+
+
 def split_roles(text, *, catalog=False):
     """Share upstream protocol, delegate, nonce generation, proxy and run loop."""
     def change(start, end, replacement):
@@ -129,15 +133,15 @@ int main(int argc, char **argv) {
         for counter in ("accepted", "handled"):
             text = text.replace(f"__atomic_exchange_n(&{counter}, 1, __ATOMIC_ACQ_REL)",
                                 f"(__atomic_add_fetch(&{counter}, 1, __ATOMIC_ACQ_REL), 0)")
-        text = text.replace("    if (argc != 2) return 10;", """    if (argc != 3) return 10;
-    if (argv[2][0] == 'b') service = @"org.ioswine.test.named-listener.b";
-    if (argv[1][0] == 'n') {
+        text = text.replace("    if (argc != 2) return 10;", f"""    if (argc != 3) return 10;
+    if (argv[2][0] == 'b') service = argv[1][0] == 's' ? @"{NOTIFY_LISTENER}" : @"{NOTIFICATION_CENTER}";
+    if (argv[1][0] == 'n') {{
         extern unsigned bootstrap_port;
         extern int bootstrap_look_up(unsigned, const char *, unsigned *);
         unsigned denied = 0;
         int code = bootstrap_look_up(bootstrap_port, [service UTF8String], &denied);
         return code == 113 && !denied ? 0 : 20;
-    }""")
+    }}""")
     return text.replace("20.0 * NSEC_PER_SEC", "60.0 * NSEC_PER_SEC")
 
 
@@ -435,7 +439,7 @@ def run(host, daemon, sysroot, program, work, private, kill_client, other_servic
 
 def catalog_run(host, daemon, sysroot, program, folder):
     """One authenticated catalog, two actual Foundation services and scoped lookup."""
-    secondary = SERVICE + ".b"
+    secondary = NOTIFY_LISTENER
     def args(data, role, service):
         data.mkdir()
         return [str(v) for v in ("--sysroot", sysroot, "--network", "off", "--home", data,
@@ -485,6 +489,7 @@ def catalog_run(host, daemon, sysroot, program, folder):
 
         denied, _, deny_trace = client("restricted", "no", "b")
         assert denied.wait(timeout=35) == 0, deny_trace.read_bytes()[-1800:]
+        assert b" bootstrap-lookup=" + NOTIFICATION_CENTER.encode() in deny_trace.read_bytes()
         assert b" name=" + secondary.encode() + b" port=0 kr=71" in deny_trace.read_bytes()
         assert b"service-start" not in Path(diagnostics.name).read_bytes()
 
@@ -500,6 +505,7 @@ def catalog_run(host, daemon, sysroot, program, folder):
         while b"XPC verified reply nonce=" not in second_trace.read_bytes():
             assert first.poll() is None and second.poll() is None and time.monotonic() < deadline
             time.sleep(.025)
+        assert b" bootstrap-lookup=" + NOTIFICATION_CENTER.encode() in second_trace.read_bytes()
         shared, shared_out, shared_trace = client("restricted", "client", "a")
         assert shared.wait(timeout=60) == 0, shared_trace.read_bytes()[-1800:]
         assert b"PASS code=0" in shared_out.read_bytes()
