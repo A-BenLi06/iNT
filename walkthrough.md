@@ -2284,3 +2284,11 @@ Windows x64 双构建各通过分支、执行限额、可执行重映射和内�
 ## 2026-12-19 08:03:02 UTC+08:00 合入默认 Unicorn 翻译块热路径优化
 
 集成 2c01709，保留完整翻译块键和失效条件，将非空缓存查找的多个条件判断合并。主线合并树使用标准 tools/build-unicorn.ps1 从固定源码重建 Windows x64 库，重新链接宿主，39 项现有客体运行时回归通过。四轮 Aidoku 真实对照的设置页中位数和像素证据已纳入实施状态。ARM64 的受影响编译单元在候选树交叉编译通过，真机待验收。当前便携包仍是单独验收的 a0920ef 快照。
+
+## 2026-12-19 08:00:19 UTC+08:00 · 通过 Windows Shell 验证 iNT Manager 快捷方式
+
+Windows 10 22H2 x64、原版 iOS 27.3（24C69），使用 a0920ef 自包含 x64 便携包及其 14ea777 宿主。验证原版 Calculator 1.1.1（3）的 IPA 摘要后导入独立的 Unicode 应用库。在真实 Manager 窗口 PID 16052 选择 Calculator，调用创建快捷方式按钮，使用原生保存对话框写入临时 Programs 下的 Unicode `.lnk`。独立验收调用器在实际打包的 Manager 进程中调用原有 `LibraryClient.AddToStartMenu`，在同一临时 Programs/iNT 创建第二枚链接。Windows Shell 读回两枚链接的目标均为打包 Manager，指向同一应用库、系统目录和图标，AppUserModelID 均为 `iUWP.App.786545263293408939.aab91700000005000000000000000000`。
+
+由设置独立 Win32 桌面的子进程在 STA 中同步调用 `ShellExecuteExW`。打开第一枚链接后原版 Calculator 以 PID 10784、HWND `0x450fce` 正常显示，鼠标点按后读回数字 2。最小化后由 Shell 打开第二枚链接三次，复核同一个 PID 和 HWND，三次读回相同的数字区域。最后恢复的全幅 390×844 RGB SHA-256 与输入后相同（`4c1d14427214a0913353257139cce36cd937466d224be64ddc32fd52a1c23783`），原窗口退出 0。链接与应用数据均位于临时测试目录。真实开始菜单界面和任务栏分组留待验收。[ShellExecuteExW](https://learn.microsoft.com/en-us/windows/win32/api/shellapi/nf-shellapi-shellexecuteexw)
+
+三次恢复可见的采样值为 2.885、3.016、2.381 秒。计时包含启动独立 Shell 调用进程，止于原 HWND 恢复可见。对应的相同数字区域读回为 2.941、3.062、2.422 秒。本轮与其他工程工作并行，未保留独占性能窗口。以这组数字验证功能，性能门槛仍沿用正式对照。截图、Shell 调用日志及 verification.json 位于 build/manager-shell-14ea777/45341470c4e249d4ad140bafc12275c2。试验入口 `verify-manager.py`、原生对话框控制 `create-gui.ps1`、Shell 调用 `shell-execute.py` 和 `Hook/StartupHook.cs` 保存在 `int-manager-shell` 独立工作树的 `.cache/manager-shell-proof`。
