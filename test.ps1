@@ -3,7 +3,9 @@
 param(
     [ValidateSet('Quick', 'Kernel', 'Framework', 'Applications', 'Services', 'Performance', 'SystemBoot', 'Platform', 'Full')]
     [string]$Suite = 'Quick',
+    [string[]]$Case,
     [string]$Sysroot,
+    [string]$NotifyProbe = "$PSScriptRoot/build/notify/Bundle/notify",
     [string]$AidokuIpa,
     [string]$UtmIpa,
     [string]$CalculatorIpa,
@@ -17,7 +19,7 @@ param(
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $false
 if ($BootProcessLimit -and -not $BootSysroot) { throw '-BootProcessLimit requires -BootSysroot' }
-foreach ($parameter in 'Sysroot', 'AidokuIpa', 'UtmIpa', 'CalculatorIpa', 'TrustSysroot', 'TrustChain', 'BootSysroot', 'PortableZip') {
+foreach ($parameter in 'Sysroot', 'NotifyProbe', 'AidokuIpa', 'UtmIpa', 'CalculatorIpa', 'TrustSysroot', 'TrustChain', 'BootSysroot', 'PortableZip') {
     $value = Get-Variable -Name $parameter -ValueOnly
     if ($value) { Set-Variable -Name $parameter -Value ([IO.Path]::GetFullPath($value, $PWD.Path)) }
 }
@@ -38,6 +40,7 @@ try {
             [string]$Unavailable
         )
         if ($Suite -ne 'Full' -and $Suite -ne $Group) { return }
+        if ($Case -and $Name -notin $Case) { return }
         $missing = @($python) + $RequiredFiles | Where-Object { -not (Test-Path -LiteralPath $_ -PathType Leaf) }
         $reason = if ($Unavailable) { $Unavailable } elseif ($missing) { "Missing files: $($missing -join ', ')" }
         $log = $null
@@ -80,6 +83,14 @@ try {
     Invoke-RegressionCase Applications calculator-window @('tests/calculator.py', $Sysroot, $CalculatorIpa) @($hostFile, "$Sysroot/usr/lib/dyld", $CalculatorIpa, 'build/Runtime/iUWPUIKit.dylib') $calculatorMissing
     Invoke-RegressionCase Services named-session @('tests/named_session.py', $Sysroot, '--on-demand') @($hostFile, 'build/phase3-sessiond.exe', 'build/iuwp_phase3.dll', '.cache/ioswine/.git/HEAD', "$Sysroot/usr/lib/dyld") $serviceMissing
     Invoke-RegressionCase Services named-catalog @('tests/named_session.py', $Sysroot, '--catalog') @($hostFile, 'build/phase3-sessiond.exe', 'build/iuwp_phase3.dll', '.cache/ioswine/.git/HEAD', "$Sysroot/usr/lib/dyld") $serviceMissing
+    $notifyArgs = @('tests/notify_service.py', $Sysroot, '--host', $hostFile, '--probe', $NotifyProbe)
+    $notifyFiles = @($hostFile, 'build/phase3-sessiond.exe', 'build/iuwp_phase3.dll', "$Sysroot/usr/lib/dyld",
+                     "$Sysroot/usr/sbin/notifyd", $NotifyProbe)
+    Invoke-RegressionCase Services notifyd-registration @($notifyArgs + @('--evidence-dir', (Join-Path $report.FullName 'notifyd-registration'))) $notifyFiles $serviceMissing
+    if ('notifyd-roundtrip' -in $Case) {
+        Invoke-RegressionCase Services notifyd-roundtrip @($notifyArgs + @('--roundtrip', '--evidence-dir',
+            (Join-Path $report.FullName 'notifyd-roundtrip'))) $notifyFiles $serviceMissing
+    }
     Invoke-RegressionCase Services pasteboard-parallel @('tests/pasted.py', $Sysroot, '--parallel') @($hostFile, 'build/phase3-sessiond.exe', 'build/iuwp_phase3.dll', 'build/Runtime/iUWPPasted', '.cache/ioswine/.git/HEAD', "$Sysroot/usr/lib/dyld") $serviceMissing
     Invoke-RegressionCase Services secitem @('tests/secitem.py', $Sysroot) @($hostFile, '.cache/ioswine/.git/HEAD', "$Sysroot/usr/lib/dyld") $systemMissing
     Invoke-RegressionCase Services trust-offline @('tests/public_trust.py', $TrustSysroot, '--chain', $TrustChain) @($hostFile, "$TrustSysroot/usr/libexec/trustd", $TrustChain) $trustMissing
@@ -120,6 +131,8 @@ try {
         }
         Invoke-RegressionCase Platform portable-preview $portableArgs $portableFiles
     }
+    $unmatched = @($Case | Where-Object { $_ -notin $results.name })
+    if ($unmatched) { throw "No matching case in $Suite suite: $($unmatched -join ', ')" }
     $commit = git rev-parse HEAD 2>$null
     $manifest = [pscustomobject]@{
         schema = 1; suite = $Suite; commit = $commit; architecture = $architecture

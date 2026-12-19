@@ -1,7 +1,7 @@
 """Exercise ioswine's Foundation listener across two Windows processes in one WSM session."""
 import argparse
 import json
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 import os
 from pathlib import Path
 import queue
@@ -12,6 +12,7 @@ import threading
 import time
 
 from named_listener import NAME, SERVICE, ROOT, build, default_host
+from tools.ipa import clean_session_environment, session_endpoint
 
 
 NOTIFY_LISTENER = "org.iuwp.notifyd"
@@ -437,6 +438,38 @@ def run(host, daemon, sysroot, program, work, private, kill_client, other_servic
 
 
 
+@contextmanager
+def managed_catalog(daemon, manifest, diagnostics):
+    """Start a private catalog and keep its control pipe and evidence together."""
+    clean = clean_session_environment()
+    with diagnostics.open("wb") as log:
+        server = subprocess.Popen([daemon, "--catalog", manifest], env=clean, stdin=subprocess.PIPE,
+                                  stdout=subprocess.PIPE, stderr=log)
+        try:
+            ready = queue.Queue(maxsize=1)
+            threading.Thread(target=lambda: ready.put(server.stdout.readline(4096)), daemon=True).start()
+            try:
+                endpoints = json.loads(ready.get(timeout=15))
+            except (queue.Empty, ValueError) as error:
+                raise RuntimeError("managed catalog did not supply valid endpoints") from error
+            if (not isinstance(endpoints, dict) or not endpoints
+                    or not all(session_endpoint(value) for value in endpoints.values())
+                    or len(set(endpoints.values())) != len(endpoints)):
+                raise RuntimeError("managed catalog returned invalid or duplicate endpoints")
+            yield server, endpoints, clean
+        finally:
+            try:
+                server.stdin.close()
+            except BrokenPipeError:
+                pass
+            try:
+                server.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                server.kill()
+                server.wait(timeout=10)
+            server.stdout.close()
+
+
 def catalog_run(host, daemon, sysroot, program, folder):
     """One authenticated catalog, two actual Foundation services and scoped lookup."""
     secondary = NOTIFY_LISTENER
@@ -452,26 +485,9 @@ def catalog_run(host, daemon, sysroot, program, folder):
         "clients": [{"id": "both", "services": [SERVICE, secondary]},
                     {"id": "restricted", "services": [SERVICE]}],
     }), encoding="ascii")
-    clean = dict(os.environ)
-    for name in ("WSM_SESSION", "IUWP_IPC_SERVICE", "IUWP_IPC_SERVICES", "IUWP_KEEP_SERVICE"):
-        clean.pop(name, None)
-    with (folder / "catalog.log").open("wb") as diagnostics, ExitStack() as cleanup:
-        server = subprocess.Popen([daemon, "--catalog", manifest], env=clean, stdin=subprocess.PIPE,
-                                  stdout=subprocess.PIPE, stderr=diagnostics)
-        def stop():
-            server.stdin.close()
-            try:
-                server.wait(timeout=10)
-            except subprocess.TimeoutExpired:
-                server.kill()
-                server.wait(timeout=10)
-            server.stdout.close()
-        cleanup.callback(stop)
-        ready = queue.Queue(maxsize=1)
-        threading.Thread(target=lambda: ready.put(server.stdout.readline(4096)), daemon=True).start()
-        endpoints = json.loads(ready.get(timeout=15))
-        assert set(endpoints) == {"both", "restricted"} and endpoints["both"] != endpoints["restricted"]
-        assert all(re.fullmatch(r"\d{1,5}:[0-9a-f]{32}", e) for e in endpoints.values())
+    diagnostics = folder / "catalog.log"
+    with managed_catalog(daemon, manifest, diagnostics) as (server, endpoints, clean), ExitStack() as cleanup:
+        assert endpoints.keys() == {"both", "restricted"}
 
         def client(grant, role, name, *, suffix=""):
             label = f"{grant}-{role}-{name}{suffix}"
@@ -491,7 +507,7 @@ def catalog_run(host, daemon, sysroot, program, folder):
         assert denied.wait(timeout=35) == 0, deny_trace.read_bytes()[-1800:]
         assert b" bootstrap-lookup=" + NOTIFICATION_CENTER.encode() in deny_trace.read_bytes()
         assert b" name=" + secondary.encode() + b" port=0 kr=71" in deny_trace.read_bytes()
-        assert b"service-start" not in Path(diagnostics.name).read_bytes()
+        assert b"service-start" not in diagnostics.read_bytes()
 
         # Keep the first XPC connection alive while the second listener is
         # started, so two Foundation services run in the same WSM session.
@@ -510,7 +526,7 @@ def catalog_run(host, daemon, sysroot, program, folder):
         assert shared.wait(timeout=60) == 0, shared_trace.read_bytes()[-1800:]
         assert b"PASS code=0" in shared_out.read_bytes()
 
-        record = Path(diagnostics.name).read_bytes()
+        record = diagnostics.read_bytes()
         starts = re.findall(rb"service-start pid=(\d+) name=([^\r\n]+)", record)
         assert len(starts) == 2 and len({pid for pid, _ in starts}) == 2, starts
         scope = {name.decode(): int(pid) for pid, name in starts}
@@ -521,7 +537,7 @@ def catalog_run(host, daemon, sysroot, program, folder):
         server.stdin.flush()
         retired = f"service-exit pid={scope[SERVICE]} ".encode("ascii")
         deadline = time.monotonic() + 10
-        while retired not in Path(diagnostics.name).read_bytes():
+        while retired not in diagnostics.read_bytes():
             assert server.poll() is None and time.monotonic() < deadline
             time.sleep(.025)
         stale, _, denied_after = client("both", "no", "a")
@@ -530,13 +546,13 @@ def catalog_run(host, daemon, sysroot, program, folder):
         surviving, survivor_out, survivor_trace = client("both", "client", "b", suffix="-after-retire")
         assert surviving.wait(timeout=60) == 0, survivor_trace.read_bytes()[-1800:]
         assert b"PASS code=0" in survivor_out.read_bytes()
-        assert re.findall(rb"service-start pid=(\d+) name=([^\r\n]+)", Path(diagnostics.name).read_bytes()) == starts
+        assert re.findall(rb"service-start pid=(\d+) name=([^\r\n]+)", diagnostics.read_bytes()) == starts
         # No remaining grant authorizes the second listener after this revoke.
         # The two original clients have not been told to exit.
         server.stdin.write(b"revoke both\n")
         server.stdin.flush()
         assert server.wait(timeout=10) == 0
-        record = Path(diagnostics.name).read_bytes()
+        record = diagnostics.read_bytes()
         assert b"catalog-client-revoked id=both" in record
         assert f"service-exit pid={scope[secondary]} ".encode("ascii") in record
         assert first.poll() is None and second.poll() is None
