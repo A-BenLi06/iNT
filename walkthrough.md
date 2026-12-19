@@ -2369,3 +2369,11 @@ x64 在 Windows 10 上从 Unicode 解压目录和限制到 System32 的 PATH 实
 为并行安装及首次环境准备提供可选的 `INT_MANAGER_PROFILE` 绝对路径。配置读取、默认 `Apps` 库和目录设置的原子保存使用该目录。未设置时沿用 Windows 用户目录及原有快捷方式参数。
 
 Windows 10 x64 用自包含候选包在隔离 Win32 桌面和 Unicode 配置目录运行。通过真实目录设置核对并保存已准备的 24C69 环境，正常关闭后由不同 Manager 进程读回并再次检查。通过实际文件选择器导入原版 Calculator，包内宿主响应窗口点击并正常退出。另一次使用空系统目录的启动在 Manager 显示 `iuwp: missing system interpreter: /usr/lib/dyld`。隔离配置和 Windows 默认 Manager 配置均保持原内容。ARM64 便携包的 572 项文件和 14 个原生 PE 通过校验，真机待验证。x64 实测报告在 build/manager-full-ipsw-c4b0b45/profile-/791454e6b1bf4827a18f67abd7c71989/verification.json，SHA-256 为 `71bc31390722f7394f6dd1c24a862e083f5f3c592daf97c6152555277d012f77`。完整 IPSW 流程另行验收。
+
+## 2026-12-19 09:03:51 UTC+08:00 · 验证不同原版应用版本经 Manager 原位更新
+
+在 Windows 10 x64 使用 `c4b0b45` x64 便携包、原版 iOS 27.3（24C69）、隔离 Win32 桌面和两个自建 Unicode 测试库。主验收 FileManager 1.3.2 (26) → 1.3.3 (27)，两份官方 IPA 是 GitHub 资产 684455260 与 684484055。核对发布大小、IPA SHA-256、相同应用标识 `com.xsxs18.FileManager`、不同的版本与 build，以及包内原版 Info.plist 和主可执行文件与实际安装副本的字节一致性。[1.3.2 (26)](https://github.com/xsxs18-dev/FileManager/releases/tag/build-26) · [1.3.3 (27)](https://github.com/xsxs18-dev/FileManager/releases/tag/build-27)
+
+在旧版原版界面中创建 `New File.txt` 并保存合成正文，在 Settings 选择 Red & Black，来宾写出 `FileManager.selectedTheme=redDark`。Manager 创建 Unicode `.lnk`。正式路径通过 Manager 原生打开文件对话框选择新版 IPA，在「应用数据会保留」提示确认更新。`current.json` 切换到新的版本目录，安装和 data 文件 ID 保持一致，原版本包仍在该安装下。版本核对使用重新打开的 Manager，读到 1.3.3 (27)。原 Manager 窗口的即时版本详情读取超时，待独立复核。
+
+同步 `ShellExecuteExW` 打开更新前创建的原 `.lnk`，来宾 PID 8408 正常显示红黑主题及原文档。快捷方式字节与 `AppUserModelID` 保持一致，该身份匹配当前 data 的 Win32 FileIdInfo。更新前后的偏好 SHA-256 同为 `5c8a01ba52828774f50e317ee809100c277d3ed16ebf69770b653a197e033a45`，文档同为 `be13edcc7d71394f42acf6ebf37ba0de2113b7e8015835b985b29a1a9afbd21f`，编辑器的原文区域 RGB 亦与旧版本的对照一致。新版来宾与 Manager 正常关闭。报告和截图在 `build/manager-filemanager-update-d92a64f/e60b7b1f1394453f8dfbc44917a55f1c/`，`verification.json` SHA-256 为 `9068d8077b70c030cfcca9970fa2cbf5288cb8ce6ed7721a2baf23d77cf448e4`。辅助脚本在独立工作树 `.cache/manager-update-proof/`。这轮只变更验收记录。[原版主题持久化](https://github.com/xsxs18-dev/FileManager/blob/build-26/FileManager/Services/ThemeManager.swift)
