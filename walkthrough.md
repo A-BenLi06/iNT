@@ -2204,3 +2204,7 @@ Keep the original verified entitlement blob for the calling image and implement 
 ## 2026-12-19T14:00:35+08:00 Propagate configurable boot process limits through the guest tree
 
 Use the same boot limit for the Windows job and kern.maxproc across nested workers. Keep nine as the default and include backboardd in the Home image manifest. All 25 SystemRoot tests passed including the three-generation limit check. Values 1 and 2147483648 were rejected. At 42 the original backboardd reached HID initialization but stopped there. SpringBoard still fails its process assertion.
+
+## 2026-12-19T14:08:15+08:00 Report guest short BSD process identity across exec
+
+Include the related bootstrap identity mapping and its exec tests so launchd can query the current child name and credentials alongside signing metadata. PROC_PIDT_SHORTBSDINFO uses the guest PID, parent, group and executable basename at spawn or exec. Later credential changes are visible locally but parent snapshots refresh on exec. All 25 SystemRoot tests passed. Firmware launchd now identifies SpringBoard[14] instead of PID zero. Service authorization still fails and the Home screen is not visible.

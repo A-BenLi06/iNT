@@ -2352,9 +2352,16 @@ public:
                 if (token[5] != (pid ? pid : ports.selfPid) || token[7] != 1)
                     return {ESRCH_, true};
             }
-            const auto* signing = pid && pid != ports.selfPid ?
-                (children ? children->signing(pid) : nullptr) : &*processSigning;
-            if (!signing) return {ESRCH_, true};
+            system_process::QueryIdentity signing;
+            if (pid && pid != ports.selfPid) {
+                if (!children) return {ESRCH_, true};
+                auto result = children->signing(pid, signing, a[1] == 11);
+                if (result.error) return result;
+            } else {
+                signing.flags = processSigning->flags;
+                signing.identifierBytes = uint32_t(processSigning->identifier.size());
+                if (a[1] == 11) signing.identifier = processSigning->identifier;
+            }
             if (a[1] == 16) { // CS_OPS_DER_ENTITLEMENTS_BLOB
                 if (pid && pid != ports.selfPid) return {ENOTSUP_, true};
                 if (!(processSigning->flags & codesign::bootStatusValid)) return {EINVAL_, true};
@@ -2368,18 +2375,18 @@ public:
                 return copyOut(a[2], blob.data(), blob.size()) ? Result{0} : Result{EFAULT_, true};
             }
             if (!a[1]) { // CS_OPS_STATUS
-                if (a[3] < sizeof signing->flags) return {EINVAL_, true};
-                if (ports.trace) std::fprintf(stderr, " flags=%x", signing->flags);
-                return copyOut(a[2], &signing->flags, sizeof signing->flags) ? Result{0} : Result{EFAULT_, true};
+                if (a[3] < sizeof signing.flags) return {EINVAL_, true};
+                if (ports.trace) std::fprintf(stderr, " flags=%x", signing.flags);
+                return copyOut(a[2], &signing.flags, sizeof signing.flags) ? Result{0} : Result{EFAULT_, true};
             }
             if (a[1] != 11) return {ENOTSUP_, true}; // CS_OPS_IDENTITY
-            if (signing->identifier.empty()) return {ENOENT_, true};
-            const auto length = uint32_t(signing->identifier.size()) + 9;
+            if (!signing.identifierBytes) return {ENOENT_, true};
+            const auto length = signing.identifierBytes + 9;
             const uint32_t header[] = {0, _byteswap_ulong(length)};
             if (a[3] < sizeof header) return {ERANGE_, true};
             if (!copyOut(a[2], header, sizeof header)) return {EFAULT_, true};
-            if (a[3] < length) return {ERANGE_, true};
-            return copyOut(a[2] + sizeof header, signing->identifier.c_str(), signing->identifier.size() + 1)
+            if (a[3] < length || signing.identifier.size() != signing.identifierBytes) return {ERANGE_, true};
+            return copyOut(a[2] + sizeof header, signing.identifier.c_str(), signing.identifier.size() + 1)
                 ? Result{0} : Result{EFAULT_, true};
         }
         case B_execve: return execve(a);
@@ -2721,6 +2728,26 @@ public:
                 return {0};
             }
             if (a[0] != 2) return {ENOTSUP_, true}; // PROC_INFO_CALL_PIDINFO
+            if (a[2] == 13) { // PROC_PIDT_SHORTBSDINFO
+                system_process::ShortInfo info;
+                if (a[5] < sizeof info) return {ENOMEM_, true};
+                auto pid = uint32_t(a[1]);
+                if (pid == ports.selfPid) {
+                    info = system_process::ShortInfo::make(pid, ports.kernel.parentPid, groupId,
+                        executablePath, ports.kernel.uid, ports.kernel.gid, ports.kernel.realGid);
+                } else {
+                    if (!children) return {ESRCH_, true};
+                    system_process::QueryIdentity identity;
+                    auto result = children->signing(pid, identity, false);
+                    if (result.error) return result;
+                    info = identity.info;
+                    if (!children->live(pid)) {
+                        if (!a[3]) return {ESRCH_, true};
+                        info.status = 5; // SZOMB
+                    }
+                }
+                return copyOut(a[4], &info, sizeof info) ? Result{sizeof info} : Result{EFAULT_, true};
+            }
             if (a[2] == 3 && children && a[5] >= sizeof(uint64_t)) {
                 auto pid = uint32_t(a[1]);
                 if (!children->live(pid)) return {ESRCH_, true};
