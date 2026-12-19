@@ -613,7 +613,7 @@ class Process {
 
     Result spawnAttributes(spawn_abi::Block block, spawn_abi::Block actions, spawn_abi::Block groups,
                            spawn_abi::Block posixCred, system_process::Startup& state,
-                           bool& closeUnlisted, bool& suspended, spawn_abi::Policy& policy) {
+                           bool& closeUnlisted, bool& suspended, bool& setExec, spawn_abi::Policy& policy) {
         using namespace idroid::darwin;
         namespace abi = spawn_abi;
         if (!block.size) return {0};
@@ -654,10 +654,11 @@ class Process {
         abi::Attributes attr;
         std::memcpy(&attr, input.data(), sizeof attr);
         policy = abi::readPolicy(input);
+        setExec = (attr.flags & abi::setExec) != 0;
         if (ports.trace) std::fprintf(stderr, " spawn-flags=%x spawn-type=%x spawn-crash=%x spawn-launch=%u spawn-security=%x",
             unsigned(attr.flags), policy.processType, policy.crashBehavior, unsigned(policy.launchType), policy.taskSecurity);
         constexpr uint16_t supported = abi::resetIds | abi::setGroup | abi::setSignalDefault |
-            abi::setSignalMask | abi::startSuspended | abi::nanoAllocator | abi::setSession | abi::closeUnlisted;
+            abi::setSignalMask | abi::setExec | abi::startSuspended | abi::nanoAllocator | abi::setSession | abi::closeUnlisted;
         state.nanoAllocator = (attr.flags & abi::nanoAllocator) != 0;
         const char* unsupported = nullptr;
         if (policy.launchType && !policy.systemService()) unsupported = "launch-type";
@@ -670,6 +671,10 @@ class Process {
         }
         if (!unsupported && policy.crashBehavior &&
             (!processSigning || !processSigning->panicCrashEntitled)) unsupported = "crash-entitlement";
+        constexpr uint16_t supportedExec = abi::setExec | abi::closeUnlisted;
+        if (!unsupported && setExec && (!replaceImage || !credentials || application || ports.kernel.bootstrapPort ||
+            (attr.flags & ~supportedExec) || policy.launchType || policy.processType || policy.crashBehavior ||
+            actions.size || groups.size || posixCred.size)) unsupported = "setexec-options";
         if (!unsupported && !policy.systemService()) unsupported = policy.unsupportedBehavior();
         if (!unsupported && (attr.flags & ~supported)) unsupported = "flags";
         if (!unsupported && policy.processType == abi::appDefault) {
@@ -727,6 +732,24 @@ class Process {
         // The guest has no inherited signal dispositions.
         suspended = (attr.flags & abi::startSuspended) != 0;
         closeUnlisted = (attr.flags & abi::closeUnlisted) != 0;
+        return {0};
+    }
+
+    Result readSpawnPorts(spawn_abi::Block actions, std::vector<spawn_abi::PortAction>& requests) {
+        using namespace idroid::darwin;
+        spawn_abi::ActionHeader header{};
+        if (actions.size < sizeof header) return {EINVAL_, true};
+        if (!copyIn(actions.pointer, &header, sizeof header)) return {EFAULT_, true};
+        if (header.count <= 0 || header.capacity < header.count ||
+            actions.size != sizeof header + uint64_t(header.count) * sizeof(spawn_abi::PortAction))
+            return {EINVAL_, true};
+        if (header.count > 128) return {ENOTSUP_, true};
+        requests.resize(header.count);
+        if (!copyIn(actions.pointer + sizeof header, requests.data(), actions.size - sizeof header))
+            return {EFAULT_, true};
+        if (ports.trace) for (const auto& r : requests)
+            std::fprintf(stderr, " spawn-port=%u/%x/%x/%x/%x/%u", r.type, r.mask, r.name, r.behavior,
+                         r.flavor, r.which);
         return {0};
     }
 
@@ -805,7 +828,6 @@ class Process {
     Result spawn(const Args& a) {
         using namespace idroid::darwin;
         if (!children) return {ENOSYS_, true};
-        if (a[0] && !accessible(a[0], sizeof(uint32_t), 2)) return {EFAULT_, true};
         std::string path;
         if (auto result = copyPath(a[1], path); result.error) return result;
         system_process::Startup state{};
@@ -818,7 +840,7 @@ class Process {
         state.instructions = childInstructions;
         state.signalMask = threads[current].signalMask;
         spawn_abi::Descriptor desc{};
-        bool closeUnlisted = false, suspended = false;
+        bool closeUnlisted = false, suspended = false, setExec = false;
         spawn_abi::Policy policy;
         std::vector<uint32_t> watchPorts;
         std::shared_ptr<SharedEntry> registered;
@@ -839,23 +861,17 @@ class Process {
                 if (i != 2 && desc.extensions[i].size)
                     std::fprintf(stderr, " spawn-extension[%zu]=%llu", i, (unsigned long long)desc.extensions[i].size);
             if (auto result = spawnAttributes(desc.attributes, actions, groups, posixCred, state,
-                                              closeUnlisted, suspended, policy);
-                result.error) return result;
+                                              closeUnlisted, suspended, setExec, policy); result.error) {
+                if (ports.trace && setExec && actions.size) {
+                    std::vector<spawn_abi::PortAction> requests;
+                    readSpawnPorts(actions, requests);
+                }
+                return result;
+            }
             if (actions.size) {
-                spawn_abi::ActionHeader header{};
                 if (application) return {ENOTSUP_, true};
-                if (actions.size < sizeof header) return {EINVAL_, true};
-                if (!copyIn(actions.pointer, &header, sizeof header)) return {EFAULT_, true};
-                if (header.count <= 0 || header.capacity < header.count ||
-                    actions.size != sizeof header + uint64_t(header.count) * sizeof(spawn_abi::PortAction))
-                    return {EINVAL_, true};
-                if (header.count > 128) return {ENOTSUP_, true};
-                std::vector<spawn_abi::PortAction> requests(header.count);
-                if (!copyIn(actions.pointer + sizeof header, requests.data(), actions.size - sizeof header))
-                    return {EFAULT_, true};
-                if (ports.trace) for (auto& r : requests)
-                    std::fprintf(stderr, " spawn-port=%u/%x/%x/%x/%x/%u", r.type, r.mask, r.name, r.behavior,
-                                 r.flavor, r.which);
+                std::vector<spawn_abi::PortAction> requests;
+                if (auto result = readSpawnPorts(actions, requests); result.error) return result;
                 for (auto& action : requests) {
                     if (action.mask || action.behavior || action.flavor || action.which)
                         return {ENOTSUP_, true};
@@ -882,13 +898,20 @@ class Process {
                 }
             }
         }
+        if (!setExec && a[0] && !accessible(a[0], sizeof(uint32_t), 2)) return {EFAULT_, true};
         std::vector<BootDescriptor> descriptors;
-        if (auto result = spawnFiles(desc.actions, closeUnlisted, descriptors, Files::Transfer::spawn); result.error)
+        if (auto result = spawnFiles(desc.actions, closeUnlisted, descriptors,
+                                     setExec ? Files::Transfer::exec : Files::Transfer::spawn); result.error)
             return result;
         std::vector<std::string> args, env;
         size_t remaining = system_process::maxText - path.size() - 1;
         if (auto result = spawnStrings(a[3], args, remaining); result.error) return result;
         if (auto result = spawnStrings(a[4], env, remaining); result.error) return result;
+        if (setExec) {
+            if (args.empty()) return {EINVAL_, true};
+            return replaceProcessImage({std::move(path), std::move(args), std::move(env),
+                std::move(descriptors), state.signalMask, groupId, sessionId, login});
+        }
         if (application) {
             for (std::string_view entry : env) {
                 auto name = entry.substr(0, entry.find('='));
@@ -932,6 +955,10 @@ class Process {
         next.group = groupId;
         next.session = sessionId;
         next.login = login;
+        return replaceProcessImage(std::move(next));
+    }
+
+    Result replaceProcessImage(Mounts::Exec next) {
         auto result = replaceImage(std::move(next));
         if (!result.error) exited = true;
         return result;
@@ -2260,32 +2287,47 @@ public:
             using system_process::SigningQuery;
             const auto query = static_cast<SigningQuery>(uint32_t(a[1]));
             const bool audited = number == B_csops_audittoken;
-            if (audited) {
-                if (!ports.kernel.auditVersion) return {ENOSYS_, true};
-                if (!(processSigning->flags & codesign::bootStatusPlatform)) return {EPERM_, true};
-                if (!a[4]) return {EINVAL_, true};
-                if (query != SigningQuery::status && query != SigningQuery::identifier &&
-                    query != SigningQuery::derEntitlements) return {ENOTSUP_, true};
-            }
-            if (query == SigningQuery::derEntitlements && !credentials) return {ENOTSUP_, true};
             const auto requestedPid = uint32_t(a[0]);
             const auto pid = requestedPid ? requestedPid : ports.selfPid;
+            const bool traceAudit = audited && ports.trace;
+            auto auditFailure = [&](Result result, const char* reason) {
+                if (traceAudit) std::fprintf(stderr, " audit-reject=%s", reason);
+                return result;
+            };
+            if (audited) {
+                if (traceAudit) std::fprintf(stderr, " audit-caller=%u caller-version=%u caller-parent=%u target-pid=%u",
+                    ports.selfPid, ports.kernel.auditVersion, ports.kernel.parentPid, pid);
+                if (!ports.kernel.auditVersion) return auditFailure({ENOSYS_, true}, "outside-system-mode");
+                if (!(processSigning->flags & codesign::bootStatusPlatform))
+                    return auditFailure({EPERM_, true}, "untrusted-caller");
+                if (!a[4]) return auditFailure({EINVAL_, true}, "null-token");
+                if (query != SigningQuery::status && query != SigningQuery::identifier &&
+                    query != SigningQuery::derEntitlements) return auditFailure({ENOTSUP_, true}, "operation");
+            }
+            if (query == SigningQuery::derEntitlements && !credentials) return {ENOTSUP_, true};
             system_process::QueryIdentity signing;
             if (pid != ports.selfPid) {
-                if (!children) return {ESRCH_, true};
+                if (!children) return auditFailure({ESRCH_, true}, "no-child-table");
                 auto result = children->signing(pid, signing, query, audited);
-                if (result.error) return result;
+                if (result.error) {
+                    if (!traceAudit) return result;
+                    return auditFailure(result, result.value != ESRCH_ ? "identity-snapshot" :
+                        children->has(pid) ? "child-exited" : "target-outside-scope");
+                }
             } else {
                 signing = system_process::QueryIdentity::from(*processSigning, query, ports.kernel.auditVersion);
             }
             if (audited) {
                 std::array<uint32_t, 8> token;
-                if (!copyIn(a[4], token.data(), sizeof token)) return {EFAULT_, true};
+                if (!copyIn(a[4], token.data(), sizeof token)) return auditFailure({EFAULT_, true}, "unreadable-token");
+                if (traceAudit) std::fprintf(stderr, " token-pid=%u token-version=%u target-version=%u",
+                    token[5], token[7], signing.auditVersion);
                 // As in XNU, these two fields are a lookup key. The supplied
                 // token never determines the caller's rights or the target's metadata.
                 if (!signing.auditVersion || token[5] != pid || token[7] != signing.auditVersion)
-                    return {ESRCH_, true};
-                if (!(signing.flags & codesign::bootStatusPlatform)) return {EPERM_, true};
+                    return auditFailure({ESRCH_, true}, "target-identity");
+                if (!(signing.flags & codesign::bootStatusPlatform))
+                    return auditFailure({EPERM_, true}, "untrusted-target");
                 if (ports.trace) std::fprintf(stderr, " audit-pid=%u audit-version=%u", pid, signing.auditVersion);
             }
             if (query == SigningQuery::status) {

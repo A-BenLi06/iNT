@@ -43,7 +43,7 @@ constexpr uint16_t jetsamSet = 0x8000, useEffectivePriority = 1;
 
 enum Flag : uint16_t {
     resetIds = 0x1, setGroup = 0x2, setSignalDefault = 0x4, setSignalMask = 0x8,
-    startSuspended = 0x80, nanoAllocator = 0x200, setSession = 0x400, closeUnlisted = 0x4000,
+    setExec = 0x40, startSuspended = 0x80, nanoAllocator = 0x200, setSession = 0x400, closeUnlisted = 0x4000,
 };
 struct Attributes {
     uint16_t flags, padding;

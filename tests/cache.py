@@ -503,9 +503,11 @@ class SystemRoot(unittest.TestCase):
         probe = (BUILD / "spawn").read_bytes()
         for name in ("launchd", "spawn-child", "replacement"):
             (folder / name).write_bytes(probe)
-        p = subprocess.run([HOST, "--boot", "--sysroot", self.root, "--guest-env", "EXEC_PROBE=parent",
-                            "--timeout-ms", "10000"], capture_output=True, timeout=15)
-        self.assertEqual((p.returncode, p.stdout, p.stderr), (0, b"exec child\n", b""))
+        for options in ([], ["--guest-env", "EXEC_IMPL=spawn"]):
+            with self.subTest(options=options):
+                p = subprocess.run([HOST, "--boot", "--sysroot", self.root, "--guest-env", "EXEC_PROBE=parent",
+                                    *options, "--timeout-ms", "10000"], capture_output=True, timeout=15)
+                self.assertEqual((p.returncode, p.stdout, p.stderr), (0, b"exec child\n", b""))
 
     def test_boot_observes_child_identity_after_exec(self):
         self.check_boot_child_signing("plain")

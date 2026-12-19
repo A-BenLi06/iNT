@@ -2476,3 +2476,31 @@ Windows 10 22H2 x64、iOS 27.3（24C69）。从 `a85e64d` 独立链接 x64 宿�
 ## 2026-12-19 10:04:20 UTC+08:00 合入窗口尺寸及 Windows 150% DPI 验收
 
 合入 df6fba0。确认报告记录真实 Win32 144 DPI、四种客体倍率、八种客户区及正常退出。原版 Calculator 在重新缩放后保留输入并可继续操作。跨屏 DPI 切换、其他物理 DPI 和 ARM64 窗口矩阵仍待验证。
+
+## 2026-12-19 09:50:05 UTC+08:00 归因原版 launchd 的审计签名查询拒绝
+
+在现有 csops_audittoken 追踪中记录客体调用者 PID、父 PID、调用者代数、目标 PID 和拒绝原因。已有查询范围内读取令牌后记录 PID 与代数。追踪不记录令牌中的账号字段或签名内容。
+
+Windows x64 构建和现有两项签名及跨进程凭据回归通过。同一只读 iOS 27.3 24C69 固件在独立 /var、禁网及 7.5 亿指令下复跑。日志 16725 行显示原版 launchd（PID 1、代数 1、父 PID 0）查询自身，提供的令牌 PID 1、代数 0。目标代数为 1，故返回 ESRCH。这次查询发生在原版 xpcproxy 的服务接力之前。令牌代数校验保持严格。日志为 build/official-csops-scope-24C69/startup.stderr.log，SHA-256 为 d939b6da4be16b28f710dc60d58318947755fe9e72445f94e4216ae765f5331a，宿主耗尽预算返回 125。
+
+对照上一轮较长的 24C69 日志，原版 UserEventAgent-System 的 xpcproxy 已从 launchd 收到请求回复，随后以 POSIX_SPAWN_SETEXEC | POSIX_SPAWN_CLOEXEC_DEFAULT 和 launch type 1 请求替换为 UserEventAgent。该请求因 launch-type-caller 返回 ENOTSUP，launchd 随后观察到代理以 78 退出。该处是独立于 PID 1 审计查询的已测启动障碍。
+
+## 2026-12-19 09:56:36 UTC+08:00 实现普通 SETEXEC 并识别原版代理的 bootstrap 交接
+
+按固定 XNU f6217f891ac0bb64f3d375211650a4c1ff8ca1ea 的 spawn.h 与 kern_exec.c，在现有 System Mode 工作进程中支持普通 POSIX_SPAWN_SETEXEC 和 POSIX_SPAWN_CLOEXEC_DEFAULT。复用 exec 的映像验证、同 PID 替换、凭据与审计代数，并在临时描述符表应用文件动作。失败不改变旧进程状态，成功只继承 XNU 规则允许的描述符。SETEXEC 不向旧映像写 pid 输出。系统服务启动类型、端口操作、凭据和额外资源属性仍按原边界拒绝。
+
+Windows x64 重建并通过 SystemBoot 的 20 项检查。复用 ARM64 exec 夹具为旧 execve 和 SETEXEC 两条路径验证替换、父子 PID、会话、登录名、信号掩码及退出收集。SETEXEC 子例同时验证失败保留描述符、CLOEXEC_DEFAULT 收回未列出的描述符、CLOFORK 描述符显式继承、代数刷新和启动类型 1 保护性拒绝。报告在 build/test-results/ae164715-d966-4ee0-9394-4466895c4840/results.json。
+
+用同一只读原版 24C69 根和新的独立 /var，在禁网及 15 亿指令预算下复现原版交接。第 48647 行确认 UserEventAgent-System 的 xpcproxy 使用一个 PSPA_SPECIAL、选择器 4（TASK_BOOTSTRAP_PORT）、名称 0x1503，掩码、处理方式和 flavor 均为 0。第 69326 行原版 launchd 回收代理 PID 8，状态 78。固定静态信任缓存与原版 24C69 策略摘要匹配，源代理类别 3（含自身约束槽），目标 UserEventAgent 类别 1。尚未模拟启动类型 1 的同 PID 交接及跨映像 bootstrap 送出权限。日志 build/official-setexec-shape-24C69/startup.stderr.log，SHA-256 为 f41e0dc56d7fac9260d2fd58c0852569be0ef8c670f67f69e75e517e24607ef3，宿主返回 125。
+
+## 2026-12-19 10:03:30 UTC+08:00 核对原版服务接力后的资源约束
+
+在隔离候选中验证启动关系预检。只有经固定 24C69 固件策略核验、由真实 init 启动并持有私有注册 bootstrap 的受信代理才进入后续检查。候选的接力设计只认同一 WSM 任务内从 init 收到的现存 send right，只映射到 TASK_BOOTSTRAP_PORT。实际请求在验证端口之前被额外属性拒绝。这次实测没有完成端口接力或执行目标进程。标准 SETEXEC 的代码与测试保留，受保护候选仅存独立目录的补丁。
+
+Windows 10 x64 候选通过 20 项 SystemBoot 回归。在同一只读 24C69 固件、独立 /var、禁网和 15 亿指令下，原版 UserEventAgent 的请求在 52017、56027 行经过调用者预检，随后因 additional-attributes 返回 ENOTSUP。属性字段包含 Jetsam flags 0x8008、优先级 180 和 active/inactive 各 15 MiB。对照固定 XNU，置位的 0x08 是 inactive fatal，未置有效优先级标志。布局还显示线程阈值 32、端口空间硬限 25000、CPU monitor 百分数字段 254 和偏移 0xb8 的值 10。后两个字段在该 iOS 布局的完整语义仍待核实。XNU 的成功映像激活路径会应用 Jetsam、线程及端口空间属性，SETEXEC 也经过该路径。需要实现对应的资源语义再推进受保护替换。[XNU spawn 属性](https://github.com/apple-oss-distributions/xnu/blob/f6217f891ac0bb64f3d375211650a4c1ff8ca1ea/bsd/sys/spawn_internal.h#L195) · [XNU 映像激活与资源限制](https://github.com/apple-oss-distributions/xnu/blob/f6217f891ac0bb64f3d375211650a4c1ff8ca1ea/bsd/kern/kern_exec.c#L4370)
+
+宿主执行预算耗尽后返回 125。独立工作树 build/official-system-setexec-24C69/startup.stderr.log 的 SHA-256 为 1e7dc07871c1185bcf5511c59f25d849072cb007ac13cd159f9823b4cac2d3b4。旁边的 protected-handoff-candidate.patch 可在 3362e00 上应用，SHA-256 为 be4061610630d280e09558a00b06336af70a6bf161b7ca4259987dfd7b7cfe42。候选的定向报告为 build/test-results/988446ef-b9b1-4471-a093-0339dbbd8834/results.json。
+
+## 2026-12-19 10:08:55 UTC+08:00 合入 System Mode 普通 SETEXEC 与原版启动归因
+
+合入 6bf9051、3362e00 和 c176a10。主线在 Windows 10 x64 独立重链宿主并重建 ARM64 Mach-O 客体夹具。普通 exec 与 SETEXEC、跨进程凭据、映像替换后的状态和 DER 权限声明共四项定向回归通过。日志 build/int-setexec-merge/setexec-regression.log SHA-256 为 b3984d0fb19c48ca9aaadd84d76237024b5644192baccdc425413a0acee3b56c。宿主 SHA-256 为 f90ac97c9e18f961bb82b2cbfd2257d8c8b9968cd9cb3ff12e9bd34e1b7ffbad。保留现有审计代数检查和受保护启动规则。原版服务仍需实现 bootstrap 权限交接及附加资源约束。

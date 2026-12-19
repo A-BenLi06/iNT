@@ -242,10 +242,12 @@ static int spawn_tree(long pid, int argc, char **argv) {
 
 static int exec_probe(long pid, int argc, char **argv, char **envp, char **apple) {
     enum { append = 0x8, cloexec = 0x1000000, clofork = 0x8000000 };
+    const int spawn_exec = envp[1] && same(envp[1], "EXEC_IMPL=spawn");
+    if (envp[1] && (!spawn_exec || envp[2])) return 34;
     if (pid == 1) {
         unsigned child, status;
         char *args[] = {"before", 0};
-        char *env[] = {"EXEC_PROBE=before", 0};
+        char *env[] = {"EXEC_PROBE=before", envp[1], 0};
         // The child's first open should reuse this descriptor after spawn.
         if (call(5, (word)"/dev/null", 1 | clofork, 0, 0, 0, 0) != 3 ||
             spawn(&child, "/sbin/spawn-child", 0, args, env) || child != 2) return 31;
@@ -254,10 +256,10 @@ static int exec_probe(long pid, int argc, char **argv, char **envp, char **apple
         if (call(7, -1, (word)&status, 1, 0, 0, 0) != -10) return 33;
         return 0;
     }
-    if (pid != 2 || call(39, 0, 0, 0, 0, 0, 0) != 1 || envp[1]) return 34;
+    if (pid != 2 || call(39, 0, 0, 0, 0, 0, 0) != 1) return 34;
     if (same(envp[0], "EXEC_PROBE=before")) {
         char *args[] = {"custom argv0", "new argument", 0};
-        char *env[] = {"EXEC_PROBE=after", 0};
+        char *env[] = {"EXEC_PROBE=after", envp[1], 0};
         if (argc != 1 || !same(argv[0], "before") ||
             !same(*apple, "executable_path=/sbin/spawn-child")) return 35;
         unsigned mask = 1u << 1;
@@ -265,6 +267,22 @@ static int exec_probe(long pid, int argc, char **argv, char **envp, char **apple
             call(48, 3, (word)&mask, 0, 0, 0, 0)) return 44;
         if (call(5, (word)"/dev/null", 1 | append | clofork, 0, 0, 0, 0) != 3 ||
             call(5, (word)"/dev/null", 1 | cloexec, 0, 0, 0, 0) != 4) return 36;
+        if (spawn_exec) {
+            static unsigned attr[64] = {0x4040}; // SETEXEC | CLOEXEC_DEFAULT.
+            static struct {
+                int capacity, count;
+                struct file_action entries[4];
+            } actions = {4, 4, {{3, 0, {0}}, {3, 1, {0}}, {3, 2, {0}}, {3, 3, {0}}}};
+            word desc[18] = {sizeof attr, (word)attr, sizeof actions, (word)&actions};
+            if (call(5, (word)"/dev/null", 1, 0, 0, 0, 0) != 5) return 36;
+            attr[0xa8 / sizeof(unsigned)] = 1; // Protected system service launch.
+            if (spawn(0, "/sbin/replacement", desc, args, env) != -45) return 37;
+            attr[0xa8 / sizeof(unsigned)] = 0;
+            if (spawn((unsigned *)1, "/sbin/missing", desc, args, env) != -2 ||
+                output(4, "before", 6) != 6 || output(5, "before", 6) != 6) return 37;
+            spawn((unsigned *)1, "/sbin/replacement", desc, args, env);
+            return 38;
+        }
         // A failed replacement must leave even the close-on-exec descriptor open.
         if (call(59, (word)"/sbin/missing", (word)args, (word)env, 0, 0, 0) != -2 ||
             output(4, "before", 6) != 6) return 37;
@@ -275,6 +293,11 @@ static int exec_probe(long pid, int argc, char **argv, char **envp, char **apple
         !same(argv[1], "new argument") || !same(*apple, "executable_path=/sbin/replacement")) return 39;
     if (output(3, "after", 5) != 5 || output(4, "closed", 6) != -9 ||
         call(92, 3, 3, 0, 0, 0, 0) != (1 | append)) return 40;
+    if (spawn_exec) {
+        unsigned token[8];
+        if (output(5, "closed", 6) != -9 || !task_audit_token(token) ||
+            token[5] != pid || token[7] <= (unsigned)pid) return 40;
+    }
     char login[32];
     unsigned mask = 0;
     if (call(81, 0, 0, 0, 0, 0, 0) != pid || call(310, 0, 0, 0, 0, 0, 0) != pid ||
