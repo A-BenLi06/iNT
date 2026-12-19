@@ -116,6 +116,8 @@ class PublicTrust(unittest.TestCase):
             client, worker = map(int, starts[0])
             self.assertEqual(client, app.pid)
             self.assertNotEqual(client, worker)
+            callers = re.findall(rb" trustd audit-caller=(\d+) ", err)
+            self.assertEqual(callers, [str(client).encode()] * (3 if mode == "parallel" else 2), err[-1200:])
             routes = re.findall(rb" trustd mach=(request|reply) task=(\d+) sender=(\d+) receive=([0-9a-f]+) bytes=(\d+)", err)
             if options.host.resolve().with_name("iuwp_phase3.dll").is_file():
                 self.assertEqual(len(routes), 4 if mode == "parallel" else 2, err[-1200:])

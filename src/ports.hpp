@@ -33,7 +33,7 @@ class Ports {
         bool bootstrap = false;
         std::vector<uint8_t> outOfLine{};
         Sender sender = Sender::normal;
-        // Session metadata and leases live until copyout or queue disposal.
+        // Transport identity and leases live until copyout or queue disposal.
         uint32_t senderTask = 0;
         BootAudit bootAudit{};
         std::vector<std::shared_ptr<void>> sections{};
@@ -1066,6 +1066,7 @@ class Ports {
         static_assert(sizeof connect == 52);
         Envelope handshake{std::vector<uint8_t>(sizeof connect), {}, 0, true};
         handshake.sender = Sender::client;
+        handshake.senderTask = trustServer->client;
         std::memcpy(handshake.bytes.data(), connect, sizeof connect);
         ports.at(listener).queue.push_back(std::move(handshake));
         queued += sizeof connect;
@@ -1083,6 +1084,7 @@ class Ports {
         Header header{(moveSend << 8) | 18u, size, answer, peer, 0, 0x40000000};
         Envelope message{std::vector<uint8_t>(size), {}, 0, true};
         message.sender = Sender::client;
+        message.senderTask = trustServer->client;
         std::memcpy(message.bytes.data(), &header, sizeof header);
         std::memcpy(message.bytes.data() + sizeof header, body.data(), body.size());
         ports.at(peer).queue.push_back(std::move(message));
@@ -1364,7 +1366,8 @@ class Ports {
             if (envelope.sender == Sender::trustd) { uid = gid = trustUid; pid = trustPid; }
             if (envelope.sender == Sender::client) {
                 uid = gid = 501;
-                pid = trustServer->client;
+                pid = envelope.senderTask;
+                if (trace) std::fprintf(stderr, " trustd audit-caller=%u ", pid);
             }
             auto asid = local && !envelope.bootstrap && envelope.sender == Sender::normal ? selfPid : 0u;
             if (envelope.sender == Sender::session) {

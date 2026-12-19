@@ -2696,3 +2696,9 @@ Windows 10 x64、Unicorn、原版 24C69 固件提取目录。FileManager 1.3.3 (
 ## 2026-12-19 11:28:43 UTC+08:00 合入 UIKit 插入点与 Windows 拼音候选窗
 
 合入 4f75626 的本机真实微软拼音验收。主线整合时让当前帧在每次备用提交前重新附送同一插入点，避免前一个已拒绝的图层请求消耗几何。Windows 10 x64 重新链接宿主和 UIKit 客体桥，使用新产物通过 EditProbe 键盘及保留图层定向回归，日志 build/int-ime-catalog-merge/lifecycle.log SHA-256 为 a461095887324c210695ebcbeda6eabdc65bf6f12db532ea4af13bd0b2c439bf。未注入图层拒绝，也未重复占用前台输入。Windows 11 虚拟机历史证据保留，当前验收使用本机物理 Windows 10 x64。
+
+## 2026-12-19 11:41:53 UTC+08:00 · 固定原版 trustd 消息的调用者审计身份
+
+原版 trustd 依据连接的 audit token 建立 SecurityClient 和访问组。把原版 worker 的 w00t 握手和评估请求加入来宾 Mach 队列时，现立即记录受信桥交付的调用者 PID。副本沿队列留到接收时，后续任何通道身份更新都不会改变已入队消息的审计尾部。独立 worker 的传输凭据、证书验证、允许操作和回复路径沿用现状。[Apple trustd 连接处理](https://github.com/apple-oss-distributions/Security/blob/Security-61901.120.67/trust/trustd/trustd.c#L588)
+
+Windows 10 x64、PowerShell 7。修补现有 trust_ports 测试客体以满足当前页映射接口，定向验证握手和请求入队后切换通道来源时，原始 UID、GID、PID 和代数保留。原版 24C69 的 PublicTrust 并发用例和缺中间证书离线用例通过，核对握手和评估的审计 PID 与实际 Windows 客户端一致，并沿用原版有效链、错误名称和缺中间证书结果。共享同一个原版 daemon、独立来源撤销及真实 IPA 双客户端仍待验证。
